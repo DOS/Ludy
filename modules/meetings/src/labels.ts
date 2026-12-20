@@ -30,6 +30,7 @@ import { ROLES, userOf } from './transcript.ts';
 const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
 // Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
 const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+const ERROR_CAUSE_MAX_DEPTH = 8;
 
 const PROBLEM_TEXT = {
   empty: 'A label needs some text',
@@ -45,13 +46,27 @@ function isValidDate(value: Date): boolean {
   return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
 }
 
+function isForeignKeyViolationError(error: unknown): boolean {
+  let current: unknown = error;
+  const visited = new Set<object>();
+  for (let depth = 0; depth <= ERROR_CAUSE_MAX_DEPTH; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false;
+    if (visited.has(current)) return false;
+    visited.add(current);
+    const candidate = current as { code?: unknown; cause?: unknown };
+    if (candidate.code === '23503') return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+
 /** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
-export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
   return ctx.now instanceof Date && isValidDate(ctx.now) ? ctx.now : new Date();
 }
 
 /** Org- and meeting-scoped transaction advisory lock key for label mutations. */
-export function meetingLabelLockKey(orgId: string, meetingId: string): string {
+function meetingLabelLockKey(orgId: string, meetingId: string): string {
   return `label:${orgId.trim().toLowerCase()}:${meetingId.trim().toLowerCase()}`;
 }
 
@@ -93,7 +108,7 @@ function clampOrder(value: unknown): number {
 }
 
 function compareLabelsText(a: string, b: string): number {
-  return a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+  return a.localeCompare(b, 'vi') || (a < b ? -1 : a > b ? 1 : 0);
 }
 
 /**
@@ -140,7 +155,8 @@ export const labelAdd = defineCommand({
   handler: async (ctx, input): Promise<LabelAdded> => {
     const userId = userOf(ctx.actor);
     const now = clockNow(ctx);
-    // Serialize concurrent add/remove mutations for the same org and meeting before reading meeting state or labels.
+    // Deliberately acquire the short transaction-scoped org+meeting advisory lock before reading meeting state or labels
+    // so concurrent expiry, delete, add, and remove calls serialize cleanly and fail closed.
     await lockMeetingLabels(ctx.trx, ctx.orgId, input.meetingId);
     // 404 when the caller cannot read the meeting or its text period has ended; only the recorder labels it.
     const meeting = await openMeetingAt(ctx.trx, ctx.orgId, input.meetingId, now);
@@ -162,12 +178,19 @@ export const labelAdd = defineCommand({
     if (again) return zLabelAdded.parse({ meetingId: input.meetingId, labelId: again.id, label: again.label, created: false });
     if (have.length >= MEETING_LABELS_MAX) throw new DomainError('MEETING_LABEL_LIMIT', 422, `A meeting can have at most ${MEETING_LABELS_MAX} labels`);
     // The unique index on the lower-cased text is the last word on "the same label": a spelling the code's comparison misses (a rare case fold) still lands on it, and is answered as "already there", not as a failure.
-    const row = await ctx.trx
-      .insertInto('ludy_meetings.meeting_label')
-      .values({ org_id: ctx.orgId, meeting_id: input.meetingId, label, created_by: userId })
-      .onConflict((oc) => oc.doNothing())
-      .returning('id')
-      .executeTakeFirst();
+    let row: { id: string } | undefined;
+    try {
+      row = await ctx.trx
+        .insertInto('ludy_meetings.meeting_label')
+        .values({ org_id: ctx.orgId, meeting_id: input.meetingId, label, created_by: userId })
+        .onConflict((oc) => oc.doNothing())
+        .returning('id')
+        .executeTakeFirst();
+    } catch (error) {
+      // A concurrent meeting delete outside the label advisory lock (e.g. retention purge) triggers FK 23503: fail closed as 404.
+      if (isForeignKeyViolationError(error)) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+      throw error;
+    }
     if (!row) {
       let existing = await ctx.trx
         .selectFrom('ludy_meetings.meeting_label')
@@ -209,6 +232,7 @@ export const labelRemove = defineCommand({
   handler: async (ctx, input): Promise<LabelRemoved> => {
     const userId = userOf(ctx.actor);
     const now = clockNow(ctx);
+    // Deliberately acquire the same short transaction-scoped org+meeting advisory lock as labelAdd before reading state.
     await lockMeetingLabels(ctx.trx, ctx.orgId, input.meetingId);
     const meeting = await openMeetingAt(ctx.trx, ctx.orgId, input.meetingId, now);
     const row = await ctx.trx
@@ -271,16 +295,23 @@ export async function labelsOfMeetings(trx: QueryContext['trx'], orgId: string, 
     uniqueIds.push(id);
   }
   if (uniqueIds.length === 0) return byMeeting;
-  const rows = await trx
-    .selectFrom('ludy_meetings.meeting_label')
-    .select(['meeting_id', 'label'])
-    .where('org_id', '=', orgId)
-    .where('meeting_id', 'in', uniqueIds)
-    .orderBy('meeting_id')
-    .orderBy('created_at')
-    .orderBy('id')
-    .limit(uniqueIds.length * MEETING_LABELS_MAX)
-    .execute();
+  // Cap both per meeting (so one over-limit meeting can never starve another in UUID order) and globally.
+  const { rows } = await sql<{ meeting_id: string; label: string }>`
+    SELECT meeting_id, label
+    FROM (
+      SELECT
+        meeting_id,
+        label,
+        created_at,
+        id,
+        pg_catalog.row_number() OVER (PARTITION BY meeting_id ORDER BY created_at ASC, id ASC) AS rn
+      FROM ludy_meetings.meeting_label
+      WHERE org_id = ${orgId}::uuid
+        AND meeting_id = ANY(${uniqueIds}::uuid[])
+    ) ranked
+    WHERE rn <= ${MEETING_LABELS_MAX}::int
+    ORDER BY meeting_id ASC, created_at ASC, id ASC
+    LIMIT ${uniqueIds.length * MEETING_LABELS_MAX}::int`.execute(trx);
   for (const r of rows) {
     const list = byMeeting.get(r.meeting_id);
     if (list) list.push(r.label);

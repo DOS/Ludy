@@ -11,8 +11,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { MEETING_LABELS_MAX, type LabelAdded, type LabelRemoved, type MeetingLabels, type MeetingLabelsInUse, type MeetingListItem } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, vnDay } from '@ludy/mod-meetings';
-import { aggregateLabelsInUse, clockNow, labelsOfMeetings, meetingLabelLockKey } from '../../../modules/meetings/src/labels.ts';
+import { aggregateLabelsInUse, labelsOfMeetings, meetingsCommands, meetingsQueries, vnDay } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -308,11 +307,6 @@ suite('Meeting labels (#4955)', () => {
     const id = await meeting('Họp kiểm tra mốc lưu giữ', { readers: ['other'], textRetentionDate: retentionDay });
     const first = await put('rec', id, 'Nhãn Giữ Hạn');
 
-    // clockNow honors a valid injected ctx.now and falls back cleanly on invalid Date values.
-    const fakeCtx = { trx: {} as never, orgId };
-    expect(clockNow({ ...fakeCtx, now: justBeforeCutoff })).toBe(justBeforeCutoff);
-    expect(Number.isFinite(clockNow({ ...fakeCtx, now: new Date(Number.NaN) }).getTime())).toBe(true);
-
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       // 23:59:59+07:00 on the day before retentionDay: still readable and mutable.
@@ -359,9 +353,10 @@ suite('Meeting labels (#4955)', () => {
         expect(deduped.get(idA)).toEqual(['Lô A 1', 'Lô A 2', 'Lô A 3', 'Lô A 4', 'Lô A 5']);
         expect(deduped.get(idB)).toEqual(['Lô B 1', 'Lô B 2']);
 
-        // Repeated meeting IDs collapse to uniqueIds.length === 1, so the SQL query is capped at 1 * MEETING_LABELS_MAX rows.
-        const bounded = await labelsOfMeetings(trx, orgId, [overLimitId, overLimitId.toUpperCase(), ` ${overLimitId} `]);
+        // Repeated meeting IDs collapse to uniqueIds.length === 1 and per-meeting capping keeps an over-limit meeting from starving peers in the same batch.
+        const bounded = await labelsOfMeetings(trx, orgId, [overLimitId, overLimitId.toUpperCase(), ` ${overLimitId} `, idB, idB]);
         expect(bounded.get(overLimitId)).toHaveLength(MEETING_LABELS_MAX);
+        expect(bounded.get(idB)).toEqual(['Lô B 1', 'Lô B 2']);
       });
     } finally {
       await adminPool.end();
@@ -430,16 +425,18 @@ suite('Meeting labels (#4955)', () => {
       }
     };
 
+    const lockKeyOf = (org: string, id: string) => `label:${org.trim().toLowerCase()}:${id.trim().toLowerCase()}`;
+
     // 1. Advisory lock is org-scoped: another org's lock on the same meetingId does not block this org.
     const expiringId = await meeting('Họp khóa theo tổ chức', { readers: [] });
-    await withAdvisoryLock(meetingLabelLockKey(randomUUID(), expiringId), async () => {
+    await withAdvisoryLock(lockKeyOf(randomUUID(), expiringId), async () => {
       const added = await put('rec', expiringId, 'Khác Tổ Chức');
       expect(added.created).toBe(true);
     });
 
     // 2. Concurrent retention expiry while labelAdd waits on the advisory lock fails closed with MEETING_NOT_FOUND.
     let pendingAdd!: Promise<{ ok: true; value: LabelAdded } | { ok: false; err: unknown }>;
-    await withAdvisoryLock(meetingLabelLockKey(orgId, expiringId), async (locker, pid) => {
+    await withAdvisoryLock(lockKeyOf(orgId, expiringId), async (locker, pid) => {
       pendingAdd = settle(put('rec', expiringId, 'Sau Hết Hạn'));
       await waitForLockWaiters(pid, 1);
       await locker.query(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2`, [orgId, expiringId]);
@@ -450,7 +447,7 @@ suite('Meeting labels (#4955)', () => {
     const deletingId = await meeting('Họp xóa đồng thời nhãn', { readers: [] });
     const toDelete = await put('rec', deletingId, 'Nhãn Sắp Xóa');
     let pendingRemove!: Promise<{ ok: true; value: LabelRemoved } | { ok: false; err: unknown }>;
-    await withAdvisoryLock(meetingLabelLockKey(orgId, deletingId), async (locker, pid) => {
+    await withAdvisoryLock(lockKeyOf(orgId, deletingId), async (locker, pid) => {
       pendingRemove = settle(take('rec', deletingId, toDelete.labelId));
       await waitForLockWaiters(pid, 1);
       await locker.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletingId]);
@@ -478,7 +475,7 @@ suite('Meeting labels (#4955)', () => {
     // 5. Concurrent remove and add at the limit serialize under the shared advisory lock without exceeding MEETING_LABELS_MAX.
     let queuedRemove!: Promise<{ ok: true; value: LabelRemoved } | { ok: false; err: unknown }>;
     let queuedAdd!: Promise<{ ok: true; value: LabelAdded } | { ok: false; err: unknown }>;
-    await withAdvisoryLock(meetingLabelLockKey(orgId, raceId), async (_locker, pid) => {
+    await withAdvisoryLock(lockKeyOf(orgId, raceId), async (_locker, pid) => {
       queuedRemove = settle(take('rec', raceId, dupA.labelId));
       queuedAdd = settle(put('rec', raceId, 'Nhãn Thay Thế'));
       await waitForLockWaiters(pid, 2);
