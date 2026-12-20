@@ -20267,7 +20267,6 @@ export const en = {
       save: 'Save',
       saveFor: 'Save changes for stage {name}',
       removeFor: 'Remove stage {name}',
-      dragHandle: 'Drag to reorder stage {name}',
       dealCount: '{count, plural, one {# deal} other {# deals}}',
       cannotRemoveWithDeals: 'This stage holds {count, plural, one {# deal} other {# deals}}. Move them to another stage before removing.',
       capacity: '{count} / {max}',

@@ -20288,7 +20288,6 @@ export const vi = {
       save: 'Lưu',
       saveFor: 'Lưu thay đổi giai đoạn {name}',
       removeFor: 'Xóa giai đoạn {name}',
-      dragHandle: 'Kéo để đổi thứ tự giai đoạn {name}',
       dealCount: '{count, number} deal',
       cannotRemoveWithDeals: 'Đang có {count, number} deal ở giai đoạn này. Hãy chuyển các deal sang giai đoạn khác trước khi xóa.',
       capacity: '{count} / {max}',

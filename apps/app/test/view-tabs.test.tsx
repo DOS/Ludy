@@ -613,7 +613,7 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
           implicitCondition={kindCond}
           filterViews={(v) => {
             const ks = (v.filters as FilterAst).all.filter((c) => c.field === 'kind' && c.op === 'is');
-            return ks.length === 0 || ks.every((c) => c.value === 'person');
+            return ks.every((c) => c.value === 'person');
           }}
           activeViewId={activeViewId}
           onActiveViewChange={(id) => {

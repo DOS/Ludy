@@ -170,7 +170,6 @@ function StageRow({
             }}
             onDragEnd={onDragEnd}
             className="inline-flex cursor-grab items-center text-muted-foreground active:cursor-grabbing"
-            title={t('dragHandle', { name: stage.name })}
             aria-hidden="true"
             data-testid="stage-drag-handle"
           >
@@ -261,7 +260,7 @@ function StageRow({
                 className={PHONE_TARGET}
                 disabled
                 aria-label={t('removeFor', { name: stage.name })}
-                title={t('cannotRemoveWithDeals', { count: dealCount })}
+                aria-describedby={`stage-delete-hint-${stage.id}`}
                 data-testid="stage-delete-disabled"
               >
                 <ProjectIcon name="trash" className="size-3.5" />
@@ -292,7 +291,7 @@ function StageRow({
         )}
       </div>
       {isOpen && hasDeals && (
-        <p className="mt-1.5 text-xs text-muted-foreground" data-testid="stage-delete-blocked-hint">
+        <p id={`stage-delete-hint-${stage.id}`} className="mt-1.5 text-xs text-muted-foreground" data-testid="stage-delete-blocked-hint">
           {t('cannotRemoveWithDeals', { count: dealCount })}
         </p>
       )}
@@ -364,7 +363,7 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
 
       <div className="space-y-2" data-testid="pipeline-open-stages">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{t('openSection')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('openSection')}</h3>
           <span className="text-xs text-muted-foreground tabular-nums" data-testid="stage-capacity">
             {t('capacity', { count: String(list.length), max: String(PIPELINE_STAGE_MAX) })}
           </span>
@@ -436,7 +435,7 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
       {closed.length > 0 && (
         <div className="space-y-2 border-t border-border/60 pt-3" data-testid="pipeline-closed-stages">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{t('closedSection')}</h3>
+            <h3 className="text-xs font-medium text-muted-foreground">{t('closedSection')}</h3>
             <p className="text-xs text-muted-foreground">{t('probabilityFixed')}</p>
           </div>
           <ul className="space-y-2">
