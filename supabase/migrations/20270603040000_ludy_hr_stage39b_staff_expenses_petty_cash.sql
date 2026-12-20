@@ -243,34 +243,6 @@ BEGIN
     'USING (((SELECT ludy_kernel.ctx_verified()) ->> ''kind'') IS DISTINCT FROM ''member_vy'') '
     'WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> ''kind'') IS DISTINCT FROM ''member_vy'')';
 
-  EXECUTE 'DROP POLICY IF EXISTS staff_expense_policy_select ON ludy_hr.staff_expense_policy';
-  EXECUTE
-    'CREATE POLICY staff_expense_policy_select ON ludy_hr.staff_expense_policy AS RESTRICTIVE FOR SELECT TO ludy_tenant '
-    'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
-    '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = staff_expense_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
-    '  OR (staff_expense_policy.active = true AND staff_expense_policy.work_location_id IS NOT NULL AND ludy_hr.is_active_location_manager(staff_expense_policy.org_id, staff_expense_policy.work_location_id))'
-    '  OR (staff_expense_policy.active = true AND staff_expense_policy.work_location_id IS NULL'
-    '      AND EXISTS (SELECT 1 FROM ludy_hr.work_location wl'
-    '                  WHERE wl.org_id = staff_expense_policy.org_id'
-    '                    AND wl.legal_entity_id = staff_expense_policy.legal_entity_id'
-    '                    AND wl.archived_at IS NULL'
-    '                    AND ludy_hr.is_active_location_manager(wl.org_id, wl.id)))'
-    '  OR (staff_expense_policy.active = true'
-    '      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = staff_expense_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role = ''member'')'
-    '      AND EXISTS (SELECT 1 FROM ludy_hr.payroll_employee e'
-    '                  WHERE e.org_id = staff_expense_policy.org_id'
-    '                    AND e.legal_entity_id = staff_expense_policy.legal_entity_id'
-    '                    AND e.user_id = (SELECT ludy_kernel.ctx_user_id())'
-    '                    AND e.erased_at IS NULL'
-    '                    AND e.status = ''active'''
-    '                    AND (staff_expense_policy.work_location_id IS NULL'
-    '                         OR e.home_location_id = staff_expense_policy.work_location_id'
-    '                         OR EXISTS (SELECT 1 FROM ludy_hr.staff_expense_claim c'
-    '                                    WHERE c.org_id = staff_expense_policy.org_id'
-    '                                      AND c.employee_id = e.id'
-    '                                      AND c.work_location_id = staff_expense_policy.work_location_id))))'
-    '))';
-
   EXECUTE 'DROP POLICY IF EXISTS staff_expense_policy_insert ON ludy_hr.staff_expense_policy';
   EXECUTE
     'CREATE POLICY staff_expense_policy_insert ON ludy_hr.staff_expense_policy AS RESTRICTIVE FOR INSERT TO ludy_tenant '
@@ -1064,6 +1036,35 @@ BEGIN
   EXECUTE
     'CREATE POLICY staff_expense_claim_delete ON ludy_hr.staff_expense_claim AS RESTRICTIVE FOR DELETE TO ludy_tenant '
     'USING (false)';
+
+  -- Defined after ludy_hr.staff_expense_claim exists so transferred employees can still read active policies for branches referenced by their own claims.
+  EXECUTE 'DROP POLICY IF EXISTS staff_expense_policy_select ON ludy_hr.staff_expense_policy';
+  EXECUTE
+    'CREATE POLICY staff_expense_policy_select ON ludy_hr.staff_expense_policy AS RESTRICTIVE FOR SELECT TO ludy_tenant '
+    'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
+    '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = staff_expense_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
+    '  OR (staff_expense_policy.active = true AND staff_expense_policy.work_location_id IS NOT NULL AND ludy_hr.is_active_location_manager(staff_expense_policy.org_id, staff_expense_policy.work_location_id))'
+    '  OR (staff_expense_policy.active = true AND staff_expense_policy.work_location_id IS NULL'
+    '      AND EXISTS (SELECT 1 FROM ludy_hr.work_location wl'
+    '                  WHERE wl.org_id = staff_expense_policy.org_id'
+    '                    AND wl.legal_entity_id = staff_expense_policy.legal_entity_id'
+    '                    AND wl.archived_at IS NULL'
+    '                    AND ludy_hr.is_active_location_manager(wl.org_id, wl.id)))'
+    '  OR (staff_expense_policy.active = true'
+    '      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = staff_expense_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role = ''member'')'
+    '      AND EXISTS (SELECT 1 FROM ludy_hr.payroll_employee e'
+    '                  WHERE e.org_id = staff_expense_policy.org_id'
+    '                    AND e.legal_entity_id = staff_expense_policy.legal_entity_id'
+    '                    AND e.user_id = (SELECT ludy_kernel.ctx_user_id())'
+    '                    AND e.erased_at IS NULL'
+    '                    AND e.status = ''active'''
+    '                    AND (staff_expense_policy.work_location_id IS NULL'
+    '                         OR e.home_location_id = staff_expense_policy.work_location_id'
+    '                         OR EXISTS (SELECT 1 FROM ludy_hr.staff_expense_claim c'
+    '                                    WHERE c.org_id = staff_expense_policy.org_id'
+    '                                      AND c.employee_id = e.id'
+    '                                      AND c.work_location_id = staff_expense_policy.work_location_id))))'
+    '))';
 END $$;
 
 -- ============================================================================
