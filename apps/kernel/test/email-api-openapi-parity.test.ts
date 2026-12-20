@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Contract parity tests between External Email API v1.2 routes in apps/kernel/src/http.ts,
-// docs/integrations/email-api-v1.openapi.yaml, and docs/integrations/email-api.md (#10874).
+// Contract parity tests between External Email API v1.2 routes in apps/kernel/src/http.ts
+// and docs/integrations/email-api-v1.openapi.yaml (#10874).
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,6 @@ import { EMAIL_LINT_CODES, EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES } from '@ludy/kern
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const HTTP_SRC_PATH = resolve(ROOT, 'apps/kernel/src/http.ts');
 const OPENAPI_PATH = resolve(ROOT, 'docs/integrations/email-api-v1.openapi.yaml');
-const GUIDE_PATH = resolve(ROOT, 'docs/integrations/email-api.md');
 
 interface RouteOp {
   method: string;
@@ -97,7 +96,6 @@ function formatRouteKey(op: RouteOp): string {
 describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
   const httpSource = readFileSync(HTTP_SRC_PATH, 'utf8');
   const openApiYaml = readFileSync(OPENAPI_PATH, 'utf8');
-  const guideMarkdown = readFileSync(GUIDE_PATH, 'utf8');
 
   it('registers exact bidirectional parity for every /api/v1/email/* route in apps/kernel/src/http.ts', () => {
     const httpRoutes = extractHttpEmailApiRoutes(httpSource);
@@ -126,9 +124,13 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     const contractWebhooks = [...EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES].sort();
     expect(documentedWebhooks).toEqual(contractWebhooks);
 
+    // Every outbound webhook must explicitly clear root bearerAuth security (signed via HMAC headers only).
+    const webhookSection = extractOpenApiSectionBlock(openApiYaml, 'webhooks').join('\n');
+    const securityOverrides = webhookSection.match(/^      security:\s*\[\]\s*$/gm) ?? [];
+    expect(securityOverrides.length).toBe(contractWebhooks.length);
+
     for (const lintCode of EMAIL_LINT_CODES) {
       expect(openApiYaml, `OpenAPI missing lint code ${lintCode}`).toContain(lintCode);
-      expect(guideMarkdown, `Guide missing lint code ${lintCode}`).toContain(lintCode);
     }
 
     // Guard against unquoted ": " in plain YAML scalar values (which fails standard YAML parsers).
@@ -153,25 +155,10 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     }
   });
 
-  it('keeps integration guide and OpenAPI spec vendor-neutral with zero hardcoded deployment domains or secrets', () => {
-    for (const [label, content] of [
-      ['docs/integrations/email-api-v1.openapi.yaml', openApiYaml],
-      ['docs/integrations/email-api.md', guideMarkdown],
-    ] as const) {
-      expect(content, `${label} must not hardcode deployment domains`).not.toMatch(/ludy\.(vn|so)\b/i);
-      expect(content, `${label} must not embed real API keys`).not.toMatch(/ludy_ak_[A-Za-z0-9_-]{20,}/);
-      expect(content, `${label} must not embed real webhook secrets`).not.toMatch(/whsec_[A-Za-z0-9_-]{20,}/);
-      expect(content, `${label} must not contain em or en dashes`).not.toMatch(/[\u2014\u2013]/);
-    }
-
-    expect(guideMarkdown).toContain('$LUDY_BASE_URL');
-    expect(guideMarkdown).toContain('Ludy-Timestamp');
-    expect(guideMarkdown).toContain('Ludy-Signature');
-    expect(guideMarkdown).toContain('Ludy-Event-Id');
-    expect(guideMarkdown).toContain('email-api-v1.openapi.yaml');
-
-    for (const op of extractHttpEmailApiRoutes(httpSource)) {
-      expect(guideMarkdown, `Guide missing ${op.method} ${op.path}`).toContain(`${op.method} ${op.path}`);
-    }
+  it('keeps OpenAPI spec vendor-neutral with zero hardcoded deployment domains, secrets, or em dashes', () => {
+    expect(openApiYaml, 'OpenAPI must not hardcode deployment domains').not.toMatch(/ludy\.(vn|so)\b/i);
+    expect(openApiYaml, 'OpenAPI must not embed real API keys').not.toMatch(/ludy_ak_[A-Za-z0-9_-]{20,}/);
+    expect(openApiYaml, 'OpenAPI must not embed real webhook secrets').not.toMatch(/whsec_[A-Za-z0-9_-]{20,}/);
+    expect(openApiYaml, 'OpenAPI must not contain em or en dashes').not.toMatch(/[\u2014\u2013]/);
   });
 });

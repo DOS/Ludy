@@ -42,7 +42,7 @@ export interface VerifyEmailWebhookResult {
   errorCode: WebhookVerificationErrorCode | null;
 }
 
-/** Extracts normalized lowercase 64-hex v1 signatures from a Ludy-Signature header (supports dual-secret rotation). */
+/** Extracts normalized lowercase 64-hex v1 signatures from a ludy-signature header (supports dual-secret rotation). */
 export function parseLudySignatureHeader(header: string): string[] {
   const out: string[] = [];
   for (const part of header.split(',')) {
@@ -109,7 +109,7 @@ export function buildSampleEmailWebhookPayload(nowSeconds: number = Math.floor(D
   });
 }
 
-/** Verifies Ludy-Timestamp (+/-300s default) and Ludy-Signature (single or dual-secret v1=...,v1=...) purely client-side. */
+/** Verifies ludy-timestamp (+/-300s default) and ludy-signature (single or dual-secret v1=...,v1=...) purely client-side. */
 export async function verifyEmailWebhookClientSide(
   input: VerifyEmailWebhookInput,
 ): Promise<VerifyEmailWebhookResult> {
