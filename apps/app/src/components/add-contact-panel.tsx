@@ -1,26 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Thêm liên hệ" and "Thêm công ty" (docs/plan/crm.md, K4): a person or a company by hand, in a panel at the right edge that opens over the
-// list (DESIGN.md 4.5), full screen on a phone. A person takes Email, Tên, Điện thoại and the Công ty they work at (an existing one, or a
-// new one typed here, linked with kernel.party.set_company); no tax code, which a private person does not have. A company takes Tên,
-// Mã số thuế, Email and Điện thoại. The address of either sits in a folded "Thông tin thêm" section; the rest of a person stays on their row, which opens after saving.
-// While the email (or a company's tax code) is typed, the contacts search is asked for it, and a contact that already has it is shown under the
-// field with a way to open it; saving then needs an explicit "Vẫn thêm". The AI part is the sales coworker's suggestion of the company from
-// the email's domain (company-link.tsx), which the opened person shows; nothing in this panel calls a model. kernel.party.create checks
-// again on the server and names the contact that already holds a tax code.
+// "Thêm liên hệ" and "Thêm công ty" (docs/plan/crm.md, K4, #10565): Clarify-style centered 2-column Dialog modal for
+// adding a person or a company. A person takes Email, Tên, Điện thoại, Chức danh and Công ty (existing or new, linked
+// with kernel.party.set_company); no tax code. A company takes Tên, Mã số thuế, Email, Điện thoại and Website. The
+// address sits in a folded "Thông tin thêm" section. While the email (or a company's tax code) is typed, the contacts
+// search checks for duplicates with an explicit "Vẫn thêm mới" gate; saving supports Apollo-style "Lưu và thêm khác".
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { normalizeTaxCode, type Contact, type FilterAst } from '@ludy/kernel-contract';
+import {
+  PARTY_JOB_TITLE_MAX_LENGTH,
+  PARTY_WEBSITE_MAX_LENGTH,
+  normalizePartyWebsite,
+  normalizeTaxCode,
+  type Contact,
+  type FilterAst,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { refreshParties } from './party-edit.tsx';
 import { TaxCodeFieldRow, TaxLookupCard, usePartyTaxLookup } from './tax-lookup-card.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, isEmailAddress, useFieldErrors } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { SEARCH_VALUE_MAX, duplicateKey, duplicateSearch, findDuplicate, type DuplicateHit, type DuplicateKey } from '../lib/contact-duplicate.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 // The search waits for a pause in typing, so one request goes out per word and not per key.
@@ -34,7 +46,7 @@ const MAX_PAGES = 4;
 
 export type AddedContact = { partyId: string; name: string };
 type Kind = 'person' | 'organization';
-type Field = 'name' | 'taxCode' | 'email';
+type Field = 'name' | 'taxCode' | 'email' | 'website';
 
 const orNull = (value: string) => (value.trim() === '' ? null : value.trim());
 const same = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
@@ -82,20 +94,20 @@ function CompanyField({ text, picked, choices, searching, onText, onPick }: { te
       {picked ? (
         <div className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-1.5" data-testid="add-contact-company-picked">
           <span className="min-w-0 truncate text-foreground">{picked.name}</span>
-          <Button type="button" variant="ghost" size="sm" aria-label={t('panel.companyClear', { name: picked.name })} onClick={() => onPick(null)}>
+          <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} aria-label={t('panel.companyClear', { name: picked.name })} onClick={() => onPick(null)}>
             {t('company.clear')}
           </Button>
         </div>
       ) : (
         <>
-          <Input {...fieldControl('add-contact-company', { hint: true, error: false })} value={text} maxLength={300} placeholder={t('panel.companyPlaceholder')} autoComplete="off" onChange={(e) => onText(e.target.value)} />
+          <Input {...fieldControl('add-contact-company', { hint: true, error: false })} className={PHONE_TARGET} value={text} maxLength={300} placeholder={t('panel.companyPlaceholder')} autoComplete="off" onChange={(e) => onText(e.target.value)} />
           {/* The choices change as the person types: a polite live region lets a screen reader hear them. */}
           <div aria-live="polite">
             {choices.length > 0 && (
               <ul className="mt-1 divide-y divide-border rounded-md border border-border">
                 {choices.map((c) => (
                   <li key={c.id}>
-                    <button type="button" className="flex w-full items-baseline justify-between gap-2 px-3 py-1.5 text-left hover:bg-muted focus-visible:bg-muted" aria-label={t('company.pick', { name: c.name })} onClick={() => onPick({ id: c.id, name: c.name })}>
+                    <button type="button" className={`flex w-full items-baseline justify-between gap-2 px-3 py-1.5 text-left hover:bg-muted focus-visible:bg-muted ${PHONE_TARGET}`} aria-label={t('company.pick', { name: c.name })} onClick={() => onPick({ id: c.id, name: c.name })}>
                       <span className="min-w-0 truncate text-foreground">{c.name}</span>
                       {c.taxCode && <span className="shrink-0 font-mono text-xs text-muted-foreground">{c.taxCode}</span>}
                     </button>
@@ -128,18 +140,22 @@ function DuplicateNotice({ field, hit, kind, confirmed, onConfirm, onOpen }: { f
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {onThisScreen ? (
-          <Button type="button" variant="outline" size="sm" onClick={() => onOpen(hit)}>
+          <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => onOpen(hit)}>
             {t('panel.duplicate.open', { name: hit.name })}
           </Button>
+        ) : hit.kind === 'person' ? (
+          <Link to="/$slug/contacts/$contactId" params={{ slug, contactId: hit.id }} search={{}} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+            {t('panel.duplicate.openOther', { screen: t('title') })}
+          </Link>
         ) : (
-          <Link to={hit.kind === 'person' ? '/$slug/contacts' : '/$slug/companies'} params={{ slug }} className="text-sm text-link underline">
-            {t('panel.duplicate.openOther', { screen: hit.kind === 'person' ? t('title') : t('companiesTitle') })}
+          <Link to="/$slug/companies" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+            {t('panel.duplicate.openOther', { screen: t('companiesTitle') })}
           </Link>
         )}
         {confirmed ? (
           <span className="text-xs text-muted-foreground">{t('panel.duplicate.continued')}</span>
         ) : (
-          <Button type="button" variant="ghost" size="sm" onClick={onConfirm}>
+          <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={onConfirm}>
             {t('panel.duplicate.continue')}
           </Button>
         )}
@@ -152,7 +168,7 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
   const t = useTranslations('contacts');
   const tc = useTranslations('common');
   const person = kind === 'person';
-  const [form, setForm] = useState({ name: '', taxCode: '', address: '', email: '', phone: '' });
+  const [form, setForm] = useState({ name: '', taxCode: '', address: '', email: '', phone: '', jobTitle: '', website: '' });
   const [companyText, setCompanyText] = useState('');
   const [company, setCompany] = useState<{ id: string; name: string } | null>(null);
   const [pending, setPending] = useState(false);
@@ -188,22 +204,23 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
   const fields = useFieldErrors<Field>((field) => {
     if (field === 'name') return form.name.trim() ? null : t('nameRequired');
     if (field === 'taxCode') return !form.taxCode.trim() || normalizeTaxCode(form.taxCode) ? null : t('taxCodeInvalid');
+    if (field === 'website') return !form.website.trim() || normalizePartyWebsite(form.website) !== undefined ? null : t('websiteInvalid');
     return !form.email.trim() || isEmailAddress(form.email) ? null : t('emailInvalid');
   });
   const set = (name: keyof typeof form, value: string) => {
     setForm((current) => ({ ...current, [name]: value }));
-    if (name === 'name' || name === 'taxCode' || name === 'email') fields.edit(name);
+    if (name === 'name' || name === 'taxCode' || name === 'email' || name === 'website') fields.edit(name);
     setNote(null);
     setError(null);
   };
   const text = (name: keyof typeof form, props: { type?: string; maxLength: number; required?: boolean; placeholder?: string; autoComplete?: string }) => {
     const id = `add-contact-${name}`;
-    const checked = name === 'name' || name === 'taxCode' || name === 'email' ? name : null;
+    const checked = name === 'name' || name === 'taxCode' || name === 'email' || name === 'website' ? name : null;
     const error = checked ? fields.of(checked) : undefined;
     const renderInput = (className: string | undefined) => (
       <Input
         {...fieldControl(id, { hint: false, error: Boolean(error) })}
-        className={className}
+        className={className ? `${PHONE_TARGET} ${className}` : PHONE_TARGET}
         value={form[name]}
         onChange={(e) => set(name, e.target.value)}
         onBlur={(e) => {
@@ -261,7 +278,8 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
   };
   const save = async (another: boolean) => {
     if (pending) return;
-    if (!fields.checkAll(['name', 'taxCode', 'email'])) {
+    const fieldsToCheck: Field[] = person ? ['name', 'email'] : ['name', 'taxCode', 'email', 'website'];
+    if (!fields.checkAll(fieldsToCheck)) {
       if (root.current) focusFirstInvalid(root.current);
       return;
     }
@@ -280,7 +298,17 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
         }
       }
       const companyId = await companyOf();
-      const created = await client.parties.create({ kind, name: form.name.trim(), taxCode: person ? null : orNull(form.taxCode), address: orNull(form.address), email: orNull(form.email), phone: orNull(form.phone) });
+      const normalizedWebsite = !person ? (normalizePartyWebsite(form.website) ?? null) : null;
+      const created = await client.parties.create({
+        kind,
+        name: form.name.trim(),
+        taxCode: person ? null : orNull(form.taxCode),
+        address: orNull(form.address),
+        email: orNull(form.email),
+        phone: orNull(form.phone),
+        jobTitle: person ? orNull(form.jobTitle) : null,
+        website: normalizedWebsite,
+      });
       const added = { partyId: created.partyId, name: form.name.trim() };
       if (companyId) {
         try {
@@ -293,7 +321,7 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
       }
       refreshParties();
       if (another) {
-        setForm({ name: '', taxCode: '', address: '', email: '', phone: '' });
+        setForm({ name: '', taxCode: '', address: '', email: '', phone: '', jobTitle: '', website: '' });
         setCompanyText('');
         setCompany(null);
         setConfirmed(null);
@@ -315,18 +343,28 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
   };
 
   return (
-    <form ref={root} className="flex min-h-0 flex-1 flex-col" noValidate onSubmit={submit}>
-      <SheetBody className="space-y-4">
+    <form ref={root} className="space-y-4" noValidate onSubmit={submit}>
+      <div className="grid gap-4 sm:grid-cols-2" data-testid="add-contact-grid">
         {person ? (
           <>
             {text('email', { type: 'email', maxLength: 254, placeholder: t('panel.emailPlaceholder'), autoComplete: 'off' })}
             {text('name', { maxLength: 300, required: true, placeholder: t('panel.placeholder.personName'), autoComplete: 'off' })}
             {text('phone', { type: 'tel', maxLength: 30, placeholder: t('panel.placeholder.phone'), autoComplete: 'off' })}
-            <CompanyField text={companyText} picked={company} choices={companySearch.choices} searching={companySearch.pending} onText={setCompanyText} onPick={(picked) => {
-                setCompany(picked);
-                // Removing the company empties the field too, so what was typed to find it does not make a company on saving.
-                if (picked === null) setCompanyText('');
-              }} />
+            {text('jobTitle', { maxLength: PARTY_JOB_TITLE_MAX_LENGTH, placeholder: t('panel.placeholder.jobTitle'), autoComplete: 'organization-title' })}
+            <div className="sm:col-span-2">
+              <CompanyField
+                text={companyText}
+                picked={company}
+                choices={companySearch.choices}
+                searching={companySearch.pending}
+                onText={setCompanyText}
+                onPick={(picked) => {
+                  setCompany(picked);
+                  // Removing the company empties the field too, so what was typed to find it does not make a company on saving.
+                  if (picked === null) setCompanyText('');
+                }}
+              />
+            </div>
           </>
         ) : (
           <>
@@ -334,64 +372,67 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
             {text('taxCode', { maxLength: 20, placeholder: t('panel.placeholder.taxCode'), autoComplete: 'off' })}
             {text('email', { type: 'email', maxLength: 254, placeholder: t('panel.emailPlaceholder'), autoComplete: 'off' })}
             {text('phone', { type: 'tel', maxLength: 30, placeholder: t('panel.placeholder.phone'), autoComplete: 'off' })}
+            <div className="sm:col-span-2">
+              {text('website', { type: 'url', maxLength: PARTY_WEBSITE_MAX_LENGTH, placeholder: t('panel.placeholder.website'), autoComplete: 'url' })}
+            </div>
           </>
         )}
-        <div className="border-t border-border pt-3">
-          <button type="button" className="flex w-full items-center justify-between gap-2 py-1 text-left text-sm font-medium text-link" aria-expanded={more} aria-controls="add-contact-more" onClick={() => setMore(!more)}>
-            {t('panel.more')}
-            <svg aria-hidden="true" viewBox="0 0 16 16" className={more ? 'size-4 rotate-180' : 'size-4'} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 6l4 4 4-4" />
-            </svg>
-          </button>
-          {more && (
-            <div id="add-contact-more" className="mt-3 space-y-4">
-              {text('address', { maxLength: 500, placeholder: t('panel.placeholder.address'), autoComplete: 'off' })}
-            </div>
-          )}
-        </div>
-        {note && (
-          <p role="status" className="text-sm text-muted-foreground" data-testid="add-contact-note">
-            {note}
-          </p>
-        )}
-        {saved && (
-          <div role="alert" className="space-y-2 rounded-md border border-border p-2 text-sm" data-testid="add-contact-link-failed">
-            <ErrorText>{t('panel.linkFailed', { name: saved.added.name, reason: saved.reason })}</ErrorText>
-            <Button type="button" variant="outline" size="sm" onClick={() => onSaved(saved.added, false)}>
-              {t('panel.openSaved', { name: saved.added.name })}
-            </Button>
+      </div>
+      <div className="border-t border-border pt-3">
+        <button type="button" className={`flex w-full items-center justify-between gap-2 py-1 text-left text-sm font-medium text-link ${PHONE_TARGET}`} aria-expanded={more} aria-controls="add-contact-more" onClick={() => setMore(!more)}>
+          {t('panel.more')}
+          <svg aria-hidden="true" viewBox="0 0 16 16" className={more ? 'size-4 rotate-180' : 'size-4'} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6l4 4 4-4" />
+          </svg>
+        </button>
+        {more && (
+          <div id="add-contact-more" className="mt-3 space-y-4">
+            {text('address', { maxLength: 500, placeholder: t('panel.placeholder.address'), autoComplete: 'off' })}
           </div>
         )}
-        {error && <ErrorText>{error}</ErrorText>}
-      </SheetBody>
-      <SheetFooter>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+      </div>
+      {note && (
+        <p role="status" className="text-sm text-muted-foreground" data-testid="add-contact-note">
+          {note}
+        </p>
+      )}
+      {saved && (
+        <div role="alert" className="space-y-2 rounded-md border border-border p-2 text-sm" data-testid="add-contact-link-failed">
+          <ErrorText>{t('panel.linkFailed', { name: saved.added.name, reason: saved.reason })}</ErrorText>
+          <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => onSaved(saved.added, false)}>
+            {t('panel.openSaved', { name: saved.added.name })}
+          </Button>
+        </div>
+      )}
+      {error && <ErrorText>{error}</ErrorText>}
+      <DialogFooter className="gap-2 sm:justify-end">
+        <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={onCancel}>
           {tc('cancel')}
         </Button>
-        <Button type="button" variant="outline" disabled={blocked || pending || saved !== null} onClick={() => void save(true)}>
+        <Button type="button" variant="outline" className={PHONE_TARGET} disabled={blocked || pending || saved !== null} onClick={() => void save(true)}>
           {t(person ? 'panel.saveAnotherPerson' : 'panel.saveAnotherCompany')}
         </Button>
-        <Button type="submit" loading={pending} disabled={blocked || saved !== null}>
+        <Button type="submit" className={PHONE_TARGET} loading={pending} disabled={blocked || saved !== null}>
           {t('save')}
         </Button>
-      </SheetFooter>
+      </DialogFooter>
     </form>
   );
 }
 
-// The panel: closed unless `open`; its fields start empty each time it opens.
+// The modal: closed unless `open`; its fields start empty each time it opens.
 export function AddContactPanel({ kind, open, onOpenChange, onSaved, onOpenExisting }: { kind: Kind; open: boolean; onOpenChange: (open: boolean) => void; onSaved: (added: AddedContact, another: boolean) => void; onOpenExisting: (hit: DuplicateHit) => void }) {
   const t = useTranslations('contacts');
   const tc = useTranslations('common');
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent closeLabel={tc('close')} data-testid="add-contact-panel">
-        <SheetHeader>
-          <SheetTitle>{kind === 'person' ? t('add') : t('addCompany')}</SheetTitle>
-          <SheetDescription>{kind === 'person' ? t('panel.personHint') : t('panel.companyIntro')}</SheetDescription>
-        </SheetHeader>
-        <AddContactForm kind={kind} onSaved={onSaved} onOpenExisting={onOpenExisting} onCancel={() => onOpenChange(false)} />
-      </SheetContent>
-    </Sheet>
+    <Dialog open={open} disablePointerDismissal onOpenChange={onOpenChange}>
+      <DialogContent closeLabel={tc('close')} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl" data-testid="add-contact-panel">
+        <DialogHeader>
+          <DialogTitle>{kind === 'person' ? t('add') : t('addCompany')}</DialogTitle>
+          <DialogDescription>{kind === 'person' ? t('panel.personHint') : t('panel.companyIntro')}</DialogDescription>
+        </DialogHeader>
+        {open && <AddContactForm kind={kind} onSaved={onSaved} onOpenExisting={onOpenExisting} onCancel={() => onOpenChange(false)} />}
+      </DialogContent>
+    </Dialog>
   );
 }

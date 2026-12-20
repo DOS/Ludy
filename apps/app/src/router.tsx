@@ -149,6 +149,7 @@ const ProjectDetailPage = lazyRouteComponent(() => import('./routes/projects.tsx
 const ProjectsPage = lazyRouteComponent(() => import('./routes/projects.tsx'), 'ProjectsPage');
 const BookingsPage = lazyRouteComponent(() => import('./routes/bookings.tsx'), 'BookingsPage');
 const ContactImportPage = lazyRouteComponent(() => import('./routes/contact-import.tsx'), 'ContactImportPage');
+const ContactDetailPage = lazyRouteComponent(() => import('./routes/contact-detail.tsx'), 'ContactDetailPage');
 const CompaniesPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'CompaniesPage');
 const ContactsPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'ContactsPage');
 const DealDetailPage = lazyRouteComponent(() => import('./routes/deal-detail.tsx'), 'DealDetailPage');
@@ -1315,12 +1316,46 @@ const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcom
   search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {};
 // The bookings of the public booking page (#1320, #8185), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
-const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string } =>
-  typeof search.c === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.c)
-    ? { c: search.c.toLowerCase() }
-    : {};
-// The contacts of the CRM (#2228): the org's parties with search, filters and saved views.
-const contactsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts', validateSearch: parseContactTargetSearch, component: ContactsPage });
+const CONTACT_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string } => ({
+  ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
+  ...(typeof search.contact === 'string' && CONTACT_TARGET_UUID_RE.test(search.contact) ? { contact: search.contact.toLowerCase() } : {}),
+});
+// The contacts of the CRM (#2228, #10565): the org's parties with search, filters and saved views.
+// Legacy ?c=<uuid> and ?contact=<uuid> links redirect to the dedicated Contact Detail page.
+const contactsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'contacts',
+  validateSearch: parseContactTargetSearch,
+  beforeLoad: ({ params, search }) => {
+    const targetId = search.c ?? search.contact;
+    if (targetId) {
+      throw redirect({
+        to: '/$slug/contacts/$contactId',
+        params: { slug: params.slug, contactId: targetId },
+        search: {},
+        replace: true,
+      });
+    }
+  },
+  component: ContactsPage,
+});
+const CONTACT_DETAIL_TABS = new Set(['all', 'tasks', 'notes', 'email', 'calls', 'deals']);
+// Dedicated 2-column Contact Detail page (#10565).
+const contactDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'contacts/$contactId',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'all' | 'tasks' | 'notes' | 'email' | 'calls' | 'deals' } =>
+    typeof search.tab === 'string' && CONTACT_DETAIL_TABS.has(search.tab)
+      ? { tab: search.tab as 'all' | 'tasks' | 'notes' | 'email' | 'calls' | 'deals' }
+      : {},
+  loader: ({ params }) => {
+    if (CONTACT_TARGET_UUID_RE.test(params.contactId)) {
+      prefetchActiveOrg(params.slug, orpc.crm.contacts.get.queryOptions({ input: { partyId: params.contactId.toLowerCase() } }));
+    }
+  },
+  component: ContactDetailPage,
+});
 // The companies, apart from the people (#2438): the same list with the kind fixed.
 const companiesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies', validateSearch: parseContactTargetSearch, component: CompaniesPage });
 // Importing contacts from a CSV (#2229).
@@ -1618,7 +1653,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

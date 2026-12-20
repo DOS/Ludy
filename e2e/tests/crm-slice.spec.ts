@@ -202,14 +202,15 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await expect(page.getByText('Người Khác')).toHaveCount(0);
   });
 
-  await test.step("the contact's sheet adds a deal for that contact, owner defaulted to the member", async () => {
+  await test.step("the contact's detail page adds a deal for that contact, owner defaulted to the member", async () => {
     await page.goto(`/${slug}/contacts`);
-    await page.getByRole('button', { name: 'Mở Khách Mới' }).click();
-    const contactSheet = page.getByTestId('contact-sheet');
-    await contactSheet.getByTestId('contact-tab-deals').click();
-    const deals = contactSheet.getByTestId('contact-deals');
+    await page.getByRole('link', { name: 'Mở Khách Mới' }).click();
+    const detailPage = page.getByTestId('contact-detail-page');
+    await expect(detailPage).toBeVisible();
+    await detailPage.getByTestId('party-tab-deals').click();
+    const deals = detailPage.getByTestId('contact-deals');
     await expect(deals).toContainText('Gói tư vấn');
-    await contactSheet.getByRole('button', { name: 'Thêm deal cho Khách Mới' }).click();
+    await detailPage.getByRole('button', { name: 'Thêm deal cho Khách Mới' }).click();
     // #10329: the form opens in the 2-column Create Deal modal, with the contact chosen.
     const form = page.getByTestId('deal-create-dialog').getByRole('form', { name: 'Thêm deal' });
     await expect(form.getByText('Khách Mới')).toBeVisible();

@@ -28,17 +28,17 @@ test('a member links a person to a company from either side and sees it on both 
     await expect(page.getByText('Lan Trần')).toHaveCount(0);
   });
 
-  await test.step('links the person to the company from the person’s panel', async () => {
+  await test.step('links the person to the company from the person’s detail page', async () => {
     await openContacts(page);
-    await page.getByRole('button', { name: 'Mở Lan Trần' }).click();
+    await page.getByRole('link', { name: 'Mở Lan Trần' }).click();
+    await expect(page.getByTestId('contact-detail-page')).toBeVisible();
     const link = page.getByTestId('person-company');
     await expect(link).toContainText('Chưa gắn công ty');
     await link.getByRole('button', { name: 'Gắn công ty' }).click();
     await link.getByRole('searchbox', { name: 'Tìm công ty theo tên hoặc mã số thuế' }).fill('acme');
     await link.getByRole('button', { name: 'Chọn Công ty Acme' }).click();
     await expect(link).toContainText('Công ty Acme');
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
+    await page.getByTestId('contact-detail-breadcrumb-list').click();
     // The list row names the company.
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });
@@ -77,7 +77,8 @@ test('a person who writes from a known company’s domain is offered that compan
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Công ty Khác Hẳn', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   await openApp(page, 'CRM');
   await openContacts(page);
-  await page.getByRole('button', { name: 'Mở Nam Trần' }).click();
+  await page.getByRole('link', { name: 'Mở Nam Trần' }).click();
+  await expect(page.getByTestId('contact-detail-page')).toBeVisible();
 
   const suggestions = page.getByTestId('company-suggestions');
   await expect(suggestions).toContainText('Công ty Acme Group');

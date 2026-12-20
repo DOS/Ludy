@@ -155,14 +155,14 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await expect(confirm).toBeHidden();
   await expect(thread).toBeVisible();
 
-  // The contact's timeline (#2333): opening Chị Mai Hương on the Contacts screen shows the linked conversation (channel, kind, status)
+  // The contact's detail page (#2333, #10565): opening Chị Mai Hương on the Contacts screen shows the linked conversation (channel, kind, status)
   // without the message body, and clicking the channel link opens the Inbox on that thread.
   await page.goto(`/${slug}/contacts`);
-  await page.getByRole('button', { name: 'Mở Chị Mai Hương' }).click();
-  const contactSheet = page.getByTestId('contact-sheet');
-  await expect(contactSheet).toBeVisible();
-  await contactSheet.getByTestId('contact-tab-deals').click();
-  const contactConvs = contactSheet.getByTestId('contact-conversations');
+  await page.getByRole('link', { name: 'Mở Chị Mai Hương' }).click();
+  const detailPage = page.getByTestId('contact-detail-page');
+  await expect(detailPage).toBeVisible();
+  await detailPage.getByTestId('party-tab-calls').click();
+  const contactConvs = detailPage.getByTestId('contact-conversations');
   await expect(contactConvs).toContainText('Trang Bình Luận');
   await expect(contactConvs).toContainText('Bình luận');
   await expect(contactConvs).toContainText('Đang chờ');
