@@ -115,7 +115,11 @@ export async function enrichCapitalizationGuardWithLy(
   if (!ai.reader) return asFallback('off');
 
   const { facts, boundedCount } = buildCapitalizationGuardFacts(report.candidates, language);
-  const key = `${orgId}\n${report.legalEntityId}\n${language}\n${factsDigest(facts)}`;
+  const candidateSignature = report.candidates
+    .slice(0, boundedCount)
+    .map((c) => c.candidateKey)
+    .join(',');
+  const key = `${orgId}\n${report.legalEntityId}\n${language}\n${candidateSignature}\n${factsDigest(facts)}`;
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < CAP_GUARD_KEEP_MS && hit.items.length === boundedCount) {
     return applyAiSuggestions(report, hit.items, boundedCount);

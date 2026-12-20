@@ -31,12 +31,13 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     expect(sanitized).not.toContain('0000123');
     expect(sanitized).not.toContain('42.500.000');
 
-    // Also strips unaccented company prefixes and formatted comma amounts even without registered knownPii.
+    // Also strips unaccented company prefixes, passport/CCCD IDs, and formatted comma amounts even without registered knownPii.
     const unaccented = sanitizeCapitalizationDescription(
-      'Cong ty TNHH Dien May Beta - Mua may in laser 18,500,000 đ',
+      'Cong ty TNHH Dien May Beta - Mua may in laser ho chieu AB123456 18,500,000 đ',
     );
     expect(unaccented).toContain('Mua may in laser');
     expect(unaccented).not.toContain('Beta');
+    expect(unaccented).not.toContain('AB123456');
     expect(unaccented).not.toContain('18,500,000');
 
     const prompt = capitalizationGuardClassifyPrompt({

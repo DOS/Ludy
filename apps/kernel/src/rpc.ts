@@ -10614,7 +10614,7 @@ export function createRpcHandler(
             queryInput,
             { actor, orgId },
           );
-          if (includeAi === false) return report;
+          if (includeAi !== true) return report;
           const guardAi = await withKillSwitchOff(runtime, { actor, orgId }, financeCapitalizationGuardAi);
           return enrichCapitalizationGuardWithLy(
             guardAi,

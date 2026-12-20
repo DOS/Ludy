@@ -92,6 +92,8 @@ const INVOICE_REF_RE =
   /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv|số\s+hđ|so\s+hd)\s*(?:số|so|no\.?|#|:)?\s*[a-z0-9/-]{3,24}\b/giu;
 const TAX_LABEL_RE = /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|tax\s*code)\s*[:#.-]?\s*/giu;
 const BANK_LABEL_RE = /(?<![\p{L}\p{N}])(?:stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|bank\s+account|iban)\s*[:#.-]?\s*/giu;
+const ID_DOC_RE =
+  /(?<![\p{L}\p{N}])(?:hộ\s+chiếu|ho\s+chieu|passport|cccd|cmnd|căn\s+cước|can\s+cuoc|chứng\s+minh\s+nhân\s+dân|id\s*(?:no\.?|number))\s*(?:số|so|:|#|-)?\s*[a-z0-9-]{5,18}\b/giu;
 const FORMATTED_MONEY_RE =
   /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
 const CURRENCY_AMOUNT_RE =
@@ -176,6 +178,7 @@ export function sanitizeCapitalizationDescription(
     .replace(INVOICE_REF_RE, ' ')
     .replace(TAX_LABEL_RE, ' ')
     .replace(BANK_LABEL_RE, ' ')
+    .replace(ID_DOC_RE, ' ')
     .replace(FORMATTED_MONEY_RE, ' ')
     .replace(CURRENCY_AMOUNT_RE, ' ')
     .replace(LONG_DIGIT_RUN_RE, ' ')
