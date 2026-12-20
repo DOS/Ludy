@@ -100,7 +100,12 @@ export async function engageAboutOf(
     case 'social.occasion.pack_apply_approved':
       return packApplyAbout(trx, orgId, p);
     case 'email.campaign.schedule_approved':
+    case 'email.campaign.pause_approved':
       return campaignAbout(trx, orgId, p);
+    case 'email.sequence.create_approved':
+      return sequenceCreateAbout(trx, orgId, p);
+    case 'email.sequence.pause_approved':
+      return sequencePauseAbout(trx, orgId, p);
     case 'email.contact.invite_approved':
       return emailContactInviteAbout(trx, orgId, p);
     case 'email.reply.suppress_approved':
@@ -720,6 +725,44 @@ async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'campaignRevision', row.revision);
   push(out, 'campaignAudience', row.audience);
   push(out, 'campaignTopic', row.topic);
+  if (row.ai === true) push(out, 'campaignAi', 'yes');
+  return out;
+}
+
+// Creating a new draft Email drip sequence (#10763): resolves the marketing topic live from the org's own DB and counts the proposed steps.
+async function sequenceCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const topicId = idOf(p.topicId);
+  const out: About = [];
+  if (topicId) {
+    const { rows } = await sql<{ name: string | null }>`
+      SELECT name FROM ludy_email.topic WHERE org_id = ${orgId}::uuid AND id = ${topicId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'campaignTopic', rows[0]?.name ?? null);
+  }
+  if (Array.isArray(p.steps) && p.steps.length > 0) {
+    push(out, 'sequenceStepCount', String(p.steps.length));
+  }
+  return out;
+}
+
+// Pausing an active Email drip sequence (#10763): reads the sequence's live name, status, topic, step count, and AI-drafted flag strictly within the org.
+async function sequencePauseAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const sequenceId = idOf(p.id);
+  if (!sequenceId) return [];
+  const { rows } = await sql<{ name: string | null; status: string | null; topic: string | null; step_count: string | null; ai: boolean | null }>`
+    SELECT s.name AS name, s.status AS status, t.name AS topic,
+           (SELECT count(*)::text FROM ludy_email.sequence_step st WHERE st.org_id = s.org_id AND st.sequence_id = s.id) AS step_count,
+           s.ai_drafted AS ai
+    FROM ludy_email.sequence s
+    LEFT JOIN ludy_email.topic t ON t.org_id = s.org_id AND t.id = s.topic_id
+    WHERE s.org_id = ${orgId}::uuid AND s.id = ${sequenceId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'sequenceName', row.name);
+  push(out, 'sequenceState', row.status);
+  push(out, 'campaignTopic', row.topic);
+  push(out, 'sequenceStepCount', row.step_count);
   if (row.ai === true) push(out, 'campaignAi', 'yes');
   return out;
 }

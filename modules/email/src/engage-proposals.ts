@@ -1,14 +1,83 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The proposal-only twin of the one Email command an AI coworker may ask for beyond a draft (#6441, epic #3857, E4 #3863; ADR-0051 decision 10, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"):
-// sending a campaign now or at a time. A grant that holds `ludy.engage.write` calls `email.campaign.schedule_approved`; the call never runs, it leaves a pending proposal (tainted) that an owner or an
-// admin approves in Ludy, and the approval runs `email.campaign.schedule` as that person. Every check of the original therefore runs then, on what stands then: a campaign a person has not approved at
-// its current revision, the paused guard, the four-eyes rule, a sender domain that is not verified, the lint of the content and the limit of 90 days. The mails themselves leave later, one by one, under
-// the consent, the 3-mails-in-24-hours rule and the daily cap (`email.campaign.dispatch`), which an approval does not touch. The payload is the original's own strict input.
-import { zApprovedCall } from '@ludy/kernel-contract';
+// Proposal-only twins of the Email commands an AI coworker may ask for beyond a draft (#6441, #8187, #10763, epic #3857, E4 #3863; ADR-0051 decision 10, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"):
+// sending an approved campaign, inviting a chat contact to double opt-in, proposing a new draft drip sequence, pausing an active sequence, and pausing a scheduled/sending campaign.
+// A grant that holds `ludy.engage.write` calls `<command>_approved`; the call never runs, it leaves a pending proposal (tainted) that an owner or an admin approves in Ludy, and the approval runs the
+// wrapped original command as that person. Every check of the original therefore runs at approval on live state.
+import { lintEmailCampaignContent, markHiddenText, zApprovedCall, zEmailSequenceCreateCall, type EmailSequenceStepInput } from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { emailCampaignSchedule } from './campaigns.ts';
+import { emailCampaignPause, emailCampaignSchedule } from './campaigns.ts';
 import { emailContactInvite } from './consent.ts';
+import { emailSequencePause } from './sequences.ts';
+
+// Keep serialized sequence steps strictly under the Inbox engage view cap (VALUE_MAX = 8000) so an approver always sees 100% of every step without truncation, even after hidden-char expansion.
+export const EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS = 7500;
+
+export function findEmailSequenceProposalStepIssue(steps: readonly EmailSequenceStepInput[]): { code: string; message: string } | null {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Chuỗi email phải có ít nhất 1 bước được đánh số liên tiếp từ 1' };
+  }
+  const serialized = JSON.stringify(steps);
+  if (serialized.length > EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS || markHiddenText(serialized).length > EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS) {
+    return {
+      code: 'SEQUENCE_STEPS_TOO_LARGE',
+      message: 'Nội dung các bước trong đề xuất chuỗi email quá dài; hãy rút gọn xuống tối đa 7.500 ký tự để người duyệt xem đầy đủ',
+    };
+  }
+  const seen = new Set<number>();
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') {
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Các bước trong chuỗi email không hợp lệ' };
+    }
+    if (typeof step.stepOrder !== 'number') {
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Thứ tự bước trong chuỗi email phải là số hợp lệ' };
+    }
+    if (seen.has(step.stepOrder)) {
+      return { code: 'SEQUENCE_DUPLICATE_STEP', message: 'Thứ tự bước trong chuỗi email không được trùng nhau' };
+    }
+    if (step.stepOrder !== i + 1) {
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1 theo đúng thứ tự' };
+    }
+    seen.add(step.stepOrder);
+  }
+  for (const step of steps) {
+    if (!step || typeof step.subject !== 'string') {
+      return { code: 'SEQUENCE_LINT_ERROR', message: 'Tiêu đề bước trong chuỗi email không hợp lệ' };
+    }
+    const issues = lintEmailCampaignContent({
+      subject: step.subject.trim(),
+      preheader: typeof step.preheader === 'string' ? step.preheader : '',
+      blocks: Array.isArray(step.blocks) ? step.blocks : [],
+      qcLabelEnabled: false,
+    });
+    const blocking = issues.find((issue) => issue.severity === 'error');
+    if (blocking) {
+      return { code: 'SEQUENCE_LINT_ERROR', message: `Bước ${step.stepOrder}: ${blocking.detail}` };
+    }
+  }
+  return null;
+}
+
+export function assertEmailSequenceProposalStepsValid(steps: readonly EmailSequenceStepInput[]): void {
+  const issue = findEmailSequenceProposalStepIssue(steps);
+  if (issue) {
+    throw new DomainError(issue.code, 422, issue.message);
+  }
+}
+
+export const zEmailSequenceCreateProposalPayload = zEmailSequenceCreateCall
+  .omit({ idempotencyKey: true, aiDrafted: true })
+  .superRefine((val, ctx) => {
+  const issue = findEmailSequenceProposalStepIssue(val.steps);
+  if (issue) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['steps'],
+      message: issue.message,
+    });
+  }
+});
 
 export const emailCampaignScheduleApproved = defineCommand({
   name: 'email.campaign.schedule_approved',
@@ -50,4 +119,65 @@ export const emailContactInviteApproved = defineCommand({
   },
 });
 
-export const emailEngageProposalCommands = [emailCampaignScheduleApproved, emailContactInviteApproved];
+export const emailSequenceCreateApproved = defineCommand({
+  name: 'email.sequence.create_approved',
+  input: zApprovedCall(zEmailSequenceCreateProposalPayload),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'email.sequence_create',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'email.topic', id: input.payload.topicId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    assertEmailSequenceProposalStepsValid(input.payload.steps);
+    const created = await ctx.run<Record<string, unknown>>('email.sequence.create', {
+      ...input.payload,
+      aiDrafted: true,
+    });
+    ctx.audit({ approved_command: 'email.sequence.create' });
+    return created;
+  },
+});
+
+export const emailSequencePauseApproved = defineCommand({
+  name: 'email.sequence.pause_approved',
+  input: zApprovedCall(emailSequencePause.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'email.sequence_pause',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'email.sequence', id: input.payload.id }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const paused = await ctx.run<Record<string, unknown>>('email.sequence.pause', input.payload);
+    ctx.audit({ approved_command: 'email.sequence.pause' });
+    return paused;
+  },
+});
+
+export const emailCampaignPauseApproved = defineCommand({
+  name: 'email.campaign.pause_approved',
+  input: zApprovedCall(emailCampaignPause.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'email.campaign_pause',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'email.campaign', id: input.payload.id }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const paused = await ctx.run<Record<string, unknown>>('email.campaign.pause', input.payload);
+    ctx.audit({ approved_command: 'email.campaign.pause' });
+    return paused;
+  },
+});
+
+export const emailEngageProposalCommands = [
+  emailCampaignScheduleApproved,
+  emailContactInviteApproved,
+  emailSequenceCreateApproved,
+  emailSequencePauseApproved,
+  emailCampaignPauseApproved,
+];
