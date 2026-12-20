@@ -23,6 +23,10 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const MAX_RETRY_AFTER_MS = 60_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const ERROR_CODE_MAX_CODE_POINTS = 100;
+const ERROR_MESSAGE_MAX_CODE_POINTS = 300;
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface ClientOptions {
   requestTimeoutMs?: number;
@@ -57,7 +61,7 @@ export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): nu
   // Reject non-date tokens like "-5" or "foo 1" that V8 Date.parse accepts; every HTTP-date includes a clock time.
   if (!trimmed.includes(':')) return undefined;
   const parsedMs = Date.parse(trimmed);
-  if (!Number.isFinite(parsedMs)) return undefined;
+  if (!Number.isFinite(parsedMs) || !Number.isFinite(nowMs)) return undefined;
   return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(parsedMs - nowMs)));
 }
 
@@ -67,8 +71,12 @@ function abortReason(signal: AbortSignal): unknown {
   return signal.reason !== undefined ? signal.reason : new DOMException('The operation was aborted.', 'AbortError');
 }
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
+  const delayMs =
+    typeof ms === 'number' && Number.isFinite(ms) && ms > 0
+      ? Math.min(MAX_TIMER_DELAY_MS, Math.ceil(ms))
+      : 0;
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -77,9 +85,17 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+async function cancelBody(response: Response | null | undefined): Promise<void> {
+  try {
+    await response?.body?.cancel?.();
+  } catch {
+    // Best-effort connection cleanup only; never fail a completed request or mask an upstream error.
+  }
 }
 
 function composeTimeoutSignal(
@@ -128,6 +144,22 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function normalizeBearerToken(token: string | null): string | null {
+  if (typeof token !== 'string') return null;
+  // Reject CR/LF, C0/DEL controls, and non-ASCII characters before trimming so edge line breaks fail closed.
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return null;
+  }
+  const trimmed = token.trim();
+  if (trimmed === '' || trimmed.includes(' ')) return null;
+  return trimmed;
 }
 
 export function clampNonNegativeInt(value: number, max?: number): number {
@@ -188,15 +220,11 @@ export function readMeResponse(raw: unknown): Me {
     throw badResponse();
   }
   const validatedScopes = readScopes(scopes);
-  const validatedFeatures: Record<string, boolean> = {};
+  const validatedFeatures = Object.create(null) as Record<string, boolean>;
   for (const [key, value] of Object.entries(features)) {
     if (typeof value !== 'boolean') throw badResponse();
-    Object.defineProperty(validatedFeatures, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    validatedFeatures[key] = value;
   }
   return {
     tokenId,
@@ -249,14 +277,28 @@ async function readJsonBody(response: Response): Promise<unknown> {
 
 // The body of a refusal: the route's own `{code, message}`, or the RPC wire form `{json: {code, message, data}}` that the app's procedures answer in.
 async function failure(response: Response): Promise<LudyError> {
-  const raw = (await response.json().catch(() => null)) as { code?: unknown; message?: unknown; data?: unknown; json?: { code?: unknown; message?: unknown; data?: unknown } } | null;
-  const body = raw?.json && typeof raw.json === 'object' ? raw.json : raw;
+  const raw = await response.json().catch(() => null);
+  const rawRecord = isPlainRecord(raw) ? raw : null;
+  const body =
+    rawRecord && Object.hasOwn(rawRecord, 'json') && isPlainRecord(rawRecord.json)
+      ? rawRecord.json
+      : rawRecord;
   const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null);
+  const sanitizedCode =
+    body && Object.hasOwn(body, 'code') && typeof body.code === 'string'
+      ? sanitizeText(body.code, ERROR_CODE_MAX_CODE_POINTS)
+      : '';
+  const code = sanitizedCode !== '' ? sanitizedCode : 'HTTP_ERROR';
+  const sanitizedMessage =
+    body && Object.hasOwn(body, 'message') && typeof body.message === 'string'
+      ? sanitizeText(body.message, ERROR_MESSAGE_MAX_CODE_POINTS)
+      : '';
+  const details = body && Object.hasOwn(body, 'data') ? body.data : undefined;
   return new LudyError(
-    typeof body?.code === 'string' ? body.code : 'HTTP_ERROR',
+    code,
     response.status,
-    typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`,
-    body?.data,
+    sanitizedMessage !== '' ? sanitizedMessage : `HTTP ${response.status}`,
+    details,
     retryAfterMs,
   );
 }
@@ -314,21 +356,29 @@ const MAX_LINK_TARGETS = 20;
 const LINK_TARGET_NAME_MAX_CODE_POINTS = 200;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Replace tab/newline/Unicode line separators with a space before stripping other C0/C1 controls and bidi controls.
-const LINK_TARGET_BREAK_RE = /[\t\n\r\u2028\u2029]+/gu;
-const LINK_TARGET_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
+const TEXT_BREAK_RE = /[\t\n\r\u2028\u2029]+/gu;
+const TEXT_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
 
-export function sanitizeLinkTargetName(raw: string): string {
+function sanitizeText(raw: string, maxCodePoints: number): string {
   const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
-  const cleaned = wellFormed.replace(LINK_TARGET_BREAK_RE, ' ').replace(LINK_TARGET_DISALLOWED_RE, '').trim();
+  const cleaned = wellFormed
+    .replace(TEXT_BREAK_RE, ' ')
+    .replace(TEXT_DISALLOWED_RE, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
   if (cleaned === '') return '';
   let out = '';
   let count = 0;
   for (const ch of cleaned) {
-    if (count >= LINK_TARGET_NAME_MAX_CODE_POINTS) break;
+    if (count >= maxCodePoints) break;
     out += ch;
     count += 1;
   }
   return out.trim();
+}
+
+export function sanitizeLinkTargetName(raw: string): string {
+  return sanitizeText(raw, LINK_TARGET_NAME_MAX_CODE_POINTS);
 }
 
 function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
@@ -336,22 +386,24 @@ function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
   const out: LinkTargetOption[] = [];
   const seen = new Set<string>();
   for (const row of raw) {
-    if (typeof row !== 'object' || row === null) return null;
-    const { id, name } = row as Record<string, unknown>;
+    if (!isPlainRecord(row)) return null;
+    const { id, name } = row;
     if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
     if (typeof name !== 'string') return null;
     const trimmed = sanitizeLinkTargetName(name);
-    if (trimmed === '' || seen.has(id)) continue;
-    seen.add(id);
+    const seenKey = id.toLowerCase();
+    if (trimmed === '' || seen.has(seenKey)) continue;
+    seen.add(seenKey);
     out.push({ id, name: trimmed });
   }
   return out;
 }
 
 export function readLinkTargets(raw: unknown): MeetingLinkTargets | null {
-  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
-  if (typeof body !== 'object' || body === null) return null;
-  const { projects, parties } = body as { projects?: unknown; parties?: unknown };
+  if (!isPlainRecord(raw)) return null;
+  const body = Object.hasOwn(raw, 'json') ? raw.json : raw;
+  if (!isPlainRecord(body)) return null;
+  const { projects, parties } = body;
   const parsedProjects = readLinkTargetList(projects);
   const parsedParties = readLinkTargetList(parties);
   if (!parsedProjects || !parsedParties) return null;
@@ -446,8 +498,6 @@ export interface Client {
   uploadMedia(input: { meetingId: string; kind: 'audio' | 'video'; file: File; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason; signal?: AbortSignal }): Promise<Uploaded>;
 }
 
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
 function resolveTimeout(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? Math.min(MAX_TIMER_DELAY_MS, Math.ceil(value))
@@ -460,13 +510,14 @@ export function createClient(
   fetchImpl: FetchLike = (input, init) => fetch(input, init),
   clientOptions?: ClientOptions,
 ): Client {
+  const normalizedToken = normalizeBearerToken(token);
   const requestTimeoutMs = resolveTimeout(clientOptions?.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
   const uploadTimeoutMs = resolveTimeout(clientOptions?.uploadTimeoutMs, DEFAULT_UPLOAD_TIMEOUT_MS);
   const call = async (path: string, init: RequestInit = {}, auth = true, timeoutMs = requestTimeoutMs): Promise<Response> => {
     const headers = new Headers(init.headers);
     if (auth) {
-      if (token === null) throw new LudyError('NOT_SIGNED_IN', 401, 'Chưa đăng nhập');
-      headers.set('authorization', `Bearer ${token}`);
+      if (normalizedToken === null) throw new LudyError('NOT_SIGNED_IN', 401, 'Chưa đăng nhập');
+      headers.set('authorization', `Bearer ${normalizedToken}`);
     }
     const url = ludyUrl(apiAddress, path);
     const composed = composeTimeoutSignal(init.signal, timeoutMs);
@@ -498,7 +549,11 @@ export function createClient(
         if (signal?.aborted) throw abortReason(signal);
         if (!(error instanceof LudyError) || (error.status !== 429 && error.status !== 503) || attempt >= 4) throw error;
         const backoffMs = 1000 * 2 ** attempt;
-        const waitMs = Math.max(backoffMs, error.retryAfterMs ?? 0);
+        const retryAfterMs =
+          typeof error.retryAfterMs === 'number' && Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+            ? Math.min(MAX_RETRY_AFTER_MS, Math.round(error.retryAfterMs))
+            : 0;
+        const waitMs = Math.max(backoffMs, retryAfterMs);
         await sleepWithSignal(waitMs, signal);
       }
     }
@@ -512,29 +567,21 @@ export function createClient(
         ...json({ json: { meetingId } }),
         ...(options?.signal ? { signal: options.signal } : {}),
       });
-      const body = (await res.json().catch(() => null)) as {
-        json?: {
-          meetingId?: unknown;
-          status?: unknown;
-          keepVideo?: unknown;
-          liveNotes?: unknown;
-          hasAudio?: unknown;
-          hasVideo?: unknown;
-          lengthSeconds?: unknown;
-        };
-      } | null;
-      const status = body?.json;
-      const valid =
-        status !== null &&
-        status !== undefined &&
-        status.meetingId === meetingId &&
-        typeof status.status === 'string' &&
-        VALID_MEETING_SERVER_STATUSES.has(status.status) &&
-        typeof status.keepVideo === 'boolean' &&
-        typeof status.liveNotes === 'boolean' &&
-        typeof status.hasAudio === 'boolean' &&
-        typeof status.hasVideo === 'boolean';
-      if (!valid) return { state: 'unknown' };
+      const raw = await res.json().catch(() => null);
+      const status = isPlainRecord(raw) && isPlainRecord(raw.json) ? raw.json : null;
+      if (
+        !status ||
+        !isNonEmptyString(status.meetingId) ||
+        status.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
+        typeof status.status !== 'string' ||
+        !VALID_MEETING_SERVER_STATUSES.has(status.status) ||
+        typeof status.keepVideo !== 'boolean' ||
+        typeof status.liveNotes !== 'boolean' ||
+        typeof status.hasAudio !== 'boolean' ||
+        typeof status.hasVideo !== 'boolean'
+      ) {
+        return { state: 'unknown' };
+      }
       const lengthSeconds =
         typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
           ? Math.round(status.lengthSeconds)
@@ -543,10 +590,10 @@ export function createClient(
         state: 'found',
         meetingId,
         status: status.status as MeetingServerStatus,
-        keepVideo: status.keepVideo as boolean,
-        liveNotes: status.liveNotes as boolean,
-        hasAudio: status.hasAudio as boolean,
-        hasVideo: status.hasVideo as boolean,
+        keepVideo: status.keepVideo,
+        liveNotes: status.liveNotes,
+        hasAudio: status.hasAudio,
+        hasVideo: status.hasVideo,
         lengthSeconds,
       };
     } catch (error) {
@@ -597,11 +644,12 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: { noteId?: unknown; revision?: unknown } };
-      if (typeof out.json?.noteId !== 'string' || typeof out.json?.revision !== 'number') {
-        throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+      const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: unknown };
+      const body = isPlainRecord(out.json) ? out.json : null;
+      if (!body || !isNonEmptyString(body.noteId) || !isNonNegativeSafeInt(body.revision)) {
+        throw badResponse();
       }
-      return { noteId: out.json.noteId, revision: out.json.revision };
+      return { noteId: body.noteId, revision: body.revision };
     },
     async quickCaptureTodo(input) {
       const payload = {
@@ -612,11 +660,12 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: { todoId?: unknown; revision?: unknown } };
-      if (typeof out.json?.todoId !== 'string' || typeof out.json?.revision !== 'number') {
-        throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+      const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: unknown };
+      const body = isPlainRecord(out.json) ? out.json : null;
+      if (!body || !isNonEmptyString(body.todoId) || !isNonNegativeSafeInt(body.revision)) {
+        throw badResponse();
       }
-      return { todoId: out.json.todoId, revision: out.json.revision };
+      return { todoId: body.todoId, revision: body.revision };
     },
     async createMeeting(input) {
       // oRPC's wire format: the input in `json`. Language and visibility default to Vietnamese and attendees-only when omitted.
@@ -635,9 +684,10 @@ export function createClient(
           ...(input.partyId ? { partyId: input.partyId } : {}),
         },
       };
-      const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: { meetingId?: unknown } };
-      if (typeof out.json?.meetingId !== 'string') throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-      return { meetingId: out.json.meetingId };
+      const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: unknown };
+      const result = isPlainRecord(out.json) ? out.json : null;
+      if (!result || !isNonEmptyString(result.meetingId)) throw badResponse();
+      return { meetingId: result.meetingId };
     },
     async sendLiveChunk({ meetingId, seq, lengthSeconds, blob }) {
       const query = new URLSearchParams({
@@ -647,7 +697,8 @@ export function createClient(
       // The recorder's type carries codecs ("audio/webm;codecs=opus"): the route wants the plain audio type.
       const base = (blob.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
-      await call(`/api/meetings/${encodeURIComponent(meetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
+      const res = await call(`/api/meetings/${encodeURIComponent(meetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
+      await cancelBody(res);
     },
     async captureHeartbeat({ meetingId, end }) {
       const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
@@ -661,7 +712,7 @@ export function createClient(
       return 'unknown';
     },
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
-      await call(
+      const res = await call(
         '/api/rpc/meetings/recordingStopped',
         json({
           json: {
@@ -671,6 +722,7 @@ export function createClient(
           },
         }),
       );
+      await cancelBody(res);
     },
     async appendMeetingNote({ meetingId, elapsedSeconds, text }, options) {
       const clampedSeconds = clampNonNegativeInt(elapsedSeconds, 86_400);
@@ -686,12 +738,12 @@ export function createClient(
         () => call('/api/rpc/meetings/notesAppend', { ...json(payload), ...(signal ? { signal } : {}) }),
         signal,
       );
-      const out = (await res.json().catch(() => null)) as { json?: unknown } | null;
-      const body = out && isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
+      const out = (await readJsonBody(res)) as { json?: unknown };
+      const body = isPlainRecord(out.json) ? out.json : null;
       if (
         !body ||
-        typeof body.meetingId !== 'string' ||
-        body.meetingId !== meetingId ||
+        !isNonEmptyString(body.meetingId) ||
+        body.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
         body.saved !== true ||
         !isNonEmptyString(body.updatedAt)
       ) {
@@ -707,7 +759,7 @@ export function createClient(
           () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
           signal,
         );
-        const grant = readUploadGrant(await grantRes.json().catch(() => null));
+        const grant = readUploadGrant(await readJsonBody(grantRes));
         const target = assertGrantUrl(grant.url, apiAddress);
         if (signal?.aborted) throw abortReason(signal);
         // A transient storage blip (429, 5xx, network) is tried again a few times with a fresh form and timeout per attempt;
@@ -734,15 +786,19 @@ export function createClient(
             composed.cleanup();
           }
           if (stored?.ok) {
-            await stored.body?.cancel?.().catch(() => undefined);
+            await cancelBody(stored);
             break;
           }
           const status = stored?.status ?? 0;
           const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
-          await stored?.body?.cancel?.().catch(() => undefined);
+          await cancelBody(stored);
           const transient = status === 0 || status === 429 || status >= 500;
           if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
-          await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
+          const safeRetryAfter =
+            retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+              ? Math.min(MAX_RETRY_AFTER_MS, Math.round(retryAfterMs))
+              : 0;
+          await sleepWithSignal(Math.max(1000 * 2 ** attempt, safeRetryAfter), signal);
         }
         if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
         const doneRes = await retryWhileBusy(
@@ -758,7 +814,7 @@ export function createClient(
             ),
           signal,
         );
-        return readUploaded(await doneRes.json().catch(() => null));
+        return readUploaded(await readJsonBody(doneRes));
       }
       // The file itself as the body (#2780), sealed by the server as it arrives; the kind and length are in the query.
       const query = new URLSearchParams({ kind, lengthSeconds: String(safeLengthSeconds) });
@@ -780,7 +836,7 @@ export function createClient(
           ),
         signal,
       );
-      return readUploaded(await doneRes.json().catch(() => null));
+      return readUploaded(await readJsonBody(doneRes));
     },
   };
 }
