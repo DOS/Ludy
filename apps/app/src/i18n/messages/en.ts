@@ -47286,6 +47286,9 @@ export const en = {
         update: 'Update a project cycle',
       },
       cycle_summary_source: 'Read cycle metrics and task titles for one project',
+      cash_forecast: {
+        upcoming_inflows: 'View 30/60/90-day expected cash inflows from unbilled project milestones and projected retainer cycles',
+      },
       cash_gap: {
         brief_inputs: 'Aggregate caller-managed billable milestone and cash-gap inputs for risk advisory',
       },

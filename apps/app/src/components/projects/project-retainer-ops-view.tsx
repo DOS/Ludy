@@ -1319,9 +1319,9 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
         </>
       ) : null}
 
-      {/* Lazy-Mounted Dry-Run Confirmation Dialog */}
       <ProjectCashInflowsPanel slug={slug} />
 
+      {/* Lazy-Mounted Dry-Run Confirmation Dialog */}
       {dialogState && dialogDryRun && (
         <Dialog
           open={true}

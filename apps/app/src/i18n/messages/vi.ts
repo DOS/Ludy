@@ -47311,6 +47311,9 @@ export const vi = {
         update: 'Cập nhật thông tin chu kỳ',
       },
       cycle_summary_source: 'Đọc số liệu chu kỳ và tên công việc của một dự án',
+      cash_forecast: {
+        upcoming_inflows: 'Xem dòng tiền dự kiến 30/60/90 ngày từ cột mốc chưa xuất hóa đơn và chu kỳ gói định kỳ của dự án',
+      },
       cash_gap: {
         brief_inputs: 'Tổng hợp dữ liệu cột mốc thanh toán và khoảng hở dòng tiền trong phạm vi dự án người gọi quản lý',
       },
