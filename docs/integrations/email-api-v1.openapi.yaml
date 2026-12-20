@@ -556,7 +556,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: ludy_ak_*
-      description: Scoped Ludy organization API key (`Authorization: Bearer ludy_ak_...`)
+      description: 'Scoped Ludy organization API key (`Authorization: Bearer ludy_ak_...`)'
 
   parameters:
     IdempotencyKeyRequired:
@@ -718,6 +718,15 @@ components:
         - $ref: '#/components/schemas/EmailFooterBlock'
       discriminator:
         propertyName: type
+        mapping:
+          heading: '#/components/schemas/EmailHeadingBlock'
+          text: '#/components/schemas/EmailTextBlock'
+          button: '#/components/schemas/EmailButtonBlock'
+          image: '#/components/schemas/EmailImageBlock'
+          divider: '#/components/schemas/EmailDividerBlock'
+          columns: '#/components/schemas/EmailColumnsBlock'
+          promo: '#/components/schemas/EmailPromoBlock'
+          footer: '#/components/schemas/EmailFooterBlock'
 
     EmailHeadingBlock:
       type: object
@@ -937,6 +946,8 @@ components:
         variables:
           type: object
           maxProperties: 50
+          propertyNames:
+            pattern: '^[a-zA-Z0-9_]{1,40}$'
           additionalProperties:
             oneOf:
               - type: string
@@ -1140,23 +1151,58 @@ components:
           maximum: 500
 
     EmailTemplateDetail:
-      allOf:
-        - $ref: '#/components/schemas/EmailTemplateSummary'
-        - type: object
-          required:
-            - blocks
-            - textBody
-            - contentSha256
-          properties:
-            blocks:
-              type: array
-              items:
-                $ref: '#/components/schemas/EmailBlock'
-            textBody:
-              type: string
-            contentSha256:
-              type: string
-              pattern: '^[0-9a-f]{64}$'
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - apiSlug
+        - name
+        - locale
+        - publishedVersion
+        - subject
+        - preheader
+        - variables
+        - publishedAt
+        - updatedAt
+        - blocks
+        - textBody
+        - contentSha256
+      properties:
+        id:
+          type: string
+          format: uuid
+        apiSlug:
+          type: string
+        name:
+          type: string
+        locale:
+          $ref: '#/components/schemas/EmailTemplateLocale'
+        publishedVersion:
+          type: integer
+          minimum: 1
+        subject:
+          type: string
+        preheader:
+          type: string
+        variables:
+          type: array
+          items:
+            type: string
+        publishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmailBlock'
+        textBody:
+          type: string
+        contentSha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
 
     EmailTemplateDetailResponse:
       type: object

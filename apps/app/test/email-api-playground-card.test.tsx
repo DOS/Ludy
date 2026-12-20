@@ -611,11 +611,12 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
 
       await act(async () => {
         verifyBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await new Promise((r) => setTimeout(r, 25));
       });
 
-      const statusBadge = container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]')!;
-      expect(statusBadge.textContent).toBe('Verified');
+      await vi.waitFor(() => {
+        const statusBadge = container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]');
+        expect(statusBadge?.textContent).toBe('Verified');
+      });
       expect(container.querySelector('[data-testid="email-api-webhook-verifier-digest"]')!.textContent).toBe(
         validDigest,
       );
@@ -628,11 +629,12 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       });
       await act(async () => {
         verifyBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await new Promise((r) => setTimeout(r, 25));
       });
-      expect(container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]')!.textContent).toBe(
-        'Signature mismatch',
-      );
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]')?.textContent).toBe(
+          'Signature mismatch',
+        );
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();

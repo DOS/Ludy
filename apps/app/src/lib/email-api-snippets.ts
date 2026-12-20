@@ -55,19 +55,19 @@ export function validateEmailApiBaseUrl(raw: string): BaseUrlValidationResult {
     return { ok: false, reason: 'invalid_url' };
   }
 
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalHostname(parsed.hostname))) {
+    return { ok: false, reason: 'insecure_protocol' };
+  }
+  if (parsed.origin === 'null') {
+    return { ok: false, reason: 'invalid_url' };
+  }
   if (parsed.username || parsed.password) {
     return { ok: false, reason: 'credentials_forbidden' };
   }
   if (parsed.search || parsed.hash || (parsed.pathname !== '' && parsed.pathname !== '/')) {
     return { ok: false, reason: 'path_not_allowed' };
   }
-  if (parsed.protocol === 'https:') {
-    return { ok: true, origin: parsed.origin };
-  }
-  if (parsed.protocol === 'http:' && isLocalHostname(parsed.hostname)) {
-    return { ok: true, origin: parsed.origin };
-  }
-  return { ok: false, reason: 'insecure_protocol' };
+  return { ok: true, origin: parsed.origin };
 }
 
 /** Resolves the runtime API origin without hardcoding any deployment host (SSR-safe). */
@@ -406,7 +406,7 @@ export function buildWebhookHmacVerifySnippet(): string {
     '  const tsSeconds = Number.parseInt(timestamp, 10);',
     '  const nowSeconds = Math.floor(Date.now() / 1000);',
     '  const tolerance = opts.toleranceSeconds ?? 300;',
-    '  if (!Number.isFinite(tsSeconds) || Math.abs(nowSeconds - tsSeconds) > tolerance) {',
+    '  if (!/^\\d{1,12}$/.test(timestamp) || Math.abs(nowSeconds - tsSeconds) > tolerance) {',
     '    return false;',
     '  }',
     '',

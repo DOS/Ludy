@@ -212,6 +212,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const fromNameId = `${baseId}-from-name`;
   const replyToId = `${baseId}-reply-to`;
   const targetBaseUrlId = `${baseId}-target-base-url`;
+  const targetBaseUrlHintId = `${baseId}-target-base-url-hint`;
   const targetBaseUrlErrorId = `${baseId}-target-base-url-error`;
   const webhookSelectId = `${baseId}-webhook-endpoint`;
   const verifierPayloadId = `${baseId}-verifier-payload`;
@@ -598,7 +599,28 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
       const ts = String(nowSeconds);
       const sampleBody = buildSampleEmailWebhookPayload(nowSeconds);
       const sampleSecret = LOCAL_SAMPLE_SECRET;
-      const digest = await computeEmailWebhookHmacHex(sampleSecret, ts, sampleBody);
+      let digest: string;
+      try {
+        digest = await computeEmailWebhookHmacHex(sampleSecret, ts, sampleBody);
+      } catch {
+        setVerifierPayload(sampleBody);
+        setVerifierTimestamp(ts);
+        setVerifierSecret(sampleSecret);
+        setVerifierSignature('');
+        setVerifierResult({
+          valid: false,
+          signatureMatch: false,
+          timestampValid: true,
+          status: 'invalid_input',
+          matchedIndex: null,
+          candidateCount: 0,
+          skewSeconds: 0,
+          toleranceSeconds: 300,
+          expectedHex: null,
+          errorCode: 'WEB_CRYPTO_UNAVAILABLE',
+        });
+        return;
+      }
       const signatureHeader = `v1=${digest}`;
       setVerifierPayload(sampleBody);
       setVerifierTimestamp(ts);
@@ -1089,12 +1111,13 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                 <Input
                   id={targetBaseUrlId}
                   type="url"
+                  spellCheck={false}
                   className="min-h-11 font-mono text-xs"
                   data-testid="email-api-playground-base-url"
                   placeholder={t('targetBaseUrlPlaceholder')}
                   value={targetBaseUrlInput}
                   aria-invalid={!baseUrlValidation.ok}
-                  aria-describedby={baseUrlErrorText ? targetBaseUrlErrorId : undefined}
+                  aria-describedby={baseUrlErrorText ? targetBaseUrlErrorId : targetBaseUrlHintId}
                   onChange={(e) => handleTargetBaseUrlChange(e.target.value)}
                 />
               </div>
@@ -1121,7 +1144,9 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                 {baseUrlErrorText}
               </p>
             ) : (
-              <p className="text-xs text-muted-foreground">{t('targetBaseUrlHint')}</p>
+              <p id={targetBaseUrlHintId} className="text-xs text-muted-foreground">
+                {t('targetBaseUrlHint')}
+              </p>
             )}
           </div>
 
@@ -1400,6 +1425,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
             <Textarea
               id={verifierPayloadId}
               rows={3}
+              spellCheck={false}
               className="min-h-20 font-mono text-xs"
               data-testid="email-api-webhook-verifier-payload"
               placeholder={t('verifierPayloadPlaceholder')}
@@ -1434,6 +1460,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                   id={verifierSecretId}
                   type={verifierShowSecret ? 'text' : 'password'}
                   autoComplete="off"
+                  spellCheck={false}
                   className="min-h-11 flex-1 font-mono text-xs"
                   data-testid="email-api-webhook-verifier-secret"
                   placeholder={t('verifierSecretPlaceholder')}
@@ -1462,6 +1489,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
             <Input
               id={verifierSignatureId}
               type="text"
+              spellCheck={false}
               className="min-h-11 font-mono text-xs"
               data-testid="email-api-webhook-verifier-signature"
               placeholder={t('verifierSignaturePlaceholder')}

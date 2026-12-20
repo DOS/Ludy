@@ -130,6 +130,27 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
       expect(openApiYaml, `OpenAPI missing lint code ${lintCode}`).toContain(lintCode);
       expect(guideMarkdown, `Guide missing lint code ${lintCode}`).toContain(lintCode);
     }
+
+    // Guard against unquoted ": " in plain YAML scalar values (which fails standard YAML parsers).
+    const yamlLines = openApiYaml.split(/\r?\n/);
+    for (let i = 0; i < yamlLines.length; i += 1) {
+      const line = yamlLines[i] ?? '';
+      if (!line.trim() || line.trimStart().startsWith('#')) continue;
+      const kv = /^\s*(?:'[^']+'|"[^"]+"|[^:\s][^:]*):\s+(.+)$/.exec(line);
+      if (!kv?.[1]) continue;
+      const val = kv[1].trim();
+      if (
+        val.startsWith("'") ||
+        val.startsWith('"') ||
+        val.startsWith('|') ||
+        val.startsWith('>') ||
+        val.startsWith('{') ||
+        val.startsWith('[')
+      ) {
+        continue;
+      }
+      expect(val, `Unquoted ": " in YAML scalar at line ${i + 1}: ${line}`).not.toContain(': ');
+    }
   });
 
   it('keeps integration guide and OpenAPI spec vendor-neutral with zero hardcoded deployment domains or secrets', () => {

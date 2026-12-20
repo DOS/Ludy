@@ -65,6 +65,14 @@ describe('validateEmailApiBaseUrl (#10874)', () => {
       ok: false,
       reason: 'insecure_protocol',
     });
+    expect(validateEmailApiBaseUrl('data:text/html,<h1>x</h1>')).toEqual({
+      ok: false,
+      reason: 'insecure_protocol',
+    });
+    expect(validateEmailApiBaseUrl('file:///etc/passwd')).toEqual({
+      ok: false,
+      reason: 'insecure_protocol',
+    });
     expect(validateEmailApiBaseUrl('https://user:pass@api.acme.example')).toEqual({
       ok: false,
       reason: 'credentials_forbidden',

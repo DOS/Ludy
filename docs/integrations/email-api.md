@@ -218,7 +218,7 @@ Additional lint codes surfaced in template/campaign editors and the Playground p
 
 ## 7. Outbound Signed Delivery Webhooks
 
-Configure up to 10 HTTPS webhook endpoints per organization under **Settings -> Connections -> Email delivery webhooks**. Mail-backed webhook events are strictly isolated to messages sent via `/api/v1/email/send` (`source = 'email.api_v1'`).
+Configure up to 10 HTTPS webhook endpoints per organization under **Settings -> Connections -> Email delivery webhooks**. Mail-backed webhook events are strictly isolated to messages sent via `/api/v1/email/send` (`source = 'email.api_v1'`), and `email.unsubscribed` is scoped to API-managed contacts.
 
 ### Headers
 
@@ -235,7 +235,7 @@ Every webhook delivery is an HTTP `POST` with `Content-Type: application/json` a
 Payloads are canonically ordered JSON containing IDs and statuses only (never recipient email addresses, subjects, or message bodies):
 
 - `email.delivered`: `{ "eventId", "eventType": "email.delivered", "occurredAt", "orgId", "status": "delivered", "messageId" }`
-- `email.bounced`: `{ "eventId", "eventType": "email.bounced", "occurredAt", "orgId", "status": "bounced", "messageId", "bounceType": "hard" | "soft" }`
+- `email.bounced`: `{ "eventId", "eventType": "email.bounced", "occurredAt", "orgId", "status": "bounced", "messageId", "bounceType"?: "hard" | "soft" }`
 - `email.complained`: `{ "eventId", "eventType": "email.complained", "occurredAt", "orgId", "status": "complained", "messageId" }`
 - `email.unsubscribed`: `{ "eventId", "eventType": "email.unsubscribed", "occurredAt", "orgId", "status": "unsubscribed", "contactId", "topicId"? }`
 - `ping` (manual test ping): `{ "eventId", "eventType": "ping", "occurredAt", "orgId", "status": "ok" }`
@@ -348,7 +348,7 @@ export function verifyLudyWebhook(rawBody: string, headers: Record<string, strin
 
   const ts = Number.parseInt(timestamp, 10);
   const now = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(ts) || Math.abs(now - ts) > 300) return false;
+  if (!/^\d{1,12}$/.test(timestamp) || Math.abs(now - ts) > 300) return false;
 
   const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
   const expectedBuf = Buffer.from(expected, 'utf8');
