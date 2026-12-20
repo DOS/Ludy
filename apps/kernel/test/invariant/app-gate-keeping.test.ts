@@ -96,7 +96,9 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), and sign.anchor.record (#9180 -> #9230) graduated.
+    // Step 0 of 2 (Refs #10370, External Email API v1.1 Slice 3): email.hook.record settles an already-made outbound email webhook delivery while Email is off (mirroring sign.hook.record).
     const pending = new Set([
+      'email.hook.record',
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
     ]);
