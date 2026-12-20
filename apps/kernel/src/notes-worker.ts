@@ -317,9 +317,15 @@ export async function sweepNoteShareOtpCleanup(deps: {
   const nowMs = (deps.now ?? new Date()).getTime();
   const cutoff = new Date(nowMs - NOTE_SHARE_OTP_RETENTION_HOURS * 3_600_000);
   const { rows: orgs } = await sql<{ org_id: string }>`
-    SELECT org_id
-      FROM ludy_notes.cleanup_note_share_otp_due_orgs(${cutoff}::timestamptz, ${NOTE_SHARE_OTP_SWEEP_BATCH}::int)
-     ORDER BY org_id ASC`.execute(deps.workerDb);
+    SELECT org_id FROM (
+      SELECT org_id
+        FROM ludy_notes.cleanup_note_share_otp_due_orgs(${cutoff}::timestamptz, ${NOTE_SHARE_OTP_SWEEP_BATCH}::int)
+      UNION
+      SELECT org_id
+        FROM ludy_notes.cleanup_notebook_share_otp_due_orgs(${cutoff}::timestamptz, ${NOTE_SHARE_OTP_SWEEP_BATCH}::int)
+    ) due
+     ORDER BY org_id ASC
+     LIMIT ${NOTE_SHARE_OTP_SWEEP_BATCH}::int`.execute(deps.workerDb);
 
   const totals = { orgs: 0, deleted: 0 };
   for (const row of orgs) {

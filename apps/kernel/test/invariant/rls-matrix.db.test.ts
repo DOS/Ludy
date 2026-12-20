@@ -250,12 +250,7 @@ const PENDING_TABLES = new Set<string>([
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #8775 -> #8778 (Wave 19B Step 0 -> Slice 2, Refs #8774): ludy_notes.note_comment and ludy_notes.note_read_ack graduated to active RLS checks.
-  // #10619 (Wave 34D Slice 1, step 0): multi-page Wiki share links & OTP machinery + SOP onboarding packs/items/assignments. Land before their tables.
-  'ludy_notes.notebook_share_link',
-  'ludy_notes.notebook_share_otp',
-  'ludy_notes.sop_onboarding_assignment',
-  'ludy_notes.sop_onboarding_pack',
-  'ludy_notes.sop_onboarding_pack_item',
+  // #10619 (Wave 34D Slice 1, step 0 -> Main S1): ludy_notes.notebook_share_link, ludy_notes.notebook_share_otp, ludy_notes.sop_onboarding_pack, ludy_notes.sop_onboarding_pack_item, and ludy_notes.sop_onboarding_assignment graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -8592,7 +8587,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared notebook, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.notebook': { make: (o) => ({ setup: [{ table: 'ludy_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
-  // Wave 34D Slice 1 (#10619, step 0): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks).
   'ludy_notes.notebook_share_link': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8608,7 +8603,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Definer-only machinery (Wave 34D Slice 1, #10619, step 0): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp). Lands in PENDING_TABLES before its migration.
+  // Definer-only machinery (Wave 34D Slice 1, #10619): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp).
   'ludy_notes.notebook_share_otp': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8638,7 +8633,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_assignment': {
     make: (o) => {
       const pack = {
@@ -8660,7 +8655,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack': {
     make: (o) => ({
       row: {
@@ -8672,7 +8667,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack_item': {
     make: (o) => {
       const pack = {

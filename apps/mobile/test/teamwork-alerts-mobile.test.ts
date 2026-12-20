@@ -103,6 +103,7 @@ function makePortalLinkList(
         projectId,
         label: 'Client Portal Q4',
         brand: null,
+        wikiNotebookId: null,
         allowedEmails: null,
         allowClientFeedback: true,
         showDueDate: true,
