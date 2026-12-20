@@ -296,6 +296,11 @@ export function insertScratchpadQuickTag(
   return { ok: true, value: next, cursor: before.length + insertion.length };
 }
 
+/** Sanitizes a recording title for readiness checks and submission (strips lone surrogates, bidi/control/fillers, NFC). */
+export function sanitizeRecordingTitle(title: string): string {
+  return cleanInlineText(title);
+}
+
 /** Sanitizes scratchpad notes for plain-text clipboard copy, stripping bidi and control chars. */
 export function sanitizeScratchpadForCopy(text: string): string {
   return cleanMultilineText(text);

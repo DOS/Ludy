@@ -777,6 +777,13 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
     expect(startBtn().disabled).toBe(true);
     expect(startBtn().getAttribute('aria-describedby')).toContain('record-readiness-hint');
     expect(hint().textContent).toBe(viMessages.meetings.record.readiness.title);
+    // Invisible-only title keeps Start disabled and preserves the title readiness hint (#10799).
+    const titleInput = container.querySelector('#record-title')!;
+    await act(async () => {
+      setControlValue(titleInput, '\u200B\u202E\u3164', 'input');
+    });
+    expect(startBtn().disabled).toBe(true);
+    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.title);
     // Default standard policy hides the consent box for 1-click recording (#9908).
     expect(container.querySelector('#record-consent-method')).toBeNull();
     expect(container.querySelector('#record-consent-agreed')).toBeNull();
