@@ -119,7 +119,7 @@ All three endpoints inherit every Slice 1 security invariant (`emailApiV1Guard`,
 - **`GET /api/v1/email/templates`** (`ludy_email.api_v1_templates_list`):
   - Query parameters: optional `slug`, optional `locale` (`vi` | `en`), `limit` (1..50, default 25), `offset` (0..500, default 0).
   - Returns only active, published, custom transactional templates (`kind = 'transactional' AND api_slug IS NOT NULL AND published_version IS NOT NULL AND archived_at IS NULL`) joined strictly to the published snapshot (`template_version.version = template.published_version`), never unpublished draft edits, campaigns, system slots, or archived templates.
-  - Response `200 OK`: `{ templates: [{ id, apiSlug, name, locale, publishedVersion, subject, preheader, variables, publishedAt, updatedAt }], total, limit, offset, hasMore }`, where `variables` is extracted deterministically (`{{([a-zA-Z0-9_]{1,40})}}`) from the published snapshot.
+  - Response `200 OK`: `{ templates: [{ id, apiSlug, name, locale, publishedVersion, subject, preheader, variables, publishedAt, updatedAt }], total, limit, offset }`, where `variables` is extracted deterministically (`{{([a-zA-Z0-9_]{1,40})}}`) from the published snapshot.
 - **`GET /api/v1/email/templates/:id`** (`ludy_email.api_v1_template_get`):
   - Returns one published custom transactional API template by UUID (invalid UUIDs, cross-org IDs, drafts, campaigns, slots, and archived templates return `404`).
   - Response `200 OK`: `{ template: { id, apiSlug, name, locale, publishedVersion, subject, preheader, blocks, textBody, variables, contentSha256, publishedAt, updatedAt } }`.

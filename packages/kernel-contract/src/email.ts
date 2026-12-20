@@ -2466,11 +2466,6 @@ export type EmailApiPlaygroundTestSendCall = EmailApiPlaygroundPayload & {
   idempotencyKey?: string | undefined;
 };
 
-export const zEmailApiPlaygroundTestSendInput: z.ZodType<
-  EmailApiPlaygroundPayload,
-  EmailApiPlaygroundPayload
-> = zEmailApiPlaygroundPreviewInput;
-
 export const zEmailApiPlaygroundTestSendCall: z.ZodType<
   EmailApiPlaygroundTestSendCall,
   EmailApiPlaygroundTestSendCall

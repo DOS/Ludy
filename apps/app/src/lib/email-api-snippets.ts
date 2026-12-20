@@ -27,7 +27,7 @@ export interface PlaygroundSnippetInput {
 export function resolveEmailApiOrigin(overrideOrigin?: string | undefined): string {
   const override = overrideOrigin?.trim().replace(/\/+$/, '');
   if (override) return override;
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin) {
     const resolved = serverOrigin().trim().replace(/\/+$/, '');
     if (resolved) return resolved;
   }

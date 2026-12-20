@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Snippet builder, SSR WCAG 2.2 AA accessibility, sandboxed iframe preview, safe test-send,
+// Snippet builder, SSR WCAG 2.2 AA accessibility, pure-React safe preview, safe test-send,
 // and webhook ping + MFA step-up interactive tests for EmailApiPlaygroundCard (#10764).
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
@@ -145,9 +145,12 @@ function makeWebhook(overrides: Partial<EmailWebhookRecord> = {}): EmailWebhookR
     enabled: true,
     secretHint: 'whk_deadbeef',
     previousExpiresAt: null,
+    consecutiveFailures: 0,
     pausedReason: null,
     failingSince: null,
     lastDeliveryAt: '2026-12-20T01:30:00.000Z',
+    lastStatus: null,
+    createdBy: null,
     createdAt: '2026-12-19T09:00:00.000Z',
     updatedAt: '2026-12-20T01:30:00.000Z',
     ...overrides,
@@ -251,7 +254,32 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
     const endpoint = makeWebhook();
     const delivery = makeDelivery();
 
-    client.current.setQueryData(['email', 'templates'], { templates: [tpl, draftTpl], builtins: [] });
+    // Published version 2 differs from any unpublished draft edit: Playground must extract variables
+    // from the published snapshot (order_id, customer_name, amount, receipt_url), not unpublished draft keys.
+    const tplWithDraftEdit = makeTemplate({
+      subject: 'Draft edit {{draft_only_var}}',
+      preheader: '',
+      blocks: [{ type: 'text', text: 'Draft body {{draft_only_var}}' }],
+    });
+    client.current.setQueryData(['email', 'templates'], { templates: [tplWithDraftEdit, draftTpl], builtins: [] });
+    client.current.setQueryData(['email', 'template', { id: tpl.id }], {
+      template: tplWithDraftEdit,
+      versions: [
+        {
+          id: '01950000-0000-7000-8000-000000000399',
+          templateId: tpl.id,
+          version: 2,
+          subject: tpl.subject,
+          preheader: tpl.preheader,
+          blocks: tpl.blocks,
+          textBody: 'Published body',
+          contentSha256: 'a'.repeat(64),
+          publishedBy: '01950000-0000-7000-8000-000000000001',
+          publishedAt: '2026-12-20T01:30:00.000Z',
+        },
+      ],
+      allowedFields: [],
+    });
     const olderVerified = makeDomain({
       id: '01950000-0000-7000-8000-000000000400',
       domain: 'older.acme.example',
@@ -284,10 +312,11 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       // Unpublished draft template is excluded from API template selector.
       expect(html).not.toContain('draft_only');
 
-      // Auto-generated variable inputs match extracted placeholders.
+      // Auto-generated variable inputs match extracted placeholders from the published snapshot (not draft edits).
       for (const key of ['order_id', 'customer_name', 'amount', 'receipt_url']) {
         expect(html).toContain(`data-testid="email-api-playground-var-${key}"`);
       }
+      expect(html).not.toContain('data-testid="email-api-playground-var-draft_only_var"');
 
       // Runtime-origin snippets with zero hardcoded deployment domains and zero coworker chat UI.
       expect(html).toContain('https://selfhost.acme.example/api/v1/email/send');
@@ -312,7 +341,7 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
     }
   });
 
-  it('supports previewing in sandboxed iframe, safe test-send, and webhook ping with StepUpPrompt replay interactively', async () => {
+  it('supports previewing in pure-React safe preview, safe test-send, and webhook ping with StepUpPrompt replay interactively', async () => {
     const domHarness = createScopedDomHarness();
     const recordedQueries: Array<{ path: string[]; input: unknown }> = [];
     const recordedMutations: Array<{ path: string[]; input: unknown }> = [];
@@ -358,6 +387,7 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
         recordedQueries.push({ path, input });
         const key = path.join('.');
         if (key === 'email.templates') return { templates: [], builtins: [] };
+        if (key === 'email.template') return { template: makeTemplate(), versions: [], allowedFields: [] };
         if (key === 'email.domains') return { domains: [makeDomain()] };
         if (key === 'email.webhooks.list') return { items: [endpoint], brokerAvailable: true };
         if (key === 'email.webhooks.deliveries') return { items: [makeDelivery()] };

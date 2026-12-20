@@ -42885,6 +42885,10 @@ export const en = {
       },
     },
     email: {
+      api_playground: {
+        preview: 'Preview and lint an email payload in the Email API Playground',
+        test_send: 'Send a test email from the Email API Playground to your own address',
+      },
       api_usage: {
         overview: 'Read External Email API usage overview and masked delivery logs',
       },

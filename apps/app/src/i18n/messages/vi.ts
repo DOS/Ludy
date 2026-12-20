@@ -42910,6 +42910,10 @@ export const vi = {
       },
     },
     email: {
+      api_playground: {
+        preview: 'Xem trước nội dung và kiểm tra mẫu trong Email API Playground',
+        test_send: 'Gửi thử một email từ Email API Playground về chính địa chỉ của bạn',
+      },
       api_usage: {
         overview: 'Xem tổng quan sử dụng và nhật ký External Email API',
       },

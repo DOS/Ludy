@@ -14,7 +14,6 @@ import {
   lintEmailContent,
   tableWrite,
   zEmailApiPlaygroundPreviewInput,
-  zEmailApiPlaygroundTestSendInput,
   zEmailBlocks,
   type EmailApiPlaygroundPayload,
   type EmailApiPlaygroundPreviewResult,
@@ -466,7 +465,7 @@ export const emailApiPlaygroundPreview = defineQuery({
 
 export const emailApiPlaygroundTestSend = defineCommand({
   name: 'email.api_playground.test_send',
-  input: zEmailApiPlaygroundTestSendInput,
+  input: zEmailApiPlaygroundPreviewInput,
   risk: 'R2',
   sideEffect: 'external',
   access: MANAGERS,

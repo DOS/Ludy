@@ -252,6 +252,9 @@ describe('EmailApiUsagePanel (#10559)', () => {
         if (key === 'email.templates') {
           return { templates: [], builtins: [] };
         }
+        if (key === 'email.template') {
+          return { template: null, versions: [], allowedFields: [] };
+        }
         if (key === 'email.domains') {
           return { domains: [] };
         }

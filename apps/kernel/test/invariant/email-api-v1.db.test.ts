@@ -1719,7 +1719,10 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       'email.template.update',
       {
         id: viPubTpl.id,
+        name: 'Thong bao hoa don API (draft edit)',
         subject: 'Draft edit {{unreleased_var}}',
+        preheader: 'Draft preheader {{unreleased_var}}',
+        blocks: [{ type: 'text', text: 'Draft body {{unreleased_var}}', tone: 'normal' }],
       },
       { actor: asUser(owner), orgId: orgA.orgId },
     );

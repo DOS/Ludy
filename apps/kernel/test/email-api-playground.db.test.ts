@@ -171,7 +171,7 @@ SUITE('email.api_playground DB + RPC integration (#10764)', () => {
     appUrl.username = 'ludy_app';
     appUrl.password = 'email-pg-app-pw';
 
-    pool = createPool(appUrl.toString(), { max: 5 });
+    pool = createPool({ connectionString: appUrl.toString(), max: 5 });
     db = createDb(pool);
 
     configureEmail({
@@ -318,7 +318,7 @@ SUITE('email.api_playground DB + RPC integration (#10764)', () => {
         'email.api_playground.test_send',
         { mode: 'inline', subject: 'System attempt', text: 'Should fail' },
         {
-          actor: { type: 'system' },
+          actor: { type: 'system', component: 'test.playground' },
           orgId: orgA.orgId,
         },
       ),
