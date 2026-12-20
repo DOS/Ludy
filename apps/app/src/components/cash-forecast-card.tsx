@@ -13,6 +13,7 @@ import {
   TAX_OBLIGATIONS,
   type CashForecast,
   type CashForecastCashDipAlert,
+  type CashForecastExplanation,
   type CashForecastPayrollEstimate,
   type CashForecastRecurringExpense,
   type ExpenseBudgetCategory,
@@ -40,6 +41,16 @@ const isZero = (amount: string): boolean => /^-?0(\.0+)?$/.test(amount);
 const WRAPPING_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left';
 const DEEP_LINK_BUTTON_CLASS = 'h-auto min-h-11 max-w-full whitespace-normal py-2 text-left';
 const RECURRING_PREVIEW_LIMIT = 6;
+// Matches server `CASH_FORECAST_FAILED_KEEP_MS` (5 min) so transient AI failures (`busy`, `budget`, `failed`, or network error)
+// can recover without causing redundant DB queries on unchanged 60s polls for `used`, `quiet`, or `off` states.
+export const EXPLAIN_TRANSIENT_RETRY_MS = 5 * 60_000;
+
+export function cashForecastExplainRetryMs(data: CashForecastExplanation | undefined, status: string): number | false {
+  if (status === 'error') return EXPLAIN_TRANSIENT_RETRY_MS;
+  const ai = data?.ai;
+  if (ai === 'busy' || ai === 'budget' || ai === 'failed') return EXPLAIN_TRANSIENT_RETRY_MS;
+  return false;
+}
 
 // Deterministic fingerprint of the forecast facts sent to `cashForecastFacts` (#10782): unchanged 60s polls keep the
 // exact same queryKey on `financeCashForecast.explain`, avoiding redundant `finance.cash_forecast` DB executions.
@@ -80,12 +91,18 @@ export function cashForecastExplainFingerprint(data: CashForecast): string {
 }
 
 // The coworker's note: nothing at all unless it came back used. `version` is the deterministic fingerprint of the
-// forecast facts on screen: the note is asked again only when those figures change, never on unchanged 60s polls.
+// forecast facts on screen: the note is asked again only when those figures change (or after 5 min on a transient AI error), never on unchanged 60s polls.
 function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEntityId: string; version: string; includeTaxEstimates: boolean }) {
   const t = useTranslations('financeCashForecast');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const base = orpc.financeCashForecast.explain.queryOptions({ input: { legalEntityId, lang, includeTaxEstimates } });
-  const explain = useQuery({ ...base, queryKey: [...base.queryKey, version], staleTime: Infinity, retry: false });
+  const explain = useQuery({
+    ...base,
+    queryKey: [...base.queryKey, version],
+    staleTime: (q) => cashForecastExplainRetryMs(q.state.data, q.state.status) || Infinity,
+    refetchInterval: (q) => cashForecastExplainRetryMs(q.state.data, q.state.status),
+    retry: false,
+  });
   if (explain.data?.ai !== 'used' || !explain.data.text) return null;
   return (
     <div className="mt-4 rounded-md bg-muted p-3" data-testid="cash-forecast-explanation">

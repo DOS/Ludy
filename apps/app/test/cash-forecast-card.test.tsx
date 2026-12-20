@@ -55,7 +55,9 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), errorMessage: (e: unknown) => String(e), queryClient: {} };
 });
 
-const { CashForecastView, cashForecastExplainFingerprint } = await import('../src/components/cash-forecast-card.tsx');
+const { CashForecastView, EXPLAIN_TRANSIENT_RETRY_MS, cashForecastExplainFingerprint, cashForecastExplainRetryMs } = await import(
+  '../src/components/cash-forecast-card.tsx'
+);
 const { cashLine } = await import('../src/components/cash-forecast-line.tsx');
 const { hintMatches } = await import('../src/lib/stream.ts');
 
@@ -546,9 +548,18 @@ describe('CashForecastView', () => {
       expect(cashForecastExplainFingerprint(mutated)).not.toBe(baseline);
     }
 
+    // Terminal/stable states never poll on unchanged facts; transient failures recover after 5 min.
+    expect(cashForecastExplainRetryMs({ ai: 'used', text: 'ok' }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'quiet', text: null }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'off', text: null }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'busy', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs({ ai: 'budget', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs({ ai: 'failed', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs(undefined, 'error')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+
     // Stream hints invalidate financeCashForecast.get, never financeCashForecast.explain directly.
-    const getQuery = { queryKey: [['financeCashForecast', 'get'], { type: 'query', input: {} }] } as unknown as Query;
-    const explainQuery = { queryKey: [['financeCashForecast', 'explain'], { type: 'query', input: {} }] } as unknown as Query;
+    const getQuery = { queryKey: [['financeCashForecast', 'get'], { type: 'query', input: {} }], state: { data: undefined } } as unknown as Query;
+    const explainQuery = { queryKey: [['financeCashForecast', 'explain'], { type: 'query', input: {} }], state: { data: undefined } } as unknown as Query;
     const sampleId = '0190a000-0000-7000-8000-0000000000aa';
     for (const type of ['proposal', 'journal_entry'] as const) {
       expect(hintMatches({ type, id: sampleId }, getQuery)).toBe(true);
