@@ -153,6 +153,9 @@ export function createRecentMeetingsStore(options: {
   const now = options.now ?? (() => Date.now());
   const memory = new Map<string, RecentMeetingItem[]>();
   let loadedFromDisk = false;
+  // Deletions made before the first successful disk load; applied on merge so they are never resurrected.
+  const pendingClearedAccounts = new Set<string>();
+  const pendingRemovedByAccount = new Map<string, Set<string>>();
   let queue: Promise<void> = Promise.resolve();
 
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -193,6 +196,7 @@ export function createRecentMeetingsStore(options: {
       return;
     }
     const hadInMemoryEntries = memory.size > 0;
+    const hadTombstones = pendingClearedAccounts.size > 0 || pendingRemovedByAccount.size > 0;
     let blob: Uint8Array | null;
     try {
       blob = await io.read(file);
@@ -210,7 +214,13 @@ export function createRecentMeetingsStore(options: {
           if (env.v === VERSION && env.accounts !== null && typeof env.accounts === 'object' && !Array.isArray(env.accounts)) {
             for (const [key, value] of Object.entries(env.accounts)) {
               if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
-              const diskItems = normalizeAccountList(value, nowMs);
+              let diskItems = normalizeAccountList(value, nowMs);
+              if (pendingClearedAccounts.has(key)) {
+                diskItems = [];
+              } else {
+                const removedIds = pendingRemovedByAccount.get(key);
+                if (removedIds) diskItems = diskItems.filter((entry) => !removedIds.has(entry.meetingId));
+              }
               const existingItems = memory.get(key) ?? [];
               const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
               if (merged.length > 0) memory.set(key, merged);
@@ -223,14 +233,17 @@ export function createRecentMeetingsStore(options: {
       // Corrupt or rotated-key history file: preserve any in-memory entries without crashing.
       pruneAll(nowMs);
     }
-    if (hadInMemoryEntries && memory.size > 0) {
+    pendingClearedAccounts.clear();
+    pendingRemovedByAccount.clear();
+    if ((hadInMemoryEntries && memory.size > 0) || hadTombstones) {
       await persist().catch(() => undefined);
     }
   };
 
   const persist = async (): Promise<void> => {
     // Never write plaintext meeting titles to disk when OS encryption is unavailable.
-    if (!box.isAvailable()) return;
+    // and never overwrite or delete the file from a partial in-memory map before a successful disk load.
+    if (!loadedFromDisk || !box.isAvailable()) return;
     const accounts = Object.create(null) as Record<string, RecentMeetingItem[]>;
     for (const [key, list] of memory.entries()) {
       if (list.length > 0 && !FORBIDDEN_KEYS.has(key)) accounts[key] = list;
@@ -262,6 +275,7 @@ export function createRecentMeetingsStore(options: {
         if (!sanitized) {
           return (memory.get(accountKey) ?? []).map((entry) => ({ ...entry }));
         }
+        pendingRemovedByAccount.get(accountKey)?.delete(sanitized.meetingId);
         const existing = memory.get(accountKey) ?? [];
         const merged = normalizeAccountList([sanitized, ...existing.filter((e) => e.meetingId !== sanitized.meetingId)], nowMs);
         if (merged.length > 0) memory.set(accountKey, merged);
@@ -317,9 +331,17 @@ export function createRecentMeetingsStore(options: {
           return { removed: false, items: [] };
         }
         const id = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
-        if (!UUID_RE.test(id)) return { removed: false, items: (memory.get(accountKey) ?? []).map((entry) => ({ ...entry })) };
         const nowMs = now();
         await ensureLoaded(nowMs);
+        if (!UUID_RE.test(id)) return { removed: false, items: (memory.get(accountKey) ?? []).map((entry) => ({ ...entry })) };
+        if (!loadedFromDisk) {
+          let removedIds = pendingRemovedByAccount.get(accountKey);
+          if (!removedIds) {
+            removedIds = new Set<string>();
+            pendingRemovedByAccount.set(accountKey, removedIds);
+          }
+          removedIds.add(id);
+        }
         const existing = memory.get(accountKey) ?? [];
         const next = existing.filter((entry) => entry.meetingId !== id);
         if (next.length === existing.length) {
@@ -336,6 +358,10 @@ export function createRecentMeetingsStore(options: {
       return enqueue(async () => {
         if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) return;
         await ensureLoaded(now());
+        if (!loadedFromDisk) {
+          pendingClearedAccounts.add(accountKey);
+          pendingRemovedByAccount.delete(accountKey);
+        }
         if (!memory.has(accountKey)) return;
         memory.delete(accountKey);
         await persist().catch(() => undefined);
@@ -443,6 +469,14 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
     return checkedAt === undefined || nowMs - checkedAt >= terminalRecheckMs;
   };
 
+  const notifyUpdate = (accountKey: string, items: RecentMeetingItem[], isRefreshing: boolean): void => {
+    try {
+      deps.onUpdate(accountKey, items, isRefreshing);
+    } catch (error: unknown) {
+      log(`recent meetings update listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const stopTimer = (): void => {
     if (pollTimer !== undefined) clearTimer(pollTimer);
     pollTimer = undefined;
@@ -486,7 +520,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
             const curKey = suspended ? null : (deps.getSession()?.key ?? null);
             if (clearSeq === refreshSeq && curKey === clearKey) {
               if (pendingUiRefreshClearKey === clearKey) pendingUiRefreshClearKey = null;
-              deps.onUpdate(clearKey, items, false);
+              notifyUpdate(clearKey, items, false);
             }
           })
           .catch(() => undefined);
@@ -557,6 +591,11 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         initialSession?.tokenId !== sess.tokenId ||
         controller.signal.aborted
       ) {
+        if (seq === refreshSeq && pendingUiRefreshClearKey === key) {
+          refreshing = false;
+          pendingUiRefreshClearKey = null;
+          if ((suspended ? null : (deps.getSession()?.key ?? null)) === key) notifyUpdate(key, initialItems, false);
+        }
         return [];
       }
       const eligible = initialItems.filter((item) => canQueryStatusWithSession(item, sess));
@@ -571,7 +610,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         if (opts.forceAll || opts.syncUiOnSkip || refreshing || pendingUiRefreshClearKey === key) {
           refreshing = false;
           if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-          deps.onUpdate(key, initialItems, false);
+          notifyUpdate(key, initialItems, false);
         }
         syncTimer(initialItems, sess);
         return initialItems;
@@ -580,7 +619,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       if (opts.forceAll) {
         refreshing = true;
         pendingUiRefreshClearKey = key;
-        deps.onUpdate(key, initialItems, true);
+        notifyUpdate(key, initialItems, true);
       }
 
       let anyChanged = false;
@@ -649,7 +688,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
           refreshing = false;
           if (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClearKey === key || anyChanged) {
             if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-            deps.onUpdate(key, latest, false);
+            notifyUpdate(key, latest, false);
           }
           if (sawUnauthorized && sameToken) {
             stopTimer();
@@ -665,7 +704,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
             (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClearKey === key)
           ) {
             if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-            deps.onUpdate(key, latest, false);
+            notifyUpdate(key, latest, false);
           }
         }
         const curAuth = sessionForPolling();
@@ -716,7 +755,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
             .then((items) => {
               if (hiddenSeq === refreshSeq && sessionForPolling()?.key === sess.key) {
                 if (pendingUiRefreshClearKey === sess.key) pendingUiRefreshClearKey = null;
-                deps.onUpdate(sess.key, items, false);
+                notifyUpdate(sess.key, items, false);
               }
             })
             .catch(() => undefined);
@@ -753,6 +792,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       return runRefresh({ forceAll, includeTerminal: true, syncUiOnSkip: forceAll });
     },
     suspend() {
+      const clearKey = (refreshing ? activeKey : null) ?? pendingUiRefreshClearKey;
       suspended = true;
       refreshSeq += 1;
       inFlight?.controller.abort();
@@ -760,6 +800,13 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       refreshing = false;
       pendingUiRefreshClearKey = null;
       stopTimer();
+      if (clearKey !== null && !FORBIDDEN_KEYS.has(clearKey)) {
+        const key = clearKey;
+        void deps.store
+          .list(key)
+          .then((items) => notifyUpdate(key, items, false))
+          .catch(() => undefined);
+      }
     },
     resume() {
       suspended = false;
