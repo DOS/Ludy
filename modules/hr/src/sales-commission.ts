@@ -1152,6 +1152,7 @@ export const commissionStatementCreateManual = defineCommand({
       'status',
       'note',
       'created_by',
+      'created_at',
       'updated_at',
     ]),
   ],
@@ -1345,6 +1346,28 @@ export const commissionStatementCreateManual = defineCommand({
       effectiveRatePct = '0.000';
     }
 
+    // Record lock-ordered creation timestamp after acquiring lockCommissionEmployeePeriod so
+    // concurrent transactions that started earlier cannot receive a created_at earlier than
+    // prior lines they already incorporated into progressive brackets.
+    const orderedCreatedAt = (
+      await sql<{ ts: string }>`
+        SELECT GREATEST(
+          pg_catalog.clock_timestamp(),
+          COALESCE(
+            (
+              SELECT MAX(c.created_at) + interval '1 microsecond'
+                FROM ludy_hr.commission_statement_line c
+               WHERE c.org_id = ${ctx.orgId}::uuid
+                 AND c.legal_entity_id = ${legalEntityId}::uuid
+                 AND c.employee_id = ${emp.id}::uuid
+                 AND c.period_month = ${input.periodMonth}
+            ),
+            pg_catalog.clock_timestamp()
+          )
+        )::text AS ts
+      `.execute(ctx.trx)
+    ).rows[0]!.ts;
+
     try {
       const inserted = await ctx.trx
         .insertInto('ludy_hr.commission_statement_line')
@@ -1370,6 +1393,7 @@ export const commissionStatementCreateManual = defineCommand({
           status: 'draft',
           note: input.note ?? null,
           created_by: callerUserId,
+          created_at: orderedCreatedAt,
           updated_at: ctx.now,
         })
         .returning([

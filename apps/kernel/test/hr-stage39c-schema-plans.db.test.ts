@@ -7,10 +7,10 @@
 //    and cancel/reject/approve lifecycle.
 // 3. Department-manager (L1) isolation and rep self-service isolation with zero salary exposure,
 //    plus anti-self-approval in multi-approver orgs vs sole-owner 1-person OPC self-approval.
-// 4. DB-level anti-duplicate order & clawback partial unique indexes, frozen-run & synced-line
-//    immutability, DELETE false, mcp_sealed_closed & member_vy_sealed_closed, zero raw VND/PII
-//    in audit_event, PDPL erasure redaction preserving accounting totals & CRM order number, and
-//    ludy_kernel.org_purge cleanup (including self-FK clawback rows).
+// 4. Lock-ordered monotonic created_at under concurrent/sequential manual creates, PDPL erasure
+//    flow preserving accounting totals & CRM order number, and ludy_kernel.org_purge cleanup.
+//    (Direct SQL DELETE denial, cross-org/le_scope/sealed RLS, anti-duplicate unique indexes,
+//    and approved/sync immutability security assertions live in test/invariant/hr-stage39c-sales-commission.db.test.ts.)
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -80,54 +80,6 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     mfaAt: Math.floor(Date.now() / 1000),
     sessionId: randomUUID(),
   });
-
-  async function expectSqlError(
-    client: pg.PoolClient,
-    queryText: string,
-    values: unknown[],
-    matcher: RegExp | Record<string, unknown>,
-  ): Promise<void> {
-    await client.query('SAVEPOINT expect_err');
-    try {
-      await expect(client.query(queryText, values)).rejects.toMatchObject(
-        matcher instanceof RegExp ? { message: expect.stringMatching(matcher) } : matcher,
-      );
-    } finally {
-      await client.query('ROLLBACK TO SAVEPOINT expect_err');
-      await client.query('RELEASE SAVEPOINT expect_err');
-    }
-  }
-
-  async function withTenantUser<T>(
-    orgId: string,
-    userId: string,
-    role: 'owner' | 'admin' | 'member' | 'viewer',
-    fn: (client: pg.PoolClient) => Promise<T>,
-  ): Promise<T> {
-    const client = await adminPool.connect();
-    let broken = false;
-    try {
-      await client.query('BEGIN');
-      await client.query(
-        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', $3::text,
-          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
-        ))`,
-        [orgId, userId, role],
-      );
-      await client.query('SET LOCAL ROLE ludy_tenant');
-      const result = await fn(client);
-      await client.query('ROLLBACK');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {
-        broken = true;
-      });
-      throw err;
-    } finally {
-      client.release(broken);
-    }
-  }
 
   async function setupMultiUserOrg() {
     const tag = randomUUID().slice(0, 8);
@@ -798,9 +750,8 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     expect(opcApproved.selfApproved).toBe(true);
   });
 
-  it('enforces DB-level anti-duplicate indexes, sync immutability, DELETE false, sealed contexts, PDPL erasure, and org_purge', async () => {
+  it('handles lock-ordered progressive creation, PDPL erasure flow, and org_purge cleanup', async () => {
     const o1 = await setupMultiUserOrg();
-    const o2 = await setupMultiUserOrg();
 
     // Employee-scoped plan + approved manual line + draft line + simulated CRM order line + clawback
     const empPlan = await o1.exec<HrCommissionPlanActionResult>(
@@ -843,8 +794,18 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       },
     );
 
-    // Seed a CRM-sourced approved line & linked clawback directly to verify order unique index,
-    // frozen-run sync immutability, CRM order-number retention on PDPL erase, and self-FK org_purge
+    // Lock-ordered created_at stays strictly monotonic across consecutive inserts
+    const tsOrder = await adminPool.query<{ id: string }>(
+      `SELECT id
+         FROM ludy_hr.commission_statement_line
+        WHERE org_id = $1 AND id IN ($2, $3)
+        ORDER BY created_at ASC`,
+      [o1.orgId, approvedLine.lineId, draftLine.lineId],
+    );
+    expect(tsOrder.rows.map((r) => r.id)).toEqual([approvedLine.lineId, draftLine.lineId]);
+
+    // Seed a CRM-sourced approved line & linked clawback directly to verify CRM order-number
+    // retention on PDPL erase and self-FK org_purge cleanup
     const orderId = randomUUID();
     const crmLineId = randomUUID();
     await adminPool.query(
@@ -875,115 +836,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     );
     await o1.exec(o1.admin, 'hr.commission.statement.approve', { lineId: crmClawback.lineId });
 
-    // Create a draft payroll run (matching month), a wrong-month draft run, and an approved (frozen) payroll run
-    const draftRunId = randomUUID();
-    const wrongMonthDraftRunId = randomUUID();
-    const frozenRunId = randomUUID();
-    await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at)
-       VALUES ($1, $2, $3, '2026-10', 'draft', 22, NULL, NULL),
-              ($1, $4, $3, '2026-11', 'draft', 22, NULL, NULL),
-              ($1, $5, $3, '2026-09', 'draft', 22, NULL, NULL)`,
-      [o1.orgId, draftRunId, o1.legalEntityId, wrongMonthDraftRunId, frozenRunId],
-    );
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_run
-          SET status = 'approved', approved_by = $3, approved_at = now()
-        WHERE org_id = $1 AND id = $2`,
-      [o1.orgId, frozenRunId, o1.owner],
-    );
-
-    // 1. DB invariants under tenant user context
-    await withTenantUser(o1.orgId, o1.owner, 'owner', async (client) => {
-      // Anti-duplicate order partial unique index blocks second active line for same (emp, order, kind)
-      await expectSqlError(
-        client,
-        `INSERT INTO ludy_hr.commission_statement_line (
-           org_id, legal_entity_id, period_month, employee_id, line_kind, source_kind,
-           source_order_id, settlement_state, split_pct, eligible_revenue_vnd,
-           effective_rate_pct, commission_amount_vnd, status, created_by
-         ) VALUES (
-           $1, $2, '2026-10', $3, 'commission', 'crm_sales_order',
-           $4, 'paid', 100.000, 50000000.00, 4.000, 2000000.00, 'draft', $5
-         )`,
-        [o1.orgId, o1.legalEntityId, o1.empAId, orderId, o1.owner],
-        { code: '23505' },
-      );
-
-      // Cannot sync an approved line onto a frozen (non-draft) payroll run or a draft run of another month
-      await expectSqlError(
-        client,
-        `UPDATE ludy_hr.commission_statement_line
-            SET payroll_run_id = $1, synced_at = now()
-          WHERE org_id = $2 AND id = $3`,
-        [frozenRunId, o1.orgId, crmLineId],
-        /HR_RUN_NOT_DRAFT/,
-      );
-      await expectSqlError(
-        client,
-        `UPDATE ludy_hr.commission_statement_line
-            SET payroll_run_id = $1, synced_at = now()
-          WHERE org_id = $2 AND id = $3`,
-        [wrongMonthDraftRunId, o1.orgId, crmLineId],
-        /HR_RUN_NOT_DRAFT/,
-      );
-
-      // Single-shot sync onto draft payroll run succeeds, then re-sync or amount mutation is blocked forever
-      await client.query(
-        `UPDATE ludy_hr.commission_statement_line
-            SET payroll_run_id = $1, synced_at = now()
-          WHERE org_id = $2 AND id = $3`,
-        [draftRunId, o1.orgId, crmLineId],
-      );
-
-      await expectSqlError(
-        client,
-        `UPDATE ludy_hr.commission_statement_line
-            SET payroll_run_id = $1, synced_at = now() + interval '1 second'
-          WHERE org_id = $2 AND id = $3`,
-        [draftRunId, o1.orgId, crmLineId],
-        /HR_COMMISSION_SYNC_IMMUTABLE/,
-      );
-
-      await expectSqlError(
-        client,
-        `UPDATE ludy_hr.commission_statement_line
-            SET commission_amount_vnd = '9999999'
-          WHERE org_id = $1 AND id = $2`,
-        [o1.orgId, crmLineId],
-        /HR_COMMISSION_APPROVED_IMMUTABLE/,
-      );
-
-      // DELETE is denied on both tables
-      await expectSqlError(
-        client,
-        `DELETE FROM ludy_hr.commission_plan WHERE org_id = $1`,
-        [o1.orgId],
-        { code: '42501' },
-      );
-      await expectSqlError(
-        client,
-        `DELETE FROM ludy_hr.commission_statement_line WHERE org_id = $1`,
-        [o1.orgId],
-        { code: '42501' },
-      );
-    });
-
-    // Cross-org isolation: org2 owner sees zero org1 rows
-    await withTenantUser(o2.orgId, o2.owner, 'owner', async (client) => {
-      const plans = await client.query(
-        `SELECT id FROM ludy_hr.commission_plan WHERE id = $1`,
-        [empPlan.planId],
-      );
-      const lines = await client.query(
-        `SELECT id FROM ludy_hr.commission_statement_line WHERE id = $1`,
-        [approvedLine.lineId],
-      );
-      expect(plans.rows).toHaveLength(0);
-      expect(lines.rows).toHaveLength(0);
-    });
-
-    // 2. PDPL erasure (`hr.payroll.employee.erase`): end employee, push ended_on > 10 years ago so retention passes
+    // 1. PDPL erasure (`hr.payroll.employee.erase`): end employee, push ended_on > 10 years ago so retention passes
     await o1.exec(o1.owner, 'hr.payroll.employee.end', {
       employeeId: o1.empAId,
       endedOn: '2026-10-20',

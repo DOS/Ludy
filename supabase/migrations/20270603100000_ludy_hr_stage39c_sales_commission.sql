@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS ludy_hr.commission_plan (
     note IS NULL OR pg_catalog.length(pg_catalog.btrim(note)) BETWEEN 1 AND 1000
   ),
   created_by uuid NULL DEFAULT ludy_kernel.ctx_user_id(),
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT commission_plan_entity_fk FOREIGN KEY (org_id, legal_entity_id)
@@ -425,7 +425,7 @@ CREATE TABLE IF NOT EXISTS ludy_hr.commission_statement_line (
   payroll_run_id uuid NULL,
   synced_at timestamptz NULL,
   created_by uuid NULL DEFAULT ludy_kernel.ctx_user_id(),
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT commission_statement_line_entity_fk FOREIGN KEY (org_id, legal_entity_id)
