@@ -25,6 +25,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import type { TimeLogTarget } from './QuickTimeLogSheet.tsx';
 import type {
   CachedProjectBoardSnapshot,
   CachedProjectBoardTask,
@@ -83,6 +84,7 @@ export interface ProjectsPulseViewProps {
   onSelectProject: (projectId: string) => void;
   onBackToProjectsList: () => void;
   onOpenApprovals?: (() => void) | undefined;
+  onOpenTimeLog?: ((target: TimeLogTarget) => void) | undefined;
   onToggleTaskStatus: (projectId: string, task: CachedProjectBoardTask) => void;
   onSelectTaskStatus: (
     projectId: string,
@@ -120,6 +122,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onSelectProject,
     onBackToProjectsList,
     onOpenApprovals,
+    onOpenTimeLog,
     onToggleTaskStatus,
     onSelectTaskStatus,
     onExpandTaskComments,
@@ -206,15 +209,11 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
       : null;
 
     return (
-      <Pressable
+      <View
         key={project.id}
-        accessibilityRole="button"
-        accessibilityLabel={t('teamwork.projects.openProjectA11y', { name: project.name })}
-        onPress={() => onSelectProject(project.id)}
         style={[
           styles.card,
           {
-            minHeight: 48,
             backgroundColor: palette.surface,
             borderColor:
               project.healthStatus === 'off_track' || (costAlertKey && project.costAlertTier === 'over_100')
@@ -223,47 +222,74 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           },
         ]}
       >
-        <Text style={[styles.cardTitle, { color: palette.text }]}>{project.name}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('teamwork.projects.openProjectA11y', { name: project.name })}
+          onPress={() => onSelectProject(project.id)}
+          style={{ minHeight: 48, gap: 8 }}
+        >
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{project.name}</Text>
 
-        <View style={styles.actionsRow}>
-          <Badge label={t(projectStatusLabelKey(project.status))} tone={projectStatusTone(project.status)} />
-          {project.healthStatus ? (
-            <Badge
-              label={t(projectHealthLabelKey(project.healthStatus))}
-              tone={projectHealthTone(project.healthStatus)}
-            />
-          ) : null}
-          {costAlertKey ? (
-            <Badge label={t(costAlertKey)} tone={projectCostAlertTone(project.costAlertTier)} />
-          ) : null}
-        </View>
+          <View style={styles.actionsRow}>
+            <Badge label={t(projectStatusLabelKey(project.status))} tone={projectStatusTone(project.status)} />
+            {project.healthStatus ? (
+              <Badge
+                label={t(projectHealthLabelKey(project.healthStatus))}
+                tone={projectHealthTone(project.healthStatus)}
+              />
+            ) : null}
+            {costAlertKey ? (
+              <Badge label={t(costAlertKey)} tone={projectCostAlertTone(project.costAlertTier)} />
+            ) : null}
+          </View>
 
-        <View style={{ gap: 4 }}>
-          <Text style={[styles.meta, { color: palette.text }]}>
-            {t('teamwork.projects.progressSummary', {
-              pct: String(progressPct),
-              done: String(project.doneTaskCount),
-              total: String(totalTasks),
-            })}
-          </Text>
-          {renderProgressBar(progressPct)}
-        </View>
-
-        <View style={styles.row}>
-          {targetText ? (
-            <Text style={[styles.meta, { color: palette.muted }]}>{targetText}</Text>
-          ) : null}
-          {project.ownerName ? (
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {t('teamwork.projects.ownerLabel', { name: project.ownerName })}
+          <View style={{ gap: 4 }}>
+            <Text style={[styles.meta, { color: palette.text }]}>
+              {t('teamwork.projects.progressSummary', {
+                pct: String(progressPct),
+                done: String(project.doneTaskCount),
+                total: String(totalTasks),
+              })}
             </Text>
-          ) : null}
-        </View>
-      </Pressable>
+            {renderProgressBar(progressPct)}
+          </View>
+
+          <View style={styles.row}>
+            {targetText ? (
+              <Text style={[styles.meta, { color: palette.muted }]}>{targetText}</Text>
+            ) : null}
+            {project.ownerName ? (
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('teamwork.projects.ownerLabel', { name: project.ownerName })}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+
+        {onOpenTimeLog ? (
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={t('teamwork.time.trigger')}
+              accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: project.name })}
+              onPress={() =>
+                onOpenTimeLog({
+                  projectId: project.id,
+                  projectName: project.name,
+                })
+              }
+            />
+          </View>
+        ) : null}
+      </View>
     );
   }
 
-  function renderTaskCard(projectId: string, task: CachedProjectBoardTask, canWrite: boolean) {
+  function renderTaskCard(
+    projectId: string,
+    projectName: string,
+    task: CachedProjectBoardTask,
+    canWrite: boolean,
+  ) {
     const isBusy = busyTaskIds.has(task.id);
     const isDone = task.status === 'done';
     const statusPickerOpen = expandedStatusTaskId === task.id && !isOfflineOrReadOnly && canWrite;
@@ -368,6 +394,21 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
               }
             }}
           />
+
+          {onOpenTimeLog ? (
+            <SecondaryButton
+              label={t('teamwork.time.trigger')}
+              accessibilityLabel={t('teamwork.time.taskTriggerA11y', { title: task.title })}
+              onPress={() =>
+                onOpenTimeLog({
+                  projectId,
+                  projectName,
+                  taskId: task.id,
+                  taskTitle: task.title,
+                })
+              }
+            />
+          ) : null}
         </View>
 
         {statusPickerOpen ? (
@@ -593,6 +634,21 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
             ) : null}
           </View>
 
+          {onOpenTimeLog && headerName ? (
+            <View style={styles.actionsRow}>
+              <SecondaryButton
+                label={t('teamwork.time.trigger')}
+                accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: headerName })}
+                onPress={() =>
+                  onOpenTimeLog({
+                    projectId: selectedProjectId,
+                    projectName: headerName,
+                  })
+                }
+              />
+            </View>
+          ) : null}
+
           {renderProjectCatchupSlot
             ? renderProjectCatchupSlot({
                 projectId: selectedProjectId,
@@ -702,7 +758,9 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
               </View>
             ) : (
               <View style={{ gap: 10 }}>
-                {visibleTasks.map((task) => renderTaskCard(selectedProjectId, task, headerCanWrite))}
+                {visibleTasks.map((task) =>
+                  renderTaskCard(selectedProjectId, headerName, task, headerCanWrite),
+                )}
               </View>
             )}
 

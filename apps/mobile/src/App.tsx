@@ -23,6 +23,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkProjectsCache,
+  teamworkTimeQueue,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
@@ -88,6 +89,7 @@ export default function App() {
         void teamworkBriefCache.clear();
         void teamworkProjectsCache.clear();
         void teamworkCaptureQueue.clear();
+        void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
     }
@@ -107,6 +109,7 @@ export default function App() {
         clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
         clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+        clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
     }

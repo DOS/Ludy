@@ -15,6 +15,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkProjectsCache,
+  teamworkTimeQueue,
 } from '../../runtime.ts';
 import {
   Banner,
@@ -84,6 +85,32 @@ import {
   type TeamworkQueueScope,
 } from './offline-queue.ts';
 import { QuickCaptureSheet, type QuickCaptureSubmitDraft } from './QuickCaptureSheet.tsx';
+import {
+  QuickTimeLogSheet,
+  RunningTimerBanner,
+  type PendingTimerConflictState,
+  type QuickTimeLogDraft,
+  type StartTimerDraft,
+  type TimeLogProjectOption,
+  type TimeLogTarget,
+} from './QuickTimeLogSheet.tsx';
+import {
+  buildLogTimeStartedAtIso,
+  computeElapsedDurationMinutes,
+  computeWeekStartIso,
+  extractActiveTimerFromWeeklyGrid,
+  formatHoursLabel,
+  loadWeeklyTimesheetFromServer,
+  startProjectTimerOnServer,
+  stopProjectTimerOnServer,
+  summarizeWeeklyTimesheetPulse,
+} from './time-model.ts';
+import {
+  MAX_OFFLINE_TIME_OPS,
+  flushTeamworkTimeQueue,
+  type PersistedActiveTimer,
+  type QueuedTimeOperation,
+} from './time-queue.ts';
 import { VyDailyBriefCard } from './VyDailyBriefCard.tsx';
 
 export interface TeamworkWorkspaceScreenProps {
@@ -169,6 +196,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [myWorkFeedback, setMyWorkFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [timeLogOpen, setTimeLogOpen] = useState(false);
+  const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
+  const [activeTimer, setActiveTimer] = useState<PersistedActiveTimer | null>(null);
+  const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
+  const [startingTimer, setStartingTimer] = useState(false);
+  const [stoppingTimer, setStoppingTimer] = useState(false);
+  const [submittingTimeLog, setSubmittingTimeLog] = useState(false);
+  const [syncingTimeQueue, setSyncingTimeQueue] = useState(false);
+  const [timerConflict, setTimerConflict] = useState<PendingTimerConflictState | null>(null);
+  const [timeFeedback, setTimeFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [hydratingLocal, setHydratingLocal] = useState(true);
   const [todayIso, setTodayIso] = useState(() => todayIsoInTimeZone(timeZone));
 
@@ -177,6 +214,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   activeScopeRef.current = { serverUrl, orgId: effectiveOrgId, orgSlug, userId };
   const projectsSnapshotRef = useRef<CachedTeamworkProjectsSnapshot | null>(projectsSnapshot);
   projectsSnapshotRef.current = projectsSnapshot;
+  const activeTimerRef = useRef<PersistedActiveTimer | null>(activeTimer);
+  activeTimerRef.current = activeTimer;
+  const queuedTimeOpsRef = useRef<QueuedTimeOperation[]>(queuedTimeOps);
+  queuedTimeOpsRef.current = queuedTimeOps;
+  const startingTimerRef = useRef(false);
+  const stoppingTimerRef = useRef(false);
+  const submittingTimeLogRef = useRef(false);
   const taskActionLockRef = useRef(createTaskActionLock());
   const commentingTaskIdsRef = useRef<Set<string>>(new Set());
   const loadingCommentsTaskIdsRef = useRef<Set<string>>(new Set());
@@ -226,9 +270,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setLoadingCommentsTaskIds(new Set());
       setCommentsErrorByTaskId({});
       setProjectsFeedback(null);
+      setTimeLogOpen(false);
+      setTimeLogTarget(null);
+      setTimerConflict(null);
+      setTimeFeedback(null);
+      setStartingTimer(false);
+      setStoppingTimer(false);
+      setSubmittingTimeLog(false);
+      setSyncingTimeQueue(false);
       taskActionLockRef.current = createTaskActionLock();
     }
     setQueuedItems([]);
+    setActiveTimer(null);
+    setQueuedTimeOps([]);
     onPendingCountChangeRef.current?.(0);
 
     if (!allowed || !userId) {
@@ -280,6 +334,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               userId,
             })
           : [];
+        const loadedTimeState = resolvedOrg
+          ? await teamworkTimeQueue.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : { activeTimer: null, items: [] };
 
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
@@ -287,7 +349,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setCachedAlerts(loadedAlerts);
         setProjectsSnapshot(loadedProjects);
         setQueuedItems(loadedQueue);
-        onPendingCountChangeRef.current?.(loadedQueue.length);
+        setActiveTimer(loadedTimeState.activeTimer);
+        setQueuedTimeOps(loadedTimeState.items);
+        onPendingCountChangeRef.current?.(loadedQueue.length + loadedTimeState.items.length);
       } finally {
         if (!cancelled) setHydratingLocal(false);
       }
@@ -346,6 +410,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         selectedProjectId ?? '',
       ] as const,
     [serverUrl, orgId, orgSlug, userId, role, selectedProjectId],
+  );
+
+  const weekStartOn = useMemo(() => computeWeekStartIso(todayIso), [todayIso]);
+
+  const weeklyTimesheetQueryKey = useMemo(
+    () =>
+      [
+        'teamwork',
+        'weeklyTimesheet',
+        serverUrl,
+        orgId ?? '',
+        orgSlug,
+        userId ?? '',
+        role,
+        weekStartOn,
+        timeZone,
+      ] as const,
+    [serverUrl, orgId, orgSlug, userId, role, weekStartOn, timeZone],
   );
 
   const myWorkQuery = useQuery({
@@ -442,7 +524,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const projectsListQuery = useQuery({
     queryKey: projectsListQueryKey,
-    enabled: Boolean(allowed && !isReadOnly && orgId && userId && subTab === 'projects'),
+    enabled: Boolean(
+      allowed && !isReadOnly && orgId && userId && (subTab === 'projects' || timeLogOpen),
+    ),
     retry: false,
     queryFn: async () => {
       if (!orgId || !userId) {
@@ -557,6 +641,159 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
+  const weeklyTimesheetQuery = useQuery({
+    queryKey: weeklyTimesheetQueryKey,
+    enabled: Boolean(allowed && !isReadOnly && orgId && userId),
+    retry: false,
+    queryFn: async () => {
+      if (!orgId || !userId) {
+        return { ok: false as const, kind: 'auth' as const, code: null, message: null };
+      }
+      return loadWeeklyTimesheetFromServer({
+        client,
+        role,
+        weekStartOn,
+        timeZone,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+    },
+  });
+
+  // Sync combined pending offline count (quick capture + time tracking) to parent tab badge.
+  const totalPendingSyncCount = queuedItems.length + queuedTimeOps.length;
+  useEffect(() => {
+    onPendingCountChangeRef.current?.(totalPendingSyncCount);
+  }, [totalPendingSyncCount]);
+
+  // Reconcile server running timer from weeklyGrid without clobbering offline-started timers or pending offline stops.
+  useEffect(() => {
+    const outcome = weeklyTimesheetQuery.data;
+    if (!outcome || !outcome.ok || !queueScope || hydratingLocal || !isScopeStillActive()) return;
+    const grid = outcome.value;
+    const serverTimer = extractActiveTimerFromWeeklyGrid(grid);
+    const localTimer = activeTimerRef.current;
+    const startEpoch = teamworkTimeQueue.epoch();
+
+    if (serverTimer) {
+      const hasPendingStop = queuedTimeOpsRef.current.some(
+        (op) =>
+          op.kind === 'stop-timer' &&
+          (op.entryId === serverTimer.serverEntryId ||
+            (!op.entryId && op.projectId === serverTimer.projectId)),
+      );
+      if (hasPendingStop) return;
+      if (localTimer && localTimer.origin === 'offline') return;
+      const alreadyMatches =
+        localTimer &&
+        localTimer.origin === 'server' &&
+        localTimer.serverEntryId === serverTimer.serverEntryId &&
+        localTimer.projectId === serverTimer.projectId &&
+        localTimer.taskId === serverTimer.taskId &&
+        localTimer.startedAt === serverTimer.startedAt;
+      if (alreadyMatches) return;
+      const nextTimer: PersistedActiveTimer = {
+        origin: 'server',
+        serverEntryId: serverTimer.serverEntryId,
+        projectId: serverTimer.projectId,
+        projectName: serverTimer.projectName,
+        taskId: serverTimer.taskId,
+        taskTitle: serverTimer.taskTitle,
+        startedAt: serverTimer.startedAt,
+        billable: serverTimer.billable,
+        note: serverTimer.note,
+      };
+      setActiveTimer(nextTimer);
+      void teamworkTimeQueue
+        .setActiveTimer(queueScope, nextTimer, { expectedEpoch: startEpoch, isScopeStillActive })
+        .catch(() => undefined);
+    } else if (grid.totals.runningCount === 0 && localTimer?.origin === 'server') {
+      const parsedStartMs = Date.parse(localTimer.startedAt);
+      const localStartYmd = Number.isFinite(parsedStartMs)
+        ? todayIsoInTimeZone(timeZone, parsedStartMs)
+        : '';
+      if (localStartYmd >= grid.weekStartOn && localStartYmd <= grid.weekEndOn) {
+        setActiveTimer(null);
+        void teamworkTimeQueue
+          .setActiveTimer(queueScope, null, { expectedEpoch: startEpoch, isScopeStillActive })
+          .catch(() => undefined);
+      }
+    }
+  }, [weeklyTimesheetQuery.data, queueScope, hydratingLocal, isScopeStillActive, timeZone]);
+
+  const runTimeQueueFlush = useCallback(
+    async (options: { forceRetry: boolean; showFeedback: boolean }) => {
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
+      setSyncingTimeQueue(true);
+      try {
+        const result = await flushTeamworkTimeQueue({
+          queue: teamworkTimeQueue,
+          scope: queueScope,
+          client,
+          forceRetry: options.forceRetry,
+          isScopeStillActive,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || result.stoppedReason === 'stale') return;
+        setActiveTimer(result.state.activeTimer);
+        setQueuedTimeOps(result.state.items);
+
+        if (result.syncedCount > 0) {
+          void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+          void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+        }
+
+        if (options.showFeedback) {
+          if (result.syncedCount > 0 && result.remainingCount === 0) {
+            const text =
+              result.clampedCount > 0
+                ? t('teamwork.time.feedback.flushClamped', { count: String(result.syncedCount) })
+                : t('teamwork.time.feedback.flushDone', { count: String(result.syncedCount) });
+            setTimeFeedback({ tone: result.clampedCount > 0 ? 'warn' : 'info', text });
+          } else if (result.syncedCount > 0 && result.remainingCount > 0) {
+            setTimeFeedback({
+              tone: 'warn',
+              text: t('teamwork.time.feedback.flushPartial', {
+                synced: String(result.syncedCount),
+                remaining: String(result.remainingCount),
+              }),
+            });
+          } else if (result.stoppedReason === 'offline') {
+            setTimeFeedback({ tone: 'warn', text: t('teamwork.time.feedback.queuedOffline') });
+          } else if (result.stoppedReason === 'mfa') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (result.stoppedReason === 'auth') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+          } else if (result.stoppedReason === 'module_off') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+          } else if (
+            result.remainingCount > 0 &&
+            result.state.items.some((item) => item.status === 'failed')
+          ) {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
+          }
+        }
+      } catch {
+        if (options.showFeedback && isScopeStillActive()) {
+          setTimeFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
+        }
+      } finally {
+        setSyncingTimeQueue(false);
+      }
+    },
+    [
+      allowed,
+      isReadOnly,
+      effectiveOrgId,
+      userId,
+      queueScope,
+      client,
+      isScopeStillActive,
+      qc,
+      weeklyTimesheetQueryKey,
+      projectsListQueryKey,
+    ],
+  );
+
   const runQueueFlush = useCallback(
     async (options: { forceRetry: boolean; showFeedback: boolean }) => {
       if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
@@ -572,7 +809,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         if (!isScopeStillActive() || result.stoppedReason === 'stale') return;
         setQueuedItems(result.items);
-        onPendingCountChange?.(result.items.length);
 
         if (result.syncedTodos > 0) {
           void qc.invalidateQueries({ queryKey: myWorkQueryKey });
@@ -620,7 +856,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       queueScope,
       client,
       isScopeStillActive,
-      onPendingCountChange,
       qc,
       myWorkQueryKey,
     ],
@@ -644,7 +879,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     wasReadOnlyRef.current = false;
     const scopeToken = `${serverUrl}|${effectiveOrgId}|${orgSlug}|${userId}`;
     const pendingItems = queuedItemsRef.current;
-    if (pendingItems.length === 0) {
+    const pendingTimeOps = queuedTimeOpsRef.current;
+    if (pendingItems.length === 0 && pendingTimeOps.length === 0) {
       autoFlushedScopeRef.current = scopeToken;
       return;
     }
@@ -652,13 +888,27 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const firstHydratedOnline = autoFlushedScopeRef.current !== scopeToken;
     if (!transitionedOnline && !firstHydratedOnline) return;
     autoFlushedScopeRef.current = scopeToken;
-    const hasPending = pendingItems.some((item) => item.status === 'pending');
-    if (transitionedOnline || hasPending) {
+    const hasPendingCapture = pendingItems.some((item) => item.status === 'pending');
+    if (pendingItems.length > 0 && (transitionedOnline || hasPendingCapture)) {
       void runQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
     }
-  }, [allowed, isReadOnly, serverUrl, effectiveOrgId, orgSlug, userId, hydratingLocal, runQueueFlush]);
+    const hasPendingTime = pendingTimeOps.some((item) => item.status === 'pending');
+    if (pendingTimeOps.length > 0 && (transitionedOnline || hasPendingTime)) {
+      void runTimeQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
+    }
+  }, [
+    allowed,
+    isReadOnly,
+    serverUrl,
+    effectiveOrgId,
+    orgSlug,
+    userId,
+    hydratingLocal,
+    runQueueFlush,
+    runTimeQueueFlush,
+  ]);
 
-  // Flush pending captures, refresh local day rollover, and clear stale offline state when app returns to foreground.
+  // Flush pending captures and time operations, refresh local day rollover, and clear stale offline state on foreground resume.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') return;
@@ -666,7 +916,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (!allowed || isReadOnly || !effectiveOrgId || !userId) return;
       void qc.invalidateQueries({ queryKey: myWorkQueryKey });
       void qc.invalidateQueries({ queryKey: alertsQueryKey });
-      if (subTab === 'projects') {
+      void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+      if (subTab === 'projects' || timeLogOpen) {
         void qc.invalidateQueries({ queryKey: projectsListQueryKey });
         if (selectedProjectId) {
           void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
@@ -674,6 +925,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (queuedItemsRef.current.some((item) => item.status === 'pending')) {
         void runQueueFlush({ forceRetry: false, showFeedback: false });
+      }
+      if (queuedTimeOpsRef.current.some((item) => item.status === 'pending')) {
+        void runTimeQueueFlush({ forceRetry: false, showFeedback: false });
       }
     });
     return () => subscription.remove();
@@ -683,13 +937,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     effectiveOrgId,
     userId,
     runQueueFlush,
+    runTimeQueueFlush,
     timeZone,
     qc,
     myWorkQueryKey,
     alertsQueryKey,
+    weeklyTimesheetQueryKey,
     projectsListQueryKey,
     projectBoardQueryKey,
     subTab,
+    timeLogOpen,
     selectedProjectId,
   ]);
 
@@ -712,11 +969,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       await Promise.all([
         myWorkQuery.refetch(),
         alertsQuery.refetch(),
-        ...(subTab === 'projects' ? [projectsListQuery.refetch()] : []),
+        weeklyTimesheetQuery.refetch(),
+        ...(subTab === 'projects' || timeLogOpen ? [projectsListQuery.refetch()] : []),
         ...(subTab === 'projects' && selectedProjectId ? [projectBoardQuery.refetch()] : []),
       ]);
       if (queuedItems.length > 0) {
         await runQueueFlush({ forceRetry: true, showFeedback: true });
+      }
+      if (queuedTimeOps.length > 0) {
+        await runTimeQueueFlush({ forceRetry: true, showFeedback: true });
       }
     } finally {
       setVerifyingMfa(false);
@@ -876,7 +1137,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
 
       setQueuedItems(enqueued.items);
-      onPendingCountChange?.(enqueued.items.length);
 
       if (!isReadOnly && effectiveOrgId && userId) {
         setSyncingQueue(true);
@@ -903,7 +1163,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
         if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
         setQueuedItems(flushed.items);
-        onPendingCountChange?.(flushed.items.length);
         if (flushed.syncedTodos > 0) {
           void qc.invalidateQueries({ queryKey: myWorkQueryKey });
         }
@@ -956,7 +1215,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     });
     if (!isScopeStillActive()) return;
     setQueuedItems(remaining);
-    onPendingCountChange?.(remaining.length);
   }
 
   async function handleRetryQueuedItem(itemId: string) {
@@ -1197,6 +1455,589 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     }
   }
 
+  const handleOpenTimeLog = useCallback(
+    (target?: TimeLogTarget) => {
+      setTimeLogTarget(target ?? null);
+      setTimeFeedback(null);
+      setTimerConflict(null);
+      setTimeLogOpen(true);
+      if (!isReadOnly) {
+        void weeklyTimesheetQuery.refetch();
+        if (!projectsSnapshotRef.current) {
+          void projectsListQuery.refetch();
+        }
+      }
+    },
+    [isReadOnly, weeklyTimesheetQuery, projectsListQuery],
+  );
+
+  async function handleStartTimer(
+    draft: StartTimerDraft,
+    options?: { stopExisting?: boolean },
+  ): Promise<boolean> {
+    if (!allowed || !queueScope || startingTimerRef.current) return false;
+    startingTimerRef.current = true;
+    setStartingTimer(true);
+    setTimeFeedback(null);
+    const startEpoch = teamworkTimeQueue.epoch();
+
+    try {
+      const startOfflineLocal = async (): Promise<boolean> => {
+        if (activeTimerRef.current && !options?.stopExisting) {
+          setTimeFeedback({ tone: 'warn', text: t('teamwork.time.timer.conflictTitle') });
+          return false;
+        }
+        const offlineTimer: PersistedActiveTimer = {
+          origin: 'offline',
+          serverEntryId: null,
+          projectId: draft.projectId,
+          projectName: draft.projectName,
+          taskId: draft.taskId,
+          taskTitle: draft.taskTitle,
+          startedAt: new Date().toISOString(),
+          billable: draft.billable,
+          note: draft.note,
+        };
+        const persisted = await teamworkTimeQueue.setActiveTimer(queueScope, offlineTimer, {
+          expectedEpoch: startEpoch,
+          isScopeStillActive,
+        });
+        if (!isScopeStillActive()) return false;
+        if (!persisted.saved) {
+          setTimeFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
+          return false;
+        }
+        setActiveTimer(persisted.state.activeTimer);
+        setQueuedTimeOps(persisted.state.items);
+        setTimerConflict(null);
+        setTimeFeedback({
+          tone: 'warn',
+          text: t('teamwork.time.feedback.startedOffline', { project: draft.projectName }),
+        });
+        return true;
+      };
+
+      if (isReadOnly) {
+        return await startOfflineLocal();
+      }
+
+      const outcome = await startProjectTimerOnServer({
+        client,
+        role,
+        projectId: draft.projectId,
+        taskId: draft.taskId,
+        billable: draft.billable,
+        note: draft.note,
+        stopExisting: options?.stopExisting === true,
+        crypto: deviceCrypto,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return false;
+
+      if (outcome.ok) {
+        const nextTimer: PersistedActiveTimer = {
+          origin: 'server',
+          serverEntryId: outcome.value.entry.id,
+          projectId: outcome.value.entry.projectId,
+          projectName: draft.projectName,
+          taskId: outcome.value.entry.taskId,
+          taskTitle: draft.taskTitle,
+          startedAt: outcome.value.entry.startedAt,
+          billable: outcome.value.entry.billable,
+          note: outcome.value.entry.note ?? '',
+        };
+        const persisted = await teamworkTimeQueue.setActiveTimer(queueScope, nextTimer, {
+          expectedEpoch: startEpoch,
+          isScopeStillActive,
+        });
+        if (!isScopeStillActive()) return false;
+        setActiveTimer(persisted.saved ? persisted.state.activeTimer : nextTimer);
+        setTimerConflict(null);
+        setTimeFeedback({
+          tone: 'info',
+          text: options?.stopExisting
+            ? t('teamwork.time.feedback.switched', { project: draft.projectName })
+            : t('teamwork.time.feedback.started', { project: draft.projectName }),
+        });
+        void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+        return true;
+      }
+
+      if (
+        outcome.kind === 'conflict' &&
+        (outcome.conflict || outcome.code === 'TIMER_ALREADY_RUNNING')
+      ) {
+        setTimerConflict({ conflict: outcome.conflict ?? null, requested: draft });
+        setTimeFeedback({ tone: 'warn', text: t('teamwork.time.timer.conflictTitle') });
+        return false;
+      }
+      if (outcome.kind === 'offline') {
+        return await startOfflineLocal();
+      }
+      if (outcome.kind === 'mfa') {
+        setTimeFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+      } else if (outcome.kind === 'auth') {
+        setTimeFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+      } else if (outcome.kind === 'module-disabled') {
+        setTimeFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+      } else if (outcome.kind === 'forbidden') {
+        setTimeFeedback({ tone: 'danger', text: t('teamwork.error.forbidden') });
+      } else {
+        setTimeFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
+      }
+      return false;
+    } finally {
+      startingTimerRef.current = false;
+      if (isScopeStillActive()) {
+        setStartingTimer(false);
+      }
+    }
+  }
+
+  async function handleStopTimer(): Promise<boolean> {
+    const current = activeTimerRef.current;
+    if (!allowed || !queueScope || !current || stoppingTimerRef.current) return false;
+    stoppingTimerRef.current = true;
+    setStoppingTimer(true);
+    setTimeFeedback(null);
+    const startEpoch = teamworkTimeQueue.epoch();
+    const stoppedAtMs = Date.now();
+    const stoppedAtIso = new Date(stoppedAtMs).toISOString();
+    const elapsed = computeElapsedDurationMinutes(current.startedAt, stoppedAtMs);
+
+    const publishFeedback = (banner: TeamworkFeedbackBanner) => {
+      setTimeFeedback(banner);
+      if (!timeLogOpen) {
+        setMyWorkFeedback(banner);
+        setProjectsFeedback(banner);
+      }
+    };
+
+    try {
+      if (current.origin === 'offline') {
+        const enqueued = await teamworkTimeQueue.enqueueLogTime(
+          queueScope,
+          {
+            projectId: current.projectId,
+            projectName: current.projectName,
+            taskId: current.taskId,
+            taskTitle: current.taskTitle,
+            startedAt: current.startedAt,
+            durationMinutes: elapsed.durationMinutes,
+            billable: current.billable,
+            note: current.note,
+            clampedToMax: elapsed.clampedToMax,
+            clearActiveTimer: true,
+          },
+          { crypto: deviceCrypto, now: () => stoppedAtMs },
+          { expectedEpoch: startEpoch, isScopeStillActive },
+        );
+        if (!isScopeStillActive()) return false;
+        if (!enqueued.ok) {
+          publishFeedback({
+            tone: 'danger',
+            text:
+              enqueued.reason === 'queue_full'
+                ? t('teamwork.time.validation.queueFull', { max: String(MAX_OFFLINE_TIME_OPS) })
+                : enqueued.reason === 'too_large'
+                  ? t('teamwork.time.validation.queueTooLarge')
+                  : t('teamwork.time.feedback.actionFailed'),
+          });
+          return false;
+        }
+        setActiveTimer(enqueued.state.activeTimer);
+        setQueuedTimeOps(enqueued.state.items);
+
+        if (!isReadOnly && effectiveOrgId && userId) {
+          setSyncingTimeQueue(true);
+          try {
+            const flushed = await flushTeamworkTimeQueue({
+              queue: teamworkTimeQueue,
+              scope: queueScope,
+              client,
+              forceRetry: false,
+              isScopeStillActive,
+              onKernelError: (err) => void session.reportKernelError(err),
+            });
+            if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+            setActiveTimer(flushed.state.activeTimer);
+            setQueuedTimeOps(flushed.state.items);
+            if (flushed.syncedCount > 0) {
+              void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
+              void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+              void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+            }
+            const hoursLabel = formatHoursLabel(elapsed.durationMinutes, locale);
+            if (flushed.syncedCount > 0 && flushed.remainingCount === 0) {
+              publishFeedback({
+                tone: elapsed.clampedToMax || flushed.clampedCount > 0 ? 'warn' : 'info',
+                text:
+                  elapsed.clampedToMax || flushed.clampedCount > 0
+                    ? t('teamwork.time.feedback.stoppedClamped', {
+                        hours: hoursLabel,
+                        project: current.projectName,
+                      })
+                    : t('teamwork.time.feedback.stopped', {
+                        hours: hoursLabel,
+                        project: current.projectName,
+                      }),
+              });
+            } else if (flushed.syncedCount > 0 && flushed.remainingCount > 0) {
+              publishFeedback({
+                tone: 'warn',
+                text: t('teamwork.time.feedback.flushPartial', {
+                  synced: String(flushed.syncedCount),
+                  remaining: String(flushed.remainingCount),
+                }),
+              });
+            } else if (flushed.stoppedReason === 'mfa') {
+              publishFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+            } else if (flushed.stoppedReason === 'auth') {
+              publishFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+            } else if (flushed.stoppedReason === 'module_off') {
+              publishFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+            } else {
+              publishFeedback({
+                tone: 'warn',
+                text: t('teamwork.time.feedback.queuedOffline'),
+              });
+            }
+          } catch {
+            if (isScopeStillActive()) {
+              publishFeedback({
+                tone: 'warn',
+                text: t('teamwork.time.feedback.queuedOffline'),
+              });
+            }
+          } finally {
+            setSyncingTimeQueue(false);
+          }
+        } else {
+          publishFeedback({
+            tone: 'warn',
+            text: t('teamwork.time.feedback.queuedOffline'),
+          });
+        }
+        return true;
+      }
+
+      // Server-origin active timer: write-ahead enqueue stop-timer with immutable idempotencyKey + atomic clearActiveTimer.
+      const enqueued = await teamworkTimeQueue.enqueueStopTimer(
+        queueScope,
+        {
+          entryId: current.serverEntryId,
+          projectId: current.projectId,
+          projectName: current.projectName,
+          taskId: current.taskId,
+          taskTitle: current.taskTitle,
+          startedAt: current.startedAt,
+          stoppedAt: stoppedAtIso,
+          estimatedMinutes: elapsed.durationMinutes,
+          billable: current.billable,
+          note: current.note,
+          clearActiveTimer: true,
+        },
+        { crypto: deviceCrypto, now: () => stoppedAtMs },
+        { expectedEpoch: startEpoch, isScopeStillActive },
+      );
+      if (!isScopeStillActive()) return false;
+
+      if (!enqueued.ok) {
+        if (enqueued.reason === 'queue_full' && !isReadOnly) {
+          // Queue is full while online: fall back to direct server stop so the user can still stop their timer.
+          const direct = await stopProjectTimerOnServer({
+            client,
+            role,
+            entryId: current.serverEntryId,
+            projectId: current.projectId,
+            billable: current.billable,
+            note: current.note,
+            crypto: deviceCrypto,
+            onKernelError: (err) => void session.reportKernelError(err),
+          });
+          if (!isScopeStillActive()) return false;
+          if (direct.ok || (!direct.ok && direct.alreadyStopped)) {
+            const cleared = await teamworkTimeQueue.setActiveTimer(queueScope, null, {
+              expectedEpoch: startEpoch,
+              isScopeStillActive,
+            });
+            if (!isScopeStillActive()) return false;
+            setActiveTimer(cleared.state.activeTimer);
+            setQueuedTimeOps(cleared.state.items);
+            void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+            if (direct.ok) {
+              const finalMinutes = direct.value.entry.durationMinutes ?? elapsed.durationMinutes;
+              publishFeedback({
+                tone: direct.value.clampedToMax ? 'warn' : 'info',
+                text: direct.value.clampedToMax
+                  ? t('teamwork.time.feedback.stoppedClamped', {
+                      hours: formatHoursLabel(finalMinutes, locale),
+                      project: current.projectName,
+                    })
+                  : t('teamwork.time.feedback.stopped', {
+                      hours: formatHoursLabel(finalMinutes, locale),
+                      project: current.projectName,
+                    }),
+              });
+            } else {
+              publishFeedback({
+                tone: 'info',
+                text: t('teamwork.time.feedback.stoppedAlready'),
+              });
+            }
+            return true;
+          }
+        }
+        publishFeedback({
+          tone: 'danger',
+          text:
+            enqueued.reason === 'queue_full'
+              ? t('teamwork.time.validation.queueFull', { max: String(MAX_OFFLINE_TIME_OPS) })
+              : enqueued.reason === 'too_large'
+                ? t('teamwork.time.validation.queueTooLarge')
+                : t('teamwork.time.feedback.actionFailed'),
+        });
+        return false;
+      }
+
+      setActiveTimer(enqueued.state.activeTimer);
+      setQueuedTimeOps(enqueued.state.items);
+
+      if (!isReadOnly && effectiveOrgId && userId) {
+        setSyncingTimeQueue(true);
+        try {
+          const flushed = await flushTeamworkTimeQueue({
+            queue: teamworkTimeQueue,
+            scope: queueScope,
+            client,
+            forceRetry: false,
+            isScopeStillActive,
+            onKernelError: (err) => void session.reportKernelError(err),
+          });
+          if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+          setActiveTimer(flushed.state.activeTimer);
+          setQueuedTimeOps(flushed.state.items);
+          if (flushed.syncedCount > 0) {
+            void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+          }
+          if (flushed.resolvedAlreadyStoppedCount > 0 && flushed.syncedStopCount === 0) {
+            publishFeedback({
+              tone: 'info',
+              text: t('teamwork.time.feedback.stoppedAlready'),
+            });
+          } else if (flushed.syncedCount > 0 && flushed.remainingCount === 0) {
+            const hoursLabel = formatHoursLabel(elapsed.durationMinutes, locale);
+            publishFeedback({
+              tone: flushed.clampedCount > 0 ? 'warn' : 'info',
+              text:
+                flushed.clampedCount > 0
+                  ? t('teamwork.time.feedback.stoppedClamped', {
+                      hours: hoursLabel,
+                      project: current.projectName,
+                    })
+                  : t('teamwork.time.feedback.stopped', {
+                      hours: hoursLabel,
+                      project: current.projectName,
+                    }),
+            });
+          } else if (flushed.syncedCount > 0 && flushed.remainingCount > 0) {
+            publishFeedback({
+              tone: 'warn',
+              text: t('teamwork.time.feedback.flushPartial', {
+                synced: String(flushed.syncedCount),
+                remaining: String(flushed.remainingCount),
+              }),
+            });
+          } else if (flushed.stoppedReason === 'mfa') {
+            publishFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (flushed.stoppedReason === 'auth') {
+            publishFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+          } else if (flushed.stoppedReason === 'module_off') {
+            publishFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+          } else {
+            publishFeedback({
+              tone: 'warn',
+              text: t('teamwork.time.feedback.stopQueuedOffline'),
+            });
+          }
+        } catch {
+          if (isScopeStillActive()) {
+            publishFeedback({
+              tone: 'warn',
+              text: t('teamwork.time.feedback.stopQueuedOffline'),
+            });
+          }
+        } finally {
+          setSyncingTimeQueue(false);
+        }
+      } else {
+        publishFeedback({
+          tone: 'warn',
+          text: t('teamwork.time.feedback.stopQueuedOffline'),
+        });
+      }
+      return true;
+    } finally {
+      stoppingTimerRef.current = false;
+      if (isScopeStillActive()) {
+        setStoppingTimer(false);
+      }
+    }
+  }
+
+  async function handleSubmitQuickLog(draft: QuickTimeLogDraft): Promise<boolean> {
+    if (!allowed || !queueScope || submittingTimeLogRef.current) return false;
+    submittingTimeLogRef.current = true;
+    setSubmittingTimeLog(true);
+    setTimeFeedback(null);
+    const startEpoch = teamworkTimeQueue.epoch();
+    const nowMs = Date.now();
+    const startedAt = buildLogTimeStartedAtIso(draft.workDate, timeZone, nowMs);
+
+    try {
+      const enqueued = await teamworkTimeQueue.enqueueLogTime(
+        queueScope,
+        {
+          projectId: draft.projectId,
+          projectName: draft.projectName,
+          taskId: draft.taskId,
+          taskTitle: draft.taskTitle,
+          startedAt,
+          durationMinutes: draft.durationMinutes,
+          billable: draft.billable,
+          note: draft.note,
+        },
+        { crypto: deviceCrypto, now: () => nowMs },
+        { expectedEpoch: startEpoch, isScopeStillActive },
+      );
+      if (!isScopeStillActive()) return false;
+      if (!enqueued.ok) {
+        setTimeFeedback({
+          tone: 'danger',
+          text:
+            enqueued.reason === 'queue_full'
+              ? t('teamwork.time.validation.queueFull', { max: String(MAX_OFFLINE_TIME_OPS) })
+              : enqueued.reason === 'too_large'
+                ? t('teamwork.time.validation.queueTooLarge')
+                : t('teamwork.time.feedback.actionFailed'),
+        });
+        return false;
+      }
+      setActiveTimer(enqueued.state.activeTimer);
+      setQueuedTimeOps(enqueued.state.items);
+
+      if (!isReadOnly && effectiveOrgId && userId) {
+        setSyncingTimeQueue(true);
+        try {
+          const flushed = await flushTeamworkTimeQueue({
+            queue: teamworkTimeQueue,
+            scope: queueScope,
+            client,
+            forceRetry: false,
+            isScopeStillActive,
+            onKernelError: (err) => void session.reportKernelError(err),
+          });
+          if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+          setActiveTimer(flushed.state.activeTimer);
+          setQueuedTimeOps(flushed.state.items);
+          if (flushed.syncedCount > 0) {
+            void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+          }
+          if (flushed.syncedCount > 0 && flushed.remainingCount === 0) {
+            setTimeFeedback({
+              tone: 'info',
+              text: t('teamwork.time.feedback.logged', {
+                hours: formatHoursLabel(draft.durationMinutes, locale),
+                project: draft.projectName,
+              }),
+            });
+          } else if (flushed.syncedCount > 0 && flushed.remainingCount > 0) {
+            setTimeFeedback({
+              tone: 'warn',
+              text: t('teamwork.time.feedback.flushPartial', {
+                synced: String(flushed.syncedCount),
+                remaining: String(flushed.remainingCount),
+              }),
+            });
+          } else if (flushed.stoppedReason === 'mfa') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (flushed.stoppedReason === 'auth') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
+          } else if (flushed.stoppedReason === 'module_off') {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+          } else if (flushed.stoppedReason === 'offline' || flushed.stoppedReason === 'busy') {
+            setTimeFeedback({ tone: 'warn', text: t('teamwork.time.feedback.queuedOffline') });
+          } else {
+            setTimeFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
+          }
+        } catch {
+          if (isScopeStillActive()) {
+            setTimeFeedback({ tone: 'warn', text: t('teamwork.time.feedback.queuedOffline') });
+          }
+        } finally {
+          setSyncingTimeQueue(false);
+        }
+      } else {
+        setTimeFeedback({ tone: 'warn', text: t('teamwork.time.feedback.queuedOffline') });
+      }
+      return true;
+    } finally {
+      submittingTimeLogRef.current = false;
+      if (isScopeStillActive()) {
+        setSubmittingTimeLog(false);
+      }
+    }
+  }
+
+  async function handleDiscardQueuedTimeOp(opId: string) {
+    if (!queueScope) return;
+    const startEpoch = teamworkTimeQueue.epoch();
+    const nextState = await teamworkTimeQueue.removeOp(queueScope, opId, {
+      expectedEpoch: startEpoch,
+      isScopeStillActive,
+    });
+    if (!isScopeStillActive()) return;
+    setActiveTimer(nextState.activeTimer);
+    setQueuedTimeOps(nextState.items);
+  }
+
+  async function handleRetryQueuedTimeOp(opId: string) {
+    if (!queueScope) return;
+    const startEpoch = teamworkTimeQueue.epoch();
+    const updated = await teamworkTimeQueue.updateItems(
+      queueScope,
+      (current) => ({
+        write: true,
+        items: current.map((op) =>
+          op.id === opId
+            ? {
+                ...op,
+                status: 'pending' as const,
+                attempts: 0,
+                nextRetryAt: null,
+                retryable: true,
+                lastErrorCode: null,
+                lastErrorMessage: null,
+                updatedAt: Date.now(),
+              }
+            : op,
+        ),
+      }),
+      { expectedEpoch: startEpoch, isScopeStillActive },
+    );
+    if (!isScopeStillActive()) return;
+    setActiveTimer(updated.state.activeTimer);
+    setQueuedTimeOps(updated.state.items);
+    if (!isReadOnly) {
+      await runTimeQueueFlush({ forceRetry: true, showFeedback: true });
+    }
+  }
+
   const queryOutcome = myWorkQuery.data;
   const serverOffline = Boolean(queryOutcome && !queryOutcome.ok && queryOutcome.kind === 'offline');
   const isOfflineOrReadOnly = isReadOnly || serverOffline;
@@ -1209,6 +2050,88 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const projectsOutcome = projectsListQuery.data;
   const projectBoardOutcome = projectBoardQuery.data;
+  const weeklyOutcome = weeklyTimesheetQuery.data;
+  const timeProjectsModuleOff = Boolean(
+    !isReadOnly &&
+      ((projectsOutcome && !projectsOutcome.ok && projectsOutcome.kind === 'module-disabled') ||
+        (weeklyOutcome && !weeklyOutcome.ok && weeklyOutcome.kind === 'module-disabled')),
+  );
+  const weeklyPulse = useMemo(() => {
+    if (!weeklyOutcome || !weeklyOutcome.ok) return null;
+    return summarizeWeeklyTimesheetPulse(weeklyOutcome.value, todayIso, locale);
+  }, [weeklyOutcome, todayIso, locale]);
+  const timeLogProjects = useMemo<TimeLogProjectOption[]>(() => {
+    const projectMap = new Map<
+      string,
+      { id: string; name: string; tasks: Map<string, { id: string; title: string; taskKey?: string | null }> }
+    >();
+    const ensureProject = (id: string, name: string) => {
+      const existing = projectMap.get(id);
+      if (existing) {
+        if (!existing.name && name) existing.name = name;
+        return existing;
+      }
+      const created = {
+        id,
+        name: name || id,
+        tasks: new Map<string, { id: string; title: string; taskKey?: string | null }>(),
+      };
+      projectMap.set(id, created);
+      return created;
+    };
+
+    for (const p of projectsSnapshot?.projects ?? []) {
+      ensureProject(p.id, p.name);
+    }
+    for (const board of projectsSnapshot?.boards ?? []) {
+      const entry = ensureProject(board.projectId, board.projectName);
+      for (const task of board.tasks) {
+        if (task.status === 'cancelled') continue;
+        entry.tasks.set(task.id, {
+          id: task.id,
+          title: task.title,
+          taskKey: task.taskKey,
+        });
+      }
+    }
+    for (const task of cachedSnapshot?.tasks ?? []) {
+      if (!task.projectId) continue;
+      const entry = ensureProject(task.projectId, task.projectName ?? task.projectId);
+      if (!entry.tasks.has(task.id)) {
+        entry.tasks.set(task.id, {
+          id: task.id,
+          title: task.title,
+          taskKey: null,
+        });
+      }
+    }
+    if (timeLogTarget) {
+      const entry = ensureProject(timeLogTarget.projectId, timeLogTarget.projectName);
+      if (timeLogTarget.taskId && timeLogTarget.taskTitle && !entry.tasks.has(timeLogTarget.taskId)) {
+        entry.tasks.set(timeLogTarget.taskId, {
+          id: timeLogTarget.taskId,
+          title: timeLogTarget.taskTitle,
+          taskKey: null,
+        });
+      }
+    }
+    if (activeTimer) {
+      const entry = ensureProject(activeTimer.projectId, activeTimer.projectName);
+      if (activeTimer.taskId && activeTimer.taskTitle && !entry.tasks.has(activeTimer.taskId)) {
+        entry.tasks.set(activeTimer.taskId, {
+          id: activeTimer.taskId,
+          title: activeTimer.taskTitle,
+          taskKey: null,
+        });
+      }
+    }
+
+    return Array.from(projectMap.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      tasks: Array.from(p.tasks.values()),
+    }));
+  }, [projectsSnapshot, cachedSnapshot, timeLogTarget, activeTimer]);
   const projectsServerOffline = Boolean(
     (projectsOutcome && !projectsOutcome.ok && projectsOutcome.kind === 'offline') ||
       (selectedProjectId &&
@@ -1264,7 +2187,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const resolvedDailyBriefSlot = useMemo(() => {
     if (renderDailyBriefSlot) {
-      return renderDailyBriefSlot({ alertCount, pendingSyncCount: queuedItems.length });
+      return renderDailyBriefSlot({ alertCount, pendingSyncCount: totalPendingSyncCount });
     }
     if (dailyBriefSlot !== undefined) {
       return dailyBriefSlot;
@@ -1292,7 +2215,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     renderDailyBriefSlot,
     dailyBriefSlot,
     alertCount,
-    queuedItems.length,
+    totalPendingSyncCount,
     allowed,
     serverUrl,
     effectiveOrgId,
@@ -1353,15 +2276,29 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           <View style={{ flex: 1 }}>
             <Title>{t('teamwork.title')}</Title>
           </View>
-          {!orgAccessBlocked && !notesModuleDisabled ? (
-            <PrimaryButton
-              label={t('teamwork.quickAddTrigger')}
-              accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
-              onPress={() => {
-                setCaptureDefaultKind('todo');
-                setSubTab('quick-capture');
-              }}
-            />
+          {!orgAccessBlocked ? (
+            <View style={styles.actionsRow}>
+              <SecondaryButton
+                label={
+                  queuedTimeOps.length > 0
+                    ? t('teamwork.time.triggerBadge', { count: String(queuedTimeOps.length) })
+                    : t('teamwork.time.trigger')
+                }
+                accessibilityLabel={t('teamwork.time.triggerA11y')}
+                onPress={() => handleOpenTimeLog()}
+              />
+              {!notesModuleDisabled ? (
+                <PrimaryButton
+                  label={t('teamwork.quickAddTrigger')}
+                  accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
+                  onPress={() => {
+                    setTimeLogOpen(false);
+                    setCaptureDefaultKind('todo');
+                    setSubTab('quick-capture');
+                  }}
+                />
+              ) : null}
+            </View>
           ) : null}
         </View>
 
@@ -1370,14 +2307,20 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.myWork')}
-              selected={subTab === 'my-work'}
-              onPress={() => setSubTab('my-work')}
+              selected={!timeLogOpen && subTab === 'my-work'}
+              onPress={() => {
+                setTimeLogOpen(false);
+                setSubTab('my-work');
+              }}
             />
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.projects')}
-              selected={subTab === 'projects'}
-              onPress={() => setSubTab('projects')}
+              selected={!timeLogOpen && subTab === 'projects'}
+              onPress={() => {
+                setTimeLogOpen(false);
+                setSubTab('projects');
+              }}
             />
             <ChoiceChip
               accessibilityRole="tab"
@@ -1386,8 +2329,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.tabs.alertsBadge', { count: String(alertCount) })
                   : t('teamwork.tabs.alerts')
               }
-              selected={subTab === 'alerts'}
-              onPress={() => setSubTab('alerts')}
+              selected={!timeLogOpen && subTab === 'alerts'}
+              onPress={() => {
+                setTimeLogOpen(false);
+                setSubTab('alerts');
+              }}
             />
             {!notesModuleDisabled ? (
               <ChoiceChip
@@ -1397,15 +2343,66 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                     ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
                     : t('teamwork.tabs.quickCapture')
                 }
-                selected={subTab === 'quick-capture'}
-                onPress={() => setSubTab('quick-capture')}
+                selected={!timeLogOpen && subTab === 'quick-capture'}
+                onPress={() => {
+                  setTimeLogOpen(false);
+                  setSubTab('quick-capture');
+                }}
               />
             ) : null}
           </View>
         ) : null}
       </View>
 
-      {blockingError &&
+      {!orgAccessBlocked && activeTimer && !timeLogOpen ? (
+        <RunningTimerBanner
+          activeTimer={activeTimer}
+          stopping={stoppingTimer}
+          onOpenSheet={() =>
+            handleOpenTimeLog({
+              projectId: activeTimer.projectId,
+              projectName: activeTimer.projectName,
+              taskId: activeTimer.taskId,
+              taskTitle: activeTimer.taskTitle,
+            })
+          }
+          onStopTimer={() => void handleStopTimer()}
+        />
+      ) : null}
+
+      {!orgAccessBlocked && timeLogOpen ? (
+        <QuickTimeLogSheet
+          locale={locale}
+          todayIso={todayIso}
+          timeZone={timeZone}
+          projects={timeLogProjects}
+          initialTarget={timeLogTarget}
+          activeTimer={activeTimer}
+          weeklyPulse={weeklyPulse}
+          weeklyLoading={weeklyTimesheetQuery.isPending}
+          projectsModuleOff={timeProjectsModuleOff}
+          queuedOps={queuedTimeOps}
+          canSaveOffline={Boolean(queueScope)}
+          isOfflineOrReadOnly={isOfflineOrReadOnly || projectsOfflineOrReadOnly}
+          startingTimer={startingTimer}
+          stoppingTimer={stoppingTimer}
+          submittingLog={submittingTimeLog}
+          syncingQueue={syncingTimeQueue}
+          timerConflict={timerConflict}
+          feedback={timeFeedback}
+          onClose={() => setTimeLogOpen(false)}
+          onStartTimer={(draft) => handleStartTimer(draft)}
+          onStopTimer={() => handleStopTimer()}
+          onSwitchConflictingTimer={(requested) =>
+            handleStartTimer(requested, { stopExisting: true })
+          }
+          onDismissTimerConflict={() => setTimerConflict(null)}
+          onSubmitQuickLog={(draft) => handleSubmitQuickLog(draft)}
+          onSyncQueueNow={() => void runTimeQueueFlush({ forceRetry: true, showFeedback: true })}
+          onRetryQueuedOp={(opId) => void handleRetryQueuedTimeOp(opId)}
+          onDiscardQueuedOp={(opId) => void handleDiscardQueuedTimeOp(opId)}
+        />
+      ) : blockingError &&
       (orgAccessBlocked ||
         subTab === 'my-work' ||
         (subTab === 'quick-capture' && notesModuleDisabled)) ? (
@@ -1589,6 +2586,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   void projectBoardQuery.refetch();
                 }
                 void projectsListQuery.refetch();
+                void weeklyTimesheetQuery.refetch();
+                if (queuedTimeOps.length > 0) {
+                  void runTimeQueueFlush({ forceRetry: true, showFeedback: false });
+                }
               }
             }}
             onSelectProject={(projectId) => {
@@ -1600,6 +2601,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
+            onOpenTimeLog={handleOpenTimeLog}
             onToggleTaskStatus={(projectId, task) =>
               void handleUpdateProjectTaskStatus(
                 projectId,
@@ -1786,16 +2788,22 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             setTodayIso(todayIsoInTimeZone(timeZone));
             if (!isReadOnly) {
               void myWorkQuery.refetch();
+              void weeklyTimesheetQuery.refetch();
               if (queuedItems.length > 0) {
                 void runQueueFlush({ forceRetry: true, showFeedback: false });
+              }
+              if (queuedTimeOps.length > 0) {
+                void runTimeQueueFlush({ forceRetry: true, showFeedback: false });
               }
             }
           }}
           onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
           onOpenQuickCapture={() => {
+            setTimeLogOpen(false);
             setCaptureDefaultKind('todo');
             setSubTab('quick-capture');
           }}
+          onOpenTimeLog={handleOpenTimeLog}
           onClearProjectFilter={() => setActiveProjectFilterId(null)}
           onCompleteTodo={(todo) => void handleCompleteTodo(todo)}
           onRescheduleTodo={(todo, dueOn) => void handleRescheduleTodo(todo, dueOn)}

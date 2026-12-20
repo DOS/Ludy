@@ -29,6 +29,7 @@ import {
   type MyWorkSectionKey,
 } from './model.ts';
 import type { QueuedTeamworkCaptureItem } from './offline-queue.ts';
+import type { TimeLogTarget } from './QuickTimeLogSheet.tsx';
 
 export interface TeamworkFeedbackBanner {
   tone: 'info' | 'warn' | 'danger';
@@ -52,6 +53,7 @@ export interface MyWorkMobileViewProps {
   onRefresh: () => void;
   onSyncNow: () => void;
   onOpenQuickCapture: () => void;
+  onOpenTimeLog?: ((target?: TimeLogTarget) => void) | undefined;
   onClearProjectFilter: () => void;
   onCompleteTodo: (todo: CachedMyWorkTodo) => void;
   onRescheduleTodo: (todo: CachedMyWorkTodo, dueOn: string) => void;
@@ -89,6 +91,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
     onRefresh,
     onSyncNow,
     onOpenQuickCapture,
+    onOpenTimeLog,
     onClearProjectFilter,
     onCompleteTodo,
     onRescheduleTodo,
@@ -303,6 +306,22 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
                 })}
               </Text>
             ) : null}
+          </View>
+        ) : null}
+        {onOpenTimeLog && task.projectId && task.projectName ? (
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={t('teamwork.time.trigger')}
+              accessibilityLabel={t('teamwork.time.taskTriggerA11y', { title: task.title })}
+              onPress={() =>
+                onOpenTimeLog({
+                  projectId: task.projectId ?? '',
+                  projectName: task.projectName ?? '',
+                  taskId: task.id,
+                  taskTitle: task.title,
+                })
+              }
+            />
           </View>
         ) : null}
       </View>
