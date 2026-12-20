@@ -123,6 +123,9 @@ const MACHINERY = new Set([
   // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges (otp_sha256, email_hash, attempts) for OTP-gated shared org note links (mirroring ADR-0062 portal_otp):
   // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_notes.note_share_otp',
+  // #10619 (Wave 34D Slice 1, step 0): short-lived hashed 6-digit email OTP challenges (otp_sha256, email_hash, attempts) for OTP-gated multi-page Wiki notebook share links (mirroring note_share_otp):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_notes.notebook_share_otp',
   // #5157 Step 0 / #5158 Slice 1 (Projects GitHub Integration, ADR-0060): idempotent sync delivery ledger
   // (carries RESTRICTIVE project_visibility alongside REVOKE ALL), per-connection webhook secret hashes, and
   // transient PAT raw webhook notice buffer (deleted on claim and by 10-minute keeping sweep). Definer-only with RLS
@@ -244,6 +247,12 @@ const PENDING_TABLES = new Set<string>([
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #8775 -> #8778 (Wave 19B Step 0 -> Slice 2, Refs #8774): ludy_notes.note_comment and ludy_notes.note_read_ack graduated to active RLS checks.
+  // #10619 (Wave 34D Slice 1, step 0): multi-page Wiki share links & OTP machinery + SOP onboarding packs/items/assignments. Land before their tables.
+  'ludy_notes.notebook_share_link',
+  'ludy_notes.notebook_share_otp',
+  'ludy_notes.sop_onboarding_assignment',
+  'ludy_notes.sop_onboarding_pack',
+  'ludy_notes.sop_onboarding_pack_item',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -479,6 +488,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
+  ['ludy_notes.notebook_share_link', () => 'false'], // Public multi-page Wiki share links for shared org notebooks (#10619); read in user and system contexts only, agent contexts read none.
+  ['ludy_notes.sop_onboarding_assignment', () => 'false'], // SOP onboarding pack member assignments (#10619); read in user and system contexts only, agent contexts read none.
+  ['ludy_notes.sop_onboarding_pack', () => 'false'], // SOP onboarding packs (#10619); read in user and system contexts only, agent contexts read none.
+  ['ludy_notes.sop_onboarding_pack_item', () => 'false'], // SOP onboarding pack items (#10619); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_feed', () => 'false'], // Per-member to-do ICS feed (#6748 / #6752, ADR-0067); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_filter', () => 'false'], // Author-only saved smart filters on My Work (#8350, ADR-0037); owner-only in user context, agent contexts read none.
@@ -787,6 +800,20 @@ const AUTHOR_ONLY = new Map<string, string>([
   ],
   // The system context reads shared notebooks (visibility = 'org'), never private ones (ADR-0037).
   ['ludy_notes.notebook', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  // A multi-page Wiki share link belongs to a shared ('org') notebook only (#10619): org members and the system context (for export) read it; only human users write/revoke it, never system or agents.
+  [
+    'ludy_notes.notebook_share_link',
+    "EXISTS (SELECT 1 FROM ludy_notes.notebook nb WHERE nb.org_id OPERATOR(pg_catalog.=) t.org_id AND nb.id OPERATOR(pg_catalog.=) t.notebook_id AND nb.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
+  // SOP onboarding pack assignments (#10619): assignee, whole-org owners/admins, and system context (for export) read them; only whole-org owners/admins write/delete them in a user context, never system or agents.
+  ['ludy_notes.sop_onboarding_assignment', 'true'],
+  // SOP onboarding packs (#10619): org members (active packs), whole-org owners/admins, and system context (for export) read them; only whole-org owners/admins write/delete them in a user context, never system or agents.
+  ['ludy_notes.sop_onboarding_pack', 'true'],
+  // SOP onboarding pack items reference shared ('org') SOP notes only (#10619): org members and system context (for export) read them; only whole-org owners/admins write/delete them in a user context, never system or agents.
+  [
+    'ludy_notes.sop_onboarding_pack_item',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
   // A to-do is its owner's alone, the system context's included.
   ['ludy_notes.todo', 'false'],
   // A member's personal to-do ICS feed (#6748 / #6752, ADR-0067): owner-only, the system context's included.
@@ -8526,6 +8553,113 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared notebook, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.notebook': { make: (o) => ({ setup: [{ table: 'ludy_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
+  // Wave 34D Slice 1 (#10619, step 0): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.notebook_share_link': {
+    make: (o) => {
+      const notebook = notesNotebookRow(o, 'org');
+      return {
+        setup: [{ table: 'ludy_notes.notebook', values: notebook }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          notebook_id: notebook.id,
+          token_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (Wave 34D Slice 1, #10619, step 0): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.notebook_share_otp': {
+    make: (o) => {
+      const notebook = notesNotebookRow(o, 'org');
+      const link = {
+        org_id: o.id,
+        id: randomUUID(),
+        notebook_id: notebook.id,
+        token_hash: hex64(),
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_notes.notebook', values: notebook },
+          { table: 'ludy_notes.notebook_share_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          share_link_id: link.id,
+          email: 'reader@example.com',
+          email_hash: hex64(),
+          ip_hash: hex64(),
+          otp_sha256: hex64(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          attempts: 0,
+        },
+      };
+    },
+  },
+  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.sop_onboarding_assignment': {
+    make: (o) => {
+      const pack = {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix onboarding pack ${tag()}`,
+        created_by: o.owner,
+        updated_by: o.owner,
+      };
+      return {
+        setup: [{ table: 'ludy_notes.sop_onboarding_pack', values: pack }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          pack_id: pack.id,
+          assignee_user_id: o.owner,
+          assigned_by: o.owner,
+        },
+      };
+    },
+  },
+  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.sop_onboarding_pack': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix onboarding pack ${tag()}`,
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.sop_onboarding_pack_item': {
+    make: (o) => {
+      const pack = {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix onboarding pack ${tag()}`,
+        created_by: o.owner,
+        updated_by: o.owner,
+      };
+      const note = { ...notesNoteRow(o, 'org'), doc_kind: 'sop', sop_status: 'active' };
+      return {
+        setup: [
+          { table: 'ludy_notes.sop_onboarding_pack', values: pack },
+          { table: 'ludy_notes.note', values: note },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          pack_id: pack.id,
+          note_id: note.id,
+          position: 0,
+          required: 'true',
+        },
+      };
+    },
+  },
   // Private by nature: the system context reads none.
   'ludy_notes.todo': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, title: 'RLS matrix to-do', time_zone: 'Asia/Ho_Chi_Minh', sort_key: 'a0' } }),

@@ -178,6 +178,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/v1/email/subscriptions': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_subscription_record + entitledTo -> opaque 404)' },
   '/api/v1/email/audiences/:id/members': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_audience_members_mutate + entitledTo -> opaque 404)' },
   '/api/v1/email/sequences/:id/enroll': { app: 'email', gate: 'sql', why: '#10369 (External Email API v1 Slice 2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_sequence_enroll + entitledTo -> opaque 404)' },
+  // #10619 (Wave 34D Slice 1, step 0): public read-only multi-page Wiki share links and optional email OTP gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_* definers -> opaque 404.
+  '/api/notes/wiki/view': { app: 'notes', gate: 'pending', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link view gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_link_view / notebook_share_link_open -> opaque 404)' },
+  '/api/notes/wiki/otp/request': { app: 'notes', gate: 'pending', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP request gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_request -> opaque 404)' },
+  '/api/notes/wiki/otp/verify': { app: 'notes', gate: 'pending', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP verify gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_verify -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
