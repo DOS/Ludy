@@ -346,14 +346,14 @@ suite('Projects Wave 35D Slice 3: Metered @Vy Month-End Retainer Brief on PG17 (
               summary: `Kỳ ${billingMonth} có ${ownerInputs.counts.totalProjects} dự án retainer cần theo dõi.`,
               riskCategories: [
                 {
-                  category: 'over_serviced',
+                  category: 'over_serviced' as const,
                   headline: 'Vượt định mức giờ',
                   detail: 'Vận hành SME cần rà soát định mức giờ tháng này.',
                 },
               ],
               recommendedActions: [
                 {
-                  kind: 'review_project',
+                  kind: 'review_project' as const,
                   projectId: vndProjId,
                   milestoneId: null,
                   label: 'Rà soát phạm vi',
