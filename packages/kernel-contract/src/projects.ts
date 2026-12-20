@@ -6359,7 +6359,7 @@ export type ProjectTimeBillingAuditResult = z.infer<typeof zProjectTimeBillingAu
 
 // Wave 34B Slice 1 (#10621): Cross-Project Profitability, Client Margin & Team Utilization Engine.
 const PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS = 366;
-const PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS = 90;
+export const PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS = 90;
 export const PROJECT_PORTFOLIO_UTILIZATION_MEMBER_LIMIT = 500;
 export const PROJECT_PORTFOLIO_UTILIZATION_BUCKET_LIMIT = 5000;
 

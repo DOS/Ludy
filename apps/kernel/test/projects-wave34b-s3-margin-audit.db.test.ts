@@ -235,7 +235,8 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
       costRate: '50',
     });
 
-    // 3) Private EUR project created by admin (owner & projLead are NOT members -> #2604 isolation!).
+    // 3) Private EUR project created by admin (org owner/admin bypass private projects under ADR-0056,
+    //    while non-member project-owner projLead is strictly isolated under #2604!).
     const { projectId: privateEurId } = await exec<{ projectId: string }>(
       admin,
       'projects.project.create',
@@ -256,25 +257,24 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
       costRate: '100',
     });
 
-    // Owner audit inputs for May 2026: sees VND + USD, NEVER sees admin's private EUR project (#2604)!
+    // Owner audit inputs for May 2026: under ADR-0056 org owner sees all 3 projects (VND, USD, EUR)
+    // including private projects -> includesPrivateProjects = true, strictly separated by currency!
     const ownerInputs = await query<ProjectPortfolioMarginAuditInputs>(
       owner,
       'projects.portfolio.margin_audit_inputs',
       { fromOn: '2026-05-01', toOn: '2026-05-31' },
     );
     expect(ownerInputs.aiAllowed).toBe(true);
-    expect(ownerInputs.includesPrivateProjects).toBe(false);
-    expect(ownerInputs.counts.managedProjectCount).toBe(2);
+    expect(ownerInputs.includesPrivateProjects).toBe(true);
+    expect(ownerInputs.counts.managedProjectCount).toBe(3);
     expect(ownerInputs.counts.overServicedRetainerCount).toBe(1);
-    expect(ownerInputs.counts.unbilledWipProjectCount).toBe(2);
-    expect(ownerInputs.currencyTotals.map((c) => c.currency)).toEqual(['VND', 'USD']);
+    expect(ownerInputs.counts.unbilledWipProjectCount).toBe(3);
+    expect(ownerInputs.currencyTotals.map((c) => c.currency)).toEqual(['VND', 'USD', 'EUR']);
     expect(ownerInputs.overServicedRetainers[0]?.projectName).toBe('Gói bảo trì Minh An');
     expect(ownerInputs.overServicedRetainers[0]?.retainerHoursUsedPct).toBe('125.0');
 
     // Zero PII, zero member names, zero emails, zero UUIDs in inputs JSON!
     const serializedInputs = JSON.stringify(ownerInputs);
-    expect(serializedInputs).not.toContain('Secret M&A Board Audit');
-    expect(serializedInputs).not.toContain('EUR');
     expect(serializedInputs).not.toContain('SecretName');
     expect(serializedInputs).not.toContain('@example.com');
     expect(UUID_RE.test(serializedInputs)).toBe(false);
@@ -282,7 +282,7 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
       expect(h.memberLabel).toMatch(/^M[1-6]$/);
     }
 
-    // Admin sees private EUR project (and includesPrivateProjects = true)
+    // Admin also sees private EUR project (includesPrivateProjects = true)
     const adminInputs = await query<ProjectPortfolioMarginAuditInputs>(
       admin,
       'projects.portfolio.margin_audit_inputs',
@@ -293,17 +293,23 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
     expect(adminInputs.counts.managedProjectCount).toBe(3);
     expect(adminInputs.currencyTotals.map((c) => c.currency)).toEqual(['VND', 'USD', 'EUR']);
 
-    // Project-owner member (projLead) sees ONLY their managed USD project
+    // Project-owner member (projLead) sees ONLY their managed USD project; NEVER sees private EUR project (#2604)!
     const leadInputs = await query<ProjectPortfolioMarginAuditInputs>(
       projLead,
       'projects.portfolio.margin_audit_inputs',
       { fromOn: '2026-05-01', toOn: '2026-05-31' },
     );
     expect(leadInputs.aiAllowed).toBe(true);
+    expect(leadInputs.includesPrivateProjects).toBe(false);
     expect(leadInputs.counts.managedProjectCount).toBe(1);
     expect(leadInputs.currencyTotals.map((c) => c.currency)).toEqual(['USD']);
-    expect(JSON.stringify(leadInputs)).not.toContain('Gói bảo trì Minh An');
-    expect(JSON.stringify(leadInputs)).not.toContain('Secret M&A Board Audit');
+    const serializedLeadInputs = JSON.stringify(leadInputs);
+    expect(serializedLeadInputs).not.toContain('Gói bảo trì Minh An');
+    expect(serializedLeadInputs).not.toContain('Secret M&A Board Audit');
+    expect(serializedLeadInputs).not.toContain('EUR');
+    expect(serializedLeadInputs).not.toContain('SecretName');
+    expect(serializedLeadInputs).not.toContain('@example.com');
+    expect(UUID_RE.test(serializedLeadInputs)).toBe(false);
 
     // Ordinary non-managing member and viewer are strictly forbidden (zero AI spend, empty payload)
     let forbiddenAiCalls = 0;
@@ -338,17 +344,19 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
     expect(forbiddenAiCalls).toBe(0);
 
     // Empty filter short-circuits with aiState='empty' and zero AI calls
+    // (also verifies currency='EUR' cannot leak admin's private EUR project to projLead)
     const emptyInputs = await query<ProjectPortfolioMarginAuditInputs>(
-      owner,
+      projLead,
       'projects.portfolio.margin_audit_inputs',
       { fromOn: '2026-05-01', toOn: '2026-05-31', currency: 'EUR' },
     );
     expect(emptyInputs.aiAllowed).toBe(true);
+    expect(emptyInputs.includesPrivateProjects).toBe(false);
     expect(emptyInputs.counts.managedProjectCount).toBe(0);
     const emptyRes = await prepareProjectMarginAudit(
       countingAi,
       orgId,
-      owner,
+      projLead,
       emptyInputs,
       'en',
     );
@@ -399,7 +407,7 @@ suite('Projects Wave 34B Slice 3: Metered @Vy Margin Leak & Rate-Card Advisor on
           metered('projects.portfolio_margin_audit', async () => ({
             output: {
               bullets: [
-                'Danh mục có 2 dự án với 1 gói định kỳ vượt công và 2 dự án có doanh thu chưa xuất hóa đơn thuộc nhóm VND và USD.',
+                'Danh mục có 3 dự án với 1 gói định kỳ vượt công và 3 dự án có doanh thu chưa xuất hóa đơn thuộc nhóm VND, USD và EUR.',
                 'Gói bảo trì Minh An đã dùng 25/20 giờ (125%) với 3.000.000 VND chưa xuất hóa đơn cần rà soát lại hạn mức và đơn giá.',
               ],
             },

@@ -6,9 +6,7 @@
 import { useMutation } from '@tanstack/react-query';
 import type {
   ProjectBudgetCurrency,
-  ProjectMarginStatus,
   ProjectPortfolioMarginAuditResult,
-  ProjectPortfolioUtilizationStatus,
 } from '@ludy/kernel-contract';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -29,7 +27,12 @@ import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
-import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import {
+  formatProfitabilityMoney,
+  marginHealthBadgeVariant,
+  utilizationStatusBadgeVariant,
+} from '../../lib/project-profitability.ts';
+import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { ErrorText, ListSkeleton } from '../ui.tsx';
 
 export interface ProjectMarginAuditFilters {
@@ -88,38 +91,6 @@ function marginAuditStateNoticeKey(
 function formatPctDisplay(raw: string, locale: 'vi' | 'en'): string {
   const trimmed = raw.trim();
   return locale === 'vi' ? trimmed.replace('.', ',') : trimmed;
-}
-
-function marginHealthBadgeVariant(
-  health: ProjectMarginStatus,
-): 'destructive' | 'warning' | 'secondary' | 'outline' {
-  switch (health) {
-    case 'negative':
-      return 'destructive';
-    case 'thin':
-      return 'warning';
-    case 'healthy':
-      return 'secondary';
-    default:
-      return 'outline';
-  }
-}
-
-function utilizationStatusBadgeVariant(
-  status: ProjectPortfolioUtilizationStatus,
-): 'destructive' | 'warning' | 'secondary' | 'outline' {
-  switch (status) {
-    case 'overloaded':
-      return 'destructive';
-    case 'high':
-      return 'warning';
-    case 'underutilized':
-      return 'outline';
-    case 'optimal':
-      return 'secondary';
-    default:
-      return 'outline';
-  }
 }
 
 function serializeFiltersKey(filters: ProjectMarginAuditFilters | undefined): string {
@@ -393,7 +364,7 @@ function ProjectMarginAuditDialogContent({
             )}
 
             <div className="space-y-2" data-testid="margin-audit-bullets">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {tm('bulletsHeading')}
               </h3>
               <ul className="list-disc space-y-1.5 pl-5 text-sm text-foreground">
@@ -405,7 +376,7 @@ function ProjectMarginAuditDialogContent({
 
             {audit.currencyTotals.length > 0 && (
               <div className="space-y-2" data-testid="margin-audit-currencies">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tm('currenciesHeading')}
                 </h3>
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -422,24 +393,24 @@ function ProjectMarginAuditDialogContent({
                       <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs">
                         <dt className="text-muted-foreground">{tm('labelRecognized')}</dt>
                         <dd className="text-right font-medium tabular-nums text-foreground">
-                          {formatDecimalMoney(bucket.recognizedRevenueAmount, bucket.currency, locale)}
+                          {formatProfitabilityMoney(bucket.recognizedRevenueAmount, bucket.currency, locale)}
                         </dd>
                         <dt className="text-muted-foreground">{tm('labelNetProfit')}</dt>
                         <dd className="text-right font-medium tabular-nums text-foreground">
-                          {formatDecimalMoney(bucket.netProfitAmount, bucket.currency, locale)}
+                          {formatProfitabilityMoney(bucket.netProfitAmount, bucket.currency, locale, { signed: true })}
                           {bucket.netMarginPct !== null
                             ? ` (${formatPctDisplay(bucket.netMarginPct, locale)}%)`
                             : ''}
                         </dd>
                         <dt className="text-muted-foreground">{tm('labelUnbilledWip')}</dt>
                         <dd className="text-right font-medium tabular-nums text-foreground">
-                          {formatDecimalMoney(bucket.unbilledWipAmount, bucket.currency, locale)}
+                          {formatProfitabilityMoney(bucket.unbilledWipAmount, bucket.currency, locale)}
                         </dd>
                         {bucket.effectiveHourlyRate !== null && (
                           <>
                             <dt className="text-muted-foreground">{tm('labelEffectiveRate')}</dt>
                             <dd className="text-right font-medium tabular-nums text-foreground">
-                              {formatDecimalMoney(bucket.effectiveHourlyRate, bucket.currency, locale)}/h
+                              {formatProfitabilityMoney(bucket.effectiveHourlyRate, bucket.currency, locale)}/h
                             </dd>
                           </>
                         )}
@@ -452,7 +423,7 @@ function ProjectMarginAuditDialogContent({
 
             {audit.overServicedRetainers.length > 0 && (
               <div className="space-y-2" data-testid="margin-audit-retainers">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tm('retainersHeading')}
                 </h3>
                 <div className="space-y-2">
@@ -480,7 +451,7 @@ function ProjectMarginAuditDialogContent({
                         {item.retainerHoursCap !== null
                           ? ` / ${formatDecimalHours(item.retainerHoursCap, locale)}`
                           : ''}{' '}
-                        h · {formatDecimalMoney(item.netProfitAmount, item.currency, locale)}
+                        h · {formatProfitabilityMoney(item.netProfitAmount, item.currency, locale, { signed: true })}
                         {item.netMarginPct !== null
                           ? ` (${formatPctDisplay(item.netMarginPct, locale)}%)`
                           : ''}
@@ -493,7 +464,7 @@ function ProjectMarginAuditDialogContent({
 
             {audit.unbilledWipDrains.length > 0 && (
               <div className="space-y-2" data-testid="margin-audit-wip">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tm('wipHeading')}
                 </h3>
                 <div className="space-y-2">
@@ -510,7 +481,7 @@ function ProjectMarginAuditDialogContent({
                         )}
                       </div>
                       <span className="text-sm font-semibold tabular-nums text-foreground">
-                        {formatDecimalMoney(item.unbilledWipAmount, item.currency, locale)}
+                        {formatProfitabilityMoney(item.unbilledWipAmount, item.currency, locale)}
                       </span>
                     </Card>
                   ))}
@@ -520,7 +491,7 @@ function ProjectMarginAuditDialogContent({
 
             {audit.lowRateClients.length > 0 && (
               <div className="space-y-2" data-testid="margin-audit-clients">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tm('clientsHeading')}
                 </h3>
                 <div className="space-y-2">
@@ -537,7 +508,7 @@ function ProjectMarginAuditDialogContent({
                       <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                         {tm('clientProjectsCount', { count: client.projectCount })}
                         {client.effectiveHourlyRate !== null
-                          ? ` · ${formatDecimalMoney(client.effectiveHourlyRate, client.currency, locale)}/h`
+                          ? ` · ${formatProfitabilityMoney(client.effectiveHourlyRate, client.currency, locale)}/h`
                           : ''}
                         {client.netMarginPct !== null
                           ? ` · ${formatPctDisplay(client.netMarginPct, locale)}%`
@@ -551,7 +522,7 @@ function ProjectMarginAuditDialogContent({
 
             {audit.utilizationHotspots.length > 0 && (
               <div className="space-y-2" data-testid="margin-audit-hotspots">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tm('hotspotsHeading')}
                 </h3>
                 <p className="text-xs text-muted-foreground">{tm('hotspotsAnonymizedHint')}</p>
@@ -581,7 +552,7 @@ function ProjectMarginAuditDialogContent({
           </div>
         ) : null}
 
-        {actionError && <ErrorText message={actionError} />}
+        {actionError && <ErrorText>{actionError}</ErrorText>}
         {copyStatus && (
           <p className="text-xs text-muted-foreground" role="status" data-testid="margin-audit-copy-status">
             {copyStatus}
