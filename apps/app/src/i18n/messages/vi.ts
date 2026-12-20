@@ -41001,6 +41001,8 @@ export const vi = {
       CHANGE_ORDER_PORTAL_LINK_INACTIVE: 'Liên kết cổng khách hàng này đã bị thu hồi hoặc đã hết hạn',
       CHANGE_ORDER_PORTAL_LINK_REQUIRED: 'Cần chọn liên kết cổng khách hàng đang hoạt động trước khi gửi phụ lục',
       CHANGE_ORDER_PRIVATE_PROJECT_ESIGN_FORBIDDEN: 'Dự án riêng tư không gắn hồ sơ eSign cho phụ lục thay đổi phạm vi',
+      PROJECT_ESIGN_ENVELOPE_MISMATCH: 'Hồ sơ eSign không khớp với mục đã chọn trong dự án này',
+      PROJECT_ESIGN_PRIVATE_FORBIDDEN: 'Dự án riêng tư không dùng tính năng hỗ trợ hồ sơ eSign',
       BOOKING_LINK_NOT_FOUND: 'Liên kết này không còn dùng được',
       BOOKING_CHECK_FAILED: 'Chưa xác minh được bạn không phải máy, hãy thử lại',
       BOOKING_NOT_FOUND: 'Không tìm thấy lịch hẹn này',

@@ -231,6 +231,7 @@ vi.mock('@ludy/ui/components/dialog', () => {
     DialogTitle: wrapEl('h2'),
     DialogDescription: wrapEl('p'),
     DialogTrigger: wrapEl('div'),
+    DialogClose: wrapEl('div'),
   };
 });
 

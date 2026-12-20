@@ -40976,6 +40976,8 @@ export const en = {
       CHANGE_ORDER_PORTAL_LINK_INACTIVE: 'This client portal link has been revoked or has expired.',
       CHANGE_ORDER_PORTAL_LINK_REQUIRED: 'Select an active client portal link before sending this scope change order.',
       CHANGE_ORDER_PRIVATE_PROJECT_ESIGN_FORBIDDEN: 'Private projects cannot link eSign envelopes to scope change orders.',
+      PROJECT_ESIGN_ENVELOPE_MISMATCH: 'This eSign envelope does not match the selected project record.',
+      PROJECT_ESIGN_PRIVATE_FORBIDDEN: 'Private projects cannot use eSign handoff drafting.',
       BOOKING_LINK_NOT_FOUND: 'This link no longer works.',
       BOOKING_CHECK_FAILED: 'The anti-bot check did not pass; try again.',
       BOOKING_NOT_FOUND: 'This booking was not found.',

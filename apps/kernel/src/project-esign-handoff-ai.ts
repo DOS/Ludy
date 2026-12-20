@@ -101,6 +101,10 @@ function toAgentInput(source: ProjectEsignHandoffVyDraftSource): ProjectEsignHan
           totalLoggedHours: source.handover.totalLoggedHours,
           billableHours: source.handover.billableHours,
           budgetHours: source.handover.budgetHours,
+          totalMilestones: source.handover.totalMilestones,
+          completedMilestones: source.handover.completedMilestones,
+          totalDeliverables: source.handover.totalDeliverables,
+          approvedDeliverables: source.handover.approvedDeliverables,
           milestones: source.handover.milestones.map((m) => ({
             name: m.name,
             status: m.status,

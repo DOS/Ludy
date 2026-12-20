@@ -71,6 +71,10 @@ export interface ProjectEsignHandoverSource {
   totalLoggedHours: string | null;
   billableHours: string | null;
   budgetHours: string | null;
+  totalMilestones: number;
+  completedMilestones: number;
+  totalDeliverables: number;
+  approvedDeliverables: number;
   milestones: ProjectEsignHandoverMilestoneSource[];
   deliverables: ProjectEsignHandoverDeliverableSource[];
   clientSummaryMd: string;
@@ -211,30 +215,49 @@ function extractSafeHandoverSnapshot(
 
   const rawMilestones = Array.isArray(snap.milestones) ? snap.milestones : [];
   const milestones: ProjectEsignHandoverMilestoneSource[] = [];
-  for (const item of rawMilestones.slice(0, MILESTONES_MAX)) {
+  let totalMilestones = 0;
+  let completedMilestones = 0;
+  for (const item of rawMilestones) {
     if (!isRecord(item)) continue;
     const name = clampSingleLine(asNullableString(item.name, 140), 140);
     if (!name) continue;
-    milestones.push({
-      name,
-      status: asNullableString(item.status, 32) ?? 'open',
-      dueOn: asNullableString(item.dueOn, 20),
-      acceptedAt: asNullableString(item.acceptedAt, 40),
-      acceptanceCertificateCode: asNullableString(item.acceptanceCertificateCode, 64),
-    });
+    const status = asNullableString(item.status, 32) ?? 'open';
+    const acceptedAt = asNullableString(item.acceptedAt, 40);
+    totalMilestones += 1;
+    if (status === 'completed' || acceptedAt !== null) {
+      completedMilestones += 1;
+    }
+    if (milestones.length < MILESTONES_MAX) {
+      milestones.push({
+        name,
+        status,
+        dueOn: asNullableString(item.dueOn, 20),
+        acceptedAt,
+        acceptanceCertificateCode: asNullableString(item.acceptanceCertificateCode, 64),
+      });
+    }
   }
 
   const rawDeliverables = Array.isArray(portal.deliverables) ? portal.deliverables : [];
   const deliverables: ProjectEsignHandoverDeliverableSource[] = [];
-  for (const item of rawDeliverables.slice(0, DELIVERABLES_MAX)) {
+  let totalDeliverables = 0;
+  let approvedDeliverables = 0;
+  for (const item of rawDeliverables) {
     if (!isRecord(item)) continue;
     const title = clampSingleLine(asNullableString(item.title, 160), 160);
     if (!title) continue;
-    deliverables.push({
-      title,
-      taskStatus: asNullableString(item.taskStatus, 32),
-      latestVerdict: asNullableString(item.latestVerdict, 32),
-    });
+    const latestVerdict = asNullableString(item.latestVerdict, 32);
+    totalDeliverables += 1;
+    if (latestVerdict === 'approved') {
+      approvedDeliverables += 1;
+    }
+    if (deliverables.length < DELIVERABLES_MAX) {
+      deliverables.push({
+        title,
+        taskStatus: asNullableString(item.taskStatus, 32),
+        latestVerdict,
+      });
+    }
   }
 
   return {
@@ -246,6 +269,10 @@ function extractSafeHandoverSnapshot(
     totalLoggedHours: asNullableString(hours.totalLoggedHours, 32),
     billableHours: asNullableString(hours.billableHours, 32),
     budgetHours: asNullableString(hours.budgetHours, 32),
+    totalMilestones,
+    completedMilestones,
+    totalDeliverables,
+    approvedDeliverables,
     milestones,
     deliverables,
     clientSummaryMd: clampMultiLine(clientSummaryMd, SUMMARY_MD_MAX),

@@ -126,38 +126,26 @@ export function formatEsignFollowupForClipboard(
   return `${subjectLabel}: ${cleanSubject}\n\n${cleanBody}`;
 }
 
-interface LooseEsignVyApiBindings {
-  client?: typeof apiModule.client;
-  clientForOrg?: typeof apiModule.clientForOrg;
-  errorMessage?: typeof apiModule.errorMessage;
-}
-
-function readVyApiBinding<K extends keyof LooseEsignVyApiBindings>(
-  key: K,
-): LooseEsignVyApiBindings[K] | undefined {
-  try {
-    return (apiModule as unknown as LooseEsignVyApiBindings)[key];
-  } catch {
-    return undefined;
-  }
-}
-
 function resolveEsignVyClient(slug: string): typeof apiModule.client {
-  const clientForOrgFn = readVyApiBinding('clientForOrg');
-  if (slug && typeof clientForOrgFn === 'function') {
-    return clientForOrgFn(slug);
+  if (slug) {
+    try {
+      if (typeof apiModule.clientForOrg === 'function') {
+        return apiModule.clientForOrg(slug);
+      }
+    } catch {
+      // Partial test mocks of lib/api.ts may omit clientForOrg; fall back to client.
+    }
   }
-  const fallbackClient = readVyApiBinding('client');
-  if (fallbackClient) {
-    return fallbackClient;
-  }
-  throw new Error('API_CLIENT_UNAVAILABLE');
+  return apiModule.client;
 }
 
 function safeVyErrorMessage(err: unknown): string {
-  const formatter = readVyApiBinding('errorMessage');
-  if (typeof formatter === 'function') {
-    return formatter(err);
+  try {
+    if (typeof apiModule.errorMessage === 'function') {
+      return apiModule.errorMessage(err);
+    }
+  } catch {
+    // Partial test mocks of lib/api.ts may omit errorMessage.
   }
   return err instanceof Error ? err.message : String(err);
 }

@@ -22,6 +22,7 @@ import {
 function makeMeter(): { meter: AiMeter; features: string[] } {
   const features: string[] = [];
   const meter: AiMeter = {
+    admit: async () => undefined,
     record: async (event) => {
       features.push(event.feature);
     },
@@ -342,5 +343,109 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     expect(offOut.tainted).toBe(true);
     expect(offOut.humanApprovalRequired).toBe(true);
     expect(offOut.clauses.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('distinguishes Vietnamese "hợp đồng" from currency, enforces signed addendum money context, and preserves pre-slice handover totals', () => {
+    const hoIn = handoverInput('vi');
+    // "hợp đồng" in Vietnamese handover clauses must NOT trigger currency refusal
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [
+            'Điều 1. Hai bên xác nhận hoàn tất 2/2 cột mốc và 2/2 hạng mục bàn giao.',
+            'Điều 2. Bảo hành và khắc phục lỗi thực hiện theo hợp đồng chính.',
+          ],
+          summary: 'Biên bản bàn giao thực hiện theo hợp đồng chính.',
+          subject: null,
+          body: null,
+        },
+        hoIn,
+      ),
+    ).toBe(true);
+    // Numeric "đồng" currency in handover mode IS still refused
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Giá trị hợp đồng 15.000.000 đồng.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        hoIn,
+      ),
+    ).toBe(false);
+
+    // Negative addendum amountDelta must refuse sign flip (+15.000.000 VND / tăng 15.000.000 VND) and hours-as-currency (20 VND)
+    const negAddendum: ProjectEsignHandoffDraftAgentInput = {
+      ...addendumInput('vi'),
+      addendum: {
+        ...addendumInput('vi').addendum!,
+        amountDelta: '-15000000',
+        hoursDeltaMinutes: 1200,
+      },
+    };
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 điều chỉnh +15.000.000 VND theo hợp đồng chính.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 tăng 15.000.000 VND cho hạng mục mới.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 điều chỉnh 20 VND theo số giờ thực hiện.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 giảm 15.000.000 VND và cập nhật 20 giờ thực hiện theo hợp đồng chính.'],
+          summary: 'Phụ lục CO-004 điều chỉnh -15.000.000 VND.',
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(true);
+
+    // Full pre-slice handover totals are preserved in both prompt and deterministic clauses
+    const slicedHandover: ProjectEsignHandoffDraftAgentInput = {
+      ...hoIn,
+      handover: {
+        ...hoIn.handover!,
+        totalMilestones: 26,
+        completedMilestones: 25,
+        totalDeliverables: 31,
+        approvedDeliverables: 30,
+      },
+    };
+    const prompt = projectEsignHandoffDraftPrompt(slicedHandover);
+    expect(prompt).toContain('milestonesCompleted: 25 / 26');
+    expect(prompt).toContain('deliverablesApproved: 30 / 31');
+    const det = buildDeterministicProjectEsignHandoffDraft(slicedHandover);
+    expect(det.clauses.join(' ')).toContain('25/26');
+    expect(det.clauses.join(' ')).toContain('30/31');
+    expect(det.clauses.join(' ')).not.toContain('30/30');
   });
 });

@@ -334,6 +334,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
 
     const recordedFeatures: string[] = [];
     const meter: AiMeter = {
+      admit: async () => undefined,
       record: async (event) => {
         recordedFeatures.push(event.feature);
       },
