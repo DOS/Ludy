@@ -843,6 +843,7 @@ function verifyUnsignedFollowupCounts(
   text: string,
   followup: ProjectEsignUnsignedFollowupDraftInput,
 ): boolean {
+  if (typeof text !== 'string') return false;
   const daysWaiting = Math.max(0, Math.floor(followup.daysWaiting));
   const pendingSignerCount = Math.max(0, Math.floor(followup.pendingSignerCount));
   const signedCount = Math.max(0, Math.floor(followup.signedCount));

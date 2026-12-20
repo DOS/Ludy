@@ -186,6 +186,7 @@ export function ProjectChangeOrderVyCard({
   const prevProjectIdRef = useRef(projectId);
   const draftSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
+  const formVersionRef = useRef(0);
   const saveKeyRef = useRef<string | null>(null);
 
   const [result, setResult] = useState<ProjectChangeOrderVyDraftResult | null>(initialResult);
@@ -207,6 +208,7 @@ export function ProjectChangeOrderVyCard({
   const [savedCode, setSavedCode] = useState<string | null>(null);
 
   const applyDraftToForm = (res: ProjectChangeOrderVyDraftResult) => {
+    formVersionRef.current += 1;
     setResult(res);
     setActionError(null);
     setSaveError(null);
@@ -272,6 +274,12 @@ export function ProjectChangeOrderVyCard({
     }),
   );
 
+  const markFormEdited = () => {
+    formVersionRef.current += 1;
+    saveKeyRef.current = null;
+    setSavedCode(null);
+  };
+
   const saveDraft = useMutation(
     orpc.projects.changeOrders.create.mutationOptions({
       onMutate: () => {
@@ -282,6 +290,7 @@ export function ProjectChangeOrderVyCard({
           originProjectId: activeProjectIdRef.current,
           originEpoch: getCacheEpoch(queryClient),
           seq,
+          formVersion: formVersionRef.current,
         };
       },
       onSuccess: (created, _vars, context) => {
@@ -299,7 +308,8 @@ export function ProjectChangeOrderVyCard({
         if (
           saveSeqRef.current !== seq ||
           (originProjectId !== '' && activeProjectIdRef.current !== originProjectId) ||
-          getCacheEpoch(queryClient) !== originEpoch
+          getCacheEpoch(queryClient) !== originEpoch ||
+          (context?.formVersion !== undefined && formVersionRef.current !== context.formVersion)
         ) {
           return;
         }
@@ -329,6 +339,7 @@ export function ProjectChangeOrderVyCard({
       prevProjectIdRef.current = projectId;
       draftSeqRef.current += 1;
       saveSeqRef.current += 1;
+      formVersionRef.current += 1;
       saveKeyRef.current = null;
       setResult(null);
       setTitle('');
@@ -505,8 +516,7 @@ export function ProjectChangeOrderVyCard({
                   maxLength={PROJECT_CHANGE_ORDER_TITLE_MAX}
                   className="min-h-11"
                   onChange={(e) => {
-                    saveKeyRef.current = null;
-                    setSavedCode(null);
+                    markFormEdited();
                     setTitle(e.target.value);
                   }}
                   data-testid="project-change-order-vy-input-title"
@@ -523,8 +533,7 @@ export function ProjectChangeOrderVyCard({
                   maxLength={PROJECT_CHANGE_ORDER_DESCRIPTION_MAX}
                   rows={3}
                   onChange={(e) => {
-                    saveKeyRef.current = null;
-                    setSavedCode(null);
+                    markFormEdited();
                     setDescription(e.target.value);
                   }}
                   data-testid="project-change-order-vy-input-description"
@@ -544,8 +553,7 @@ export function ProjectChangeOrderVyCard({
                     placeholder={t('amountPlaceholder')}
                     className="min-h-11 tabular-nums"
                     onChange={(e) => {
-                      saveKeyRef.current = null;
-                      setSavedCode(null);
+                      markFormEdited();
                       setAmountInput(e.target.value);
                     }}
                     data-testid="project-change-order-vy-input-amount"
@@ -563,8 +571,7 @@ export function ProjectChangeOrderVyCard({
                     value={hoursInput}
                     className="min-h-11 tabular-nums"
                     onChange={(e) => {
-                      saveKeyRef.current = null;
-                      setSavedCode(null);
+                      markFormEdited();
                       setHoursInput(e.target.value);
                     }}
                     data-testid="project-change-order-vy-input-hours"
@@ -582,8 +589,7 @@ export function ProjectChangeOrderVyCard({
                     value={daysInput}
                     className="min-h-11 tabular-nums"
                     onChange={(e) => {
-                      saveKeyRef.current = null;
-                      setSavedCode(null);
+                      markFormEdited();
                       setDaysInput(e.target.value);
                     }}
                     data-testid="project-change-order-vy-input-days"

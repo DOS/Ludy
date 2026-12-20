@@ -568,4 +568,134 @@ describe('Wave 33B Slice 3: @Vy Scope Creep Detector & Change-Order Drafter UI (
       await dom.teardownScopedDom();
     }
   });
+
+  it('keeps Save enabled and skips stale savedCode when user edits fields while saveDraft is in-flight (#10590)', async () => {
+    const onDraftSaved = vi.fn();
+    const deferredCreate = createDeferred<ProjectChangeOrderMutateResult>();
+    let createAttempt = 0;
+    state.mutationHandlers.set('projects.changeOrders.create', async () => {
+      createAttempt += 1;
+      if (createAttempt === 1) {
+        return deferredCreate.promise;
+      }
+      return {
+        changeOrder: {
+          id: '01950000-0000-7000-8000-000000000778',
+          projectId: PROJECT_A,
+          seqNo: 2,
+          code: 'CO-002',
+          title: 'Edited mid-flight',
+          description: SAMPLE_RESULT.draft!.description,
+          amountDelta: '2000000.00',
+          currency: 'VND',
+          hoursDeltaMinutes: 240,
+          scheduleDeltaDays: 5,
+          status: 'draft',
+          portalLinkId: null,
+          approvedVia: null,
+          esignEnvelopeId: null,
+          decisionNote: null,
+          decidedByName: null,
+          decidedByUserId: null,
+          decidedAt: null,
+          appliedMilestoneId: null,
+          appliedBy: null,
+          appliedAt: null,
+          tainted: true,
+          createdBy: null,
+          createdAt: '2026-12-15T10:01:00.000Z',
+          updatedAt: '2026-12-15T10:01:00.000Z',
+        },
+      } satisfies ProjectChangeOrderMutateResult;
+    });
+
+    const dom = createScopedDomHarness();
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    try {
+      await act(async () => {
+        root.render(
+          wrap(
+            <ProjectChangeOrderVyCard
+              projectId={PROJECT_A}
+              onDraftSaved={onDraftSaved}
+              initialResult={SAMPLE_RESULT}
+            />,
+          ),
+        );
+      });
+
+      const saveBtn = container.querySelector('[data-testid="project-change-order-vy-save-btn"]');
+      expect(saveBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(saveBtn!);
+      });
+      expect(state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create')).toHaveLength(1);
+
+      // Edit title while the first save request is still in flight.
+      const titleInput = container.querySelector('[data-testid="project-change-order-vy-input-title"]');
+      expect(titleInput).not.toBeNull();
+      await act(async () => {
+        setInputValue(titleInput!, 'Edited mid-flight');
+      });
+
+      // Resolve the first save request: list still refreshes, but savedCode must NOT lock the edited form.
+      await act(async () => {
+        deferredCreate.resolve({
+          changeOrder: {
+            id: CO_CREATED_ID,
+            projectId: PROJECT_A,
+            seqNo: 1,
+            code: 'CO-001',
+            title: SAMPLE_RESULT.draft!.title,
+            description: SAMPLE_RESULT.draft!.description,
+            amountDelta: '2000000.00',
+            currency: 'VND',
+            hoursDeltaMinutes: 240,
+            scheduleDeltaDays: 5,
+            status: 'draft',
+            portalLinkId: null,
+            approvedVia: null,
+            esignEnvelopeId: null,
+            decisionNote: null,
+            decidedByName: null,
+            decidedByUserId: null,
+            decidedAt: null,
+            appliedMilestoneId: null,
+            appliedBy: null,
+            appliedAt: null,
+            tainted: true,
+            createdBy: null,
+            createdAt: '2026-12-15T10:00:00.000Z',
+            updatedAt: '2026-12-15T10:00:00.000Z',
+          },
+        } satisfies ProjectChangeOrderMutateResult);
+        await Promise.resolve();
+      });
+
+      expect(onDraftSaved).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[data-testid="project-change-order-vy-saved-banner"]')).toBeNull();
+      const saveBtnAfter = container.querySelector('[data-testid="project-change-order-vy-save-btn"]');
+      expect(saveBtnAfter?.getAttribute('disabled')).toBeNull();
+
+      // User can immediately save the edited draft with a fresh idempotencyKey.
+      await act(async () => {
+        clickNode(saveBtnAfter!);
+        await Promise.resolve();
+      });
+      const createCalls = state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create');
+      expect(createCalls).toHaveLength(2);
+      const firstPayload = createCalls[0]?.input as Record<string, unknown>;
+      const secondPayload = createCalls[1]?.input as Record<string, unknown>;
+      expect(secondPayload.title).toBe('Edited mid-flight');
+      expect(secondPayload.idempotencyKey).not.toBe(firstPayload.idempotencyKey);
+      expect(container.querySelector('[data-testid="project-change-order-vy-saved-banner"]')).not.toBeNull();
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
 });

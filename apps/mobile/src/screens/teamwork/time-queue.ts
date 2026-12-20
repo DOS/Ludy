@@ -910,6 +910,14 @@ function isDueForTimeSync(
 }
 
 /**
+ * Truncates >3 fractional second digits in ISO-8601 timestamps (for example Postgres
+ * microseconds) to millisecond precision so Hermes `Date.parse` never returns `NaN`.
+ */
+export function normalizeIsoMillis(iso: string): string {
+  return iso.replace(/(\.\d{3})\d+/, '$1');
+}
+
+/**
  * Flushes queued offline time operations (`log-time` and `stop-timer`) in FIFO order (oldest first).
  * Reuses each operation's immutable RFC 4122 v4 `idempotencyKey` so retries never create duplicate entries,
  * and cleanly resolves `409 TIME_ENTRY_NOT_RUNNING` / `404 TIME_ENTRY_NOT_FOUND` on `stop-timer` without
@@ -1114,9 +1122,12 @@ export async function flushTeamworkTimeQueue(
             // offline stoppedAt so lost-response startTime recovery (where local startedAt drifted
             // from server startedAt) and sub-minute boundary crossings never trigger TIME_ENTRY_INVALID_RANGE
             // or leave an inflated rounded minute on the server entry.
-            const serverEndedMs = stopped.entry.endedAt ? Date.parse(stopped.entry.endedAt) : NaN;
-            const offlineStoppedMs = Date.parse(candidate.stoppedAt);
-            const entryStartedMs = Date.parse(stopped.entry.startedAt);
+            const normalizedStartedAt = normalizeIsoMillis(stopped.entry.startedAt);
+            const serverEndedMs = stopped.entry.endedAt
+              ? Date.parse(normalizeIsoMillis(stopped.entry.endedAt))
+              : NaN;
+            const offlineStoppedMs = Date.parse(normalizeIsoMillis(candidate.stoppedAt));
+            const entryStartedMs = Date.parse(normalizedStartedAt);
             const wasDeferredOfflineStop =
               Number.isFinite(serverEndedMs) &&
               Number.isFinite(offlineStoppedMs) &&
@@ -1126,7 +1137,7 @@ export async function flushTeamworkTimeQueue(
               Number.isFinite(offlineStoppedMs) &&
               offlineStoppedMs >= entryStartedMs;
             const adjustedDuration = validAdjustRange
-              ? computeElapsedDurationMinutes(stopped.entry.startedAt, offlineStoppedMs)
+              ? computeElapsedDurationMinutes(normalizedStartedAt, offlineStoppedMs)
               : null;
 
             let finalClamped = stopped.clampedToMax;

@@ -47,6 +47,7 @@ import {
   computeTimeSyncBackoffMs,
   createTeamworkTimeQueue,
   flushTeamworkTimeQueue,
+  normalizeIsoMillis,
   type PersistedActiveTimer,
   type TeamworkTimeScope,
 } from '../src/screens/teamwork/time-queue.ts';
@@ -957,6 +958,59 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
     });
     expect(flushedSameMin.stoppedReason).toBe('done');
     expect(sameMinUpdateSpy).not.toHaveBeenCalled();
+
+    // 2b. Microsecond/nanosecond ISO strings truncate cleanly for Hermes Date.parse.
+    expect(normalizeIsoMillis('2026-12-20T04:00:00.123456Z')).toBe('2026-12-20T04:00:00.123Z');
+    expect(normalizeIsoMillis('2026-12-20T04:00:00.987654321+07:00')).toBe(
+      '2026-12-20T04:00:00.987+07:00',
+    );
+    expect(normalizeIsoMillis('2026-12-20T04:00:00.5Z')).toBe('2026-12-20T04:00:00.5Z');
+    expect(normalizeIsoMillis('2026-12-20T04:00:00Z')).toBe('2026-12-20T04:00:00Z');
+
+    const enqMicro = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: ENTRY_1_ID,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T06:00:00.000Z',
+        stoppedAt: '2026-12-20T06:10:20.123456Z',
+        estimatedMinutes: 10,
+        billable: true,
+        note: 'Microsecond ISO',
+        clearActiveTimer: true,
+      },
+      { crypto },
+    );
+    expect(enqMicro.ok).toBe(true);
+    if (!enqMicro.ok) return;
+    const microUpdateSpy = vi.fn(async () => ({ entry: makeEntry() }));
+    const microClient = makeClient({
+      stopTime: vi.fn(async () => ({
+        entry: makeEntry({
+          id: ENTRY_1_ID,
+          startedAt: '2026-12-20T06:00:00.123456Z',
+          endedAt: '2026-12-20T06:10:50.654321Z',
+          durationMinutes: 11,
+        }),
+        clampedToMax: false,
+      })),
+      updateTimeEntry: microUpdateSpy,
+    });
+    const flushedMicro = await flushTeamworkTimeQueue({
+      queue,
+      scope: SCOPE_A,
+      client: microClient,
+    });
+    expect(flushedMicro.stoppedReason).toBe('done');
+    expect(microUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(microUpdateSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_1_ID,
+      entryId: ENTRY_1_ID,
+      endedAt: '2026-12-20T06:10:20.123456Z',
+      durationMinutes: 10,
+      idempotencyKey: enqMicro.item.adjustIdempotencyKey,
+    });
 
     // 3. removeOp guards against discarding an op currently marked syncing.
     const enqLog = await queue.enqueueLogTime(
