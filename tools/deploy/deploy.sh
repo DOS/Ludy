@@ -5180,6 +5180,146 @@ prune_releases() {
   done < <(for d in "$DEPLOY_DIR"/releases/*/; do if [ -f "$d/release.env" ]; then printf '%s %s\n' "$(sed -n 's/^STAGED_AT=//p' "$d/release.env")" "${d%/}"; fi; done | sort -r | cut -d' ' -f2-)
 }
 
+# Prunes truly dangling images (<none>:<none>@<none>) and unreferenced images from the repositories
+# deployed in this $DEPLOY_DIR after a healthy deploy (#10568).
+# Strictly preserves every image referenced by any existing container or any retained release.env
+# so active containers and offline/credential-free rollbacks keep working. Never calls
+# `docker image prune` (which treats unused digest-pinned images without RepoTags as dangling),
+# never touches Docker volumes, networks, or containers, and never fails an already-healthy release.
+prune_images() {
+  local -A protected_ids=()
+  local -A protected_refs=()
+  local -A seen_refs=()
+  local -A managed_repos=()
+  local -A removed_targets=()
+  local rel_env line ref repo_part last_seg digest_part img_id inspect_out ps_out images_out
+  local id repo tag digest target
+  local pruned=0 err_out=''
+
+  # (a) Collect all image references and managed repositories from retained release.env files
+  # (IMAGE=, EXTRACT_IMAGE=, MEDIA_IMAGE=, and any other *_IMAGE= fields).
+  for rel_env in "$DEPLOY_DIR"/releases/*/release.env; do
+    [ -f "$rel_env" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [[ "$line" =~ ^([A-Za-z0-9_]*_)?IMAGE=(.+)$ ]]; then
+        ref="${BASH_REMATCH[2]}"
+        [ -n "$ref" ] || continue
+        seen_refs["$ref"]=1
+        protected_refs["$ref"]=1
+        repo_part="${ref%%@*}"
+        last_seg="${repo_part##*/}"
+        if [[ "$last_seg" == *:* ]]; then
+          repo_part="${repo_part%:*}"
+        fi
+        if [ -n "$repo_part" ]; then
+          managed_repos["$repo_part"]=1
+          if [[ "$ref" == *@* ]]; then
+            digest_part="${ref#*@}"
+            protected_refs["${repo_part}@${digest_part}"]=1
+          fi
+        fi
+      fi
+    done <"$rel_env"
+  done
+
+  # (b) Collect all image references from existing containers (running, paused, restarting, stopped).
+  # If listing containers fails, abort pruning rather than risking an incomplete protected set.
+  if ! ps_out="$(docker ps -a --format '{{.Image}}' 2>/dev/null)"; then
+    log 'WARNING: image prune skipped (could not list containers)'
+    return 0
+  fi
+  while IFS= read -r ref; do
+    ref="${ref%$'\r'}"
+    [ -n "$ref" ] || continue
+    seen_refs["$ref"]=1
+    protected_refs["$ref"]=1
+    if [[ "$ref" == sha256:* ]]; then
+      protected_ids["$ref"]=1
+    elif [[ "$ref" == *@* ]]; then
+      repo_part="${ref%%@*}"
+      last_seg="${repo_part##*/}"
+      if [[ "$last_seg" == *:* ]]; then
+        repo_part="${repo_part%:*}"
+      fi
+      if [ -n "$repo_part" ]; then
+        protected_refs["${repo_part}@${ref#*@}"]=1
+      fi
+    fi
+  done <<<"$ps_out"
+
+  # Resolve every protected reference to its canonical image ID so active and rollback digests are never removed.
+  # A daemon error (anything other than "No such image" / "No such object") aborts pruning safely.
+  if ((${#seen_refs[@]} > 0)); then
+    for ref in "${!seen_refs[@]}"; do
+      if inspect_out="$(docker image inspect --format '{{.Id}}' -- "$ref" 2>&1)"; then
+        img_id="${inspect_out%%$'\n'*}"
+        img_id="${img_id%$'\r'}"
+        if [ -n "$img_id" ]; then
+          protected_ids["$img_id"]=1
+        fi
+      else
+        case "$inspect_out" in
+          *'No such image'* | *'No such object'*) ;;
+          *)
+            log "WARNING: image prune skipped (could not inspect protected image $ref: ${inspect_out%%$'\n'*})"
+            return 0
+            ;;
+        esac
+      fi
+    done
+  fi
+
+  # List local images and remove only:
+  # 1. Unreferenced images belonging to repositories deployed by this $DEPLOY_DIR, and
+  # 2. Truly dangling images (<none> repository, <none> tag, <none> digest) not in protected_ids.
+  if ! images_out="$(docker images --no-trunc --digests --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Digest}}' 2>/dev/null)"; then
+    log 'WARNING: image prune skipped (could not list local images)'
+    return 0
+  fi
+
+  while IFS='|' read -r id repo tag digest; do
+    digest="${digest%$'\r'}"
+    [ -n "$id" ] || continue
+
+    if [ -n "${protected_ids["$id"]+x}" ]; then continue; fi
+
+    if [ "$repo" = '<none>' ] && [ "$tag" = '<none>' ] && [ "$digest" = '<none>' ]; then
+      target="$id"
+    else
+      if [ -z "${managed_repos["$repo"]+x}" ]; then continue; fi
+      if [ -n "$digest" ] && [ "$digest" != '<none>' ] && [ -n "${protected_refs["${repo}@${digest}"]+x}" ]; then
+        continue
+      fi
+      if [ -n "$tag" ] && [ "$tag" != '<none>' ] && [ -n "${protected_refs["${repo}:${tag}"]+x}" ]; then
+        continue
+      fi
+      if [ -n "$tag" ] && [ "$tag" != '<none>' ]; then
+        target="${repo}:${tag}"
+      elif [ -n "$digest" ] && [ "$digest" != '<none>' ]; then
+        target="${repo}@${digest}"
+      else
+        target="$id"
+      fi
+    fi
+
+    if [ -n "${removed_targets["$target"]+x}" ]; then continue; fi
+    removed_targets["$target"]=1
+
+    if err_out="$(docker rmi -- "$target" 2>&1)"; then
+      pruned=$((pruned + 1))
+    else
+      case "$err_out" in
+        *'being used'* | *'is in use'* | *'No such image'*) ;;
+        *) log "WARNING: could not remove old image $target: ${err_out%%$'\n'*}" ;;
+      esac
+    fi
+  done <<<"$images_out"
+
+  log "pruned $pruned old image(s)"
+  return 0
+}
+
 # recover <release> <what> <failed release> [mode=services] [failed_proj] [failed_db] [prev_db]:
 # rolls back safely after a failed deploy or rollback (restarting old db when mode=after_db_fail and verifying
 # storage continuity when mode=services). Exit 1 when serving again, 3 when rollback is unsafe or fails.
@@ -5935,6 +6075,7 @@ do_deploy() {
   fi
   record "deploy $name ok image=$image extract=$extract media=$media$([ "$ENV_CHANGED" = 1 ] && echo ' env=changed')"
   prune_releases
+  prune_images
   if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ] || [ -n "$external_org_sync_settings" ]; then prune_env_backups; fi
   log "deployed $release ($name)"
 }
