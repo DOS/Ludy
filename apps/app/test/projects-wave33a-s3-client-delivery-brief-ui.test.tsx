@@ -443,8 +443,8 @@ describe('Wave 33A Slice 3: ContactProjectsVyBriefCard (#10461)', () => {
       fileURLToPath(new URL('../src/components/projects/contact-projects-strip.tsx', import.meta.url)),
       'utf8',
     );
-    const contactsSrc = readFileSync(
-      fileURLToPath(new URL('../src/routes/contacts.tsx', import.meta.url)),
+    const partyWorkspaceSrc = readFileSync(
+      fileURLToPath(new URL('../src/components/party-detail-workspace.tsx', import.meta.url)),
       'utf8',
     );
     const inboxPanelSrc = readFileSync(
@@ -458,7 +458,7 @@ describe('Wave 33A Slice 3: ContactProjectsVyBriefCard (#10461)', () => {
 
     expect(stripSrc).toContain('ContactProjectsVyBriefCard');
     expect(stripSrc).toContain('projects.length > 0 && canWrite && !paused');
-    expect(contactsSrc).toContain('canWrite={canEdit}');
+    expect(partyWorkspaceSrc).toContain('canWrite={canEdit}');
     expect(inboxPanelSrc).toContain('canWrite={canWrite}');
     expect(agentsSrc).toContain("'projects_client_delivery_brief'");
   });

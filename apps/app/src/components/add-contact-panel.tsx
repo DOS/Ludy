@@ -148,7 +148,7 @@ function DuplicateNotice({ field, hit, kind, confirmed, onConfirm, onOpen }: { f
             {t('panel.duplicate.openOther', { screen: t('title') })}
           </Link>
         ) : (
-          <Link to="/$slug/companies" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+          <Link to="/$slug/companies/$companyId" params={{ slug, companyId: hit.id }} search={{}} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
             {t('panel.duplicate.openOther', { screen: t('companiesTitle') })}
           </Link>
         )}
@@ -164,13 +164,13 @@ function DuplicateNotice({ field, hit, kind, confirmed, onConfirm, onOpen }: { f
   );
 }
 
-function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kind; onSaved: (added: AddedContact, another: boolean) => void; onOpenExisting: (hit: DuplicateHit) => void; onCancel: () => void }) {
+function AddContactForm({ kind, presetCompany, onSaved, onOpenSaved, onOpenExisting, onCancel }: { kind: Kind; presetCompany?: { id: string; name: string } | null | undefined; onSaved: (added: AddedContact, another: boolean) => void; onOpenSaved?: ((added: AddedContact) => void) | undefined; onOpenExisting: (hit: DuplicateHit) => void; onCancel: () => void }) {
   const t = useTranslations('contacts');
   const tc = useTranslations('common');
   const person = kind === 'person';
   const [form, setForm] = useState({ name: '', taxCode: '', address: '', email: '', phone: '', jobTitle: '', website: '' });
   const [companyText, setCompanyText] = useState('');
-  const [company, setCompany] = useState<{ id: string; name: string } | null>(null);
+  const [company, setCompany] = useState<{ id: string; name: string } | null>(person ? (presetCompany ?? null) : null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The person is saved but the company could not be linked: said here, with a way to the saved person.
@@ -323,7 +323,7 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
       if (another) {
         setForm({ name: '', taxCode: '', address: '', email: '', phone: '', jobTitle: '', website: '' });
         setCompanyText('');
-        setCompany(null);
+        setCompany(person ? (presetCompany ?? null) : null);
         setConfirmed(null);
         fields.reset();
         taxLookup.reset();
@@ -399,7 +399,7 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
       {saved && (
         <div role="alert" className="space-y-2 rounded-md border border-border p-2 text-sm" data-testid="add-contact-link-failed">
           <ErrorText>{t('panel.linkFailed', { name: saved.added.name, reason: saved.reason })}</ErrorText>
-          <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => onSaved(saved.added, false)}>
+          <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={() => (onOpenSaved ? onOpenSaved(saved.added) : onSaved(saved.added, false))}>
             {t('panel.openSaved', { name: saved.added.name })}
           </Button>
         </div>
@@ -421,7 +421,7 @@ function AddContactForm({ kind, onSaved, onOpenExisting, onCancel }: { kind: Kin
 }
 
 // The modal: closed unless `open`; its fields start empty each time it opens.
-export function AddContactPanel({ kind, open, onOpenChange, onSaved, onOpenExisting }: { kind: Kind; open: boolean; onOpenChange: (open: boolean) => void; onSaved: (added: AddedContact, another: boolean) => void; onOpenExisting: (hit: DuplicateHit) => void }) {
+export function AddContactPanel({ kind, open, presetCompany, onOpenChange, onSaved, onOpenSaved, onOpenExisting }: { kind: Kind; open: boolean; presetCompany?: { id: string; name: string } | null | undefined; onOpenChange: (open: boolean) => void; onSaved: (added: AddedContact, another: boolean) => void; onOpenSaved?: ((added: AddedContact) => void) | undefined; onOpenExisting: (hit: DuplicateHit) => void }) {
   const t = useTranslations('contacts');
   const tc = useTranslations('common');
   return (
@@ -431,7 +431,7 @@ export function AddContactPanel({ kind, open, onOpenChange, onSaved, onOpenExist
           <DialogTitle>{kind === 'person' ? t('add') : t('addCompany')}</DialogTitle>
           <DialogDescription>{kind === 'person' ? t('panel.personHint') : t('panel.companyIntro')}</DialogDescription>
         </DialogHeader>
-        {open && <AddContactForm kind={kind} onSaved={onSaved} onOpenExisting={onOpenExisting} onCancel={() => onOpenChange(false)} />}
+        {open && <AddContactForm kind={kind} presetCompany={presetCompany} onSaved={onSaved} onOpenSaved={onOpenSaved} onOpenExisting={onOpenExisting} onCancel={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   );

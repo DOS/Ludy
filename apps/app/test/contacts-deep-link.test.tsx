@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR deep-link tests for /contacts/$contactId (redirected from /contacts?c=<partyId>) and /companies?c=<partyId> (#4994 SG2, #10565).
-// Verifies ContactDetailPage opens for both person and organization targets loaded via crm.contacts.get,
-// handles error state cleanly, guards unsafe website URLs, keeps >= 44 px phone targets, and CompaniesPage keeps ContactSheet until #10566.
+// SSR deep-link tests for /contacts/$contactId (redirected from /contacts?c=<partyId>) and /companies/$companyId
+// (redirected from /companies?c=<partyId> or ?company=<partyId>) (#4994 SG2, #10565, #10566).
+// Verifies ContactDetailPage and CompanyDetailPage open cleanly via crm.contacts.get, handle error states cleanly,
+// guard unsafe website URLs, keep >= 44 px phone targets, and no obsolete ContactSheet remains on CompaniesPage.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,8 +13,8 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const qcState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
-const searchState = vi.hoisted(() => ({ current: {} as { c?: string; contact?: string; tab?: string } }));
-const paramsState = vi.hoisted(() => ({ current: { slug: 'acme' } as { slug: string; contactId?: string } }));
+const searchState = vi.hoisted(() => ({ current: {} as { c?: string; contact?: string; company?: string; tab?: string } }));
+const paramsState = vi.hoisted(() => ({ current: { slug: 'acme' } as { slug: string; contactId?: string; companyId?: string } }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -49,10 +50,16 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
     useParams: () => paramsState.current,
     useSearch: () => searchState.current,
     useNavigate: () => () => Promise.resolve(),
-    Link: ({ children, to, params, className }: { children?: ReactNode; to: string; params?: { slug: string; contactId?: string }; className?: string }) =>
+    Link: ({ children, to, params, className }: { children?: ReactNode; to: string; params?: { slug: string; contactId?: string; companyId?: string }; className?: string }) =>
       createElement(
         'a',
-        { href: to.replace('$slug', params?.slug ?? 'acme').replace('$contactId', params?.contactId ?? ''), className },
+        {
+          href: to
+            .replace('$slug', params?.slug ?? 'acme')
+            .replace('$contactId', params?.contactId ?? '')
+            .replace('$companyId', params?.companyId ?? ''),
+          className,
+        },
         children,
       ),
   };
@@ -70,33 +77,9 @@ vi.mock('../src/components/linked-meetings.tsx', () => ({ LinkedMeetings: () => 
 vi.mock('../src/components/notes-panel.tsx', () => ({ RecordNotesPanel: () => null, notesInstalled: () => false }));
 vi.mock('../src/components/party-edit.tsx', () => ({ EditParty: () => null }));
 
-vi.mock('@ludy/ui/components/sheet', async () => {
-  const { createElement: h } = await import('react');
-  return {
-    Sheet: ({ open, children }: { open: boolean; children?: ReactNode }) =>
-      open ? h('div', { 'data-slot': 'sheet' }, children) : null,
-    SheetContent: ({
-      children,
-      closeLabel,
-      ...rest
-    }: {
-      children?: ReactNode;
-      closeLabel: string;
-      [k: string]: unknown;
-    }) => h('section', { role: 'dialog', 'data-slot': 'sheet-content', 'data-close-label': closeLabel, ...rest }, children),
-    SheetHeader: ({ children, className }: { children?: ReactNode; className?: string }) =>
-      h('header', { 'data-slot': 'sheet-header', className }, children),
-    SheetTitle: ({ children, className }: { children?: ReactNode; className?: string }) =>
-      h('h2', { 'data-slot': 'sheet-title', className }, children),
-    SheetDescription: ({ children, className }: { children?: ReactNode; className?: string }) =>
-      h('p', { 'data-slot': 'sheet-description', className }, children),
-    SheetBody: ({ children, className }: { children?: ReactNode; className?: string }) =>
-      h('div', { 'data-slot': 'sheet-body', className }, children),
-  };
-});
-
 const { ContactsPage, CompaniesPage } = await import('../src/routes/contacts.tsx');
 const { ContactDetailPage } = await import('../src/routes/contact-detail.tsx');
+const { CompanyDetailPage } = await import('../src/routes/company-detail.tsx');
 
 const PERSON_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ORG_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -191,13 +174,45 @@ async function renderContactDetail(opts: { target?: Contact; errorTargetId?: str
   );
 }
 
+async function renderCompanyDetail(opts: { target?: Contact; errorTargetId?: string; tab?: string }): Promise<string> {
+  const qc = qcState.current;
+  qc.clear();
+  qc.setQueryData(['org', 'get', {}], { role: 'member', members: [] });
+  searchState.current = opts.tab ? { tab: opts.tab } : {};
+  if (opts.target) {
+    paramsState.current = { slug: 'acme', companyId: opts.target.id };
+    qc.setQueryData(['crm', 'contacts', 'get', { partyId: opts.target.id }], opts.target);
+  } else if (opts.errorTargetId) {
+    paramsState.current = { slug: 'acme', companyId: opts.errorTargetId };
+    await qc
+      .fetchQuery({
+        queryKey: ['crm', 'contacts', 'get', { partyId: opts.errorTargetId }],
+        queryFn: () => Promise.reject(new Error('Không tìm thấy liên hệ')),
+        retry: false,
+      })
+      .catch(() => undefined);
+  } else {
+    paramsState.current = { slug: 'acme', companyId: ORG_ID };
+  }
+  setActiveLocale('vi');
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <CompanyDetailPage />
+        </IntlProvider>
+      </QueryClientProvider>
+    </I18nProvider>,
+  );
+}
+
 beforeEach(() => {
   searchState.current = {};
   paramsState.current = { slug: 'acme' };
   qcState.current.clear();
 });
 
-describe('Contacts detail route & Companies ?c=<partyId> deep-link (#4994 SG2, #10565)', () => {
+describe('Contacts & Companies detail routes (#4994 SG2, #10565, #10566)', () => {
   it('opens a person on dedicated /contacts/$contactId with Apollo 6 tabs and 44 px phone targets, while /contacts keeps enrichment lazy', async () => {
     const person = mkContact({ id: PERSON_ID, name: 'Trần Thị B' });
     const detailHtml = await renderContactDetail({ target: person });
@@ -221,28 +236,34 @@ describe('Contacts detail route & Companies ?c=<partyId> deep-link (#4994 SG2, #
     expect(listHtml).not.toContain('data-testid="contacts-stat-strip"');
   });
 
-  it('opens an organization on /contacts/$contactId (legacy Home link) and supports /companies?c=<orgId>', async () => {
+  it('opens an organization on dedicated /companies/$companyId and drops ContactSheet from /companies list', async () => {
     const org = mkContact({ id: ORG_ID, kind: 'organization', name: 'Công ty Ánh Dương', taxCode: '0301234567', peopleCount: 3 });
-    const onContactDetail = await renderContactDetail({ target: org });
-    expect(onContactDetail).toContain('Công ty Ánh Dương');
-    expect(onContactDetail).toContain(`data-party="${ORG_ID}"`);
-    expect(onContactDetail).toContain('0301234567');
+    const onCompanyDetail = await renderCompanyDetail({ target: org });
+    expect(onCompanyDetail).toContain('data-testid="company-detail-page"');
+    expect(onCompanyDetail).toContain('Công ty Ánh Dương');
+    expect(onCompanyDetail).toContain(`data-party="${ORG_ID}"`);
+    expect(onCompanyDetail).toContain('0301234567');
+    expect(onCompanyDetail).toContain('data-testid="party-tab-all"');
+    expect(onCompanyDetail).toContain('data-testid="party-tab-deals"');
 
-    const onCompanies = await renderContacts({ mode: 'companies', target: org, listItems: [org] });
+    const onCompanies = await renderContacts({ mode: 'companies', listItems: [org] });
+    expect(onCompanies).toContain('data-testid="companies-workspace"');
     expect(onCompanies).toContain('Công ty Ánh Dương');
     expect(onCompanies).toContain('0301234567');
-    expect(onCompanies).toContain('data-testid="contact-sheet"');
+    expect(onCompanies).toContain(`href="/acme/companies/${ORG_ID}"`);
+    expect(onCompanies).not.toContain('data-testid="contact-sheet"');
+    expect(onCompanies).not.toContain('data-testid="companies-stat-strip"');
   });
 
-  it('shows lookup error without crashing when contact does not exist on /contacts/$contactId or /companies?c=<id>', async () => {
+  it('shows lookup error without crashing when contact or company does not exist on detail routes', async () => {
     const missingId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     const detailErr = await renderContactDetail({ errorTargetId: missingId });
     expect(detailErr).toContain('Không tìm thấy liên hệ');
     expect(detailErr).toContain('data-testid="contact-detail-error"');
 
-    const companyErr = await renderContacts({ mode: 'companies', errorTargetId: missingId, listItems: [mkContact({ kind: 'organization', name: 'Công ty X' })] });
+    const companyErr = await renderCompanyDetail({ errorTargetId: missingId });
     expect(companyErr).toContain('Không tìm thấy liên hệ');
-    expect(companyErr).toContain('Công ty X');
+    expect(companyErr).toContain('data-testid="company-detail-error"');
   });
 
   it('renders jobTitle and safe https website link on ContactDetailPage, falling back to plain text for unsafe URLs (#6495, #10565)', async () => {

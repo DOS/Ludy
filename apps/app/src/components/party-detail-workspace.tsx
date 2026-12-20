@@ -4,7 +4,7 @@
 // quotes, customer-safe projects delivery strip, and party audit timeline. Zero coworker Q&A chat buttons.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Contact, CrmActivityKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -24,7 +24,7 @@ import { isModuleDeployed } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-export const PARTY_DETAIL_TABS = ['all', 'tasks', 'notes', 'email', 'calls', 'deals'] as const;
+const PARTY_DETAIL_TABS = ['all', 'tasks', 'notes', 'email', 'calls', 'deals'] as const;
 export type PartyDetailTab = (typeof PARTY_DETAIL_TABS)[number];
 
 const PARTY_DETAIL_TAB_SET: ReadonlySet<string> = new Set(PARTY_DETAIL_TABS);
@@ -33,11 +33,11 @@ export function isPartyDetailTab(value: unknown): value is PartyDetailTab {
   return typeof value === 'string' && PARTY_DETAIL_TAB_SET.has(value);
 }
 
-export type ConversationChannelFilter = 'all' | 'email' | 'non_email';
+type ConversationChannelFilter = 'all' | 'email' | 'non_email';
 
 // The conversations linked to this contact (#2333, #10565): the channel, kind, status and last message time,
 // with a link to the Inbox thread. Message bodies stay in the Inbox and are never read or copied here.
-export function ContactConversations({
+function ContactConversations({
   partyId,
   filter = 'all',
   title,
@@ -99,7 +99,7 @@ export function ContactConversations({
 }
 
 // A contact's own audit timeline: what happened to it, in fixed words.
-export function ContactTimeline({ partyId }: { partyId: string }) {
+function ContactTimeline({ partyId }: { partyId: string }) {
   const t = useTranslations('contacts');
   const f = useFormat();
   const timeline = useQuery(orpc.parties.timeline.queryOptions({ input: { partyId } }));
@@ -139,7 +139,7 @@ function quoteStatusVariant(status: string, expired: boolean): 'secondary' | 'ou
 }
 
 // Quotes linked to this party via existing orpc.crm.quotes.list({ partyId }) (#10565).
-export function ContactQuotes({ partyId, slug }: { partyId: string; slug: string }) {
+function ContactQuotes({ partyId, slug }: { partyId: string; slug: string }) {
   const t = useTranslations('contacts.quotes');
   const tq = useTranslations('quotes');
   const { locale } = useLocaleSetting();
@@ -189,7 +189,7 @@ export function ContactQuotes({ partyId, slug }: { partyId: string; slug: string
   );
 }
 
-export interface PartyDetailWorkspaceProps {
+interface PartyDetailWorkspaceProps {
   contact: Contact;
   slug: string;
   canEdit: boolean;
@@ -197,6 +197,7 @@ export interface PartyDetailWorkspaceProps {
   onTabChange: (next: PartyDetailTab) => void;
   composerRequest?: { kind: CrmActivityKind; seq: number } | null | undefined;
   extraDealsSection?: ReactNode;
+  tabsLabel?: string | undefined;
 }
 
 export function PartyDetailWorkspace({
@@ -207,9 +208,30 @@ export function PartyDetailWorkspace({
   onTabChange,
   composerRequest,
   extraDealsSection,
+  tabsLabel,
 }: PartyDetailWorkspaceProps) {
   const t = useTranslations('contacts.workspace');
   const tn = useTranslations('notes');
+  // Lazily mount each tab on first visit and keep it mounted via `keepMounted` (#10566) so switching tabs preserves
+  // unsaved note/call drafts without firing all 6 tabs' queries on initial load.
+  const [mountedState, setMountedState] = useState<{ partyId: string; tabs: readonly PartyDetailTab[] }>(() => ({
+    partyId: contact.id,
+    tabs: [tab],
+  }));
+
+  useEffect(() => {
+    setMountedState((prev) => {
+      if (prev.partyId !== contact.id) {
+        return { partyId: contact.id, tabs: [tab] };
+      }
+      if (prev.tabs.includes(tab)) return prev;
+      return { partyId: prev.partyId, tabs: [...prev.tabs, tab] };
+    });
+  }, [contact.id, tab]);
+
+  const isTabMounted = (name: PartyDetailTab): boolean =>
+    tab === name || (mountedState.partyId === contact.id && mountedState.tabs.includes(name));
+  const resolvedTabsLabel = tabsLabel ?? (contact.kind === 'organization' ? t('companyTabsLabel') : t('tabsLabel'));
 
   return (
     <div className="min-w-0 flex-1 space-y-4" data-testid="party-detail-workspace">
@@ -219,7 +241,7 @@ export function PartyDetailWorkspace({
           if (isPartyDetailTab(value)) onTabChange(value);
         }}
       >
-        <TabsList aria-label={t('tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">
+        <TabsList aria-label={resolvedTabsLabel} className="scroll-fade-x w-full justify-start overflow-x-auto">
           <TabsTrigger value="all" className={PHONE_TARGET} data-testid="party-tab-all">
             {t('tabs.all')}
           </TabsTrigger>
@@ -240,142 +262,165 @@ export function PartyDetailWorkspace({
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="all" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <DealActivityTimeline
-              key={`party-all-activity-${contact.id}`}
-              mode="party"
-              partyId={contact.id}
-              partyName={contact.name}
-              canEdit={canEdit}
-              composerRequest={tab === 'all' ? composerRequest : null}
-            />
-          </Card>
-          <Card className="p-4">
-            <ContactTimeline partyId={contact.id} />
-          </Card>
+        <TabsContent value="all" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('all') && (
+            <>
+              <Card className="p-4">
+                <DealActivityTimeline
+                  key={`party-all-activity-${contact.id}`}
+                  mode="party"
+                  partyId={contact.id}
+                  partyName={contact.name}
+                  canEdit={canEdit}
+                  composerRequest={tab === 'all' ? composerRequest : null}
+                />
+              </Card>
+              <Card className="p-4">
+                <ContactTimeline partyId={contact.id} />
+              </Card>
+            </>
+          )}
         </TabsContent>
 
-        <TabsContent value="tasks" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <DealActivityTimeline
-              key={`party-tasks-activity-${contact.id}`}
-              mode="party"
-              partyId={contact.id}
-              partyName={contact.name}
-              canEdit={canEdit}
-              filterMode="tasks"
-              hideFilters
-            />
-          </Card>
-          {isModuleDeployed('projects') && (
-            <Card className="p-4">
-              <ContactProjectsStrip
-                key={`projects-tasks:${slug}:${contact.id}`}
+        <TabsContent value="tasks" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('tasks') && (
+            <>
+              <Card className="p-4">
+                <DealActivityTimeline
+                  key={`party-tasks-activity-${contact.id}`}
+                  mode="party"
+                  partyId={contact.id}
+                  partyName={contact.name}
+                  canEdit={canEdit}
+                  filterMode="tasks"
+                  hideFilters
+                />
+              </Card>
+              {isModuleDeployed('projects') && (
+                <Card className="p-4">
+                  <ContactProjectsStrip
+                    key={`projects-tasks:${slug}:${contact.id}`}
+                    partyId={contact.id}
+                    slug={slug}
+                    canWrite={canEdit}
+                  />
+                </Card>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent value="notes" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('notes') && (
+            <>
+              <Card className="p-4">
+                <DealActivityTimeline
+                  key={`party-notes-activity-${contact.id}`}
+                  mode="party"
+                  partyId={contact.id}
+                  partyName={contact.name}
+                  canEdit={canEdit}
+                  filterMode="note"
+                  hideFilters
+                  composerRequest={tab === 'notes' ? composerRequest : null}
+                />
+              </Card>
+              {notesInstalled() && (
+                <Card className="p-4">
+                  <RecordNotesPanel
+                    key={`notes-panel-${contact.id}`}
+                    slug={slug}
+                    target={{ targetType: 'kernel.party', targetId: contact.id }}
+                    headingId={`notes-${contact.id}`}
+                    label={tn('panel.toggleOf', { name: contact.name })}
+                  />
+                </Card>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent value="email" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('email') && (
+            <Card className="space-y-3 p-4">
+              {contact.email && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                  <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
+                  <a
+                    href={`mailto:${contact.email}`}
+                    className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                    data-testid="party-email-compose-link"
+                  >
+                    {t('composeEmail')}
+                  </a>
+                </div>
+              )}
+              <ContactConversations
                 partyId={contact.id}
-                slug={slug}
-                canWrite={canEdit}
+                filter="email"
+                title={t('emailThreadsTitle')}
+                emptyText={t('emailEmpty')}
+                testId="contact-email-conversations"
               />
             </Card>
           )}
         </TabsContent>
 
-        <TabsContent value="notes" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <DealActivityTimeline
-              key={`party-notes-activity-${contact.id}`}
-              mode="party"
-              partyId={contact.id}
-              partyName={contact.name}
-              canEdit={canEdit}
-              filterMode="note"
-              hideFilters
-              composerRequest={tab === 'notes' ? composerRequest : null}
-            />
-          </Card>
-          {notesInstalled() && (
-            <Card className="p-4">
-              <RecordNotesPanel
-                slug={slug}
-                target={{ targetType: 'kernel.party', targetId: contact.id }}
-                headingId={`notes-${contact.id}`}
-                label={tn('panel.toggleOf', { name: contact.name })}
-              />
-            </Card>
+        <TabsContent value="calls" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('calls') && (
+            <>
+              <Card className="p-4">
+                <DealActivityTimeline
+                  key={`party-calls-activity-${contact.id}`}
+                  mode="party"
+                  partyId={contact.id}
+                  partyName={contact.name}
+                  canEdit={canEdit}
+                  filterMode="call"
+                  hideFilters
+                  composerRequest={tab === 'calls' ? composerRequest : null}
+                />
+              </Card>
+              <Card className="p-4">
+                <ContactConversations
+                  partyId={contact.id}
+                  filter="non_email"
+                  title={t('otherConversationsTitle')}
+                  emptyText={t('otherConversationsEmpty')}
+                  testId="contact-conversations"
+                />
+              </Card>
+              {meetingsInstalled() && (
+                <Card className="p-4">
+                  <LinkedMeetings kind="party" targetId={contact.id} />
+                </Card>
+              )}
+            </>
           )}
         </TabsContent>
 
-        <TabsContent value="email" className="space-y-4 pt-4">
-          <Card className="space-y-3 p-4">
-            {contact.email && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
-                <a
-                  href={`mailto:${contact.email}`}
-                  className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                  data-testid="party-email-compose-link"
-                >
-                  {t('composeEmail')}
-                </a>
-              </div>
-            )}
-            <ContactConversations
-              partyId={contact.id}
-              filter="email"
-              title={t('emailThreadsTitle')}
-              emptyText={t('emailEmpty')}
-              testId="contact-email-conversations"
-            />
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="calls" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <DealActivityTimeline
-              key={`party-calls-activity-${contact.id}`}
-              mode="party"
-              partyId={contact.id}
-              partyName={contact.name}
-              canEdit={canEdit}
-              filterMode="call"
-              hideFilters
-              composerRequest={tab === 'calls' ? composerRequest : null}
-            />
-          </Card>
-          <Card className="p-4">
-            <ContactConversations
-              partyId={contact.id}
-              filter="non_email"
-              title={t('otherConversationsTitle')}
-              emptyText={t('otherConversationsEmpty')}
-              testId="contact-conversations"
-            />
-          </Card>
-          {meetingsInstalled() && (
-            <Card className="p-4">
-              <LinkedMeetings kind="party" targetId={contact.id} />
-            </Card>
+        <TabsContent value="deals" keepMounted className="space-y-4 pt-4">
+          {isTabMounted('deals') && (
+            <>
+              <Card className="p-4">
+                <ContactDeals key={`deals-panel-${contact.id}`} contact={contact} canEdit={canEdit} />
+              </Card>
+              <Card className="p-4">
+                <ContactQuotes partyId={contact.id} slug={slug} />
+              </Card>
+              {isModuleDeployed('projects') && (
+                <Card className="p-4">
+                  <ContactProjectsStrip
+                    key={`projects-deals:${slug}:${contact.id}`}
+                    partyId={contact.id}
+                    slug={slug}
+                    canWrite={canEdit}
+                  />
+                </Card>
+              )}
+              {extraDealsSection}
+            </>
           )}
-        </TabsContent>
-
-        <TabsContent value="deals" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <ContactDeals contact={contact} canEdit={canEdit} />
-          </Card>
-          <Card className="p-4">
-            <ContactQuotes partyId={contact.id} slug={slug} />
-          </Card>
-          {isModuleDeployed('projects') && (
-            <Card className="p-4">
-              <ContactProjectsStrip
-                key={`projects-deals:${slug}:${contact.id}`}
-                partyId={contact.id}
-                slug={slug}
-                canWrite={canEdit}
-              />
-            </Card>
-          )}
-          {extraDealsSection}
         </TabsContent>
       </Tabs>
     </div>

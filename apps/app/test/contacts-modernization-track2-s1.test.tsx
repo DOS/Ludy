@@ -76,13 +76,14 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
     }: {
       children?: ReactNode;
       to: string;
-      params?: { slug?: string; contactId?: string; dealId?: string };
+      params?: { slug?: string; contactId?: string; companyId?: string; dealId?: string };
       className?: string;
       [k: string]: unknown;
     }) => {
       const href = to
         .replace('$slug', params?.slug ?? 'acme')
         .replace('$contactId', params?.contactId ?? '')
+        .replace('$companyId', params?.companyId ?? '')
         .replace('$dealId', params?.dealId ?? '');
       const { search: _search, ...domRest } = rest;
       return createElement('a', { href, className, ...domRest }, children);
@@ -218,7 +219,7 @@ beforeEach(() => {
 });
 
 describe('Track 2 Slice 1 (#10565): routing, full-bleed, recents and i18n', () => {
-  it('enables full-bleed for /contacts and /contacts/$id while excluding /contacts/import and /companies', () => {
+  it('enables full-bleed for /contacts, /contacts/$id, /companies, and /companies/$id while excluding /contacts/import', () => {
     expect(isFullBleedWorkspacePath('/acme/contacts')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/contacts/')).toBe(true);
     expect(isFullBleedWorkspacePath(`/acme/contacts/${PERSON_ID}`)).toBe(true);
@@ -226,7 +227,8 @@ describe('Track 2 Slice 1 (#10565): routing, full-bleed, recents and i18n', () =
     expect(isFullBleedWorkspacePath(`/o/acme/contacts/${PERSON_ID}`)).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/contacts/import')).toBe(false);
     expect(isFullBleedWorkspacePath('/acme/contacts/import/')).toBe(false);
-    expect(isFullBleedWorkspacePath('/acme/companies')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/companies')).toBe(true);
+    expect(isFullBleedWorkspacePath(`/acme/companies/${ORG_ID}`)).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/contacts-legacy')).toBe(false);
   });
 
@@ -308,8 +310,8 @@ describe('Track 2 Slice 1 (#10565): Clarify 2-column AddContactPanel dialog', ()
   });
 });
 
-describe('Track 2 Slice 1 (#10565): Contacts list modernization and Companies isolation', () => {
-  it('omits StatStrip on /contacts, renders full-bleed workspace and row links, while keeping Companies StatStrip intact', () => {
+describe('Track 2 Slice 1 (#10565) & Slice 2 (#10566): Contacts and Companies list modernization', () => {
+  it('omits StatStrip on both /contacts and /companies, rendering full-bleed workspaces and detail row links', () => {
     const person = mkContact();
     const company = mkContact({ id: ORG_ID, kind: 'organization', name: 'Công ty Cổ phần Sao Việt', taxCode: '0301234567', company: null, peopleCount: 2 });
     qcState.current.setQueryData(['org', 'get', {}], { role: 'owner', members: [] });
@@ -329,8 +331,10 @@ describe('Track 2 Slice 1 (#10565): Contacts list modernization and Companies is
     expect(contactsHtml).toContain(`href="/acme/contacts/${PERSON_ID}"`);
 
     const companiesHtml = wrap(<CompaniesPage />);
-    expect(companiesHtml).toContain('data-testid="companies-stat-strip"');
-    expect(companiesHtml).not.toContain('data-testid="contacts-workspace"');
+    expect(companiesHtml).toContain('data-testid="companies-workspace"');
+    expect(companiesHtml).not.toContain('data-testid="companies-stat-strip"');
+    expect(companiesHtml).toContain('data-testid="company-row-open"');
+    expect(companiesHtml).toContain(`href="/acme/companies/${ORG_ID}"`);
   });
 });
 

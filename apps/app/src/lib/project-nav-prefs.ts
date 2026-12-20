@@ -153,8 +153,8 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
   return [enabled, update] as const;
 }
 
-// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565):
-// Project detail pages, My Work, Notes, Social Inbox, Messenger, Deals, and Contacts (list + detail, excluding /contacts/import) drop the `max-w-6xl` cap.
+// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566):
+// Project detail pages, My Work, Notes, Social Inbox, Messenger, Deals, Contacts (list + detail, excluding /contacts/import), and Companies (list + detail) drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
   return (
@@ -164,7 +164,8 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/deals(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/companies(?:\/[^/]+)?$/.test(clean)
   );
 }
 
