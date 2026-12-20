@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/agent';
 import type { PersonalDataErasure, PersonalDataResult } from '@ludy/kernel-contract';
 import type { ModelPort } from '@ludy/agent/member-vy';
@@ -378,5 +378,191 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     const plain = await runMeetingSummary(deps(JSON.stringify({ summary: 'Họp báo giá.', decisions: [], items: [] })), orgId, asUser('recorder'), meetingId);
     expect(await refuses(query('recorder', 'meetings.notes.preview', { meetingId, runId: plain.runId }))).toBe('SUMMARY_RESULT_NOT_FOUND');
     expect(await refuses(query('recorder', 'meetings.notes.preview', { meetingId, runId: randomUUID() }))).toBe('SUMMARY_RESULT_NOT_FOUND');
+  });
+
+  it('hardens ctx.now timestamps and retention, Unicode/NFD sanitization, invisible-only delete, canonical basedOn, and code-point audit telemetry with AI off (#10754)', async () => {
+    setSummaryEnabled(false);
+    const meetingId = await seedMeeting('recorder');
+    const fixedMs = Math.floor((Date.now() + 15 * 86_400_000) / 1000) * 1000 + 123;
+    const fixedNow = new Date(fixedMs);
+    const fixedIso = fixedNow.toISOString();
+    const fixedPlus7 = `${new Date(fixedMs + 7 * 3_600_000).toISOString().slice(0, -1)}+07:00`;
+    const fixedPlus0 = `${fixedIso.slice(0, -1)}+00:00`;
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(fixedNow);
+
+      // Malformed basedOn fails closed with NOTES_STALE even before any note exists.
+      expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'mới', basedOn: 'not-a-timestamp' }))).toBe('NOTES_STALE');
+      expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'mới', basedOn: '2026-02-30T00:00:00Z' }))).toBe('NOTES_STALE');
+
+      // Invisible-only body on an empty meeting stores no ghost row.
+      expect(await exec('recorder', 'meetings.notes.save', { meetingId, body: '\u200B\u202E\uFEFF\u034F\u{E0041}' })).toEqual({
+        meetingId,
+        saved: false,
+        updatedAt: null,
+      });
+      expect(await noteRows(meetingId)).toEqual([]);
+
+      // NFD Vietnamese, CRLF/U+2028 line breaks, preserved \t, stripped bidi/tag/control chars, and deterministic created_at/updated_at = ctx.now.
+      const saved = await exec<{ saved: boolean; updatedAt: string | null }>('recorder', 'meetings.notes.save', {
+        meetingId,
+        body: '  Ba\u0301o\u200B gia\u0301\r\n\t\u202EDo\u0300ng 2\u202C\u2028🚀\u{E0041}  ',
+      });
+      expect(saved).toEqual({ meetingId, saved: true, updatedAt: fixedIso });
+      const stored = await sqlAdmin<{ body: string; created_at: Date; updated_at: Date }>(
+        `SELECT body, created_at, updated_at FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2`,
+        [orgId, meetingId],
+      );
+      expect(stored.rows[0]?.body).toBe('Báo giá\n\tDòng 2\n🚀');
+      expect(stored.rows[0]?.created_at.toISOString()).toBe(fixedIso);
+      expect(stored.rows[0]?.updated_at.toISOString()).toBe(fixedIso);
+
+      // Audit length is Unicode code points (17), not UTF-16 code units (18).
+      const saveAudit = await sqlAdmin<{ detail: { length?: number } }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.notes.save' AND outcome = 'ok' ORDER BY id DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(saveAudit.rows[0]?.detail.length).toBe(Array.from('Báo giá\n\tDòng 2\n🚀').length);
+
+      // Canonical basedOn accepts equivalent +07:00 offset and advances updated_at cleanly.
+      const nextNow = new Date(fixedMs + 5000);
+      vi.setSystemTime(nextNow);
+      const updated = await exec<{ saved: boolean; updatedAt: string | null }>('recorder', 'meetings.notes.save', {
+        meetingId,
+        body: 'cập nhật',
+        basedOn: fixedPlus7,
+      });
+      expect(updated).toEqual({ meetingId, saved: true, updatedAt: nextNow.toISOString() });
+
+      // Invisible-only body with equivalent +00:00 basedOn deletes the existing row cleanly.
+      const nextPlus0 = `${nextNow.toISOString().slice(0, -1)}+00:00`;
+      expect(
+        await exec('recorder', 'meetings.notes.save', {
+          meetingId,
+          body: ' \u200B\u202E\uFEFF\u034F\u{E0041} ',
+          basedOn: nextPlus0,
+        }),
+      ).toEqual({ meetingId, saved: false, updatedAt: null });
+      expect(await noteRows(meetingId)).toEqual([]);
+
+      // notesAppend persists created_at/updated_at = ctx.now, falls back to star for invisible-only text, normalizes NFD, and audits code points.
+      vi.setSystemTime(fixedNow);
+      const appendedStar = await exec<{ saved: true; updatedAt: string }>('recorder', 'meetings.notes.append', {
+        meetingId,
+        elapsedSeconds: 12,
+        text: '\u200B\u202E\uFEFF',
+      });
+      expect(appendedStar).toEqual({ meetingId, saved: true, updatedAt: fixedIso });
+      const appendedRow = await sqlAdmin<{ body: string; created_at: Date; updated_at: Date }>(
+        `SELECT body, created_at, updated_at FROM ludy_meetings.meeting_note WHERE org_id = $1 AND meeting_id = $2`,
+        [orgId, meetingId],
+      );
+      expect(appendedRow.rows[0]?.body).toBe('[00:12] ★');
+      expect(appendedRow.rows[0]?.created_at.toISOString()).toBe(fixedIso);
+      expect(appendedRow.rows[0]?.updated_at.toISOString()).toBe(fixedIso);
+
+      await exec('recorder', 'meetings.notes.append', {
+        meetingId,
+        elapsedSeconds: 65,
+        text: 'Ba\u0301o 🚀',
+      });
+      expect((await noteRows(meetingId)).map((r) => r.body)).toEqual(['[00:12] ★\n[01:05] Báo 🚀']);
+      const appendAudit = await sqlAdmin<{ detail: { length?: number; elapsedSeconds?: number } }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.notes.append' AND outcome = 'ok' ORDER BY id DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(appendAudit.rows[0]?.detail.length).toBe(Array.from('[00:12] ★\n[01:05] Báo 🚀').length);
+      expect(appendAudit.rows[0]?.detail.elapsedSeconds).toBe(65);
+
+      // Retention uses vnDay(ctx.now): setting text_retention_date = current_date + 5 expires under fixedNow (current_date + 15).
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 5 WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+      expect(await refuses(query('recorder', 'meetings.notes.get', { meetingId }))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(exec('recorder', 'meetings.notes.save', { meetingId, body: 'quá hạn', basedOn: fixedPlus0 }))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(exec('recorder', 'meetings.notes.append', { meetingId, elapsedSeconds: 70, text: 'quá hạn' }))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('acquires the meeting row lock before checking ownership or retention so concurrent delete, transfer, or expiry fails closed (#10754)', async () => {
+    setSummaryEnabled(false);
+    const waitForLockWaiter = async (): Promise<void> => {
+      for (let i = 0; i < 60; i += 1) {
+        const res = await sqlAdmin<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()`,
+          [dbName],
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('Timed out waiting for notes command to block on meeting row lock');
+    };
+
+    // 1. Concurrent delete while notesSave waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const deletedId = await seedMeeting('recorder');
+    const locker1 = new pg.Client({ connectionString: adminUrl });
+    await locker1.connect();
+    try {
+      await locker1.query('BEGIN');
+      await locker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, deletedId]);
+      const pendingSave = exec('recorder', 'meetings.notes.save', { meetingId: deletedId, body: 'không được lưu' });
+      await waitForLockWaiter();
+      await locker1.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
+      await locker1.query('COMMIT');
+      expect(await refuses(pendingSave)).toBe('MEETING_NOT_FOUND');
+      expect(await noteRows(deletedId)).toEqual([]);
+    } finally {
+      await locker1.query('ROLLBACK').catch(() => undefined);
+      await locker1.end();
+    }
+
+    // 2. Concurrent recorder transfer while notesSave waits on FOR NO KEY UPDATE -> unlocked re-read yields 403 FORBIDDEN.
+    const transferredId = await seedMeeting('recorder', ['attendee']);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`,
+      [orgId, randomUUID(), transferredId, users.recorder],
+    );
+    const locker2 = new pg.Client({ connectionString: adminUrl });
+    await locker2.connect();
+    try {
+      await locker2.query('BEGIN');
+      await locker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, transferredId]);
+      const pendingSave = exec('recorder', 'meetings.notes.save', { meetingId: transferredId, body: 'sau chuyển quyền' });
+      await waitForLockWaiter();
+      await locker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [
+        orgId,
+        transferredId,
+        users.attendee,
+      ]);
+      await locker2.query('COMMIT');
+      expect(await refuses(pendingSave)).toBe('FORBIDDEN');
+      expect(await noteRows(transferredId)).toEqual([]);
+    } finally {
+      await locker2.query('ROLLBACK').catch(() => undefined);
+      await locker2.end();
+    }
+
+    // 3. Concurrent retention expiry while notesAppend waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const expiredId = await seedMeeting('recorder');
+    const locker3 = new pg.Client({ connectionString: adminUrl });
+    await locker3.connect();
+    try {
+      await locker3.query('BEGIN');
+      await locker3.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, expiredId]);
+      const pendingAppend = exec('recorder', 'meetings.notes.append', { meetingId: expiredId, elapsedSeconds: 10, text: 'quá hạn' });
+      await waitForLockWaiter();
+      await locker3.query(`UPDATE ludy_meetings.meeting SET text_retention_date = '2000-01-01'::date WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        expiredId,
+      ]);
+      await locker3.query('COMMIT');
+      expect(await refuses(pendingAppend)).toBe('MEETING_NOT_FOUND');
+      expect(await noteRows(expiredId)).toEqual([]);
+    } finally {
+      await locker3.query('ROLLBACK').catch(() => undefined);
+      await locker3.end();
+    }
   });
 });
