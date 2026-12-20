@@ -325,7 +325,9 @@ await bootstrapDom.teardownScopedDom();
 const { setOrgModules } = await import('../src/lib/org-modules.ts');
 const { ContactMeetingFacts } = await import('../src/components/contact-meeting-facts.tsx');
 const { MeetingHrAttachPanel } = await import('../src/components/meeting-hr-attach.tsx');
-const { MeetingMinutesSignHandoff } = await import('../src/components/meeting-minutes-sign-handoff.tsx');
+const { MeetingMinutesSignHandoff, resolveMeetingMinutesSigners } = await import(
+  '../src/components/meeting-minutes-sign-handoff.tsx'
+);
 const { MeetingOwnerDeletion } = await import('../src/components/meeting-owner-deletion.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
@@ -655,12 +657,12 @@ describe('meeting-governance-handoffs-workbench pure helpers (#9883)', () => {
     expect(filterHrAttachTargets([richTarget], twentyFiveTokens).map((t) => t.id)).toEqual(['rich']);
   });
 
-  it('hardens summarizeInternalMeetingSigners for mixed-case UUIDs, invisible email spoofing, and finite bounds (#10778)', () => {
+  it('hardens summarizeInternalMeetingSigners for mixed-case UUIDs, invisible email spoofing, finite bounds, and resolver parity (#10778)', async () => {
     const hexRecorderLower = '01900000-0000-7000-8000-000000abcdef';
     const hexRecorderUpper = hexRecorderLower.toUpperCase();
     const hexAttendeeLower = '01900000-0000-7000-8000-000000fedcba';
     const hexAttendeeUpper = hexAttendeeLower.toUpperCase();
-    const readiness = summarizeInternalMeetingSigners({
+    const mixedSource = {
       meeting: {
         recorderUserId: `  ${hexRecorderLower}\u200B `,
         readers: [hexRecorderUpper, hexAttendeeUpper, ` ${hexAttendeeLower} `, 'u-dup-bidi', 'u-crlf-email'],
@@ -671,9 +673,46 @@ describe('meeting-governance-handoffs-workbench pure helpers (#9883)', () => {
         { userId: 'U-DUP-BIDI', displayName: 'Ánh dup', email: '\u200B\u202EANH@EXAMPLE.COM\u0007\uD800' },
         { userId: 'u-crlf-email', displayName: 'CRLF', email: 'huy@example.com\r\nbcc:evil@example.com' },
       ],
-    });
+    };
+    const readiness = summarizeInternalMeetingSigners(mixedSource);
     // Recorder + Attendee (deduped across case/spaces/bidi) + u-crlf-email (rejected email -> linkOnly).
     expect(readiness).toEqual({ total: 3, withEmail: 2, linkOnly: 1, capped: false });
+
+    // resolveMeetingMinutesSigners shares the exact same userId/email normalization for 1:1 parity.
+    const resolved = await resolveMeetingMinutesSigners(
+      {
+        meeting: {
+          id: MEETING_A,
+          title: 'Meeting A',
+          startedAt: '2026-12-18T07:00:00.000Z',
+          createdAt: '2026-12-18T07:00:00.000Z',
+          endedAt: null,
+          recorderUserId: mixedSource.meeting.recorderUserId,
+          readers: mixedSource.meeting.readers,
+          summaryTemplate: 'general',
+          minutesTemplate: null,
+          isRecorder: false,
+        },
+        results: sharedResultsFor(MEETING_A),
+        companyName: 'Acme Co',
+        orgMembers: mixedSource.orgMembers,
+      },
+      {
+        recorderRoleLabel: 'Recorder',
+        attendeeRoleLabel: 'Attendee',
+        externalRoleLabel: 'External',
+        unknownMemberLabel: 'Member',
+      },
+      null,
+    );
+    expect(resolved).toHaveLength(readiness.total);
+    expect(resolved.filter((s) => s.email !== null)).toHaveLength(readiness.withEmail);
+    expect(resolved.filter((s) => s.email === null)).toHaveLength(readiness.linkOnly);
+    expect(resolved.map((s) => ({ name: s.name, email: s.email, roleLabel: s.roleLabel }))).toEqual([
+      { name: 'Bảo', email: 'bao@example.com', roleLabel: 'Recorder' },
+      { name: 'Ánh', email: 'anh@example.com', roleLabel: 'Attendee' },
+      { name: 'CRLF', email: null, roleLabel: 'Attendee' },
+    ]);
 
     // Non-finite maxSigners falls back to SIGN_MAX_SIGNERS.
     const manyIds = Array.from({ length: SIGN_MAX_SIGNERS + 2 }, (_v, i) => `u-${i}`);

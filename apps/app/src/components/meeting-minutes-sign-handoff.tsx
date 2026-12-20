@@ -7,7 +7,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { z } from 'zod';
 import {
   SIGN_MAX_SIGNERS,
   type FollowupDraft,
@@ -22,13 +21,16 @@ import { resolveUnfinishedEnvelopeId, signEnvelopePollMs, useSignAppEnabled } fr
 import { ErrorText } from './ui.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { buildMeetingMinutesFilename, buildMeetingMinutesPdfBytes } from '../lib/meeting-minutes-pdf.ts';
-import { summarizeInternalMeetingSigners } from '../lib/meeting-governance-handoffs-workbench.ts';
+import {
+  normalizeSignerEmail,
+  normalizeSignerUserId,
+  summarizeInternalMeetingSigners,
+} from '../lib/meeting-governance-handoffs-workbench.ts';
 import { buildMinutes, vnMoment } from '../lib/minutes.ts';
 import { downloadSignFile, uploadSignPdf } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../lib/sign-fields.ts';
 
 const RETRYABLE_ENVELOPE_STATUSES = new Set<SignEnvelopeStatus>(['voided', 'expired', 'declined']);
-const zValidEmail = z.email().max(254);
 
 const SIGN_STATUS_BADGE_VARIANT: Record<
   SignEnvelopeStatus,
@@ -166,11 +168,6 @@ export function canDownloadSealedMeetingMinutes(
   );
 }
 
-function normalizeEmail(raw: string | null | undefined): string | null {
-  const trimmed = raw?.trim().toLowerCase() ?? '';
-  return trimmed && zValidEmail.safeParse(trimmed).success ? trimmed : null;
-}
-
 function normalizePhone(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim() ?? '';
   return trimmed.length >= 6 && trimmed.length <= 32 ? trimmed : null;
@@ -189,27 +186,41 @@ export async function resolveMeetingMinutesSigners(
   const out: ResolvedMeetingSigner[] = [];
   const seenEmails = new Set<string>();
   const seenUsers = new Set<string>();
+  const membersByUserId = new Map<string, MeetingMinutesSignSource['orgMembers'][number]>();
+  for (const member of Array.isArray(source.orgMembers) ? source.orgMembers : []) {
+    if (!member || typeof member !== 'object') continue;
+    const key = normalizeSignerUserId(member.userId);
+    if (key !== '' && !membersByUserId.has(key)) {
+      membersByUserId.set(key, member);
+    }
+  }
 
-  const orderedUserIds = [
-    source.meeting.recorderUserId,
-    ...source.meeting.readers.filter((id) => id !== source.meeting.recorderUserId),
-  ];
+  const recorderId = normalizeSignerUserId(source.meeting.recorderUserId);
+  const rawReaders = Array.isArray(source.meeting.readers) ? source.meeting.readers : [];
+  const orderedUserIds: string[] = [];
+  if (recorderId !== '') orderedUserIds.push(recorderId);
+  for (const readerId of rawReaders) {
+    const normalizedReader = normalizeSignerUserId(readerId);
+    if (normalizedReader !== '' && normalizedReader !== recorderId) {
+      orderedUserIds.push(normalizedReader);
+    }
+  }
 
   for (const userId of orderedUserIds) {
-    if (!userId || seenUsers.has(userId) || out.length >= SIGN_MAX_SIGNERS) continue;
+    if (seenUsers.has(userId) || out.length >= SIGN_MAX_SIGNERS) continue;
     seenUsers.add(userId);
-    const member = source.orgMembers.find((m) => m.userId === userId);
-    const email = normalizeEmail(member?.email ?? null);
+    const member = membersByUserId.get(userId);
+    const email = normalizeSignerEmail(member?.email ?? null);
     if (email && seenEmails.has(email)) continue;
     if (email) seenEmails.add(email);
-    const rawName = member ? member.displayName?.trim() || member.email.trim() : '';
+    const rawName = member ? member.displayName?.trim() || email || member.email.trim() : '';
     const name = (rawName || labels.unknownMemberLabel).slice(0, 200);
     if (!name) continue;
     out.push({
       name,
       email,
       phone: null,
-      roleLabel: userId === source.meeting.recorderUserId ? labels.recorderRoleLabel : labels.attendeeRoleLabel,
+      roleLabel: userId === recorderId ? labels.recorderRoleLabel : labels.attendeeRoleLabel,
       signerRole: 'signer',
     });
   }
@@ -218,7 +229,7 @@ export async function resolveMeetingMinutesSigners(
     if (out.length >= SIGN_MAX_SIGNERS) return;
     const name = ext.name.trim().slice(0, 200);
     if (!name) return;
-    const email = normalizeEmail(ext.email ?? null);
+    const email = normalizeSignerEmail(ext.email ?? null);
     if (email && seenEmails.has(email)) return;
     if (email) seenEmails.add(email);
     out.push({

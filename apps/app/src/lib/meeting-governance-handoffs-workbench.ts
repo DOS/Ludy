@@ -63,7 +63,8 @@ function sanitizeInvisibleAndSurrogates(raw: unknown, preserveMultiline = false)
   return out.normalize('NFC');
 }
 
-function normalizeId(raw: unknown): string {
+/** Normalizes a signer userId for case-insensitive, invisible-safe lookup and deduplication. */
+export function normalizeSignerUserId(raw: unknown): string {
   return sanitizeInvisibleAndSurrogates(raw, false).trim().toLowerCase();
 }
 
@@ -111,7 +112,10 @@ export interface OwnerDeletionVisibilityCounts {
   org: number;
 }
 
-/** Counts Unicode code points (matching server and draft truncation behavior for Vietnamese text). */
+/**
+ * Counts NFC Unicode code points after stripping lone UTF-16 surrogates (matching server draft
+ * length validation over raw textarea input, including newlines and any typed format characters).
+ */
 export function countCodePoints(text: string): number {
   if (typeof text !== 'string' || text === '') return 0;
   const normalized = stripLoneSurrogates(text).normalize('NFC');
@@ -200,7 +204,8 @@ export function filterHrAttachTargets<T extends HrAttachTargetOption>(
   });
 }
 
-function normalizeSignerEmail(raw: string | null | undefined): string | null {
+/** Normalizes and validates a signer email after stripping invisible/bidi/control characters. */
+export function normalizeSignerEmail(raw: string | null | undefined): string | null {
   const trimmed = sanitizeInvisibleAndSurrogates(raw, false).trim().toLowerCase();
   return trimmed !== '' && zValidEmail.safeParse(trimmed).success ? trimmed : null;
 }
@@ -221,7 +226,7 @@ export function summarizeInternalMeetingSigners(
   const membersByUserId = new Map<string, InternalSignerMemberLike>();
   for (const member of orgMembers) {
     if (!member || typeof member !== 'object') continue;
-    const key = normalizeId(member.userId);
+    const key = normalizeSignerUserId(member.userId);
     if (key !== '' && !membersByUserId.has(key)) {
       membersByUserId.set(key, member);
     }
@@ -229,12 +234,12 @@ export function summarizeInternalMeetingSigners(
 
   const seenUsers = new Set<string>();
   const seenEmails = new Set<string>();
-  const recorderId = normalizeId(source?.meeting?.recorderUserId);
+  const recorderId = normalizeSignerUserId(source?.meeting?.recorderUserId);
   const rawReaders = Array.isArray(source?.meeting?.readers) ? source.meeting.readers : [];
   const orderedUserIds: string[] = [];
   if (recorderId !== '') orderedUserIds.push(recorderId);
   for (const readerId of rawReaders) {
-    const normalizedReader = normalizeId(readerId);
+    const normalizedReader = normalizeSignerUserId(readerId);
     if (normalizedReader !== '' && normalizedReader !== recorderId) {
       orderedUserIds.push(normalizedReader);
     }
