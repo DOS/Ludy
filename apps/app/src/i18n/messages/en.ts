@@ -41969,6 +41969,7 @@ export const en = {
         create_from_lead: 'Automatically open a first-stage deal from a Meta Lead Ads submission',
         delete: 'Delete a deal',
         get: 'View a deal',
+        import_csv: 'Import deals in batch from a CSV file',
         insights_source: 'Read non-PII aggregate pipeline analytics for AI coworker commentary',
         list: 'List deals',
         meeting_update: {

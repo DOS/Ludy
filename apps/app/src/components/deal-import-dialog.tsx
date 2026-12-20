@@ -473,7 +473,7 @@ function DealImportDialogBody({
             </div>
 
             <section aria-label={t('importCsv.map.mappingHeading')} className="space-y-2.5">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <p className="text-xs font-semibold text-muted-foreground">
                 {t('importCsv.map.mappingHeading')}
               </p>
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -673,7 +673,7 @@ function DealImportDialogBody({
             {summary.failedRows.length > 0 && (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <p className="text-xs font-semibold text-muted-foreground">
                     {t('importCsv.summary.skippedListTitle', { count: summary.failedRows.length })}
                   </p>
                   <Button

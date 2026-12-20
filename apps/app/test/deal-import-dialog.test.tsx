@@ -344,7 +344,7 @@ describe('DealImportDialog & Deals CSV import UI (#10560)', () => {
 
     let closed = false;
     const downloads: { content: string }[] = [];
-    const clickedAnchors: { download?: string; href?: string }[] = [];
+    const clickedAnchors: { download: string | undefined; href: string | undefined }[] = [];
     const origCreateElement = document.createElement.bind(document);
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;

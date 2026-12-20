@@ -41993,6 +41993,7 @@ export const vi = {
         create_from_lead: 'Tự động tạo deal bán hàng ở giai đoạn đầu từ biểu mẫu khách để lại thông tin',
         delete: 'Xóa deal bán hàng',
         get: 'Xem một deal bán hàng',
+        import_csv: 'Nhập hàng loạt deal bán hàng từ tệp CSV',
         insights_source: 'Đọc số liệu phễu tổng hợp (không PII) để đồng nghiệp AI phân tích',
         list: 'Xem danh sách deal bán hàng',
         meeting_update: {
