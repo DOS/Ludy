@@ -11,7 +11,7 @@ import { StrictMode, act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Translated, TranslationStatus, TranslationTarget, Translations } from '@ludy/kernel-contract';
+import type { Translated, TranslationSegment, TranslationStatus, TranslationTarget, Translations } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -251,9 +251,9 @@ describe('MeetingTranslation', () => {
             key: 'summary',
             text: 'Agreed on 1,250,000 for customer A.',
             state: 'warn',
-            codes: ['UNKNOWN_FUTURE_CODE', 'NAME_ADDED', 'NAME_ADDED', '__proto__', 'NUMBER_DROPPED', 'NUMBER_DROPPED'],
+            codes: ['UNKNOWN_FUTURE_CODE', 'NAME_ADDED', 'NAME_ADDED', '__proto__', 'NUMBER_DROPPED', 'NUMBER_DROPPED'] as unknown as TranslationSegment['codes'],
           },
-          { key: 'decision:0', text: 'Keep the old price', state: 'warn', codes: ['INVENTED_NUMBER', 'constructor'] },
+          { key: 'decision:0', text: 'Keep the old price', state: 'warn', codes: ['INVENTED_NUMBER', 'constructor'] as unknown as TranslationSegment['codes'] },
         ],
       }),
     });
