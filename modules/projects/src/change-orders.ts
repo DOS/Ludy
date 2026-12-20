@@ -1511,6 +1511,8 @@ export const projectChangeOrderSyncEsign = defineCommand({
     const safeCert = extractSafeCertificateCode(envelope.certificateCode);
     const certificateVerifyPath = toCertificateVerifyPath(safeCert);
 
+    // Intentionally accept envelope.status === 'completed' even if async PDF sealing is still pending
+    // (matches milestone-billing-bridge.ts; certificateCode is validated and returned when present).
     const canTransition = existing.status === 'draft' || existing.status === 'sent';
     if (!canTransition || (envelope.status !== 'completed' && envelope.status !== 'declined')) {
       return {
@@ -1539,7 +1541,7 @@ export const projectChangeOrderSyncEsign = defineCommand({
         portal_link_id: nextPortalLinkId,
         approved_via: 'esign',
         decided_by_name: decidedByName,
-        decided_by_user_id: userId,
+        decided_by_user_id: null,
         decided_by_email_hash: null,
         decided_at: decidedAt,
         tainted: true,

@@ -678,6 +678,7 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
     expect(syncedCo1.changeOrder.tainted).toBe(true);
     expect(syncedCo1.changeOrder.decidedByName).toBe('Client Approver');
     expect(syncedCo1.changeOrder.decidedByName).not.toContain('@');
+    expect(syncedCo1.changeOrder.decidedByUserId).toBeNull();
     expect(syncedCo1.certificateCode).toBe('CERT-CO-001');
     expect(syncedCo1.certificateVerifyPath).toBe('/-/sign/verify#code=CERT-CO-001');
 
@@ -922,5 +923,35 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
     );
     expect(viewerPackGet.pack.snapshot.internalMargin).toBeNull();
     expect(viewerPackGet.pack.snapshot.esign?.certificateCode).toBe('CERT-HO-001');
+
+    // 10. Reverse-direction duplicate guard: milestone.link_acceptance_envelope rejects envelopes
+    // already bound to a change order or a handover pack with 409 MILESTONE_BILLING_LOCKED.
+    const ms2 = await rtFull.execute<{ milestone: { id: string } }>(
+      'projects.milestone.create',
+      {
+        projectId,
+        name: 'Phase 2 Launch',
+        billableAmount: '15000000.00',
+      },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    await expectDomainError(
+      rtFull.execute(
+        'projects.milestone.link_acceptance_envelope',
+        { projectId, milestoneId: ms2.milestone.id, envelopeId: coEnv1 },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'MILESTONE_BILLING_LOCKED',
+      409,
+    );
+    await expectDomainError(
+      rtFull.execute(
+        'projects.milestone.link_acceptance_envelope',
+        { projectId, milestoneId: ms2.milestone.id, envelopeId: packEnv1 },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'MILESTONE_BILLING_LOCKED',
+      409,
+    );
   });
 });
