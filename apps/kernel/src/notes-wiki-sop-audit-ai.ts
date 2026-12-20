@@ -2,7 +2,7 @@
 // Kernel orchestrator for @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter (Wave 34D Slice 3, Refs #10721).
 // Consumes shared-only ('org') RLS inputs with zero private notes and zero member PII, enforces
 // forbidden/empty/off/paused/budget/busy short-circuits at 0 tokens outside any DB transaction, runs
-// metered Vy generation (notes.wiki_sop_audit) under withAiScope + DraftBudget, and degrades cleanly to
+// metered Vy generation (wiki.sop_audit) under withAiScope + DraftBudget, and degrades cleanly to
 // the 100% deterministic VI/EN audit and drafts. Strictly read-only: zero DB writes.
 import {
   AiBudgetExhaustedError,

@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { zId } from './schemas.ts';
 
 export const NOTE_WIKI_SOP_AUDIT_PAGES_MAX = 40;
+export const NOTE_WIKI_SOP_AUDIT_PACKS_MAX = 20;
+export const NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX = 500;
 export const NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX = 320;
 export const NOTE_WIKI_SOP_AUDIT_FINDINGS_MAX = 20;
 export const NOTE_WIKI_SOP_AUDIT_DRAFTS_MAX = 6;

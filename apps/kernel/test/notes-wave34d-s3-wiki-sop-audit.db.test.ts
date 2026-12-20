@@ -7,7 +7,7 @@
 //       Onboarding SOP Pack coverage stats aggregated with zero member PII.
 //   - Kernel orchestrator `prepareNotesWikiSopAudit`:
 //     * Short-circuits `empty`, `off`, `paused` (org kill-switch), `budget`, and `busy` (`DraftBudget`) at 0 tokens.
-//     * Metered AI-on via `withAiScope` under `'notes.wiki_sop_audit'` returns `aiState: 'used'`, `source: 'ai'`,
+//     * Metered AI-on via `withAiScope` under `'wiki.sop_audit'` returns `aiState: 'used'`, `source: 'ai'`,
 //       `tainted: true`, `humanApprovalRequired: true`, strictly validating against `zNoteWikiSopAuditResult`.
 //     * Strictly zero DB writes during audit; explicit human `notes.note.create` saves a new draft
 //       (`sopStatus: 'draft'`, `tainted: true`) without modifying the existing active SOP.
@@ -311,10 +311,10 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
     expect(offRes.counts.unverifiedSops).toBe(1);
     expect(offRes.counts.onboardingPendingAcks).toBe(1);
 
-    // 5. Metered AI-on via withAiScope under 'notes.wiki_sop_audit'.
+    // 5. Metered AI-on via withAiScope under 'wiki.sop_audit'.
     const meteredFeatures: string[] = [];
     const testMeter: AiMeter = {
-      check: async ({ feature }) => {
+      admit: async ({ feature }) => {
         meteredFeatures.push(feature);
       },
       record: async () => {},
@@ -323,7 +323,7 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
       { baseURL: 'http://127.0.0.1:1', apiKey: null, model: 'stub' },
       {
         notesWikiSopAudit: async () =>
-          metered('notes.wiki_sop_audit', async () => ({
+          metered('wiki.sop_audit', async () => ({
             output: {
               summary: `Điểm độ mới ${offRes.freshnessScore}/100 trên 2 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày và 1 lượt xác nhận hội nhập còn thiếu.`,
               drafts: [
@@ -356,14 +356,14 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
     expect(aiRes.source).toBe('ai');
     expect(aiRes.tainted).toBe(true);
     expect(aiRes.humanApprovalRequired).toBe(true);
-    expect(meteredFeatures).toEqual(['notes.wiki_sop_audit']);
+    expect(meteredFeatures).toEqual(['wiki.sop_audit']);
 
     // 6. Budget exhaustion -> 'budget' fallback.
     const budgetReader = new InboxReader(
       { baseURL: 'http://127.0.0.1:1', apiKey: null, model: 'stub' },
       {
         notesWikiSopAudit: async () => {
-          throw new AiBudgetExhaustedError('notes.wiki_sop_audit', orgA.orgId, '100', '100', '2027-01-01');
+          throw new AiBudgetExhaustedError('org', '2027-01-01');
         },
       },
     );
@@ -378,9 +378,11 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
     expect(budgetRes.source).toBe('deterministic');
 
     // 7. DraftBudget busy -> 'busy' at 0 tokens.
-    const tightBudget = new DraftBudget({ perUser: 1, perOrg: 1, perHour: 1 });
+    const tightBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const held = tightBudget.take(orgA.orgId, orgA.member);
-    expect(held.allowed).toBe(true);
+    if (!held.allowed) {
+      throw new Error('Expected DraftBudget ticket to be granted');
+    }
     const busyRes = await prepareNotesWikiSopAudit(
       notesWikiSopAuditAi(spyReader, tightBudget),
       orgA.orgId,
@@ -395,7 +397,7 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
     // 8. Org kill-switch -> aiStopped = true -> 'paused' at 0 tokens.
     await adminPool.query(
       `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
-       VALUES ($1, 'org', 'all', 'test pause', $2)`,
+       VALUES ($1, 'org', '*', 'test pause', $2)`,
       [orgA.orgId, orgA.owner],
     );
     const pausedSource = await rt.query<NotesWikiSopAuditInputs>(

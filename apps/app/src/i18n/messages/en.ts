@@ -29157,7 +29157,7 @@ export const en = {
       notes_todo_suggest: 'Suggesting personal to-dos from a note with Vy',
       notes_todo_plan: 'Planning today top focus items and overdue reschedules with Vy',
       notes_organize: 'Suggesting notebooks and tags for unfiled notes with Vy',
-      notes_wiki_sop_audit: 'Auditing shared wiki freshness and drafting Client FAQ / SOP proposals with {gm}',
+      wiki_sop_audit: 'Auditing shared wiki freshness and drafting Client FAQ / SOP proposals with {gm}',
       sign_field_propose: 'Proposing signature field placements on a PDF contract',
       sign_clause_summary: 'Summarizing a PDF contract and quoting clauses to review',
       sign_acceptance_draft: 'Summarizing completed project tasks into handover deliverables for acceptance minutes',

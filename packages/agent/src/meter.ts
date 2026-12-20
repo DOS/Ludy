@@ -496,7 +496,7 @@ export const AI_FEATURES = {
   // Member-scoped Vy inbox organizer proposing notebooks & #tags for unfiled notes (notes v2 E5b, #3563, ADR-0049): stores counts only; caller confirms every move/tag update.
   'notes.organize': 'notes',
   // Metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter over shared org wiki pages and Onboarding SOP Packs (Wave 34D Slice 3, Refs #10721, ADR-0037): zero tools, <<< >>> fenced content, strictly read-only proposals; human confirms before creating a new draft.
-  'notes.wiki_sop_audit': 'notes',
+  'wiki.sop_audit': 'notes',
   // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
   'email.draft': 'email',
   'email.rewrite': 'email',

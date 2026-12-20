@@ -10,10 +10,12 @@ import {
   MY_WORK_WEEK_CAPACITY_MAX_DAYS,
   NOTE_BODY_MAX,
   NOTE_KNOWLEDGE_QA_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX,
   NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_PACKS_MAX,
   NOTE_WIKI_SOP_AUDIT_PAGES_MAX,
   PROJECT_TASK_MAP_LIMIT,
-  SOP_ONBOARDING_PACKS_MAX,
+  SOP_ONBOARDING_PACK_ITEMS_MAX,
   TODO_DURATION_MAX,
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
@@ -1802,25 +1804,50 @@ export const notesVyWikiSopAuditInputs = defineQuery({
       notesQ = notesQ.where('notebook_id', '=', notebookId);
     }
 
-    const [noteRowsRaw, packRows] = await Promise.all([
+    let packsQ = ctx.trx
+      .selectFrom('ludy_notes.sop_onboarding_pack as p')
+      .select(['p.id', 'p.title', 'p.role_label'])
+      .where('p.org_id', '=', ctx.orgId)
+      .where('p.active', '=', true);
+
+    if (notebookId !== null) {
+      packsQ = packsQ.where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('ludy_notes.sop_onboarding_pack_item as pi')
+            .innerJoin('ludy_notes.note as pn', (join) =>
+              join.onRef('pn.org_id', '=', 'pi.org_id').onRef('pn.id', '=', 'pi.note_id'),
+            )
+            .select(sql`1`.as('one'))
+            .whereRef('pi.org_id', '=', 'p.org_id')
+            .whereRef('pi.pack_id', '=', 'p.id')
+            .where('pn.notebook_id', '=', notebookId)
+            .where('pn.visibility', '=', 'org')
+            .where('pn.doc_kind', '=', 'sop')
+            .where('pn.sop_status', '=', 'active')
+            .where('pn.deleted_at', 'is', null)
+            .where('pn.archived_at', 'is', null),
+        ),
+      );
+    }
+
+    const [noteRowsRaw, packRowsRaw] = await Promise.all([
       notesQ
         .orderBy('updated_at', 'asc')
         .orderBy('id', 'asc')
         .limit(NOTE_WIKI_SOP_AUDIT_PAGES_MAX + 1)
         .execute(),
-      ctx.trx
-        .selectFrom('ludy_notes.sop_onboarding_pack')
-        .select(['id', 'title', 'role_label'])
-        .where('org_id', '=', ctx.orgId)
-        .where('active', '=', true)
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .limit(SOP_ONBOARDING_PACKS_MAX)
+      packsQ
+        .orderBy('p.created_at', 'desc')
+        .orderBy('p.id', 'desc')
+        .limit(NOTE_WIKI_SOP_AUDIT_PACKS_MAX + 1)
         .execute(),
     ]);
 
-    const truncated = noteRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PAGES_MAX;
-    const noteRows = truncated ? noteRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PAGES_MAX) : noteRowsRaw;
+    const pagesTruncated = noteRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PAGES_MAX;
+    const noteRows = pagesTruncated ? noteRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PAGES_MAX) : noteRowsRaw;
+    const packsTruncated = packRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PACKS_MAX;
+    const packRows = packsTruncated ? packRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PACKS_MAX) : packRowsRaw;
+    let assignmentsTruncated = false;
 
     const childCountById = new Map<string, number>();
     const inboundLinkCountById = new Map<string, number>();
@@ -1871,7 +1898,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
     const packs: NotesWikiSopAuditPackInput[] = [];
     if (packRows.length > 0) {
       const packIds = packRows.map((p) => p.id);
-      const [itemRows, assignmentRows] = await Promise.all([
+      const [itemRows, assignmentRowsRaw] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_notes.sop_onboarding_pack_item as i')
           .innerJoin('ludy_notes.note as n', (join) =>
@@ -1893,15 +1920,23 @@ export const notesVyWikiSopAuditInputs = defineQuery({
           .where('n.archived_at', 'is', null)
           .orderBy('i.position', 'asc')
           .orderBy('i.id', 'asc')
+          .limit(NOTE_WIKI_SOP_AUDIT_PACKS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX)
           .execute(),
         ctx.trx
           .selectFrom('ludy_notes.sop_onboarding_assignment')
           .select(['pack_id', 'assignee_user_id', 'due_on'])
           .where('org_id', '=', ctx.orgId)
           .where('pack_id', 'in', packIds)
-          .limit(500)
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .limit(NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX + 1)
           .execute(),
       ]);
+
+      assignmentsTruncated = assignmentRowsRaw.length > NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX;
+      const assignmentRows = assignmentsTruncated
+        ? assignmentRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX)
+        : assignmentRowsRaw;
 
       const itemsByPack = new Map<
         string,
@@ -1940,6 +1975,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
               .where('org_id', '=', ctx.orgId)
               .where('note_id', 'in', [...allPackNoteIds])
               .where('user_id', 'in', [...allAssigneeIds])
+              .limit(NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX)
               .execute()
           : [];
 
@@ -2009,7 +2045,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
       aiBudgetSpent,
       pages,
       packs,
-      truncated,
+      truncated: pagesTruncated || packsTruncated || assignmentsTruncated,
     };
   },
 });

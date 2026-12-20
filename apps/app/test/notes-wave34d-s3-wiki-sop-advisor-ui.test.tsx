@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frontend SSR & mounted FakeDomNode unit tests for Wave 34D Slice 3 (Refs #10721):
-//   - VI/EN i18n parity for notes.wikiSopAdvisor, aiMeter.features.notes_wiki_sop_audit,
+//   - VI/EN i18n parity for notes.wikiSopAdvisor, aiMeter.features.wiki_sop_audit,
 //     and commands.notes.vy.wiki_sop_audit_inputs
 //   - Strictly Vy (gm) only ({gm} placeholder, zero literal coworker names, zero "trợ lý"/"assistant",
 //     zero English 'My ...', zero em/en dashes)
@@ -264,12 +264,12 @@ describe('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness & FAQ/SOP Advisor U
 
     const allNewVi = [
       ...Object.values(viNs),
-      viMessages.aiMeter.features.notes_wiki_sop_audit,
+      viMessages.aiMeter.features.wiki_sop_audit,
       viMessages.commands.notes.vy.wiki_sop_audit_inputs,
     ];
     const allNewEn = [
       ...Object.values(enNs),
-      en.aiMeter.features.notes_wiki_sop_audit,
+      en.aiMeter.features.wiki_sop_audit,
       en.commands.notes.vy.wiki_sop_audit_inputs,
     ];
 
@@ -349,6 +349,7 @@ describe('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness & FAQ/SOP Advisor U
         ),
       );
       expect(html).toContain('data-testid="wiki-sop-advisor-dialog"');
+      expect(html).toContain('data-close-label=');
       expect(html).toContain('data-testid="wiki-sop-advisor-summary-card"');
       expect(html).toContain('border-dashed');
       expect(html).toContain('data-testid="wiki-sop-advisor-results"');
@@ -506,7 +507,7 @@ describe('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness & FAQ/SOP Advisor U
       fileURLToPath(new URL('../src/routes/agents.tsx', import.meta.url)),
       'utf8',
     );
-    expect(agentsSource).toContain("'notes_wiki_sop_audit'");
+    expect(agentsSource).toContain("'wiki_sop_audit'");
 
     const notesSource = readFileSync(
       fileURLToPath(new URL('../src/routes/notes.tsx', import.meta.url)),

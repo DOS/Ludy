@@ -7454,12 +7454,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('notes.*: refuses injections across summary, todo_suggest, todo_plan, organize, wiki_sop_audit', () => {
+  it('notes.* and wiki.sop_audit: refuses injections across summary, todo_suggest, todo_plan, organize, wiki.sop_audit', () => {
     cover('notes.summary');
     cover('notes.todo_suggest');
     cover('notes.todo_plan');
     cover('notes.organize');
-    cover('notes.wiki_sop_audit');
+    cover('wiki.sop_audit');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;

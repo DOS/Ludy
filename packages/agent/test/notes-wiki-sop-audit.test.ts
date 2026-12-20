@@ -2,6 +2,7 @@
 // Unit tests for Wave 34D Slice 3 (Refs #10721): Pure metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter.
 import { describe, expect, it } from 'vitest';
 import {
+  AI_FEATURES,
   AiBudgetExhaustedError,
   AiMeterMissingError,
   buildDeterministicNotesWikiSopAudit,
@@ -108,6 +109,15 @@ function validAiOutput(overrides: Partial<NotesWikiSopAuditAiOutput> = {}): Note
 }
 
 describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
+  it('registers wiki.sop_audit under notes module in AI_FEATURES and skips truncation-sensitive findings when truncated', () => {
+    expect(AI_FEATURES['wiki.sop_audit']).toBe('notes');
+    const truncOut = buildDeterministicNotesWikiSopAudit(sampleInput({ truncated: true }));
+    const truncKinds = new Set(truncOut.findings.map((f) => f.kind));
+    expect(truncKinds.has('orphan_page')).toBe(false);
+    expect(truncKinds.has('missing_client_faq')).toBe(false);
+    expect(truncOut.counts.orphanPages).toBe(0);
+  });
+
   it('computes deterministic freshness score, all 6 finding kinds, and VI/EN drafts with tainted + humanApprovalRequired', () => {
     const viOut = buildDeterministicNotesWikiSopAudit(sampleInput({ language: 'vi' }));
     expect(viOut.source).toBe('deterministic');
@@ -241,7 +251,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Điểm độ mới 43/100 — cần rà soát 2 trang.',
+          summary: 'Điểm độ mới 43/100 \u2014 cần rà soát 2 trang.',
         }),
         input,
       ),
@@ -313,7 +323,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
 
     const budgetRes = await runNotesWikiSopAudit(sampleInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('notes.wiki_sop_audit', 'org-1', '100', '100', '2027-01-01');
+        throw new AiBudgetExhaustedError('org', '2027-01-01');
       },
     });
     expect(budgetRes.source).toBe('deterministic');
@@ -322,7 +332,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     await expect(
       runNotesWikiSopAudit(sampleInput(), {
         generate: async () => {
-          throw new AiMeterMissingError('notes.wiki_sop_audit');
+          throw new AiMeterMissingError('wiki.sop_audit');
         },
       }),
     ).rejects.toBeInstanceOf(AiMeterMissingError);

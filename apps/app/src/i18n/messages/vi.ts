@@ -29180,7 +29180,7 @@ export const vi = {
       notes_todo_suggest: 'Gợi ý việc cần làm cá nhân từ ghi chú bằng Vy',
       notes_todo_plan: 'Sắp xếp 3 việc trọng tâm và hẹn lại việc quá hạn hôm nay với Vy',
       notes_organize: 'Gợi ý sổ tay và thẻ cho ghi chú chưa phân loại với Vy',
-      notes_wiki_sop_audit: 'Kiểm tra độ mới Wiki dùng chung và đề xuất bản nháp FAQ/SOP với {gm}',
+      wiki_sop_audit: 'Kiểm tra độ mới Wiki dùng chung và đề xuất bản nháp FAQ/SOP với {gm}',
       sign_field_propose: 'Đề xuất vị trí ô ký trên hợp đồng PDF',
       sign_clause_summary: 'Tóm tắt hợp đồng PDF và trích dẫn điều khoản cần lưu ý',
       sign_acceptance_draft: 'Tóm tắt công việc hoàn thành thành hạng mục bàn giao cho biên bản nghiệm thu',

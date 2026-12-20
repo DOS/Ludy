@@ -2,7 +2,7 @@
 // Wave 34D Slice 3 (Refs #10721): Pure metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter.
 // Zero @ludy/kernel-contract or DB imports (narrow local structural interfaces only).
 // Compiles a 100% deterministic VI/EN audit & proposal set when AI is off/paused/budgeted/busy/refused,
-// and strictly validates Vy's metered LLM output (notes.wiki_sop_audit) fail-closed with zero tools,
+// and strictly validates Vy's metered LLM output (wiki.sop_audit) fail-closed with zero tools,
 // <<< >>> fenced untrusted titles/excerpts/tags, grounded note IDs, and prompt-injection/link/UUID/contact guards.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
@@ -284,9 +284,10 @@ function analyzeDeterministic(input: NotesWikiSopAuditInput): {
   let orphanPages = 0;
 
   const findings: NotesWikiSopAuditFinding[] = [];
-  const canHaveOrphans = pages.length >= 2;
+  // When the scan is truncated beyond 40 pages, skip orphan/missing-FAQ heuristics so unshown newer pages cannot trigger false positives.
+  const canHaveOrphans = !input.truncated && pages.length >= 2;
   const hasFaq = pages.some((p) => isFaqPage(p));
-  const missingClientFaq = pages.length >= 1 && !hasFaq;
+  const missingClientFaq = !input.truncated && pages.length >= 1 && !hasFaq;
 
   for (const page of pages) {
     const safeTitle = safeDeterministicLabel(page.title, isVi ? 'Tài liệu dùng chung' : 'Shared page');
@@ -882,7 +883,7 @@ export function createNotesWikiSopAuditGenerator(config: AiConfig): NotesWikiSop
   const timeoutMs = config.timeoutMs ?? 60_000;
   const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
   return async ({ system, prompt }) => {
-    const { output, usage } = await metered('notes.wiki_sop_audit', () =>
+    const { output, usage } = await metered('wiki.sop_audit', () =>
       generateText({
         model: chatModel(config),
         output: Output.object({ schema: zNotesWikiSopAuditAiOut }),

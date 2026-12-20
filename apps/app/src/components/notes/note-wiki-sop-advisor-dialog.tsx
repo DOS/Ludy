@@ -30,7 +30,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
+import { isSameOrgContext } from '../../lib/notes-cache-guard.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText, ListSkeleton } from '../ui.tsx';
 
@@ -140,18 +140,26 @@ function severityLabelKey(severity: NoteWikiSopAuditSeverity): 'severityHigh' | 
   return 'severityLow';
 }
 
+function draftKey(draft: NoteWikiSopAuditDraft): string {
+  return `${draft.kind}:${draft.sourceNoteId ?? ''}:${draft.title}`;
+}
+
 interface AuditRequestContext {
   originOrg: string;
   originEpoch: number;
   seq: number;
   scopeKey: string;
+  notebookId?: string | undefined;
 }
 
 interface CreateDraftContext {
   originOrg: string;
   originEpoch: number;
-  draftIndex: number;
+  auditSeq: number;
+  scopeKey: string;
+  draftKey: string;
   docKind: 'note' | 'sop';
+  notebookId?: string | undefined;
 }
 
 function NoteWikiSopAdvisorDialogContent({
@@ -180,14 +188,14 @@ function NoteWikiSopAdvisorDialogContent({
   const [audit, setAudit] = useState<NoteWikiSopAuditResult | null>(initialAudit);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [createdDraftIds, setCreatedDraftIds] = useState<Record<number, string>>({});
-  const [creatingDraftIndex, setCreatingDraftIndex] = useState<number | null>(null);
+  const [createdDraftIds, setCreatedDraftIds] = useState<Record<string, string>>({});
+  const [creatingDraftKey, setCreatingDraftKey] = useState<string | null>(null);
 
   const runAudit = useMutation({
     mutationFn: async (ctx: AuditRequestContext) => {
       const client = clientForOrg(ctx.originOrg);
       return client.notes.wikiSopAudit({
-        ...(notebookId ? { notebookId } : {}),
+        ...(ctx.notebookId ? { notebookId: ctx.notebookId } : {}),
         language: locale,
       });
     },
@@ -203,7 +211,6 @@ function NoteWikiSopAdvisorDialogContent({
       setAudit(data);
       setAuditError(null);
       setDraftError(null);
-      setCreatedDraftIds({});
     },
     onError: (err, ctx) => {
       if (
@@ -223,10 +230,11 @@ function NoteWikiSopAdvisorDialogContent({
     requestSeqRef.current = seq;
     setAuditError(null);
     runAudit.mutate({
-      originOrg: captureCurrentOrg(activeSlugRef),
+      originOrg: activeSlugRef.current,
       originEpoch: getCacheEpoch(queryClient),
       seq,
       scopeKey: activeScopeKeyRef.current,
+      notebookId,
     });
   };
 
@@ -263,34 +271,38 @@ function NoteWikiSopAdvisorDialogContent({
         body: draft.markdown,
         tags: draft.tags,
         visibility: 'org',
-        ...(notebookId ? { notebookId } : {}),
+        ...(ctx.notebookId ? { notebookId: ctx.notebookId } : {}),
         docKind: draft.targetDocKind,
         ...(draft.targetDocKind === 'sop' ? { sopStatus: 'draft' as const } : {}),
         tainted: true,
       });
     },
     onMutate: ({ ctx }) => {
-      setCreatingDraftIndex(ctx.draftIndex);
+      setCreatingDraftKey(ctx.draftKey);
       setDraftError(null);
     },
     onSuccess: (created, { ctx }) => {
-      setCreatingDraftIndex(null);
+      setCreatingDraftKey(null);
       if (
         !isSameOrgContext(ctx.originOrg, activeSlugRef) ||
-        getCacheEpoch(queryClient) !== ctx.originEpoch
+        getCacheEpoch(queryClient) !== ctx.originEpoch ||
+        requestSeqRef.current !== ctx.auditSeq ||
+        activeScopeKeyRef.current !== ctx.scopeKey
       ) {
         return;
       }
-      setCreatedDraftIds((prev) => ({ ...prev, [ctx.draftIndex]: created.noteId }));
+      setCreatedDraftIds((prev) => ({ ...prev, [ctx.draftKey]: created.noteId }));
       void queryClient.invalidateQueries({ queryKey: orpc.notes.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.notebooks.list.key() });
       onDraftCreated?.(created.noteId, ctx.docKind);
     },
     onError: (err, { ctx }) => {
-      setCreatingDraftIndex(null);
+      setCreatingDraftKey(null);
       if (
         !isSameOrgContext(ctx.originOrg, activeSlugRef) ||
-        getCacheEpoch(queryClient) !== ctx.originEpoch
+        getCacheEpoch(queryClient) !== ctx.originEpoch ||
+        requestSeqRef.current !== ctx.auditSeq ||
+        activeScopeKeyRef.current !== ctx.scopeKey
       ) {
         return;
       }
@@ -298,15 +310,19 @@ function NoteWikiSopAdvisorDialogContent({
     },
   });
 
-  const handleCreateDraft = (draft: NoteWikiSopAuditDraft, draftIndex: number) => {
-    if (createDraft.isPending || createdDraftIds[draftIndex]) return;
+  const handleCreateDraft = (draft: NoteWikiSopAuditDraft) => {
+    const key = draftKey(draft);
+    if (createDraft.isPending || createdDraftIds[key]) return;
     createDraft.mutate({
       draft,
       ctx: {
-        originOrg: captureCurrentOrg(activeSlugRef),
+        originOrg: activeSlugRef.current,
         originEpoch: getCacheEpoch(queryClient),
-        draftIndex,
+        auditSeq: requestSeqRef.current,
+        scopeKey: activeScopeKeyRef.current,
+        draftKey: key,
         docKind: draft.targetDocKind,
+        notebookId,
       },
     });
   };
@@ -330,6 +346,7 @@ function NoteWikiSopAdvisorDialogContent({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="flex max-h-[88dvh] max-w-2xl flex-col gap-4 overflow-hidden"
+        closeLabel={tc('close')}
         data-testid="wiki-sop-advisor-dialog"
       >
         <DialogHeader>
@@ -464,7 +481,7 @@ function NoteWikiSopAdvisorDialogContent({
                   <ul className="space-y-2">
                     {audit.findings.map((finding, idx) => (
                       <li
-                        key={`${finding.kind}-${finding.noteId ?? finding.packId ?? idx}`}
+                        key={`${idx}-${finding.kind}-${finding.packId ?? ''}-${finding.noteId ?? ''}`}
                         className="rounded-lg border border-border bg-card p-3"
                         data-testid={`wiki-sop-advisor-finding-${idx}`}
                       >
@@ -519,11 +536,12 @@ function NoteWikiSopAdvisorDialogContent({
                 ) : (
                   <div className="space-y-3">
                     {audit.drafts.map((draft, idx) => {
-                      const createdNoteId = createdDraftIds[idx] ?? null;
-                      const isCreating = creatingDraftIndex === idx && createDraft.isPending;
+                      const key = draftKey(draft);
+                      const createdNoteId = createdDraftIds[key] ?? null;
+                      const isCreating = creatingDraftKey === key && createDraft.isPending;
                       return (
                         <ProposalSurface
-                          key={`${draft.kind}-${draft.sourceNoteId ?? idx}`}
+                          key={`${idx}-${draft.kind}-${draft.sourceNoteId ?? ''}`}
                           as="article"
                           proposed={createdNoteId === null}
                           className="space-y-2.5"
@@ -543,7 +561,11 @@ function NoteWikiSopAdvisorDialogContent({
                             </div>
                           </div>
 
-                          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/80 p-2.5 font-sans text-xs leading-relaxed text-foreground">
+                          <pre
+                            tabIndex={0}
+                            aria-label={draft.title}
+                            className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/80 p-2.5 font-sans text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
                             {draft.markdown}
                           </pre>
 
@@ -590,7 +612,7 @@ function NoteWikiSopAdvisorDialogContent({
                                   variant="default"
                                   className="min-h-11"
                                   disabled={createDraft.isPending}
-                                  onClick={() => handleCreateDraft(draft, idx)}
+                                  onClick={() => handleCreateDraft(draft)}
                                   data-testid={`wiki-sop-advisor-create-draft-${idx}`}
                                 >
                                   {isCreating ? t('creatingDraft') : t('createDraftButton')}
@@ -636,7 +658,12 @@ function NoteWikiSopAdvisorDialogContent({
 
 export function NoteWikiSopAdvisorDialog(props: NoteWikiSopAdvisorDialogProps) {
   if (!props.open) return null;
-  return <NoteWikiSopAdvisorDialogContent {...props} />;
+  return (
+    <NoteWikiSopAdvisorDialogContent
+      key={`${props.slug}:${props.notebookId ?? '__all__'}`}
+      {...props}
+    />
+  );
 }
 
 export function NoteWikiSopAdvisorTrigger({
