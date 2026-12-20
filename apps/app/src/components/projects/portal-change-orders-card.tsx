@@ -92,8 +92,10 @@ export function PortalChangeOrdersCard({
 
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
   const summary = useMemo(() => summarizePortalChangeOrders(changeOrders), [changeOrders]);
+  const isApprovedViaEsign = (item: ProjectPortalPublicChangeOrder) =>
+    item.approvedVia === 'esign' && (item.status === 'approved' || item.status === 'applied');
   const hasEsignApproved = useMemo(
-    () => changeOrders.some((item) => item.approvedVia === 'esign'),
+    () => changeOrders.some((item) => isApprovedViaEsign(item)),
     [changeOrders],
   );
   const safeVerifyUrl =
@@ -334,7 +336,7 @@ export function PortalChangeOrdersCard({
                       >
                         {t(`status.${item.status}`)}
                       </Badge>
-                      {item.approvedVia === 'esign' && (
+                      {isApprovedViaEsign(item) && (
                         <Badge
                           variant="success"
                           data-testid={`portal-change-order-esign-badge-${item.id}`}

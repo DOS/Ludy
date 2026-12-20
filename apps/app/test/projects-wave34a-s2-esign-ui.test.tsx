@@ -443,19 +443,24 @@ function makeHandoverPack(over: Partial<ProjectHandoverPack> = {}): ProjectHando
       },
       internalMargin: {
         currency: 'VND',
-        budgetAmount: '80000000.00',
+        defaultHourlyCostRate: '500000.0000',
+        budgetAmount: '80000000.0000',
         laborMinutesTotal: 2520,
-        laborCostAmount: '25000000.00',
-        expenseTotalAmount: '5000000.00',
+        laborHoursTotal: '42.0',
+        laborCostAmount: '25000000.0000',
+        expenseTotalAmount: '5000000.0000',
+        billableExpenseAmount: '0.0000',
+        unbilledExpenseAmount: '0.0000',
         expenseCount: 2,
-        actualCostAmount: '30000000.00',
-        grossMarginAmount: '50000000.00',
+        totalActualCostAmount: '30000000.0000',
+        grossMarginAmount: '50000000.0000',
         grossMarginPct: '62.5',
         costBurnPct: '37.5',
-        costStatus: 'healthy',
-        hasExplicitCostRate: true,
-        weeklyBurnAmount: '10000000.00',
+        costAlertTier: 'none',
+        marginStatus: 'healthy',
+        weeklyBurnRateAmount: '10000000.0000',
         estimatedRunwayWeeks: '5.0',
+        hasCostData: true,
       },
       esign: null,
     },
@@ -1096,10 +1101,10 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
         {
           id: '0190c4a1-0000-7000-8000-000000000777',
           title: 'Final delivery',
+          summary: null,
           status: 'done',
-          dueOn: null,
+          due: null,
           milestoneId: null,
-          approvalRequired: false,
           latestVerdict: null,
           customFields: [],
         },
@@ -1109,6 +1114,7 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
           id: '0190c4a1-0000-7000-8000-000000000778',
           title: 'Client Handover Pack: Website Revamp',
           bodyMd: 'Completed handover summary.',
+          aiAssisted: false,
           publishedAt: '2026-12-19T06:00:00.000Z',
         },
       ],
@@ -1169,6 +1175,24 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
     );
     expect(unsafeHtml).not.toContain('/demo-org/sign/envelopes/123');
     expect(unsafeHtml).not.toContain('portal-change-orders-esign-verify-link');
+
+    // Declined eSign change order must NOT render the green "Signed via eSign" badge or verify bar
+    const declinedHtml = renderToStaticMarkup(
+      wrap(
+        <PortalChangeOrdersCard
+          token={PORTAL_TOKEN}
+          changeOrders={[makePublicChangeOrder({ status: 'declined', approvedVia: 'esign' })]}
+          esignAcceptance={{
+            kind: 'verify',
+            url: '/-/sign/verify#code=CERT-PORTAL-99',
+            title: 'Signed acceptance package',
+          }}
+        />,
+        'en',
+      ),
+    );
+    expect(declinedHtml).not.toContain('portal-change-order-esign-badge-');
+    expect(declinedHtml).not.toContain('portal-change-orders-esign-verify-bar');
   });
 
   it('keeps VI and EN Wave 34A Slice 2 i18n keys free of em/en dashes and forbidden coworker names', () => {
