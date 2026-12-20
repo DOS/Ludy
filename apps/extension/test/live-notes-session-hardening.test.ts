@@ -68,7 +68,7 @@ describe('live-notes-session quick-tag lang validation and invisible-char stripp
 
   it('strips Cc, Cf/bidi, invisible fillers, and lone surrogates from quick-tag body', () => {
     const dirtyBody =
-      'Chốt\u0000\u0007\n\r\t\u007F\u009F \u202Egiá\u202C \u206615tr\u2069\u200B\uFEFF\u061C\u034F\u2800\u3164\u115F\u1160\uFFA0\uD800\uDC00 😀';
+      'Chốt\u0000\u0007\n\r\t\u007F\u009F \u202Egiá\u202C \u206615tr\u2069\u200B\uFEFF\u061C\u034F\u2800\u3164\u115F\u1160\uFFA0\uDC00\uD800 😀';
     const tagged = applyLiveNoteQuickTagPrefix(dirtyBody, 'decision', 'vi');
     expect(tagged).toBe('[Quyết định] Chốt giá 15tr 😀');
     expect(hasLoneSurrogate(tagged)).toBe(false);
