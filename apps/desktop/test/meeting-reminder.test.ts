@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createMeetingReminderPoller,
   isEventStartingSoon,
+  MAX_REMINDED_EVENTS,
   MAX_REMINDERS_PER_POLL,
   MEETING_REMINDER_LATE_GRACE_MS,
   MEETING_REMINDER_POLL_MS,
@@ -397,14 +398,22 @@ describe('createMeetingReminderPoller (#8536)', () => {
     poller.stop();
   });
 
-  it('resets suspended flag in stop() so suspend -> stop -> refreshConfig resumes polling cleanly (#10148)', async () => {
+  it('latches terminal stopped state in stop() so suspend -> stop -> refreshConfig/resume/pollNow are strict no-ops (#10544)', async () => {
     const reminded: string[] = [];
     let activeTimers = 0;
     let fetches = 0;
+    let enabledCalls = 0;
+    let sessionCalls = 0;
 
     const poller = createMeetingReminderPoller({
-      isEnabled: () => true,
-      getSession: () => sessionA,
+      isEnabled: () => {
+        enabledCalls += 1;
+        return true;
+      },
+      getSession: () => {
+        sessionCalls += 1;
+        return sessionA;
+      },
       isBusy: () => false,
       fetchEvents: async () => {
         fetches += 1;
@@ -431,15 +440,20 @@ describe('createMeetingReminderPoller (#8536)', () => {
     poller.stop();
     expect(activeTimers).toBe(0);
 
-    // Restart after suspend + stop: must re-arm timer, fetch, and deliver reminders.
-    const fetchesBeforeRestart = fetches;
+    // After terminal stop(), every lifecycle method is a strict no-op and never resurrects timers or fetches.
+    const fetchesAtStop = fetches;
+    const enabledAtStop = enabledCalls;
+    const sessionAtStop = sessionCalls;
     poller.refreshConfig();
-    expect(activeTimers).toBe(1);
+    poller.resume();
+    poller.suspend();
     await poller.pollNow();
-    expect(fetches).toBeGreaterThan(fetchesBeforeRestart);
-    expect(reminded).toEqual(['evt-after-stop', 'evt-after-stop']);
-
     poller.stop();
+    expect(activeTimers).toBe(0);
+    expect(fetches).toBe(fetchesAtStop);
+    expect(enabledCalls).toBe(enabledAtStop);
+    expect(sessionCalls).toBe(sessionAtStop);
+    expect(reminded).toEqual(['evt-after-stop']);
   });
 
   it('isolates onReminder throws, retries failed event on next poll, and delivers remaining due events without consuming quota (#10148)', async () => {
@@ -507,7 +521,7 @@ describe('createMeetingReminderPoller (#8536)', () => {
     expect(deliveredBusy).toEqual(['evt-1', 'evt-2']);
     pollerBusy.stop();
 
-    // Case 2: onReminder synchronously calls stop().
+    // Case 2: onReminder synchronously calls stop() (terminal shutdown).
     const deliveredStop: string[] = [];
     const pollerStop = createMeetingReminderPoller({
       isEnabled: () => true,
@@ -526,11 +540,11 @@ describe('createMeetingReminderPoller (#8536)', () => {
     await pollerStop.pollNow();
     expect(deliveredStop).toEqual(['evt-1']);
 
-    // Restarting after stop() inside onReminder must not keep evt-1 in remindedSet.
-    const pollerStopRestarted = deliveredStop.length;
+    // Once stop() is latched inside onReminder, subsequent calls never re-fetch or re-fire reminders.
+    pollerStop.refreshConfig();
+    pollerStop.resume();
     await pollerStop.pollNow();
-    expect(deliveredStop.length).toBe(pollerStopRestarted + 1);
-    expect(deliveredStop).toEqual(['evt-1', 'evt-1']);
+    expect(deliveredStop).toEqual(['evt-1']);
     pollerStop.stop();
 
     // Case 3: onReminder synchronously switches session without calling refreshConfig().
@@ -645,8 +659,12 @@ describe('createMeetingReminderPoller (#8536)', () => {
     expect(captureInterval(undefined)).toBe(MEETING_REMINDER_POLL_MS);
     expect(captureInterval(0)).toBe(MEETING_REMINDER_POLL_MS);
     expect(captureInterval(-1)).toBe(MEETING_REMINDER_POLL_MS);
+    expect(captureInterval(0.5)).toBe(MEETING_REMINDER_POLL_MS);
+    expect(captureInterval(0.999)).toBe(MEETING_REMINDER_POLL_MS);
     expect(captureInterval(Number.NaN)).toBe(MEETING_REMINDER_POLL_MS);
     expect(captureInterval(Number.POSITIVE_INFINITY)).toBe(MEETING_REMINDER_POLL_MS);
+    expect(captureInterval(1.9)).toBe(1);
+    expect(captureInterval(50.7)).toBe(50);
     expect(captureInterval(50)).toBe(50);
     expect(captureInterval(1e12)).toBe(2_147_483_647);
 
@@ -666,5 +684,365 @@ describe('createMeetingReminderPoller (#8536)', () => {
     await poller.pollNow();
     expect(logs.some((line) => line.includes('non-array events'))).toBe(true);
     poller.stop();
+  });
+
+  it('enforces strict ISO-8601 Gregorian timestamps, trims event IDs, tie-breaks deterministically, and validates ludyUrl (#10544)', () => {
+    // Reject non-ISO strings, missing timezone, impossible calendar dates, and out-of-range time/offset fields.
+    const march3Ms = Date.parse('2026-03-03T09:00:00Z');
+    expect(isEventStartingSoon('2026-02-31T09:00:00Z', march3Ms)).toBe(false);
+    expect(isEventStartingSoon('2026-02-29T09:00:00Z', Date.parse('2026-03-01T09:00:00Z'))).toBe(false);
+    expect(isEventStartingSoon('2026-04-31T09:00:00Z', Date.parse('2026-05-01T09:00:00Z'))).toBe(false);
+    expect(isEventStartingSoon('foo 1', Date.parse('2001-01-01T00:00:00Z'))).toBe(false);
+    expect(isEventStartingSoon('Dec 13, 2026 10:02:00 GMT', BASE_MS)).toBe(false);
+    expect(isEventStartingSoon('2026-12-13', Date.parse('2026-12-13T00:00:00Z'))).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T10:02:00', BASE_MS)).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T24:00:00Z', Date.parse('2026-12-14T00:00:00Z'))).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T10:60:00Z', BASE_MS)).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T10:02:60Z', BASE_MS)).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T10:02:00+24:00', BASE_MS)).toBe(false);
+    expect(isEventStartingSoon('2026-12-13T10:02:00+07:60', BASE_MS)).toBe(false);
+
+    // Accept valid leap day and valid ISO-8601 timezone/fractional variants.
+    expect(isEventStartingSoon('2028-02-29T10:02:00Z', Date.parse('2028-02-29T10:00:00Z'))).toBe(true);
+    expect(isEventStartingSoon('2026-12-13T10:02:00Z', BASE_MS)).toBe(true);
+    expect(isEventStartingSoon('2026-12-13T10:02:00.123456Z', BASE_MS)).toBe(true);
+    expect(isEventStartingSoon('2026-12-13T17:02:00+0700', BASE_MS)).toBe(true);
+
+    // Trimmed event.id deduplication across reminderEventKey and selectDueMeetingReminders.
+    const cleanEvt = eventAt('evt-1', 60_000);
+    const trailingSpaceEvt = eventAt('evt-1 ', 60_000);
+    const paddedEvt = eventAt('  evt-1\t', 60_000);
+    expect(reminderEventKey(trailingSpaceEvt)).toBe(reminderEventKey(cleanEvt));
+    expect(reminderEventKey(paddedEvt)).toBe(reminderEventKey(cleanEvt));
+
+    const reminded = new Set<string>();
+    const deduped = selectDueMeetingReminders([trailingSpaceEvt, cleanEvt, paddedEvt], BASE_MS, reminded);
+    expect(deduped).toHaveLength(1);
+    reminded.add(reminderEventKey(trailingSpaceEvt));
+    expect(selectDueMeetingReminders([cleanEvt], BASE_MS, reminded)).toEqual([]);
+
+    // Deterministic tie-breaking when two events share the exact same startsAtMs.
+    const tieB = eventAt('evt-b', 120_000);
+    const tieA = eventAt('evt-a', 120_000);
+    const tieC = eventAt('evt-c', 120_000);
+    expect(selectDueMeetingReminders([tieC, tieB, tieA], BASE_MS, new Set<string>()).map((e) => e.id)).toEqual([
+      'evt-a',
+      'evt-b',
+      'evt-c',
+    ]);
+    expect(selectDueMeetingReminders([tieA, tieC, tieB], BASE_MS, new Set<string>()).map((e) => e.id)).toEqual([
+      'evt-a',
+      'evt-b',
+      'evt-c',
+    ]);
+
+    // Validate sess.ludyUrl is a non-empty trimmed string in meetingReminderSessionKey.
+    expect(
+      meetingReminderSessionKey({
+        ludyUrl: '',
+        orgId: 'org-a',
+        userId: 'user-a',
+        meetingsEnabled: true,
+        agendaEnabled: true,
+      }),
+    ).toBeNull();
+    expect(
+      meetingReminderSessionKey({
+        ludyUrl: '   \t\n ',
+        orgId: 'org-a',
+        userId: 'user-a',
+        meetingsEnabled: true,
+        agendaEnabled: true,
+      }),
+    ).toBeNull();
+    expect(
+      meetingReminderSessionKey({
+        ludyUrl: undefined as unknown as string,
+        orgId: 'org-a',
+        userId: 'user-a',
+        meetingsEnabled: true,
+        agendaEnabled: true,
+      }),
+    ).toBeNull();
+    expect(
+      meetingReminderSessionKey({
+        ludyUrl: ' https://app.ludy.vn ',
+        apiUrl: '   ',
+        orgId: 'org-a',
+        userId: 'user-a',
+        meetingsEnabled: true,
+        agendaEnabled: true,
+      }),
+    ).toBe(meetingReminderSessionKey(sessionA));
+  });
+
+  it('clears prior account reminded state when isBusy() short-circuits pollNow() after a session change (#10544)', async () => {
+    let sess: MeetingReminderSession | null = sessionA;
+    let busy = false;
+    let fetches = 0;
+    const reminded: string[] = [];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sess,
+      isBusy: () => busy,
+      fetchEvents: async () => {
+        fetches += 1;
+        return [eventAt('evt-shared', 60_000)];
+      },
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    await poller.pollNow();
+    expect(reminded).toEqual(['evt-shared']);
+    expect(fetches).toBe(1);
+
+    // Switch to sessionB while busy: pollNow() must clear sessionA's remindedSet before returning on isBusy().
+    sess = sessionB;
+    busy = true;
+    await poller.pollNow();
+    expect(fetches).toBe(1);
+
+    // Switch back to sessionA and become idle: evt-shared must fire again because sessionA's state was reset.
+    sess = sessionA;
+    busy = false;
+    await poller.pollNow();
+    expect(fetches).toBe(2);
+    expect(reminded).toEqual(['evt-shared', 'evt-shared']);
+    poller.stop();
+  });
+
+  it('coalesces synchronous re-entrant pollNow() invoked inside fetchEvents() into a single fetch (#10544)', async () => {
+    let fetchCalls = 0;
+    let resolveFetch!: (events: AgendaEvent[]) => void;
+    let nestedPromise: Promise<void> | undefined;
+    const reminded: string[] = [];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sessionA,
+      isBusy: () => false,
+      fetchEvents: () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          nestedPromise = poller.pollNow();
+        }
+        return new Promise<AgendaEvent[]>((resolve) => {
+          resolveFetch = resolve;
+        });
+      },
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    const outerPromise = poller.pollNow();
+    expect(fetchCalls).toBe(1);
+    expect(nestedPromise).toBe(outerPromise);
+
+    resolveFetch([eventAt('evt-reentrant', 60_000)]);
+    await Promise.all([outerPromise, nestedPromise]);
+    expect(fetchCalls).toBe(1);
+    expect(reminded).toEqual(['evt-reentrant']);
+    poller.stop();
+  });
+
+  it('preserves dedupe when onReminder synchronously calls suspend() or refreshConfig(), without leaking across account switch (#10544)', async () => {
+    // Case 1: onReminder calls suspend() after receiving evt-1 -> evt-1 stays reminded on resume, evt-2 fires next.
+    const deliveredSuspend: string[] = [];
+    const pollerSuspend = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sessionA,
+      isBusy: () => false,
+      fetchEvents: async () => [eventAt('evt-1', 60_000), eventAt('evt-2', 120_000)],
+      onReminder: (ev) => {
+        deliveredSuspend.push(ev.id);
+        if (ev.id === 'evt-1') pollerSuspend.suspend();
+      },
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    await pollerSuspend.pollNow();
+    expect(deliveredSuspend).toEqual(['evt-1']);
+
+    pollerSuspend.resume();
+    await pollerSuspend.pollNow();
+    expect(deliveredSuspend).toEqual(['evt-1', 'evt-2']);
+    pollerSuspend.stop();
+
+    // Case 2: onReminder calls refreshConfig() for the same session -> evt-1 is still remembered.
+    const deliveredRefresh: string[] = [];
+    const pollerRefresh = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sessionA,
+      isBusy: () => false,
+      fetchEvents: async () => [eventAt('evt-1', 60_000)],
+      onReminder: (ev) => {
+        deliveredRefresh.push(ev.id);
+        pollerRefresh.refreshConfig();
+      },
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    await pollerRefresh.pollNow();
+    await pollerRefresh.pollNow();
+    expect(deliveredRefresh).toEqual(['evt-1']);
+    pollerRefresh.stop();
+
+    // Case 3: onReminder switches to sessionB and calls refreshConfig() -> sessionA's evt-1 must NOT pollute sessionB.
+    let sess: MeetingReminderSession | null = sessionA;
+    const deliveredAccountSwitch: string[] = [];
+    const pollerAccountSwitch = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sess,
+      isBusy: () => false,
+      fetchEvents: async () => [eventAt('evt-1', 60_000)],
+      onReminder: (ev) => {
+        deliveredAccountSwitch.push(`${sess?.orgId}:${ev.id}`);
+        if (sess === sessionA) {
+          sess = sessionB;
+          pollerAccountSwitch.refreshConfig();
+        }
+      },
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    await pollerAccountSwitch.pollNow();
+    await pollerAccountSwitch.pollNow();
+    expect(deliveredAccountSwitch).toEqual(['org-a:evt-1', 'org-b:evt-1']);
+    pollerAccountSwitch.stop();
+  });
+
+  it('evicts the oldest reminded entry in FIFO Set insertion order once MAX_REMINDED_EVENTS is exceeded (#10544)', async () => {
+    let currentEvents: AgendaEvent[] = [];
+    const reminded: string[] = [];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sessionA,
+      isBusy: () => false,
+      fetchEvents: async () => currentEvents,
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    for (let i = 0; i < MAX_REMINDED_EVENTS; i += MAX_REMINDERS_PER_POLL) {
+      currentEvents = [eventAt(`evt-${i}`, 60_000), eventAt(`evt-${i + 1}`, 60_000)];
+      await poller.pollNow();
+    }
+    expect(reminded).toHaveLength(MAX_REMINDED_EVENTS);
+
+    // One more distinct event evicts evt-0 (oldest), while evt-1 remains deduplicated.
+    currentEvents = [eventAt('evt-overflow', 60_000)];
+    await poller.pollNow();
+    expect(reminded).toHaveLength(MAX_REMINDED_EVENTS + 1);
+
+    currentEvents = [eventAt('evt-0', 60_000), eventAt('evt-1', 60_000)];
+    await poller.pollNow();
+    expect(reminded.slice(-2)).toEqual(['evt-overflow', 'evt-0']);
+    poller.stop();
+  });
+
+  it('isolates throwing isEnabled, getSession, isBusy, now, setInterval, clearInterval, and log callbacks without uncaught throws or unhandled rejections (#10544)', async () => {
+    let throwEnabled = false;
+    let throwSession = false;
+    let throwBusy = false;
+    let throwNow = false;
+    let throwClear = false;
+    let throwSet = false;
+    let throwLog = false;
+    let clearCalls = 0;
+    let timerCb: (() => void) | undefined;
+    const logs: string[] = [];
+    const reminded: string[] = [];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => {
+        if (throwEnabled) throw new Error('isEnabled boom');
+        return true;
+      },
+      getSession: () => {
+        if (throwSession) throw new Error('getSession boom');
+        return sessionA;
+      },
+      isBusy: () => {
+        if (throwBusy) throw new Error('isBusy boom');
+        return false;
+      },
+      fetchEvents: async () => [eventAt('evt-safe', 60_000)],
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => {
+        if (throwNow) throw new Error('now boom');
+        return BASE_MS;
+      },
+      setInterval: (cb) => {
+        if (throwSet) throw new Error('setInterval boom');
+        timerCb = cb;
+        return 77;
+      },
+      clearInterval: () => {
+        clearCalls += 1;
+        if (throwClear) throw new Error('clearInterval boom');
+      },
+      log: (msg) => {
+        if (throwLog) throw new Error('log boom');
+        logs.push(msg);
+      },
+    });
+
+    // Throwing isEnabled / getSession / setInterval on refreshConfig & resume must not throw.
+    throwEnabled = true;
+    expect(() => poller.refreshConfig()).not.toThrow();
+    await expect(poller.pollNow()).resolves.toBeUndefined();
+    throwEnabled = false;
+
+    throwSession = true;
+    expect(() => poller.resume()).not.toThrow();
+    await expect(poller.pollNow()).resolves.toBeUndefined();
+    throwSession = false;
+
+    throwBusy = true;
+    throwSet = true;
+    expect(() => poller.refreshConfig()).not.toThrow();
+    throwSet = false;
+
+    // Arm timer cleanly, then verify throwing isBusy and now inside timer tick and pollNow().
+    poller.refreshConfig();
+    expect(timerCb).toBeDefined();
+    expect(() => timerCb?.()).not.toThrow();
+    await expect(poller.pollNow()).resolves.toBeUndefined();
+    expect(reminded).toEqual([]);
+    throwBusy = false;
+
+    throwNow = true;
+    await expect(poller.pollNow()).resolves.toBeUndefined();
+    expect(reminded).toEqual([]);
+    throwNow = false;
+
+    // Throwing log combined with throwing clearInterval during stop() must never escape or double-clear timer.
+    throwLog = true;
+    throwClear = true;
+    expect(() => poller.stop()).not.toThrow();
+    expect(clearCalls).toBe(1);
+    expect(() => poller.stop()).not.toThrow();
+    expect(clearCalls).toBe(1);
+
+    expect(logs.some((line) => line.includes('isEnabled boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('getSession boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('setInterval boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('isBusy boom'))).toBe(true);
+    expect(logs.some((line) => line.includes('now boom'))).toBe(true);
   });
 });
