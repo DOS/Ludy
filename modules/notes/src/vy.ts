@@ -2020,6 +2020,11 @@ export const notesVyWikiSopAuditInputs = defineQuery({
           continue;
         }
         const packAssignments = assignmentsByPack.get(pack.id) ?? [];
+        // RLS sop_onboarding_assignment_read returns only caller's own assignments for non-managers;
+        // omit unassigned packs for members so the audit never reports misleading org-wide zero overdue counts.
+        if (ctx.role !== 'owner' && ctx.role !== 'admin' && packAssignments.length === 0) {
+          continue;
+        }
         const requiredItems = packItems.filter((i) => i.required);
         let completedAssignees = 0;
         let pendingAckCount = 0;
