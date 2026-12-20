@@ -159,14 +159,18 @@ export function ProjectProfitabilityView({
     [queryClient, slug],
   );
 
+  const trimmedSearch = search.trim();
+
   const profitabilityInput: ProjectPortfolioProfitabilityInput = useMemo(
     () => ({
       ...(profWindow.fromOn !== undefined && profWindow.toOn !== undefined
         ? { fromOn: profWindow.fromOn, toOn: profWindow.toOn }
         : {}),
       ...(includeArchived ? { includeArchived: true } : {}),
+      ...(currencyFilter !== 'all' ? { currency: currencyFilter } : {}),
+      ...(tableMode === 'projects' && trimmedSearch.length > 0 ? { search: trimmedSearch } : {}),
     }),
-    [profWindow.fromOn, profWindow.toOn, includeArchived],
+    [profWindow.fromOn, profWindow.toOn, includeArchived, currencyFilter, tableMode, trimmedSearch],
   );
 
   const utilizationInput = useMemo(
@@ -202,6 +206,9 @@ export function ProjectProfitabilityView({
     !canViewUtilization;
 
   const availableCurrencies = useMemo(() => {
+    if (currencyFilter !== 'all') {
+      return [...PROJECT_BUDGET_CURRENCIES];
+    }
     const present = new Set<ProjectBudgetCurrency>();
     for (const bucket of profData?.totalsByCurrency ?? []) {
       present.add(bucket.currency);
@@ -209,7 +216,7 @@ export function ProjectProfitabilityView({
     return present.size > 0
       ? PROJECT_BUDGET_CURRENCIES.filter((c) => present.has(c))
       : [...PROJECT_BUDGET_CURRENCIES];
-  }, [profData?.totalsByCurrency]);
+  }, [profData?.totalsByCurrency, currencyFilter]);
 
   const unassignedClientLabel = t('profitability.unassignedClient');
 
@@ -278,6 +285,7 @@ export function ProjectProfitabilityView({
   const handleExportProfitabilityCsv = () => {
     const liveOrg = captureCurrentOrg();
     if (liveOrg !== null && liveOrg !== slug) return;
+    if (profitabilityQuery.isPlaceholderData || profWindow.error !== null) return;
 
     const csvLabels: ProfitabilityCsvLabels = {
       headers: {
@@ -322,6 +330,7 @@ export function ProjectProfitabilityView({
   const handleExportUtilizationCsv = () => {
     const liveOrg = captureCurrentOrg();
     if (liveOrg !== null && liveOrg !== slug) return;
+    if (!utilData || utilizationQuery.isPlaceholderData || utilWindow.error !== null) return;
 
     const csvLabels: UtilizationCsvLabels = {
       headers: {
@@ -340,8 +349,8 @@ export function ProjectProfitabilityView({
       statusLabels: utilizationStatusLabels,
     };
 
-    const csv = buildUtilizationCsv(utilData?.members ?? [], csvLabels);
-    downloadProfitabilityCsv(csv, `ludy-team-utilization-${utilWindow.fromOn}-${utilWindow.toOn}.csv`);
+    const csv = buildUtilizationCsv(utilData.members, csvLabels);
+    downloadProfitabilityCsv(csv, `ludy-team-utilization-${utilData.fromOn}-${utilData.toOn}.csv`);
   };
 
   const hoursUnit = t('portfolio.hoursUnit');
@@ -679,7 +688,11 @@ export function ProjectProfitabilityView({
                         size="sm"
                         className="min-h-11 gap-1.5 md:min-h-9"
                         onClick={handleExportProfitabilityCsv}
-                        disabled={tableMode === 'clients' ? filteredClients.length === 0 : filteredProjects.length === 0}
+                        disabled={
+                          profitabilityQuery.isPlaceholderData ||
+                          profWindow.error !== null ||
+                          (tableMode === 'clients' ? filteredClients.length === 0 : filteredProjects.length === 0)
+                        }
                         data-testid="profitability-export-csv"
                       >
                         <ProjectIcon name="download" className="size-3.5" />
@@ -929,7 +942,13 @@ export function ProjectProfitabilityView({
                   size="sm"
                   className="min-h-11 gap-1.5 md:min-h-9"
                   onClick={handleExportUtilizationCsv}
-                  disabled={!canViewUtilization || (utilData?.members.length ?? 0) === 0}
+                  disabled={
+                    !canViewUtilization ||
+                    !utilData ||
+                    utilizationQuery.isPlaceholderData ||
+                    utilWindow.error !== null ||
+                    utilData.members.length === 0
+                  }
                   data-testid="utilization-export-csv"
                 >
                   <ProjectIcon name="download" className="size-3.5" />
