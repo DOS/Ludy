@@ -24,6 +24,7 @@ import { sum, toMoney } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -372,11 +373,13 @@ function ProjectInflowsSection({
           <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-project-inflows-badge">
             {t('projectInflows.badge')}
           </Badge>
+          <InfoPopover label={t('projectInflows.title')} side="bottom" align="start">
+            {t('projectInflows.toggleHint')}
+          </InfoPopover>
         </div>
         <button
           type="button"
           aria-pressed={includeProjectInflows}
-          title={t('projectInflows.toggleHint')}
           onClick={onToggleProjectInflows}
           className="inline-flex min-h-11 items-center rounded-md border px-3 py-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="cash-forecast-project-inflows-toggle"
@@ -410,12 +413,17 @@ function ProjectInflowsSection({
                   <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total90, summary.currency)}</MoneyText>
                 </div>
               </div>
-              <details className="mt-3 rounded-md border border-border/70 bg-muted/20" data-testid="cash-forecast-project-inflows-breakdown">
-                <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <span>{t('projectInflows.confidenceBreakdownTitle')}</span>
-                  <span className="text-muted-foreground">{t('projectInflows.itemCount', { count: String(summary.itemCount) })}</span>
-                </summary>
-                <ul className="divide-y border-t px-3 text-xs">
+              <DisclosureCard
+                title={t('projectInflows.confidenceBreakdownTitle')}
+                badge={
+                  <span className="text-xs text-muted-foreground">
+                    {t('projectInflows.itemCount', { count: String(summary.itemCount) })}
+                  </span>
+                }
+                className="mt-3"
+                data-testid="cash-forecast-project-inflows-breakdown"
+              >
+                <ul className="divide-y text-xs">
                   <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-high">
                     <span className="text-muted-foreground">{t('projectInflows.confidence.high')}</span>
                     <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.high, summary.currency)}</MoneyText>
@@ -429,7 +437,7 @@ function ProjectInflowsSection({
                     <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.projected, summary.currency)}</MoneyText>
                   </li>
                 </ul>
-              </details>
+              </DisclosureCard>
             </>
           ) : (
             <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-project-inflows-empty">
