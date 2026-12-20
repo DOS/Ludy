@@ -284,6 +284,133 @@ describe('sign-pricing-invoice pure helpers (#7787)', () => {
     expect(sumLines.toFixed(0)).toBe(truncatedComputed.subtotal);
   });
 
+  it('emits individual multi-select packages and applies discountPercent reconciled to netSubtotal (#10562)', () => {
+    const multiDiscounted: SignPricingTableComputed = {
+      selectionMode: 'multi',
+      packageId: 'core',
+      packageName: 'Core Setup + Priority Support',
+      packagePrice: '12000000',
+      packages: [
+        { id: 'core', name: 'Core Setup', unitPrice: '10000000', unitLabel: 'goi', optional: false },
+        { id: 'support', name: 'Priority Support', unitPrice: '2000000', unitLabel: 'thang', optional: true },
+      ],
+      addons: [
+        {
+          id: 'seats',
+          name: 'Extra User',
+          unitLabel: 'user',
+          qty: 2,
+          unitPrice: '1000000',
+          lineTotal: '2000000',
+        },
+      ],
+      currency: 'VND',
+      subtotal: '14000000',
+      discountPercent: '10',
+      discountAmount: '1400000',
+      netSubtotal: '12600000',
+      vatRate: '10',
+      vatAmount: '1260000',
+      grandTotal: '13860000',
+      summaryText: 'Core Setup + Priority Support | Total: 13,860,000 VND',
+    };
+
+    const lines = buildPricingTableEInvoiceLines(multiDiscounted);
+    expect(lines).toEqual([
+      { description: 'Core Setup', unit: 'goi', quantity: '1', unitPrice: '9000000', vatRate: '10%' },
+      { description: 'Priority Support', unit: 'thang', quantity: '1', unitPrice: '1800000', vatRate: '10%' },
+      { description: 'Extra User', unit: 'user', quantity: '2', unitPrice: '900000', vatRate: '10%' },
+    ]);
+
+    const sumLines = lines.reduce(
+      (acc, line) => acc.plus(new Decimal(line.unitPrice).times(line.quantity)),
+      new Decimal(0),
+    );
+    expect(sumLines.toFixed(0)).toBe('12600000');
+    const vat = sumLines.times('10').div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    expect(sumLines.plus(vat).toFixed(0)).toBe(multiDiscounted.grandTotal);
+
+    const payload = buildPricingTableEInvoiceDraftSaveInput({
+      computed: multiDiscounted,
+      seriesId: '01900000-0000-7000-8000-000000000901',
+      legalEntityId: '01900000-0000-7000-8000-000000000902',
+      buyerName: 'Cong ty TNHH Minh Anh',
+      buyerTaxCode: '0312345678',
+      date: '2026-12-20',
+    });
+    expect(zEInvoiceDraftSave.safeParse(payload).success).toBe(true);
+  });
+
+  it('skips spurious 0-VND package line on multi-select 0-package add-on-only selection and reconciles odd rounding (#10562)', () => {
+    const addonOnlyMulti: SignPricingTableComputed = {
+      selectionMode: 'multi',
+      packageId: '',
+      packageName: '',
+      packagePrice: '0',
+      packages: [],
+      addons: [
+        {
+          id: 'audit',
+          name: 'SEO Audit',
+          unitLabel: 'lan',
+          qty: 3,
+          unitPrice: '333333',
+          lineTotal: '999999',
+        },
+      ],
+      currency: 'VND',
+      subtotal: '999999',
+      discountPercent: '10',
+      discountAmount: '100000',
+      netSubtotal: '899999',
+      vatRate: '8',
+      vatAmount: '72000',
+      grandTotal: '971999',
+      summaryText: 'SEO Audit | Total: 971,999 VND',
+    };
+
+    const lines = buildPricingTableEInvoiceLines(addonOnlyMulti);
+    expect(lines.some((line) => line.description === 'Gói dịch vụ')).toBe(false);
+    expect(lines.every((line) => new Decimal(line.unitPrice).gte(0))).toBe(true);
+    const sumLines = lines.reduce(
+      (acc, line) => acc.plus(new Decimal(line.unitPrice).times(line.quantity)),
+      new Decimal(0),
+    );
+    expect(sumLines.toFixed(0)).toBe('899999');
+  });
+
+  it('reconciles single-select discounted envelope with odd VND rounding via decimal.js (#10562)', () => {
+    const oddDiscounted: SignPricingTableComputed = {
+      selectionMode: 'multi',
+      packageId: 'p1',
+      packageName: 'P1 + P2 + P3',
+      packagePrice: '300009',
+      packages: [
+        { id: 'p1', name: 'P1', unitPrice: '100003' },
+        { id: 'p2', name: 'P2', unitPrice: '100003' },
+        { id: 'p3', name: 'P3', unitPrice: '100003' },
+      ],
+      addons: [],
+      currency: 'VND',
+      subtotal: '300009',
+      discountPercent: '15',
+      discountAmount: '45001',
+      netSubtotal: '255008',
+      vatRate: '10',
+      vatAmount: '25501',
+      grandTotal: '280509',
+      summaryText: 'P1 + P2 + P3 | Total: 280,509 VND',
+    };
+
+    const lines = buildPricingTableEInvoiceLines(oddDiscounted);
+    expect(lines).toHaveLength(3);
+    const sumLines = lines.reduce(
+      (acc, line) => acc.plus(new Decimal(line.unitPrice).times(line.quantity)),
+      new Decimal(0),
+    );
+    expect(sumLines.toFixed(0)).toBe('255008');
+  });
+
   it('computes remaining receivable and suggested due date deterministically', () => {
     expect(computeRemainingReceivable('15120000', '4536000')).toBe('10584000');
     expect(computeRemainingReceivable('5000000', '6000000')).toBe('0');

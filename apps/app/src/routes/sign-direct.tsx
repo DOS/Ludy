@@ -995,8 +995,12 @@ export function SignDirectPage() {
     void loadView(token, null);
   }, [token, tokenEpoch, loadView]);
 
+  const otpRequestInFlightRef = useRef(false);
+  const otpVerifyInFlightRef = useRef(false);
+  const startInFlightRef = useRef(false);
+
   const handleRequestOtp = async () => {
-    if (!token) return;
+    if (!token || otpRequestInFlightRef.current) return;
     const activeToken = token;
     const session = linkSessionRef.current;
     const cleanEmail = otpEmail.trim().toLowerCase();
@@ -1004,6 +1008,7 @@ export function SignDirectPage() {
       setOtpError(t('emailInvalidError'));
       return;
     }
+    otpRequestInFlightRef.current = true;
     setOtpSending(true);
     setOtpError(null);
     setOtpLocked(false);
@@ -1024,6 +1029,7 @@ export function SignDirectPage() {
       }
       setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
+      otpRequestInFlightRef.current = false;
       if (linkSessionRef.current === session) {
         setOtpSending(false);
       }
@@ -1032,10 +1038,11 @@ export function SignDirectPage() {
 
   const handleVerifyOtp = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || otpVerifyInFlightRef.current) return;
     const activeToken = token;
     const session = linkSessionRef.current;
     const cleanEmail = otpEmail.trim().toLowerCase();
+    otpVerifyInFlightRef.current = true;
     setOtpVerifying(true);
     setOtpError(null);
     try {
@@ -1072,6 +1079,7 @@ export function SignDirectPage() {
       }
       setOtpError(publicErrorMessage(error, t('otpVerifyFailed')));
     } finally {
+      otpVerifyInFlightRef.current = false;
       if (linkSessionRef.current === session) {
         setOtpVerifying(false);
       }
@@ -1080,7 +1088,7 @@ export function SignDirectPage() {
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token || viewState?.state !== 'ready') return;
+    if (!token || viewState?.state !== 'ready' || startInFlightRef.current) return;
     const activeToken = token;
     const session = linkSessionRef.current;
     const snapshotView = viewState;
@@ -1100,6 +1108,7 @@ export function SignDirectPage() {
       return;
     }
 
+    startInFlightRef.current = true;
     setStarting(true);
     setStartError(null);
     try {
@@ -1143,6 +1152,7 @@ export function SignDirectPage() {
       }
       setStartError(publicErrorMessage(error, t('invalidTitle')));
     } finally {
+      startInFlightRef.current = false;
       if (linkSessionRef.current === session) {
         setStarting(false);
       }
