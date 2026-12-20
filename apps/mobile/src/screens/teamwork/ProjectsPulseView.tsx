@@ -72,7 +72,7 @@ export interface ProjectsPulseViewProps {
   isOfflineOrReadOnly: boolean;
   isManager: boolean;
   busyTaskIds: ReadonlySet<string>;
-  commentingTaskId: string | null;
+  commentingTaskIds: ReadonlySet<string>;
   taskCommentsByTaskId: Readonly<Record<string, readonly ProjectTaskCommentItem[]>>;
   loadingCommentsTaskIds: ReadonlySet<string>;
   commentsErrorByTaskId: Readonly<Record<string, string | null>>;
@@ -109,7 +109,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     isOfflineOrReadOnly,
     isManager,
     busyTaskIds,
-    commentingTaskId,
+    commentingTaskIds,
     taskCommentsByTaskId,
     loadingCommentsTaskIds,
     commentsErrorByTaskId,
@@ -268,7 +268,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     const isDone = task.status === 'done';
     const statusPickerOpen = expandedStatusTaskId === task.id && !isOfflineOrReadOnly && canWrite;
     const commentsOpen = expandedCommentsTaskId === task.id;
-    const isCommenting = commentingTaskId === task.id;
+    const isCommenting = commentingTaskIds.has(task.id);
     const isLoadingComments = loadingCommentsTaskIds.has(task.id);
     const loadedComments = taskCommentsByTaskId[task.id] ?? [];
     const commentsError = commentsErrorByTaskId[task.id] ?? null;

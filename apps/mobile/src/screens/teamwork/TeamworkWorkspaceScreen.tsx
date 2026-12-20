@@ -148,7 +148,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   );
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [busyTaskIds, setBusyTaskIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [commentingTaskId, setCommentingTaskId] = useState<string | null>(null);
+  const [commentingTaskIds, setCommentingTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [taskCommentsByTaskId, setTaskCommentsByTaskId] = useState<
     Record<string, readonly ProjectTaskCommentItem[]>
   >({});
@@ -178,7 +178,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const projectsSnapshotRef = useRef<CachedTeamworkProjectsSnapshot | null>(projectsSnapshot);
   projectsSnapshotRef.current = projectsSnapshot;
   const taskActionLockRef = useRef(createTaskActionLock());
-  const commentingTaskIdRef = useRef<string | null>(null);
+  const commentingTaskIdsRef = useRef<Set<string>>(new Set());
   const loadingCommentsTaskIdsRef = useRef<Set<string>>(new Set());
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
@@ -219,8 +219,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (tenantChanged) {
       setSelectedProjectId(null);
       setBusyTaskIds(new Set());
-      setCommentingTaskId(null);
-      commentingTaskIdRef.current = null;
+      commentingTaskIdsRef.current = new Set();
+      setCommentingTaskIds(new Set());
       setTaskCommentsByTaskId({});
       loadingCommentsTaskIdsRef.current = new Set();
       setLoadingCommentsTaskIds(new Set());
@@ -521,6 +521,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           (outcome.kind === 'forbidden' || outcome.kind === 'not-found') &&
           isScopeStillActive()
         ) {
+          void teamworkProjectsCache
+            .removeBoard({ serverUrl, orgId, userId }, targetProjectId)
+            .catch(() => undefined);
           setProjectsSnapshot((prev) =>
             prev
               ? {
@@ -1066,6 +1069,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       });
       void projectBoardQuery.refetch();
       void projectsListQuery.refetch();
+      void myWorkQuery.refetch();
     } finally {
       lock.release(task.id);
       if (isScopeStillActive()) {
@@ -1074,7 +1078,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     }
   }
 
-  async function handleExpandTaskComments(taskId: string) {
+  async function handleExpandTaskComments(
+    taskId: string,
+    ensuredComment?: ProjectTaskCommentItem,
+  ) {
     if (isReadOnly || !orgId || !userId) return;
     if (loadingCommentsTaskIdsRef.current.has(taskId)) return;
     loadingCommentsTaskIdsRef.current.add(taskId);
@@ -1098,7 +1105,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }));
         return;
       }
-      setTaskCommentsByTaskId((prev) => ({ ...prev, [taskId]: outcome.value }));
+      const merged =
+        ensuredComment && !outcome.value.some((c) => c.id === ensuredComment.id)
+          ? [ensuredComment, ...outcome.value].slice(0, 10)
+          : outcome.value;
+      setTaskCommentsByTaskId((prev) => ({ ...prev, [taskId]: merged }));
     } finally {
       loadingCommentsTaskIdsRef.current.delete(taskId);
       if (isScopeStillActive()) {
@@ -1116,9 +1127,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setProjectsFeedback({ tone: 'warn', text: t('teamwork.projects.offlineWriteHint') });
       return false;
     }
-    if (commentingTaskIdRef.current !== null) return false;
-    commentingTaskIdRef.current = taskId;
-    setCommentingTaskId(taskId);
+    if (commentingTaskIdsRef.current.has(taskId)) return false;
+    commentingTaskIdsRef.current.add(taskId);
+    setCommentingTaskIds(new Set(commentingTaskIdsRef.current));
     setProjectsFeedback(null);
     const startEpoch = teamworkProjectsCache.epoch();
     try {
@@ -1160,18 +1171,28 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           .catch(() => undefined);
       }
 
+      const postedComment: ProjectTaskCommentItem = {
+        id: outcome.value.commentId,
+        body: body.trim(),
+        authorType: 'user',
+        tainted: false,
+        createdAt: new Date().toISOString(),
+      };
+      setTaskCommentsByTaskId((prev) => {
+        const existing = prev[taskId] ?? [];
+        if (existing.some((c) => c.id === postedComment.id)) return prev;
+        return { ...prev, [taskId]: [postedComment, ...existing].slice(0, 10) };
+      });
       setProjectsFeedback({
         tone: 'info',
         text: t('teamwork.projects.feedback.commentPosted'),
       });
-      void handleExpandTaskComments(taskId);
+      void handleExpandTaskComments(taskId, postedComment);
       return true;
     } finally {
-      if (commentingTaskIdRef.current === taskId) {
-        commentingTaskIdRef.current = null;
-      }
+      commentingTaskIdsRef.current.delete(taskId);
       if (isScopeStillActive()) {
-        setCommentingTaskId((prev) => (prev === taskId ? null : prev));
+        setCommentingTaskIds(new Set(commentingTaskIdsRef.current));
       }
     }
   }
@@ -1197,13 +1218,22 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   );
   const projectsOfflineOrReadOnly = isReadOnly || projectsServerOffline;
   const isOrgManager = isOrgManagerRole(role);
-  const selectedProjectBoard = useMemo(
-    () =>
-      selectedProjectId
-        ? (projectsSnapshot?.boards.find((b) => b.projectId === selectedProjectId) ?? null)
-        : null,
-    [selectedProjectId, projectsSnapshot],
-  );
+  const selectedProjectBoard = useMemo(() => {
+    if (!selectedProjectId) return null;
+    const cached = projectsSnapshot?.boards.find((b) => b.projectId === selectedProjectId);
+    if (cached) return cached;
+    if (
+      projectBoardOutcome &&
+      projectBoardOutcome.ok &&
+      projectBoardOutcome.value.project.id === selectedProjectId
+    ) {
+      return toCachedProjectBoardSnapshot(
+        projectBoardOutcome.value,
+        projectBoardQuery.dataUpdatedAt || Date.now(),
+      );
+    }
+    return null;
+  }, [selectedProjectId, projectsSnapshot, projectBoardOutcome, projectBoardQuery.dataUpdatedAt]);
   const cachedManagerStillValid =
     cachedAlerts?.isManagerScoped === true &&
     typeof cachedAlerts.cachedRole === 'string' &&
@@ -1546,7 +1576,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             isOfflineOrReadOnly={projectsOfflineOrReadOnly}
             isManager={isOrgManager}
             busyTaskIds={busyTaskIds}
-            commentingTaskId={commentingTaskId}
+            commentingTaskIds={commentingTaskIds}
             taskCommentsByTaskId={taskCommentsByTaskId}
             loadingCommentsTaskIds={loadingCommentsTaskIds}
             commentsErrorByTaskId={commentsErrorByTaskId}

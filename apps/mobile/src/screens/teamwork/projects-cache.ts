@@ -106,6 +106,7 @@ export interface TeamworkProjectsCache {
     board: CachedProjectBoardSnapshot,
     options?: { expectedEpoch?: number },
   ): Promise<CachedTeamworkProjectsSnapshot | null>;
+  removeBoard(scope: TeamworkProjectsCacheScope, projectId: string): Promise<void>;
   clearScope(scope: TeamworkProjectsCacheScope): Promise<void>;
   clear(): Promise<void>;
 }
@@ -720,6 +721,29 @@ export function createTeamworkProjectsCache(store: KeyValue): TeamworkProjectsCa
               boards: mergedBoards,
             };
         return saveUnlocked(nextSnapshot, expectedEpoch);
+      });
+    },
+
+    removeBoard(scope, projectId) {
+      if (
+        !isNonEmptyString(scope.serverUrl) ||
+        !isNonEmptyString(scope.orgId) ||
+        !isNonEmptyString(scope.userId) ||
+        !isNonEmptyString(projectId)
+      ) {
+        return Promise.resolve();
+      }
+      const trimmedProjectId = projectId.trim();
+      return serialize(async () => {
+        const existing = await loadUnlocked(scope);
+        if (!existing) return;
+        const remainingBoards = existing.boards.filter((b) => b.projectId !== trimmedProjectId);
+        if (remainingBoards.length === existing.boards.length) return;
+        const { v: _version, ...withoutVersion } = existing;
+        await saveUnlocked({
+          ...withoutVersion,
+          boards: remainingBoards,
+        });
       });
     },
 

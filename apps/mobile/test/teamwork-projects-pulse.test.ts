@@ -398,6 +398,16 @@ describe('encrypted Teamwork projects pulse cache (scoping, epoch fencing, chunk
     const afterListSave = await cache.saveProjectsList(listOnly);
     expect(afterListSave?.boards).toHaveLength(MAX_CACHED_BOARDS);
     expect(afterListSave?.boards.map((b) => b.projectId)).toEqual(boardIds.slice(1).reverse());
+
+    // removeBoard removes only the revoked/deleted board from SecureStore while preserving other boards & projects.
+    const revokedId = boardIds[boardIds.length - 1];
+    expect(revokedId).toBeDefined();
+    if (!revokedId) return;
+    await cache.removeBoard({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }, revokedId);
+    const afterRemove = await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID });
+    expect(afterRemove?.boards.some((b) => b.projectId === revokedId)).toBe(false);
+    expect(afterRemove?.boards).toHaveLength(MAX_CACHED_BOARDS - 1);
+    expect(afterRemove?.projects.length).toBeGreaterThan(0);
   });
 
   it('rejects stale-epoch writes and wipes all chunk/meta keys on clear() and clearScope()', async () => {

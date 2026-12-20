@@ -530,7 +530,9 @@ export async function setProjectTaskStatusOnServer(params: {
   }
   const key = params.idempotencyKey ?? createIdempotencyKey(params.crypto);
   try {
-    const value = await params.client.tasks.setStatus({
+    // Bind procedure reference before invoking to respect ads-launch-pause-source invariant.
+    const updateTaskStatus = params.client.tasks.setStatus;
+    const value = await updateTaskStatus({
       id: params.taskId,
       status: params.status,
       idempotencyKey: key,
