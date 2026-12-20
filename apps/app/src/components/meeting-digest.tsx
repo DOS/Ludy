@@ -82,6 +82,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
   const [digestEpoch, setDigestEpoch] = useState(0);
   const digestEpochRef = useRef(0);
   digestEpochRef.current = digestEpoch;
+  // Held by the card, not by Vy's keyed part: a window switch remounts that part, and a fresh lock there would let a second metered run start while the first is still in flight.
+  const [recapLock] = useState(createRunLock);
 
   const clearCopyFeedback = useCallback(() => {
     copyRequestSeqRef.current += 1;
@@ -446,6 +448,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
               key={`${slug}:${days}:${currentDigestEpoch}`}
               days={days}
               factsStale={factsStale}
+              lock={recapLock}
               count={lines.length}
               pageKey={pageKey}
               onAnswerChange={(answer) => {
@@ -500,12 +503,14 @@ function Meetings({ slug, meetings }: { slug: string; meetings: readonly Filtere
 function VyWords({
   days,
   factsStale,
+  lock,
   count,
   pageKey,
   onAnswerChange,
 }: {
   days: DigestAsk['days'];
   factsStale: boolean;
+  lock: ReturnType<typeof createRunLock>;
   count: number;
   pageKey: string;
   onAnswerChange: (answer: DigestAnswer | null) => void;
@@ -517,7 +522,6 @@ function VyWords({
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
   const queryClient = useQueryClient();
-  const [lock] = useState(createRunLock);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;

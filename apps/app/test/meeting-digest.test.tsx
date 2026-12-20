@@ -84,6 +84,9 @@ function render(data: DigestFacts | undefined, opts: { status?: ReturnType<typeo
   );
 }
 const text = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+// The opening tag of one button, with its class list dropped (Tailwind's `disabled:` utilities would read as the attribute).
+const buttonTag = (html: string, id: string) => html.replace(/\sclass="[^"]*"/g, '').match(new RegExp(`<button\\b[^>]*data-testid="${id}"[^>]*>`))?.[0] ?? '';
+const isDisabled = (html: string, id: string) => /\sdisabled(=""|\s|>)/.test(buttonTag(html, id));
 
 describe('MeetingDigest', () => {
   it('lists the decisions and the open items meeting by meeting, numbered across meetings, each meeting linking to its page', () => {
@@ -140,7 +143,7 @@ describe('MeetingDigest', () => {
     expect(on).not.toContain('data-testid="digest-blocked"');
     const paused = render(facts(), { status: status({ enabled: false, reason: 'paused' }) });
     expect(paused).toContain('data-testid="digest-blocked"');
-    expect(paused).toMatch(/data-testid="digest-recap"[^>]*disabled|disabled[^>]*data-testid="digest-recap"/);
+    expect(isDisabled(paused, 'digest-recap')).toBe(true);
     expect(render(facts(), { status: status(), meter: { aiOn: true, state: 'stop' } })).toContain('data-testid="digest-blocked"');
   });
 
@@ -150,12 +153,15 @@ describe('MeetingDigest', () => {
     expect(html).toContain('data-testid="digest-error"');
     expect(html).toMatch(/data-testid="digest-error"[^>]*>\s*<div[^>]*role="alert"/);
     expect(text(html)).toContain('network down');
-    expect(html).toMatch(/data-testid="digest-recap"[^>]*disabled|disabled[^>]*data-testid="digest-recap"/);
+    expect(buttonTag(html, 'digest-recap')).not.toBe('');
+    expect(isDisabled(html, 'digest-recap')).toBe(true);
     // Nothing to copy from facts that may be another window's.
-    expect(html).toMatch(/disabled[^>]*data-testid="digest-copy"|data-testid="digest-copy"[^>]*disabled/);
+    expect(isDisabled(html, 'digest-copy')).toBe(true);
     const ok = render(facts(), { status: status() });
     expect(ok).not.toContain('data-testid="digest-error"');
-    expect(ok).not.toMatch(/data-testid="digest-recap"[^>]*disabled|disabled[^>]*data-testid="digest-recap"/);
+    expect(buttonTag(ok, 'digest-recap')).not.toBe('');
+    expect(isDisabled(ok, 'digest-recap')).toBe(false);
+    expect(isDisabled(ok, 'digest-copy')).toBe(false);
   });
 
   it('counts the days of the window the facts were read for, not the one in the picker', () => {
