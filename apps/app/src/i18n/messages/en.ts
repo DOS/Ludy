@@ -55552,7 +55552,8 @@ export const en = {
     emptyTitle: 'No supplier risk scan data yet',
     emptyBody: 'Select an accounting period with purchase invoices to scan the 4 supplier risk groups.',
     sellerTaxCodeLabel: 'Tax ID: {mst}',
-    sellerFallbackLabel: 'Supplier: {key}',
+    sellerMissingTaxCodeLabel: 'Supplier missing tax ID',
+    sellerUnlinkedDocumentLabel: 'Unlinked purchase document',
     affectedDocsChip: '{count} docs',
     asOfDateChip: 'Evaluated: {date}',
     severity: {

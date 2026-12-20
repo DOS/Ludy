@@ -235,7 +235,7 @@ export function SupplierRiskPanel({
     });
   };
 
-  const lySummaryData = summaryQuery.isFetching ? undefined : summaryQuery.data;
+  const lySummaryData = summaryQuery.isFetching || summaryQuery.isError ? undefined : summaryQuery.data;
   const aiUsed = lySummaryData?.ai === 'used';
   const localDeterministicSummary = useMemo(() => {
     if (!scan) return '';
@@ -320,7 +320,7 @@ export function SupplierRiskPanel({
             error={effectiveError}
             refetch={() => {
               if (onRetryScan) onRetryScan();
-              else void standaloneScanQuery.refetch();
+              if (standaloneEnabled) void standaloneScanQuery.refetch();
             }}
             isFetching={isFetching}
           />
@@ -453,7 +453,9 @@ export function SupplierRiskPanel({
                           const selectionKey = `supplier:${finding.code}:${finding.sellerKey}:${idx}`;
                           const sellerDisplay = finding.sellerTaxCode
                             ? t('sellerTaxCodeLabel', { mst: finding.sellerTaxCode })
-                            : t('sellerFallbackLabel', { key: finding.sellerKey });
+                            : finding.partyId !== null || finding.sellerKey.startsWith('party:')
+                              ? t('sellerMissingTaxCodeLabel')
+                              : t('sellerUnlinkedDocumentLabel');
                           const remediation = locale === 'en' ? finding.remediationEn : finding.remediationVi;
                           const docCount = finding.affectedDocumentIds.length;
                           const vendorSearch = finding.sellerTaxCode ? { q: finding.sellerTaxCode } : {};

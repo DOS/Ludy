@@ -55577,7 +55577,8 @@ export const vi = {
     emptyTitle: 'Chưa có dữ liệu quét rủi ro nhà cung cấp',
     emptyBody: 'Chọn kỳ kế toán có phát sinh hóa đơn mua vào để kiểm tra 4 nhóm rủi ro nhà cung cấp.',
     sellerTaxCodeLabel: 'MST: {mst}',
-    sellerFallbackLabel: 'Nhà cung cấp: {key}',
+    sellerMissingTaxCodeLabel: 'Nhà cung cấp chưa có MST',
+    sellerUnlinkedDocumentLabel: 'Chứng từ chưa gắn nhà cung cấp',
     affectedDocsChip: '{count} chứng từ',
     asOfDateChip: 'Ngày đánh giá: {date}',
     severity: {
