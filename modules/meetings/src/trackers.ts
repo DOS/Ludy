@@ -125,14 +125,14 @@ export function compareTrackerTerms(a: TrackerTermRankable, b: TrackerTermRankab
 }
 
 async function requireOwnerOrAdmin(trx: Trx, orgId: string, userId: string): Promise<void> {
-  // Lock the caller's membership row FOR KEY SHARE so a concurrent role demotion or member removal (which locks
-  // tenant_member FOR UPDATE) serializes with this mutation and cannot slip past the role check.
+  // Lock the caller's membership row FOR SHARE so both concurrent role demotions (UPDATE role / FOR NO KEY UPDATE
+  // or FOR UPDATE) and member removals (DELETE) serialize with this mutation and cannot slip past the role check.
   const row = await trx
     .selectFrom('ludy_kernel.tenant_member')
     .select('role')
     .where('org_id', '=', orgId)
     .where('user_id', '=', userId)
-    .forKeyShare()
+    .forShare()
     .executeTakeFirst();
   if (row?.role !== 'owner' && row?.role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin chooses the tracked words');
 }

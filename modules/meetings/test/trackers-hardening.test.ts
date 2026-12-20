@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hardening unit tests for modules/meetings/src/trackers.ts (#10714):
-//   1. requireOwnerOrAdmin locks ludy_kernel.tenant_member FOR KEY SHARE against concurrent demotion/removal
+//   1. requireOwnerOrAdmin locks ludy_kernel.tenant_member FOR SHARE against concurrent role demotion and member removal
 //   2. Both trackerAdd and trackerRemove acquire the per-org advisory lock in consistent order (tenant_member -> org lock)
 //   3. Strict weak-ordering comparators (reflexive, antisymmetric, transitive) with Vietnamese NFC tie-breaking
 //   4. Per-meeting hit aggregation clamps negative/non-finite/fractional seconds, guards non-string text, and deduplicates non-adjacent seconds
@@ -411,7 +411,7 @@ describe('rankWeeklyTrackerHits (#10714)', () => {
 });
 
 describe('trackerAdd and trackerRemove locking, error unwrapping, and audit redaction (#10714)', () => {
-  it('trackerAdd locks tenant_member FOR KEY SHARE before acquiring the per-org advisory lock and redacts term from audit', async () => {
+  it('trackerAdd locks tenant_member FOR SHARE before acquiring the per-org advisory lock and redacts term from audit', async () => {
     const h = createHarness({ memberRole: 'admin', termCount: 3, insertedTermId: TERM_1 });
     const secretTerm = 'Đối thủ Bí Mật';
     const out = await trackerAdd.handler(h.cmdCtx, { term: secretTerm });
@@ -419,7 +419,7 @@ describe('trackerAdd and trackerRemove locking, error unwrapping, and audit reda
     expect(out).toEqual({ termId: TERM_1 });
     expect(h.queries.length).toBeGreaterThanOrEqual(4);
     expect(h.queries[0]!.sql.toLowerCase()).toContain('from "ludy_kernel"."tenant_member"');
-    expect(h.queries[0]!.sql.toLowerCase()).toContain('for key share');
+    expect(h.queries[0]!.sql.toLowerCase()).toContain('for share');
     expect(h.queries[1]!.sql).toContain('pg_advisory_xact_lock');
     expect(h.queries[1]!.parameters).toContain(`ludy.meetings.tracker:${ORG_ID}`);
     expect(h.queries[2]!.sql.toLowerCase()).toContain('from "ludy_meetings"."tracker_term"');
@@ -430,14 +430,14 @@ describe('trackerAdd and trackerRemove locking, error unwrapping, and audit reda
     expect(JSON.stringify(h.audits)).not.toContain(secretTerm);
   });
 
-  it('trackerRemove locks tenant_member FOR KEY SHARE then acquires the same per-org advisory lock before deleting', async () => {
+  it('trackerRemove locks tenant_member FOR SHARE then acquires the same per-org advisory lock before deleting', async () => {
     const h = createHarness({ memberRole: 'owner', deletedTermId: TERM_2, remainingCount: 2 });
     const out = await trackerRemove.handler(h.cmdCtx, { termId: TERM_2 });
 
     expect(out).toEqual({ termId: TERM_2 });
     expect(h.queries.length).toBeGreaterThanOrEqual(4);
     expect(h.queries[0]!.sql.toLowerCase()).toContain('from "ludy_kernel"."tenant_member"');
-    expect(h.queries[0]!.sql.toLowerCase()).toContain('for key share');
+    expect(h.queries[0]!.sql.toLowerCase()).toContain('for share');
     expect(h.queries[1]!.sql).toContain('pg_advisory_xact_lock');
     expect(h.queries[1]!.parameters).toContain(`ludy.meetings.tracker:${ORG_ID}`);
     expect(h.queries[2]!.sql.toLowerCase()).toContain('delete from "ludy_meetings"."tracker_term"');
@@ -452,7 +452,7 @@ describe('trackerAdd and trackerRemove locking, error unwrapping, and audit reda
       status: 403,
     });
     expect(demotedAdd.queries).toHaveLength(1);
-    expect(demotedAdd.queries[0]!.sql.toLowerCase()).toContain('for key share');
+    expect(demotedAdd.queries[0]!.sql.toLowerCase()).toContain('for share');
 
     const removedDel = createHarness({ memberRole: null });
     await expect(trackerRemove.handler(removedDel.cmdCtx, { termId: TERM_1 })).rejects.toMatchObject({
@@ -460,7 +460,7 @@ describe('trackerAdd and trackerRemove locking, error unwrapping, and audit reda
       status: 403,
     });
     expect(removedDel.queries).toHaveLength(1);
-    expect(removedDel.queries[0]!.sql.toLowerCase()).toContain('for key share');
+    expect(removedDel.queries[0]!.sql.toLowerCase()).toContain('for share');
   });
 
   it('maps direct and cause-wrapped Postgres 23505 errors to TRACKER_TERM_TAKEN (409) and rethrows other errors unchanged', async () => {
