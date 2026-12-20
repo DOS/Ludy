@@ -319,11 +319,11 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   }, [shown.length, busy, filledByPick, dismissed]);
 
   useEffect(() => {
-    if (!filledByPick) return;
+    if (!filledByPick || busy) return;
     if (focusIntentRef.current !== 'pick') return;
     focusIntentRef.current = null;
     doneRef.current?.focus();
-  }, [filledByPick]);
+  }, [filledByPick, busy]);
 
   // The recorder alone, only when this system lets Vy work and the meeting has room for a label: otherwise no button and no word about it.
   if (!eligible || !labelsData) return null;

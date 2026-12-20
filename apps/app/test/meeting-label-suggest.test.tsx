@@ -650,6 +650,36 @@ describe('MeetingLabelSuggest mounted DOM hardening (#10514)', () => {
     });
     expect(view.container.querySelector('[data-testid="label-suggest-added"]')).not.toBeNull();
     expect(document.activeElement).toBe(externalInput);
+
+    // Picking label #4 then label #5 sequentially (where refreshLabels updates to 5/5 before onSuccess) still moves focus to doneRef once settled.
+    const MEETING_3 = '33333333-3333-4333-8333-333333333333';
+    seedMeeting(MEETING_3, { enabled: true, labels: ['C1', 'C2', 'C3'] });
+    api.suggestCall.mockResolvedValueOnce(answer({ labels: ['C4', 'C5'] }));
+    api.addCall
+      .mockImplementationOnce(async () => {
+        seedMeeting(MEETING_3, { labels: ['C1', 'C2', 'C3', 'C4'] });
+        return { ok: true };
+      })
+      .mockImplementationOnce(async () => {
+        seedMeeting(MEETING_3, { labels: ['C1', 'C2', 'C3', 'C4', 'C5'] });
+        return { ok: true };
+      });
+    await view.render(<MeetingLabelSuggest meetingId={MEETING_3} isRecorder />);
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-run"]'));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelectorAll('[data-testid="label-suggest-pick"]')[0]);
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelectorAll('[data-testid="label-suggest-pick"]')[0]);
+      await flushMicrotasks();
+    });
+    const sequentialDone = view.container.querySelector('[data-testid="label-suggest-added"]');
+    expect(sequentialDone).not.toBeNull();
+    expect(document.activeElement).toBe(sequentialDone);
   });
 
   it('invalidates scoped suggestStatus on Vy completion/refusal/error and scoped label list on writes', async () => {
