@@ -506,7 +506,9 @@ describe('meeting-record-workbench pure helpers (#9719)', () => {
       { id: '3', seq: 2, startSeconds: 3725, endSeconds: 3735, text: '   ' },
     ];
 
-    expect(filterLiveTranscriptLines(lines, '')).toBe(lines);
+    const unfiltered = filterLiveTranscriptLines(lines, '');
+    expect(unfiltered).toEqual(lines);
+    expect(unfiltered).not.toBe(lines);
     expect(matchesLiveLineQuery(lines[0]!, 'bao gia')).toBe(true);
     expect(matchesLiveLineQuery(lines[1]!, 'dong bo a chau')).toBe(true);
     expect(filterLiveTranscriptLines(lines, 'dong bo').map((l) => l.id)).toEqual(['2']);
