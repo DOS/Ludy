@@ -474,6 +474,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
       'projects.cash_gap.brief_inputs',
+      'projects.change_order.draft_source',
       'projects.change_order.get',
       'projects.change_order.list',
       'projects.comms.ai_digest_source',

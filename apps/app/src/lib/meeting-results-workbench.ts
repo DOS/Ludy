@@ -28,9 +28,108 @@ export interface ActionItemTriageCounts {
 }
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const WHITESPACE_RE = /[\r\n\t\v\f\u0085\u2028\u2029\p{White_Space}]+/gu;
+const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
+const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function cleanInline(value: string): string {
-  return value.replace(/\s+/gu, ' ').trim();
+  if (typeof value !== 'string' || value.length === 0) return '';
+  return value
+    .toWellFormed()
+    .replace(WHITESPACE_RE, ' ')
+    .replace(CONTROL_OR_BIDI_RE, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+function cleanMultiline(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  return value
+    .toWellFormed()
+    .replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
+    .split('\n')
+    .map((line) => cleanInline(line))
+    .join('\n')
+    .trim();
+}
+
+function normalizeUserId(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function isRawUuid(value: string): boolean {
+  return CANONICAL_UUID_RE.test(value);
+}
+
+function safeNonUuidLabel(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = cleanInline(value);
+  return cleaned !== '' && !isRawUuid(cleaned) ? cleaned : '';
+}
+
+/** True when `value` is a canonical `YYYY-MM-DD` string representing a real Gregorian calendar date. */
+export function isValidIsoDay(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  const match = ISO_DAY_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (year < 100) probe.setUTCFullYear(year, month - 1, day);
+  return (
+    !Number.isNaN(probe.getTime()) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function resolveValidToday(today?: string): string {
+  const trimmed = typeof today === 'string' ? today.trim() : '';
+  return isValidIsoDay(trimmed) ? trimmed : vietnamToday();
+}
+
+function indexMembersByUserId(
+  members: readonly ActionItemMemberLike[],
+): ReadonlyMap<string, ActionItemMemberLike> {
+  const map = new Map<string, ActionItemMemberLike>();
+  for (const member of members) {
+    const key = normalizeUserId(member.userId);
+    if (key !== '' && !map.has(key)) {
+      map.set(key, member);
+    }
+  }
+  return map;
+}
+
+function resolveMemberDisplay(member: ActionItemMemberLike | undefined): string {
+  if (!member) return '';
+  return safeNonUuidLabel(member.displayName) || safeNonUuidLabel(member.email);
+}
+
+function resolveAssigneeFromLookup(
+  item: Pick<ActionItemView, 'who' | 'whoUserId'>,
+  findMember: (normalizedUserId: string) => ActionItemMemberLike | undefined,
+  resolveMemberLabel?: (userId: string, fallback: string) => string,
+): string {
+  const spoken = safeNonUuidLabel(item.who);
+  const normalizedUserId = normalizeUserId(item.whoUserId);
+  if (normalizedUserId !== '') {
+    const found = findMember(normalizedUserId);
+    if (resolveMemberLabel) {
+      try {
+        const resolved = safeNonUuidLabel(resolveMemberLabel(found ? found.userId : normalizedUserId, spoken));
+        if (resolved !== '') return resolved;
+      } catch {
+        // Fall back cleanly to the member lookup and non-UUID spoken name.
+      }
+    }
+    const fromMember = resolveMemberDisplay(found);
+    if (fromMember !== '') return fromMember;
+  }
+  return spoken;
 }
 
 /** True when an action item is still suggested/unaccepted and waiting to be turned into a task. */
@@ -43,12 +142,28 @@ export function isActionItemAssigned(item: Pick<ActionItemView, 'status'>): bool
   return item.status === 'accepted';
 }
 
+function isActionItemMineNormalized(
+  item: Pick<ActionItemView, 'status' | 'whoUserId'>,
+  normalizedViewerId: string,
+): boolean {
+  return normalizedViewerId !== '' && item.status !== 'dismissed' && normalizeUserId(item.whoUserId) === normalizedViewerId;
+}
+
+function isActionItemOverdueOnValidDay(
+  item: Pick<ActionItemView, 'status' | 'whenDate'>,
+  validToday: string,
+): boolean {
+  if (item.status === 'dismissed') return false;
+  const due = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
+  return isValidIsoDay(due) && due < validToday;
+}
+
 /** True when a non-dismissed action item is assigned to the current viewer. */
 export function isActionItemMine(
   item: Pick<ActionItemView, 'status' | 'whoUserId'>,
   currentUserId: string | null | undefined,
 ): boolean {
-  return Boolean(currentUserId) && item.status !== 'dismissed' && item.whoUserId === currentUserId;
+  return isActionItemMineNormalized(item, normalizeUserId(currentUserId));
 }
 
 /** True when a non-dismissed action item has a valid ISO due date strictly before Vietnam today. */
@@ -57,8 +172,9 @@ export function isActionItemOverdue(
   today: string = vietnamToday(),
 ): boolean {
   if (item.status === 'dismissed') return false;
-  const due = item.whenDate?.trim() ?? '';
-  return ISO_DAY_RE.test(due) && due < today;
+  const due = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
+  if (!isValidIsoDay(due)) return false;
+  return due < resolveValidToday(today);
 }
 
 /** Evaluates whether a single action item belongs to a triage bucket. */
@@ -88,6 +204,8 @@ export function summarizeActionItems(
   currentUserId: string | null | undefined,
   today: string = vietnamToday(),
 ): ActionItemTriageCounts {
+  const viewerId = normalizeUserId(currentUserId);
+  const effectiveToday = resolveValidToday(today);
   let pending = 0;
   let mine = 0;
   let overdue = 0;
@@ -97,12 +215,12 @@ export function summarizeActionItems(
     if (item.status === 'suggested') pending += 1;
     else if (item.status === 'accepted') assigned += 1;
     else if (item.status === 'dismissed') dismissed += 1;
-    if (isActionItemMine(item, currentUserId)) mine += 1;
-    if (isActionItemOverdue(item, today)) overdue += 1;
+    if (isActionItemMineNormalized(item, viewerId)) mine += 1;
+    if (isActionItemOverdueOnValidDay(item, effectiveToday)) overdue += 1;
   }
   const all = items.length;
   const active = pending + assigned;
-  const assignedPercent = active > 0 ? Math.round((assigned / active) * 100) : all > 0 ? 100 : 0;
+  const assignedPercent = active > 0 ? Math.round((assigned / active) * 100) : dismissed > 0 && dismissed === all ? 100 : 0;
   return { all, pending, mine, overdue, assigned, dismissed, active, assignedPercent };
 }
 
@@ -123,14 +241,24 @@ export function filterActionItems<T extends Pick<ActionItemView, 'id' | 'status'
   items: readonly T[],
   options: FilterActionItemsOptions,
 ): readonly T[] {
-  if (options.bucket === 'all') return items;
-  const today = options.today ?? vietnamToday();
+  const { bucket } = options;
+  if (bucket === 'all') return items;
   const editing = options.editingItemIds;
-  return items.filter(
-    (item) =>
-      (editing !== undefined && editing.has(item.id)) ||
-      matchesActionItemBucket(item, options.bucket, options.currentUserId, today),
-  );
+  const viewerId = bucket === 'mine' ? normalizeUserId(options.currentUserId) : '';
+  const validToday = bucket === 'overdue' ? resolveValidToday(options.today) : '';
+  return items.filter((item) => {
+    if (editing !== undefined && editing.has(item.id)) return true;
+    switch (bucket) {
+      case 'pending':
+        return isActionItemPending(item);
+      case 'mine':
+        return isActionItemMineNormalized(item, viewerId);
+      case 'overdue':
+        return isActionItemOverdueOnValidDay(item, validToday);
+      case 'assigned':
+        return isActionItemAssigned(item);
+    }
+  });
 }
 
 /** Resolves a human-readable assignee label without ever exposing raw user UUIDs. */
@@ -139,28 +267,20 @@ export function resolveActionItemAssignee(
   members: readonly ActionItemMemberLike[] = [],
   resolveMemberLabel?: (userId: string, fallback: string) => string,
 ): string {
-  const spoken = cleanInline(item.who);
-  if (item.whoUserId) {
-    if (resolveMemberLabel) {
-      return cleanInline(resolveMemberLabel(item.whoUserId, spoken));
-    }
-    const found = members.find((member) => member.userId === item.whoUserId);
-    if (found) {
-      const name = cleanInline(found.displayName ?? '') || cleanInline(found.email);
-      if (name !== '') return name;
-    }
-  }
-  return spoken;
+  return resolveAssigneeFromLookup(
+    item,
+    (normalizedUserId) => members.find((member) => normalizeUserId(member.userId) === normalizedUserId),
+    resolveMemberLabel,
+  );
 }
 
 function formatDueText(
   item: Pick<ActionItemView, 'when' | 'whenDate'>,
   lang: MeetingLanguage,
 ): string | null {
-  const iso = item.whenDate?.trim() ?? '';
-  const match = ISO_DAY_RE.exec(iso);
-  if (match) {
-    return lang === 'vi' ? `${match[3]}/${match[2]}/${match[1]}` : iso;
+  const iso = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
+  if (isValidIsoDay(iso)) {
+    return lang === 'vi' ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : iso;
   }
   const spoken = cleanInline(item.when);
   return spoken !== '' ? spoken : null;
@@ -175,7 +295,7 @@ export interface FormatActionChecklistOptions {
 
 /**
  * Returns only items eligible for 1-click checklist copy: non-dismissed, non-empty title,
- * published-only for non-recorders, and never unreviewed AI-tainted draft items.
+ * published-only unless `isRecorder === true`, and never unreviewed AI-tainted draft items.
  */
 export function selectCopyableChecklistItems<
   T extends Pick<ActionItemView, 'title'> & {
@@ -184,13 +304,14 @@ export function selectCopyableChecklistItems<
     tainted?: boolean | undefined;
   },
 >(items: readonly T[], options: { isRecorder?: boolean | undefined } = {}): T[] {
+  const isRecorder = options.isRecorder === true;
   return items.filter((item) => {
     if (item.status === 'dismissed') return false;
     if (cleanInline(item.title) === '') return false;
-    if (options.isRecorder === false && item.stage !== undefined && item.stage !== 'published') {
+    if (!isRecorder && item.stage !== undefined && item.stage !== 'published') {
       return false;
     }
-    if (item.stage === 'draft' && item.tainted === true) {
+    if (item.stage !== 'published' && item.tainted === true) {
       return false;
     }
     return true;
@@ -209,16 +330,18 @@ export function formatActionChecklistPlainText(
   })[],
   options: FormatActionChecklistOptions = {},
 ): string {
+  const copyable = selectCopyableChecklistItems(items, { isRecorder: options.isRecorder });
+  if (copyable.length === 0) return '';
   const lang: MeetingLanguage = options.language === 'en' ? 'en' : 'vi';
   const duePrefix = lang === 'en' ? 'Due' : 'Hạn';
-  const members = options.members ?? [];
-  const copyable = selectCopyableChecklistItems(items, { isRecorder: options.isRecorder });
+  const memberMap = indexMembersByUserId(options.members ?? []);
+  const findMember = (normalizedUserId: string) => memberMap.get(normalizedUserId);
   const lines: string[] = [];
 
   for (const item of copyable) {
     const title = cleanInline(item.title);
     const meta: string[] = [];
-    const assignee = resolveActionItemAssignee(item, members, options.resolveMemberLabel);
+    const assignee = resolveAssigneeFromLookup(item, findMember, options.resolveMemberLabel);
     if (assignee !== '') meta.push(assignee);
     const due = formatDueText(item, lang);
     if (due !== null) meta.push(`${duePrefix} ${due}`);
@@ -229,7 +352,10 @@ export function formatActionChecklistPlainText(
 }
 
 function hasSummaryContent(result: Pick<NonNullable<MeetingResults['published']>, 'summary' | 'decisions'> | null): boolean {
-  return result !== null && (result.summary.trim() !== '' || result.decisions.some((decision) => decision.trim() !== ''));
+  return (
+    result !== null &&
+    (cleanInline(result.summary) !== '' || result.decisions.some((decision) => cleanInline(decision) !== ''))
+  );
 }
 
 function toMinutesCopyItems(
@@ -237,12 +363,18 @@ function toMinutesCopyItems(
   members: readonly ActionItemMemberLike[],
   resolveMemberLabel?: (userId: string, fallback: string) => string,
 ): MinutesCopyItem[] {
-  return items.map((item) => ({
-    title: item.title,
-    who: resolveActionItemAssignee(item, members, resolveMemberLabel),
-    when: item.when,
-    whenDate: item.whenDate,
-  }));
+  if (items.length === 0) return [];
+  const memberMap = indexMembersByUserId(members);
+  const findMember = (normalizedUserId: string) => memberMap.get(normalizedUserId);
+  return items.map((item) => {
+    const iso = typeof item.whenDate === 'string' ? item.whenDate.trim() : '';
+    return {
+      title: cleanInline(item.title),
+      who: resolveAssigneeFromLookup(item, findMember, resolveMemberLabel),
+      when: cleanInline(item.when),
+      whenDate: isValidIsoDay(iso) ? iso : null,
+    };
+  });
 }
 
 export interface BuildResultsMinutesPlainTextInput {
@@ -270,16 +402,16 @@ export function buildResultsMinutesPlainText(input: BuildResultsMinutesPlainText
 
   if (hasPublished) {
     return formatMinutesPlainText({
-      title: input.title,
+      title: cleanInline(input.title),
       language: input.language,
       published: true,
-      summary: input.published?.summary ?? null,
-      decisions: input.published?.decisions ?? [],
+      summary: input.published ? cleanMultiline(input.published.summary) : null,
+      decisions: (input.published?.decisions ?? []).map((decision) => cleanInline(decision)).filter((d) => d !== ''),
       items: toMinutesCopyItems(publishedItems, members, input.resolveMemberLabel),
     });
   }
 
-  if (!input.isRecorder) return '';
+  if (input.isRecorder !== true) return '';
 
   const draftItems = input.items.filter(
     (item) => item.stage === 'draft' && item.status !== 'dismissed' && cleanInline(item.title) !== '',
@@ -293,11 +425,11 @@ export function buildResultsMinutesPlainText(input: BuildResultsMinutesPlainText
   }
 
   return formatMinutesPlainText({
-    title: input.title,
+    title: cleanInline(input.title),
     language: input.language,
     published: false,
-    summary: input.draft?.summary ?? null,
-    decisions: input.draft?.decisions ?? [],
+    summary: input.draft ? cleanMultiline(input.draft.summary) : null,
+    decisions: (input.draft?.decisions ?? []).map((decision) => cleanInline(decision)).filter((d) => d !== ''),
     items: toMinutesCopyItems(draftItems, members, input.resolveMemberLabel),
   });
 }

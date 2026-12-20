@@ -25,6 +25,8 @@ import {
   zProjectChangeOrderRecordInternalDecisionInput,
   zProjectChangeOrderSendToPortalInput,
   zProjectChangeOrderUpdateInput,
+  zProjectChangeOrderVyDraftInput,
+  zProjectChangeOrderVyDraftResult,
 } from './projects-change-orders.ts';
 import {
   zProjectCommsAttachmentDeleteInput,
@@ -1888,6 +1890,9 @@ export const projectsContract = {
     cancel: oc
       .input(zProjectChangeOrderCancelInput.extend({ idempotencyKey: zId }))
       .output(zProjectChangeOrderMutateResult),
+    vyDraft: oc
+      .input(zProjectChangeOrderVyDraftInput)
+      .output(zProjectChangeOrderVyDraftResult),
   },
 };
 

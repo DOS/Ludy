@@ -100,6 +100,7 @@ export * from './project-sop-advisor.ts';
 export * from './project-expense-cost-audit.ts';
 export * from './project-messenger-thread-actions.ts';
 export * from './project-time-billing-audit.ts';
+export * from './project-change-order-draft.ts';
 export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';

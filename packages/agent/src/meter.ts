@@ -278,6 +278,8 @@ export const AI_FEATURES = {
   'projects.expense_cost_audit': 'projects',
   // Vy's on-demand Unbilled Time & Timesheet Auditor (#10494, Wave 33D Slice 3): read-only, manager-gated, <<< >>> fenced task/member labels, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
   'projects.time_billing_audit': 'projects',
+  // Vy's on-demand Scope Creep Detector & Change-Order Drafter (#10549, Wave 33B Slice 3): read-only, manager-gated, <<< >>> fenced untrusted text, zero client PII, strict decimal.js rate/amount grounding (null when unrated), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.change_order_draft': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
   // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
