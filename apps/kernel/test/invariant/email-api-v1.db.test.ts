@@ -1766,7 +1766,7 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
         slot: 'crm.quote',
         locale: 'vi',
         name: 'Slot override v12',
-        subject: 'Quote {{quote_no}}',
+        subject: 'Quote ready',
         preheader: '',
         blocks: [{ type: 'text', text: 'Quote body', tone: 'normal' }],
       },

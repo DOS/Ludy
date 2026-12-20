@@ -412,6 +412,8 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       };
 
       const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
       const root = createRoot(container as unknown as Element);

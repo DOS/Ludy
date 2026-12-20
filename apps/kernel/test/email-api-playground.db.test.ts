@@ -572,7 +572,7 @@ SUITE('email.api_playground DB + RPC integration (#10764)', () => {
     // 3. Suppression check: suppressing admin's email causes status = 'suppressed'.
     await admin(
       `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'bounce_hard')`,
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'hard_bounce')`,
       [orgA.orgId, adminEmail],
     );
     const suppressedSend = await api.execute<EmailApiPlaygroundTestSendResult>(

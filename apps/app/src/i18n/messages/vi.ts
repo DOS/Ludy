@@ -42699,6 +42699,7 @@ export const vi = {
       EMAIL_WEBHOOK_NOT_FOUND: 'Không tìm thấy cấu hình webhook email này',
       EMAIL_WEBHOOK_PING_RATE_LIMITED: 'Mỗi webhook chỉ gửi thử tối đa 1 lần mỗi phút và 10 lần mỗi giờ',
       EMAIL_WEBHOOKS_MAX: 'Tổ chức có thể cấu hình tối đa 10 địa chỉ webhook email',
+      PLAYGROUND_RATE_LIMITED: 'Mỗi tổ chức chỉ gửi thử từ Email API Playground tối đa 10 lần mỗi giờ',
       SIGN_PLAYBOOK_CHECK_NOT_FOUND: 'Hãy chạy kiểm tra sổ tay quy tắc trước khi cập nhật kết quả rà soát',
       SIGN_PLAYBOOK_FINDING_NOT_FOUND: 'Không tìm thấy mục quy tắc này trong kết quả rà soát của hồ sơ',
       SIGN_PLAYBOOK_RULE_INVALID: 'Tên quy tắc và nội dung hướng dẫn rà soát không được để trống hoặc vượt quá 2000 ký tự',

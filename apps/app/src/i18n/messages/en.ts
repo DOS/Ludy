@@ -42674,6 +42674,7 @@ export const en = {
       EMAIL_WEBHOOK_NOT_FOUND: 'Email webhook endpoint not found.',
       EMAIL_WEBHOOK_PING_RATE_LIMITED: 'Test pings are limited to once per minute and ten times per hour per webhook.',
       EMAIL_WEBHOOKS_MAX: 'A workspace can configure up to 10 email webhook endpoints.',
+      PLAYGROUND_RATE_LIMITED: 'Playground test sends are limited to 10 per hour per workspace.',
       SIGN_PLAYBOOK_CHECK_NOT_FOUND: 'Run a playbook check before updating review findings.',
       SIGN_PLAYBOOK_FINDING_NOT_FOUND: 'The selected playbook rule finding was not found on this envelope.',
       SIGN_PLAYBOOK_RULE_INVALID: 'Playbook rule title and review guidance cannot be empty or exceed 2000 characters.',

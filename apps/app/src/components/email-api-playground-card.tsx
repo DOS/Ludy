@@ -609,6 +609,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                           </label>
                           <Input
                             id={varId}
+                            type="text"
                             className="min-h-11"
                             data-testid={`email-api-playground-var-${varName}`}
                             placeholder={t('variablePlaceholder', { name: varName })}
@@ -637,6 +638,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                 </label>
                 <Input
                   id={subjectInputId}
+                  type="text"
                   className="min-h-11"
                   data-testid="email-api-playground-subject"
                   placeholder={t('subjectPlaceholder')}
@@ -673,6 +675,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
               </label>
               <Input
                 id={preheaderInputId}
+                type="text"
                 className="min-h-11"
                 data-testid="email-api-playground-preheader"
                 placeholder={t('preheaderPlaceholder')}
@@ -708,6 +711,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
             </label>
             <Input
               id={fromLocalPartId}
+              type="text"
               className="min-h-11"
               data-testid="email-api-playground-from-local"
               placeholder={t('fromLocalPartPlaceholder')}
@@ -724,6 +728,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
             </label>
             <Input
               id={fromNameId}
+              type="text"
               className="min-h-11"
               data-testid="email-api-playground-from-name"
               placeholder={t('fromNamePlaceholder')}
