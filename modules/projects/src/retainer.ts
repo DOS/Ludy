@@ -44,7 +44,7 @@ import {
   resolveRetainerPeriodWindow,
   type RetainerCycleBurnSummary,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels } from './labels.ts';
@@ -85,11 +85,11 @@ function addIsoDays(isoDate: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function addOneIsoDay(isoDate: string): string {
+export function addOneIsoDay(isoDate: string): string {
   return addIsoDays(isoDate, 1);
 }
 
-function subtractOneIsoDay(isoDate: string): string {
+export function subtractOneIsoDay(isoDate: string): string {
   return addIsoDays(isoDate, -1);
 }
 
@@ -118,7 +118,7 @@ function shouldAdvanceNextCycleOn(
   return currentNextCycleOn >= windowStartOn && currentNextCycleOn < windowNextCycleOn;
 }
 
-function buildClonedTemplateTaskTitle(
+export function buildClonedTemplateTaskTitle(
   tpl: { name: string; title_prefix: string | null },
   periodKey: string,
 ): string {
@@ -158,7 +158,7 @@ function sumWindowMinutes(
   return { billableMinutes, nonBillableMinutes };
 }
 
-async function queryVnToday(trx: Trx): Promise<string> {
+export async function queryVnToday(trx: Trx): Promise<string> {
   const { rows } = await sql<{ today_vn: string }>`
     SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today_vn`.execute(trx);
   if (rows[0]?.today_vn) return rows[0].today_vn;
@@ -601,16 +601,11 @@ function noOpRolloverResult(
   };
 }
 
-export const projectRetainerRolloverCycle = defineCommand({
-  name: 'projects.retainer.rollover_cycle',
-  input: zProjectRetainerRolloverCycleInput,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: WRITERS,
-  // Writes across ludy_projects.{project,project_milestone,project_task,project_task_label,github_project_binding}
-  // and ludy_kernel.{task,notification} (non-agent, non-proposal command; mirrors projects.recurring.advance & projects.task.create).
-  target: projectTarget,
-  handler: async (ctx, input): Promise<ProjectRetainerRolloverCycleResult> => {
+export async function executeRetainerRolloverForProject(
+  ctx: CommandContext,
+  input: z.infer<typeof zProjectRetainerRolloverCycleInput>,
+  options: { skipAdvisoryLock?: boolean; skipAudit?: boolean } = {},
+): Promise<ProjectRetainerRolloverCycleResult> {
     const isSystem = ctx.actor.type === 'system';
     let userId: string | null = null;
     if (ctx.actor.type === 'system') {
@@ -622,9 +617,11 @@ export const projectRetainerRolloverCycle = defineCommand({
     }
 
     // 1. Serialize concurrent manual/worker rollovers for this project before row locking.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.rollover:${ctx.orgId}:${input.projectId}`}, 0))`.execute(
-      ctx.trx,
-    );
+    if (!options.skipAdvisoryLock) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.rollover:${ctx.orgId}:${input.projectId}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
 
     // 2. Lock project FOR UPDATE and validate authorization, active state, and retainer cadence.
     let project: ProjectRow;
@@ -965,7 +962,20 @@ export const projectRetainerRolloverCycle = defineCommand({
         .execute();
 
       const byId = new Map(templateRows.map((row) => [row.id, row]));
+      const existingSpawnedRows = await sql<{ template_id: string }>`
+        SELECT DISTINCT (t.source_ref ->> 'templateId') AS template_id
+        FROM ludy_projects.project_task pt
+        INNER JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+          AND t.id = pt.task_id
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.project_id = ${project.id}::uuid
+          AND t.source_ref ->> 'type' = 'projects.retainer_cycle'
+          AND t.source_ref ->> 'periodKey' = ${targetWindow.periodKey}
+          AND t.source_ref ->> 'templateId' IS NOT NULL`.execute(ctx.trx);
+      const alreadySpawnedTemplateIds = new Set(existingSpawnedRows.rows.map((r) => r.template_id));
       const orderedTemplates = configuredTemplateIds
+        .filter((id) => !alreadySpawnedTemplateIds.has(id))
         .map((id) => byId.get(id))
         .filter((row): row is NonNullable<typeof row> => row !== undefined);
 
@@ -1079,21 +1089,23 @@ export const projectRetainerRolloverCycle = defineCommand({
     }
 
     // 11. PII-free audit, outbox event, and activity log.
-    ctx.audit({
-      projectId: project.id,
-      milestoneId: createdMilestone.id,
-      periodKey: targetWindow.periodKey,
-      startOn: targetWindow.startOn,
-      endOn: targetWindow.endOn,
-      nextCycleOn,
-      hoursCapSnapshot,
-      carryInHours,
-      billableAmount,
-      billingCurrency,
-      tasksCreated,
-      notified,
-      triggeredBy: isSystem ? 'system' : 'user',
-    });
+    if (!options.skipAudit) {
+      ctx.audit({
+        projectId: project.id,
+        milestoneId: createdMilestone.id,
+        periodKey: targetWindow.periodKey,
+        startOn: targetWindow.startOn,
+        endOn: targetWindow.endOn,
+        nextCycleOn,
+        hoursCapSnapshot,
+        carryInHours,
+        billableAmount,
+        billingCurrency,
+        tasksCreated,
+        notified,
+        triggeredBy: isSystem ? 'system' : 'user',
+      });
+    }
     await ctx.emit('projects.retainer.cycle_rolled_over', {
       projectId: project.id,
       milestoneId: createdMilestone.id,
@@ -1124,7 +1136,19 @@ export const projectRetainerRolloverCycle = defineCommand({
       tasksCreated,
       notified,
     };
-  },
+}
+
+export const projectRetainerRolloverCycle = defineCommand({
+  name: 'projects.retainer.rollover_cycle',
+  input: zProjectRetainerRolloverCycleInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Writes across ludy_projects.{project,project_milestone,project_task,project_task_label,github_project_binding}
+  // and ludy_kernel.{task,notification} (non-agent, non-proposal command; mirrors projects.recurring.advance & projects.task.create).
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectRetainerRolloverCycleResult> =>
+    executeRetainerRolloverForProject(ctx, input),
 });
 
 export interface ActiveRetainerProjectRef {

@@ -142,6 +142,7 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import { projectRetainerOpsCommands, projectRetainerOpsQueries } from './retainer-ops.ts';
 import {
   projectChangeOrderApply,
   projectChangeOrderCancel,
@@ -1103,6 +1104,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectExpenseCommands,
   ...projectExpenseFinanceHandoffCommands,
   ...projectRetainerCommands,
+  ...projectRetainerOpsCommands,
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
@@ -1175,6 +1177,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectExpenseFinanceHandoffQueries,
   ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
+  ...projectRetainerOpsQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,

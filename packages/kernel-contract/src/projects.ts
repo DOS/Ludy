@@ -6842,3 +6842,296 @@ export const zProjectPortfolioMarginAuditResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectPortfolioMarginAuditResult = z.infer<typeof zProjectPortfolioMarginAuditResult>;
+
+// Wave 35D Slice 1 (#10802): Org-Wide Retainer Month-End Ops Console & Idempotent 1-Click Batch Actions.
+export const PROJECT_RETAINER_OPS_BATCH_MAX = 50;
+
+export const PROJECT_RETAINER_MONTH_END_HEALTH_STATUSES = [
+  'over_serviced',
+  'near_cap',
+  'under_utilized_churn_risk',
+  'healthy',
+  'unmaterialized',
+] as const;
+export type ProjectRetainerMonthEndHealthStatus =
+  (typeof PROJECT_RETAINER_MONTH_END_HEALTH_STATUSES)[number];
+export const zProjectRetainerMonthEndHealthStatus = z.enum(PROJECT_RETAINER_MONTH_END_HEALTH_STATUSES);
+
+export const PROJECT_RETAINER_OPS_FILTERS = [
+  'all',
+  'over_serviced',
+  'under_utilized',
+  'billing_pending',
+  'sop_pending',
+] as const;
+export type ProjectRetainerOpsFilter = (typeof PROJECT_RETAINER_OPS_FILTERS)[number];
+export const zProjectRetainerOpsFilter = z.enum(PROJECT_RETAINER_OPS_FILTERS);
+
+export const PROJECT_RETAINER_NEXT_MONTH_SOP_STATUSES = ['none', 'pending', 'partial', 'ready'] as const;
+export type ProjectRetainerNextMonthSopStatus =
+  (typeof PROJECT_RETAINER_NEXT_MONTH_SOP_STATUSES)[number];
+export const zProjectRetainerNextMonthSopStatus = z.enum(PROJECT_RETAINER_NEXT_MONTH_SOP_STATUSES);
+
+const zRetainerBillingMonth = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'billingMonth must use YYYY-MM format');
+
+export const zProjectRetainerMonthEndConsoleInput = z.strictObject({
+  billingMonth: zRetainerBillingMonth.optional(),
+  search: z.string().trim().max(120).optional(),
+});
+export type ProjectRetainerMonthEndConsoleInput = z.input<typeof zProjectRetainerMonthEndConsoleInput>;
+
+export const zProjectRetainerMonthEndCurrencyKpi = z.object({
+  currency: zProjectBudgetCurrency,
+  projectCount: z.number().int().nonnegative(),
+  totalFeeAmount: z.string(),
+  totalCostAmount: z.string(),
+  totalNetMarginAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  billedAmount: z.string(),
+  unbilledFeeAmount: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+export type ProjectRetainerMonthEndCurrencyKpi = z.infer<typeof zProjectRetainerMonthEndCurrencyKpi>;
+
+export const zProjectRetainerMonthEndCounts = z.object({
+  totalProjects: z.number().int().nonnegative(),
+  manageableProjects: z.number().int().nonnegative(),
+  overServicedCount: z.number().int().nonnegative(),
+  nearCapCount: z.number().int().nonnegative(),
+  underUtilizedCount: z.number().int().nonnegative(),
+  healthyCount: z.number().int().nonnegative(),
+  unmaterializedCount: z.number().int().nonnegative(),
+  billingPendingCount: z.number().int().nonnegative(),
+  billingReadyToProposeCount: z.number().int().nonnegative(),
+  sopPendingCount: z.number().int().nonnegative(),
+  nextMonthUnrolledCount: z.number().int().nonnegative(),
+  totalContractedHours: z.string(),
+  totalLoggedHours: z.string(),
+  totalOverageHours: z.string(),
+  totalProjectedCarryOutHours: z.string(),
+});
+export type ProjectRetainerMonthEndCounts = z.infer<typeof zProjectRetainerMonthEndCounts>;
+
+export const zProjectRetainerMonthEndRow = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  projectStatus: z.enum(['active', 'on_hold']),
+  visibility: zProjectVisibility,
+  canManage: z.boolean(),
+  clientPartyId: zId.nullable(),
+  clientPartyName: z.string().nullable(),
+  ownerUserId: zId.nullable(),
+  ownerName: z.string().nullable(),
+  cadence: zProjectRetainerCadence,
+  cadenceConfigured: z.boolean(),
+  periodKey: z.string(),
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  nextPeriodKey: z.string(),
+  nextCycleStartOn: zLocalDate,
+  rolloverMode: zProjectRetainerRolloverMode,
+  rolloverCapHours: z.string().nullable(),
+  autoRollover: z.boolean(),
+  renewalOn: zLocalDate.nullable(),
+  daysUntilRenewal: z.number().int().nullable(),
+  renewalStatus: zProjectRetainerRenewalStatus,
+  milestoneId: zId.nullable(),
+  milestoneName: z.string().nullable(),
+  milestoneMaterialized: z.boolean(),
+  nextMilestoneId: zId.nullable(),
+  nextMilestoneMaterialized: z.boolean(),
+  hoursCap: z.string().nullable(),
+  carryInHours: z.string(),
+  effectiveCapHours: z.string().nullable(),
+  billableMinutes: z.number().int().nonnegative(),
+  nonBillableMinutes: z.number().int().nonnegative(),
+  usedBillableHours: z.string(),
+  usedNonBillableHours: z.string(),
+  totalLoggedHours: z.string(),
+  unusedHours: z.string(),
+  overageHours: z.string(),
+  projectedCarryOutHours: z.string(),
+  burnPct: z.string().nullable(),
+  healthStatus: zProjectRetainerMonthEndHealthStatus,
+  // Manager-only financial and billing fields (strictly null / false for non-managers).
+  feeAmount: z.string().nullable(),
+  feeCurrency: zProjectBudgetCurrency.nullable(),
+  laborCostAmount: z.string().nullable(),
+  directExpenseAmount: z.string().nullable(),
+  totalCostAmount: z.string().nullable(),
+  netMarginAmount: z.string().nullable(),
+  netMarginPct: z.string().nullable(),
+  effectiveHourlyRate: z.string().nullable(),
+  billingStatus: zProjectMilestoneBillingStatus.nullable(),
+  billingProposalId: zId.nullable(),
+  financeDraftId: zId.nullable(),
+  billedAmount: z.string().nullable(),
+  collectedAmount: z.string().nullable(),
+  billingDueOn: zLocalDate.nullable(),
+  invoiceRef: z.string().nullable(),
+  billingPending: z.boolean(),
+  billingReadyToPropose: z.boolean(),
+  // Next-month SOP playbook & retainer template spawn readiness.
+  activePlaybookCount: z.number().int().nonnegative(),
+  spawnedPlaybookCount: z.number().int().nonnegative(),
+  pendingPlaybookCount: z.number().int().nonnegative(),
+  configuredTemplateCount: z.number().int().nonnegative(),
+  spawnedTemplateCount: z.number().int().nonnegative(),
+  pendingTemplateCount: z.number().int().nonnegative(),
+  nextMonthSopStatus: zProjectRetainerNextMonthSopStatus,
+});
+export type ProjectRetainerMonthEndRow = z.infer<typeof zProjectRetainerMonthEndRow>;
+
+export const zProjectRetainerMonthEndConsoleResult = z.object({
+  asOfDate: zLocalDate,
+  billingMonth: zRetainerBillingMonth,
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  nextBillingMonth: zRetainerBillingMonth,
+  elapsedMonthRatio: z.string(),
+  elapsedMonthPct: z.string(),
+  canManageAny: z.boolean(),
+  counts: zProjectRetainerMonthEndCounts,
+  totalsByCurrency: z.array(zProjectRetainerMonthEndCurrencyKpi),
+  rows: z.array(zProjectRetainerMonthEndRow),
+  truncated: z.boolean(),
+});
+export type ProjectRetainerMonthEndConsoleResult = z.infer<typeof zProjectRetainerMonthEndConsoleResult>;
+
+export const PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS = ['current_month', 'next_month'] as const;
+export type ProjectRetainerBatchRolloverTarget = (typeof PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS)[number];
+
+export const PROJECT_RETAINER_BATCH_ROLLOVER_ITEM_STATUSES = [
+  'created',
+  'already_materialized',
+  'overlaps_existing',
+  'renewal_expired',
+  'skipped_not_retainer',
+  'skipped_cadence_unset',
+  'skipped_inactive',
+] as const;
+export type ProjectRetainerBatchRolloverItemStatus =
+  (typeof PROJECT_RETAINER_BATCH_ROLLOVER_ITEM_STATUSES)[number];
+
+export const zProjectRetainerBatchMonthEndRolloverInput = z.strictObject({
+  billingMonth: zRetainerBillingMonth,
+  projectIds: z.array(zId).min(1).max(PROJECT_RETAINER_OPS_BATCH_MAX),
+  target: z.enum(PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS).optional(),
+  spawnTasks: z.boolean().optional(),
+});
+export type ProjectRetainerBatchMonthEndRolloverInput = z.input<
+  typeof zProjectRetainerBatchMonthEndRolloverInput
+>;
+
+export const zProjectRetainerBatchMonthEndRolloverItem = z.object({
+  projectId: zId,
+  status: z.enum(PROJECT_RETAINER_BATCH_ROLLOVER_ITEM_STATUSES),
+  periodKey: z.string().nullable(),
+  milestoneId: zId.nullable(),
+  carryInHours: z.string().nullable(),
+  tasksCreated: z.number().int().nonnegative(),
+});
+export type ProjectRetainerBatchMonthEndRolloverItem = z.infer<
+  typeof zProjectRetainerBatchMonthEndRolloverItem
+>;
+
+export const zProjectRetainerBatchMonthEndRolloverResult = z.object({
+  billingMonth: zRetainerBillingMonth,
+  target: z.enum(PROJECT_RETAINER_BATCH_ROLLOVER_TARGETS),
+  targetDateOn: zLocalDate,
+  createdCount: z.number().int().nonnegative(),
+  alreadyMaterializedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  items: z.array(zProjectRetainerBatchMonthEndRolloverItem),
+});
+export type ProjectRetainerBatchMonthEndRolloverResult = z.infer<
+  typeof zProjectRetainerBatchMonthEndRolloverResult
+>;
+
+export const PROJECT_RETAINER_BATCH_SPAWN_ITEM_STATUSES = [
+  'spawned',
+  'already_spawned',
+  'no_sources',
+] as const;
+export type ProjectRetainerBatchSpawnItemStatus =
+  (typeof PROJECT_RETAINER_BATCH_SPAWN_ITEM_STATUSES)[number];
+
+export const zProjectRetainerBatchSpawnNextMonthTasksInput = z.strictObject({
+  billingMonth: zRetainerBillingMonth,
+  projectIds: z.array(zId).min(1).max(PROJECT_RETAINER_OPS_BATCH_MAX),
+});
+export type ProjectRetainerBatchSpawnNextMonthTasksInput = z.input<
+  typeof zProjectRetainerBatchSpawnNextMonthTasksInput
+>;
+
+export const zProjectRetainerBatchSpawnNextMonthTasksItem = z.object({
+  projectId: zId,
+  nextPeriodKey: z.string(),
+  runKey: z.string(),
+  status: z.enum(PROJECT_RETAINER_BATCH_SPAWN_ITEM_STATUSES),
+  playbooksRun: z.number().int().nonnegative(),
+  playbooksSkipped: z.number().int().nonnegative(),
+  templatesSpawned: z.number().int().nonnegative(),
+  templatesSkipped: z.number().int().nonnegative(),
+  tasksCreated: z.number().int().nonnegative(),
+});
+export type ProjectRetainerBatchSpawnNextMonthTasksItem = z.infer<
+  typeof zProjectRetainerBatchSpawnNextMonthTasksItem
+>;
+
+export const zProjectRetainerBatchSpawnNextMonthTasksResult = z.object({
+  billingMonth: zRetainerBillingMonth,
+  spawnedProjectCount: z.number().int().nonnegative(),
+  alreadySpawnedProjectCount: z.number().int().nonnegative(),
+  noSourceProjectCount: z.number().int().nonnegative(),
+  totalPlaybooksRun: z.number().int().nonnegative(),
+  totalTemplatesSpawned: z.number().int().nonnegative(),
+  totalTasksCreated: z.number().int().nonnegative(),
+  items: z.array(zProjectRetainerBatchSpawnNextMonthTasksItem),
+});
+export type ProjectRetainerBatchSpawnNextMonthTasksResult = z.infer<
+  typeof zProjectRetainerBatchSpawnNextMonthTasksResult
+>;
+
+export const PROJECT_RETAINER_BATCH_BILLING_ITEM_STATUSES = [
+  'created',
+  'already_proposed',
+  'already_invoiced',
+  'skipped_not_billable',
+  'skipped_archived',
+] as const;
+export type ProjectRetainerBatchBillingItemStatus =
+  (typeof PROJECT_RETAINER_BATCH_BILLING_ITEM_STATUSES)[number];
+
+export const zProjectRetainerBatchRequestBillingProposalsInput = z.strictObject({
+  milestoneIds: z.array(zId).min(1).max(PROJECT_RETAINER_OPS_BATCH_MAX),
+  vatRate: zProjectMilestoneVatRate.optional(),
+  createPaymentIntent: z.boolean().optional(),
+});
+export type ProjectRetainerBatchRequestBillingProposalsInput = z.input<
+  typeof zProjectRetainerBatchRequestBillingProposalsInput
+>;
+
+export const zProjectRetainerBatchRequestBillingProposalsItem = z.object({
+  milestoneId: zId,
+  projectId: zId,
+  status: z.enum(PROJECT_RETAINER_BATCH_BILLING_ITEM_STATUSES),
+  proposalId: zId.nullable(),
+});
+export type ProjectRetainerBatchRequestBillingProposalsItem = z.infer<
+  typeof zProjectRetainerBatchRequestBillingProposalsItem
+>;
+
+export const zProjectRetainerBatchRequestBillingProposalsResult = z.object({
+  createdCount: z.number().int().nonnegative(),
+  alreadyProposedCount: z.number().int().nonnegative(),
+  alreadyInvoicedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  items: z.array(zProjectRetainerBatchRequestBillingProposalsItem),
+});
+export type ProjectRetainerBatchRequestBillingProposalsResult = z.infer<
+  typeof zProjectRetainerBatchRequestBillingProposalsResult
+>;

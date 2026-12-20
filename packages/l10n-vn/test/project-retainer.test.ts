@@ -2,8 +2,10 @@
 // Unit tests for pure decimal.js Retainer period window, carry-in rollover, and burn engine (Wave 29D Slice 1, Refs #9791).
 import { describe, expect, it } from 'vitest';
 import {
+  classifyRetainerMonthEndHealth,
   computeRetainerCarryInHours,
   computeRetainerCycleBurnSummary,
+  resolveBillingMonthWindow,
   resolveRetainerPeriodWindow,
 } from '../src/project-retainer.ts';
 
@@ -248,6 +250,222 @@ describe('Wave 29D Slice 1: pure decimal.js retainer engine (#9791)', () => {
           todayVn: '2026-06-01',
         }),
       ).toMatchObject({ daysUntilRenewal: -1, renewalStatus: 'expired' });
+    });
+  });
+
+  describe('Wave 35D Slice 1: resolveBillingMonthWindow (#10802)', () => {
+    it('resolves leap-year February, December rollover, and exact decimal.js elapsed ratios', () => {
+      // Mid-month leap-year February: 15 of 29 days
+      expect(resolveBillingMonthWindow('2028-02', '2028-02-15')).toEqual({
+        billingMonth: '2028-02',
+        startOn: '2028-02-01',
+        endOn: '2028-02-29',
+        nextBillingMonth: '2028-03',
+        nextMonthStartOn: '2028-03-01',
+        windowStartIso: '2028-02-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2028-03-01T00:00:00+07:00',
+        totalDays: 29,
+        elapsedDays: 15,
+        elapsedRatio: '0.5172',
+        elapsedPct: '51.7',
+      });
+
+      // Past month -> 100% elapsed
+      expect(resolveBillingMonthWindow('2026-12', '2027-01-05')).toEqual({
+        billingMonth: '2026-12',
+        startOn: '2026-12-01',
+        endOn: '2026-12-31',
+        nextBillingMonth: '2027-01',
+        nextMonthStartOn: '2027-01-01',
+        windowStartIso: '2026-12-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2027-01-01T00:00:00+07:00',
+        totalDays: 31,
+        elapsedDays: 31,
+        elapsedRatio: '1.0000',
+        elapsedPct: '100.0',
+      });
+
+      // Future month -> 0% elapsed
+      expect(resolveBillingMonthWindow('2026-08', '2026-07-31')).toMatchObject({
+        startOn: '2026-08-01',
+        endOn: '2026-08-31',
+        nextBillingMonth: '2026-09',
+        totalDays: 31,
+        elapsedDays: 0,
+        elapsedRatio: '0.0000',
+        elapsedPct: '0.0',
+      });
+
+      // Omitted todayVn defaults deterministically to full month elapsed
+      expect(resolveBillingMonthWindow('2026-06')).toMatchObject({
+        startOn: '2026-06-01',
+        endOn: '2026-06-30',
+        nextBillingMonth: '2026-07',
+        totalDays: 30,
+        elapsedDays: 30,
+        elapsedRatio: '1.0000',
+        elapsedPct: '100.0',
+      });
+    });
+
+    it('rejects malformed billing months', () => {
+      expect(() => resolveBillingMonthWindow('2026-00')).toThrow();
+      expect(() => resolveBillingMonthWindow('2026-13')).toThrow();
+      expect(() => resolveBillingMonthWindow('2026-06-01')).toThrow();
+      expect(() => resolveBillingMonthWindow('invalid')).toThrow();
+    });
+  });
+
+  describe('Wave 35D Slice 1: classifyRetainerMonthEndHealth (#10802)', () => {
+    it('classifies unmaterialized while still projecting unused, overage, and carry-out hours', () => {
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: false,
+          hoursCap: '40.00',
+          carryInHours: '5.00',
+          usedBillableHours: '20.00',
+          rolloverMode: 'carry_unused',
+          rolloverCapHours: '10.00',
+          elapsedMonthRatio: '0.8000',
+        }),
+      ).toEqual({
+        healthStatus: 'unmaterialized',
+        effectiveCapHours: '45.00',
+        burnPct: '44.4',
+        unusedHours: '25.00',
+        overageHours: '0.00',
+        projectedCarryOutHours: '10.00',
+      });
+    });
+
+    it('classifies over_serviced on burn > 100% or negative margin, and near_cap at 80%-100% inclusive', () => {
+      // Exactly 100.0% burn with positive margin -> near_cap
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '40.00',
+          usedBillableHours: '40.00',
+          rolloverMode: 'carry_unused',
+          rolloverCapHours: '10.00',
+          elapsedMonthRatio: '1.0000',
+          netMarginAmount: '5000000.0000',
+        }),
+      ).toEqual({
+        healthStatus: 'near_cap',
+        effectiveCapHours: '40.00',
+        burnPct: '100.0',
+        unusedHours: '0.00',
+        overageHours: '0.00',
+        projectedCarryOutHours: '0.00',
+      });
+
+      // Exactly 80.0% burn -> near_cap
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '50.00',
+          usedBillableHours: '40.00',
+          rolloverMode: 'none',
+          elapsedMonthRatio: '0.8000',
+        }),
+      ).toEqual({
+        healthStatus: 'near_cap',
+        effectiveCapHours: '50.00',
+        burnPct: '80.0',
+        unusedHours: '10.00',
+        overageHours: '0.00',
+        projectedCarryOutHours: '0.00',
+      });
+
+      // 100.5% burn -> over_serviced
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '40.00',
+          usedBillableHours: '40.20',
+          rolloverMode: 'carry_unused',
+          rolloverCapHours: '10.00',
+          elapsedMonthRatio: '0.9000',
+        }),
+      ).toEqual({
+        healthStatus: 'over_serviced',
+        effectiveCapHours: '40.00',
+        burnPct: '100.5',
+        unusedHours: '0.00',
+        overageHours: '0.20',
+        projectedCarryOutHours: '0.00',
+      });
+
+      // Low burn (50%) but negative margin -> over_serviced
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '40.00',
+          usedBillableHours: '20.00',
+          rolloverMode: 'carry_unused',
+          rolloverCapHours: null,
+          elapsedMonthRatio: '0.5000',
+          netMarginAmount: '-150000.0000',
+        }),
+      ).toEqual({
+        healthStatus: 'over_serviced',
+        effectiveCapHours: '40.00',
+        burnPct: '50.0',
+        unusedHours: '20.00',
+        overageHours: '0.00',
+        projectedCarryOutHours: '20.00',
+      });
+    });
+
+    it('classifies under_utilized_churn_risk only when elapsed >= 60% and burn < 40%', () => {
+      // Elapsed 60%, burn 39.9% -> under_utilized_churn_risk
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '100.00',
+          usedBillableHours: '39.90',
+          rolloverMode: 'carry_unused',
+          rolloverCapHours: '15.00',
+          elapsedMonthRatio: '0.6000',
+        }),
+      ).toEqual({
+        healthStatus: 'under_utilized_churn_risk',
+        effectiveCapHours: '100.00',
+        burnPct: '39.9',
+        unusedHours: '60.10',
+        overageHours: '0.00',
+        projectedCarryOutHours: '15.00',
+      });
+
+      // Elapsed 60%, burn exactly 40.0% -> healthy
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '100.00',
+          usedBillableHours: '40.00',
+          rolloverMode: 'none',
+          elapsedMonthRatio: '0.6000',
+        }),
+      ).toMatchObject({
+        healthStatus: 'healthy',
+        burnPct: '40.0',
+        unusedHours: '60.00',
+        projectedCarryOutHours: '0.00',
+      });
+
+      // Elapsed 59.9%, burn 10.0% -> healthy (early in month)
+      expect(
+        classifyRetainerMonthEndHealth({
+          milestoneMaterialized: true,
+          hoursCap: '100.00',
+          usedBillableHours: '10.00',
+          rolloverMode: 'none',
+          elapsedMonthRatio: '0.5999',
+        }),
+      ).toMatchObject({
+        healthStatus: 'healthy',
+        burnPct: '10.0',
+      });
     });
   });
 });

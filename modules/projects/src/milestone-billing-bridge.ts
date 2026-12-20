@@ -22,7 +22,7 @@ import {
   type ProjectMilestoneSyncCollectionResult,
   type ProjectMilestoneVatRate,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { deriveDeterministicUuidV5, postSystemCommsMessage } from './automations.ts';
 import { projectsManifest } from './manifest.ts';
@@ -350,35 +350,11 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
   },
 });
 
-export const projectMilestoneRequestBillingProposal = defineCommand({
-  name: 'projects.milestone.request_billing_proposal',
-  input: zProjectMilestoneRequestBillingProposalInput,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: WRITERS,
-  writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
-      'billing_status',
-      'billing_proposal_id',
-      'updated_at',
-    ]),
-    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
-      'org_id',
-      'project_id',
-      'milestone_id',
-      'action_type',
-      'title',
-      'reason',
-      'payload',
-      'status',
-      'tainted',
-      'created_by',
-      'created_at',
-      'updated_at',
-    ]),
-  ],
-  target: projectTarget,
-  handler: async (ctx, input): Promise<ProjectMilestoneRequestBillingProposalResult> => {
+export async function executeMilestoneRequestBillingProposal(
+  ctx: CommandContext,
+  input: (typeof zProjectMilestoneRequestBillingProposalInput)['_output'],
+  options: { skipAudit?: boolean } = {},
+): Promise<ProjectMilestoneRequestBillingProposalResult> {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertCanManage(ctx, project, userId);
@@ -563,14 +539,16 @@ export const projectMilestoneRequestBillingProposal = defineCommand({
     ]);
     const milestone = toMilestoneView(updatedRow, countsById.get(updatedRow.id), true);
 
-    ctx.audit({
-      projectId: project.id,
-      milestoneId: milestone.id,
-      proposalId: inserted.id,
-      vatRate,
-      createPaymentIntent: Boolean(input.createPaymentIntent),
-      title: auditValue(AUTOMATION_PROPOSAL, 'title', title),
-    });
+    if (!options.skipAudit) {
+      ctx.audit({
+        projectId: project.id,
+        milestoneId: milestone.id,
+        proposalId: inserted.id,
+        vatRate,
+        createPaymentIntent: Boolean(input.createPaymentIntent),
+        title: auditValue(AUTOMATION_PROPOSAL, 'title', title),
+      });
+    }
     await ctx.emit('projects.milestone.billing_proposal_requested', {
       projectId: project.id,
       milestoneId: milestone.id,
@@ -590,7 +568,38 @@ export const projectMilestoneRequestBillingProposal = defineCommand({
       reused: false,
       milestoneBillingSummary,
     };
-  },
+}
+
+export const projectMilestoneRequestBillingProposal = defineCommand({
+  name: 'projects.milestone.request_billing_proposal',
+  input: zProjectMilestoneRequestBillingProposalInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
+      'billing_status',
+      'billing_proposal_id',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'org_id',
+      'project_id',
+      'milestone_id',
+      'action_type',
+      'title',
+      'reason',
+      'payload',
+      'status',
+      'tainted',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectMilestoneRequestBillingProposalResult> =>
+    executeMilestoneRequestBillingProposal(ctx, input),
 });
 
 export const projectMilestoneLiveBillingStatus = defineQuery({

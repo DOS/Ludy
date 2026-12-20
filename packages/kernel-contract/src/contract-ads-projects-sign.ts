@@ -321,6 +321,14 @@ import {
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zProjectRetainerMonthEndConsoleInput,
+  zProjectRetainerMonthEndConsoleResult,
+  zProjectRetainerBatchMonthEndRolloverInput,
+  zProjectRetainerBatchMonthEndRolloverResult,
+  zProjectRetainerBatchSpawnNextMonthTasksInput,
+  zProjectRetainerBatchSpawnNextMonthTasksResult,
+  zProjectRetainerBatchRequestBillingProposalsInput,
+  zProjectRetainerBatchRequestBillingProposalsResult,
   zTeamworkMobileDailyBriefInput,
   zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
@@ -1595,6 +1603,18 @@ export const projectsContract = {
       .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
+    monthEndConsole: oc
+      .input(zProjectRetainerMonthEndConsoleInput)
+      .output(zProjectRetainerMonthEndConsoleResult),
+    batchMonthEndRollover: oc
+      .input(zProjectRetainerBatchMonthEndRolloverInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchMonthEndRolloverResult),
+    batchSpawnNextMonthTasks: oc
+      .input(zProjectRetainerBatchSpawnNextMonthTasksInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchSpawnNextMonthTasksResult),
+    batchRequestBillingProposals: oc
+      .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchRequestBillingProposalsResult),
   },
   sopPlaybooks: {
     previewFromNote: oc

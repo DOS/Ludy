@@ -258,6 +258,11 @@ const LazyProjectProfitabilityView = lazy(() =>
     default: m.ProjectProfitabilityView,
   })),
 );
+const LazyProjectRetainerOpsView = lazy(() =>
+  import('../components/projects/project-retainer-ops-view.tsx').then((m) => ({
+    default: m.ProjectRetainerOpsView,
+  })),
+);
 const LazyProjectMarginAuditTrigger = lazy(() =>
   import('../components/projects/project-margin-audit-dialog.tsx').then((m) => ({
     default: m.ProjectMarginAuditTrigger,
@@ -582,10 +587,17 @@ export function ProjectsPage() {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
-  const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt' | 'profitability'>(() => {
+  const [projectsViewMode, setProjectsViewMode] = useState<
+    'cards' | 'portfolio' | 'gantt' | 'profitability' | 'retainers'
+  >(() => {
     if (typeof window === 'undefined' || !window.location) return 'cards';
     const view = new URLSearchParams(window.location.search).get('view');
-    return view === 'portfolio' || view === 'gantt' || view === 'profitability' ? view : 'cards';
+    return view === 'portfolio' ||
+      view === 'gantt' ||
+      view === 'profitability' ||
+      view === 'retainers'
+      ? view
+      : 'cards';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
@@ -613,7 +625,9 @@ export function ProjectsPage() {
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
   const projectsViewContainerRef = useRef<HTMLDivElement>(null);
 
-  const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt' | 'profitability') => {
+  const selectProjectsViewMode = (
+    nextMode: 'cards' | 'portfolio' | 'gantt' | 'profitability' | 'retainers',
+  ) => {
     if (nextMode !== projectsViewMode) {
       const activeInContainer =
         typeof document !== 'undefined' &&
@@ -979,6 +993,18 @@ export function ProjectsPage() {
                 <ProjectIcon name="trendingUp" className="size-3.5" />
                 {t('viewSwitcher.profitability')}
               </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'retainers' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'retainers'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('retainers')}
+                data-testid="projects-view-retainers"
+              >
+                <ProjectIcon name="repeat" className="size-3.5" />
+                {t('viewSwitcher.retainers')}
+              </Button>
             </div>
 
             {projectsViewMode === 'cards' && (
@@ -1112,6 +1138,10 @@ export function ProjectsPage() {
                   ) : null
                 }
               />
+            </Suspense>
+          ) : projectsViewMode === 'retainers' ? (
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectRetainerOpsView slug={slug} />
             </Suspense>
           ) : query.isPending ? (
             <ListSkeleton />

@@ -387,6 +387,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.batch_month_end_rollover',
+      'projects.retainer.batch_request_billing_proposals',
+      'projects.retainer.batch_spawn_next_month_tasks',
       'projects.retainer.rollover_cycle',
       'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
@@ -568,6 +571,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.list',
       'projects.project.titles',
       'projects.retainer.advisor_inputs',
+      'projects.retainer.month_end_console',
       'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
@@ -661,6 +665,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
+        command.name === 'projects.retainer.batch_month_end_rollover' ||
+        command.name === 'projects.retainer.batch_spawn_next_month_tasks' ||
         command.name === 'projects.sop_playbook.run_now' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
