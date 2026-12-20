@@ -43,6 +43,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { EmailSequenceFunnelPanel } from './email-sequence-funnel-panel.tsx';
 import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -129,6 +130,7 @@ const ENROLLMENT_STATUS_VARIANT: Record<EmailSequenceEnrollmentStatus, 'outline'
 const refreshSequences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequence.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.email.sequenceFunnel.key() });
 };
 
 function readFirstHeading(blocks: readonly EmailBlock[]): string {
@@ -739,6 +741,8 @@ export function EmailSequencesPanel({
                     }
                   />
                 </StatStrip>
+
+                <EmailSequenceFunnelPanel sequenceId={detail.id} />
 
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-foreground">{t('timelineHeading')}</h4>

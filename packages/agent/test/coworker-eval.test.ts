@@ -1636,6 +1636,15 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      async () => ({
+        output: {
+          overview: 'Chuỗi trong 30 ngày qua có 20 liên hệ tham gia, 12 hoàn tất (60%) và 45 thư tới hộp thư.',
+          takeaways: [
+            'Bước 1 tạo 3 phản hồi tích cực (15%); nên giữ nguyên cấu trúc câu hỏi mở ở bước này.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     ),
     conversation: new ConversationWriter(
       STUB_CONFIG,
