@@ -16,6 +16,7 @@ import {
   MAX_MARKDOWN_PARSE_CHARS,
   normalizeInlineMarkdown,
   parseMarkdownBlocks,
+  parseMarkdownBlocksWithStatus,
 } from '../src/screens/teamwork/markdown-blocks.ts';
 import { resolveTeamworkDeepLink } from '../src/screens/teamwork/model.ts';
 import {
@@ -360,6 +361,10 @@ describe('Pure Markdown-to-RN block parser (markdown-blocks.ts)', () => {
 
     const manyLines = Array.from({ length: MAX_MARKDOWN_BLOCKS + 50 }, (_, idx) => `- Item ${idx}`).join('\n');
     expect(parseMarkdownBlocks(manyLines)).toHaveLength(MAX_MARKDOWN_BLOCKS);
+    const blockStatus = parseMarkdownBlocksWithStatus(manyLines);
+    expect(blockStatus.blocks).toHaveLength(MAX_MARKDOWN_BLOCKS);
+    expect(blockStatus.truncated).toBe(true);
+    expect(parseMarkdownBlocksWithStatus('- Item 1\n- Item 2').truncated).toBe(false);
 
     // Empty-normalized line must not swallow the following heading, and CommonMark preserves `# C#`.
     const edgeBlocks = parseMarkdownBlocks('![](https://example.com/a.png)\n# C# Guide ##\n- Bước 1');
@@ -607,6 +612,20 @@ describe('SOP list, reader, 1-tap read-receipt & deterministic outline (sop-mode
     expect(patchedZero?.items[0]?.ackCurrentCount).toBe(1);
     expect(patchedZero?.items[0]?.ackTotalMembers).toBe(1);
     expect(patchedZero?.docs[0]?.ackTotalMembers).toBe(1);
+
+    // Older ack must never mark a newer server revision as current.
+    const newerSnap: CachedTeamworkSopSnapshot = {
+      ...snap,
+      items: [makeSopItem(1, { id: SOP_1_ID, revision: 4, myAckStatus: 'outdated', ackCurrentCount: 2, ackOutdatedCount: 1, ackTotalMembers: 6 })],
+      docs: [{ ...cachedDoc, revision: 4, myAckStatus: 'outdated', ackCurrentCount: 2, ackOutdatedCount: 1, ackTotalMembers: 6 }],
+    };
+    const patchedNewer = applySopAcknowledgedToSnapshot(newerSnap, {
+      noteId: SOP_1_ID,
+      acknowledgedRevision: 3,
+    });
+    expect(patchedNewer?.items[0]?.revision).toBe(4);
+    expect(patchedNewer?.items[0]?.myAckStatus).toBe('outdated');
+    expect(patchedNewer?.docs[0]?.myAckStatus).toBe('outdated');
   });
 
   it('preserves mfa/step-up classification on HTTP 403 and scopes HTTP 409 conflict to acknowledge', async () => {
@@ -789,6 +808,7 @@ describe('Metered @Vy 30-second Project & SOP Catch-Up', () => {
     const res = await loadSopVyCatchupFromServer({
       client,
       role: 'member',
+      noteId: SOP_1_ID,
       title: 'Quy trình xuất kho',
       docKind: 'sop',
       sopStatus: 'active',
@@ -801,6 +821,23 @@ describe('Metered @Vy 30-second Project & SOP Catch-Up', () => {
       limit: SOP_QA_CITATION_LIMIT,
       language: 'vi',
     });
+
+    // When knowledgeQa does not cite the currently open noteId, downgrade to no_matches so another doc's summary is not shown.
+    const unmatchedRes = await loadSopVyCatchupFromServer({
+      client,
+      role: 'member',
+      noteId: SOP_2_ID,
+      title: 'Quy trình xuất kho',
+      docKind: 'sop',
+      sopStatus: 'active',
+      language: 'vi',
+    });
+    expect(unmatchedRes.ok).toBe(true);
+    if (unmatchedRes.ok) {
+      expect(unmatchedRes.value.ai).toBe('no_matches');
+      expect(unmatchedRes.value.answer).toBe('');
+      expect(unmatchedRes.value.tainted).toBe(false);
+    }
 
     expect(sopQaAiStateHintKey('used')).toBe('teamwork.catchup.taintedNotice');
     expect(sopQaAiStateHintKey('off')).toBe('teamwork.catchup.stateOff');
@@ -839,7 +876,8 @@ describe('Deep links, wipe wiring, hygiene, and VI/EN i18n parity', () => {
       section: 'notes',
       noteId: SOP_1_ID,
     });
-    expect(resolveTeamworkDeepLink(parsed, 'ACME-CO')).toEqual({
+    const teamworkRoute = parsed?.kind === 'teamwork' ? parsed : null;
+    expect(resolveTeamworkDeepLink(teamworkRoute, 'ACME-CO')).toEqual({
       subTab: 'sop',
       projectId: null,
       noteId: SOP_1_ID,

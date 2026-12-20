@@ -129,6 +129,12 @@ function normalizeSopRpcError(
     kind = options?.treatNotFoundAsModuleDisabled ? 'module-disabled' : 'not-found';
   } else if (status === 404 && !options?.treatNotFoundAsModuleDisabled) {
     kind = 'not-found';
+  } else if (
+    !options?.allowConflict &&
+    kind === 'conflict' &&
+    resolvedCode !== 'NOTE_REVISION_CONFLICT'
+  ) {
+    kind = 'generic';
   }
 
   if (kind === 'auth' || kind === 'mfa') {
@@ -518,6 +524,8 @@ export function applySopAcknowledgedToSnapshot(
 
   function patchItem<T extends CachedSopListItem>(entry: T): T {
     if (entry.id !== noteId) return entry;
+    // Never mark a newer server revision as confirmed from an older revision ack.
+    if (entry.revision > acknowledgedRevision) return entry;
     const wasCurrent = entry.myAckStatus === 'current';
     const wasOutdated = entry.myAckStatus === 'outdated';
     const nextCurrent = wasCurrent
@@ -777,6 +785,7 @@ export async function loadProjectWeeklyCatchupFromServer(params: {
 export async function loadSopVyCatchupFromServer(params: {
   client: VyCatchupClient;
   role: string | null | undefined;
+  noteId?: string;
   title: string;
   docKind: CachedNoteDocKind;
   sopStatus: CachedNoteSopStatus | null;
@@ -795,6 +804,21 @@ export async function loadSopVyCatchupFromServer(params: {
       limit: SOP_QA_CITATION_LIMIT,
       language: params.language,
     });
+    if (
+      params.noteId &&
+      value.answer.trim().length > 0 &&
+      !value.citations.some((citation) => citation.noteId === params.noteId)
+    ) {
+      return {
+        ok: true,
+        value: {
+          ...value,
+          ai: 'no_matches',
+          answer: '',
+          tainted: false,
+        },
+      };
+    }
     return { ok: true, value };
   } catch (error) {
     return normalizeSopRpcError(error, {

@@ -114,10 +114,11 @@ import {
   type QueuedTimeOperation,
 } from './time-queue.ts';
 import { SopReaderView } from './SopReaderView.tsx';
-import type {
-  CachedProjectCatchupItem,
-  CachedSopDocument,
-  CachedTeamworkSopSnapshot,
+import {
+  MAX_CACHED_SOP_DOCS,
+  type CachedProjectCatchupItem,
+  type CachedSopDocument,
+  type CachedTeamworkSopSnapshot,
 } from './sop-cache.ts';
 import {
   acknowledgeSopOnServer,
@@ -250,6 +251,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const stoppingTimerRef = useRef(false);
   const submittingTimeLogRef = useRef(false);
   const acknowledgingSopRef = useRef(false);
+  const acknowledgingSopSeqRef = useRef(0);
   const taskActionLockRef = useRef(createTaskActionLock());
   const commentingTaskIdsRef = useRef<Set<string>>(new Set());
   const loadingCommentsTaskIdsRef = useRef<Set<string>>(new Set());
@@ -293,6 +295,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (tenantChanged) {
       setSelectedProjectId(null);
       setSelectedSopNoteId(null);
+      acknowledgingSopSeqRef.current += 1;
       acknowledgingSopRef.current = false;
       setAcknowledgingSop(false);
       setSopAckConflict(false);
@@ -396,7 +399,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setCachedSnapshot(loadedSnapshot);
         setCachedAlerts(loadedAlerts);
         setProjectsSnapshot(loadedProjects);
-        setSopSnapshot(loadedSop);
+        setSopSnapshot((prev) => {
+          if (!loadedSop) return prev;
+          if (!prev) return loadedSop;
+          const existingDocIds = new Set(prev.docs.map((d) => d.id));
+          const existingCatchupIds = new Set(prev.projectCatchups.map((c) => c.projectId));
+          return {
+            ...prev,
+            items: prev.items.length > 0 ? prev.items : loadedSop.items,
+            docs: [
+              ...prev.docs,
+              ...loadedSop.docs.filter((d) => !existingDocIds.has(d.id)),
+            ].slice(0, MAX_CACHED_SOP_DOCS),
+            projectCatchups: [
+              ...prev.projectCatchups,
+              ...loadedSop.projectCatchups.filter((c) => !existingCatchupIds.has(c.projectId)),
+            ],
+          };
+        });
         setQueuedItems(loadedQueue);
         setActiveTimer(loadedTimeState.activeTimer);
         setQueuedTimeOps(loadedTimeState.items);
@@ -736,10 +756,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
+  const myWorkNotesModuleDisabled =
+    !isReadOnly &&
+    Boolean(
+      myWorkQuery.data && !myWorkQuery.data.ok && myWorkQuery.data.kind === 'module-disabled',
+    );
+
   const sopListQuery = useQuery({
     queryKey: sopListQueryKey,
     enabled: Boolean(
-      allowed && !isReadOnly && !notesModuleDisabled && orgId && userId && subTab === 'sop',
+      allowed && !isReadOnly && !myWorkNotesModuleDisabled && orgId && userId && subTab === 'sop',
     ),
     retry: false,
     queryFn: async () => {
@@ -766,15 +792,31 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return outcome;
       }
       if (isScopeStillActive()) {
+        const prevItemsById = new Map(
+          (sopSnapshotRef.current?.items ?? []).map((item) => [item.id, item]),
+        );
+        const mergedItems = outcome.value.governancePartial
+          ? outcome.value.items.map((item) => {
+              const prevItem = prevItemsById.get(item.id);
+              if (!prevItem || prevItem.revision !== item.revision) return item;
+              return {
+                ...item,
+                myAckStatus: prevItem.myAckStatus,
+                ackCurrentCount: prevItem.ackCurrentCount,
+                ackOutdatedCount: prevItem.ackOutdatedCount,
+                ackTotalMembers: prevItem.ackTotalMembers,
+              };
+            })
+          : outcome.value.items;
         const listPayload = {
           serverUrl,
           orgId,
           orgSlug,
           userId,
           savedAt: Date.now(),
-          items: outcome.value.items,
+          items: mergedItems,
         };
-        const itemsById = new Map(outcome.value.items.map((item) => [item.id, item]));
+        const itemsById = new Map(mergedItems.map((item) => [item.id, item]));
         setSopSnapshot((prev) => ({
           v: 1,
           ...listPayload,
@@ -819,7 +861,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     enabled: Boolean(
       allowed &&
         !isReadOnly &&
-        !notesModuleDisabled &&
+        !myWorkNotesModuleDisabled &&
         orgId &&
         userId &&
         subTab === 'sop' &&
@@ -2524,6 +2566,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setSopFeedback({ tone: 'warn', text: t('teamwork.sop.ack.offlineBlocked') });
         return;
       }
+      const ackSeq = acknowledgingSopSeqRef.current + 1;
+      acknowledgingSopSeqRef.current = ackSeq;
       acknowledgingSopRef.current = true;
       setAcknowledgingSop(true);
       setSopFeedback(null);
@@ -2593,8 +2637,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         void qc.invalidateQueries({ queryKey: sopListQueryKey });
         void qc.invalidateQueries({ queryKey: sopDocQueryKey });
       } finally {
-        acknowledgingSopRef.current = false;
-        setAcknowledgingSop(false);
+        if (acknowledgingSopSeqRef.current === ackSeq) {
+          acknowledgingSopRef.current = false;
+          setAcknowledgingSop(false);
+        }
       }
     },
     [

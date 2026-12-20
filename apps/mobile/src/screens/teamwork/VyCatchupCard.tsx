@@ -101,11 +101,17 @@ export function VyCatchupCard(props: VyCatchupCardProps) {
   );
 
   const isProjectMode = props.mode === 'project';
+  const projectIdProp = props.mode === 'project' ? props.projectId : '';
   const projectNameProp = props.mode === 'project' ? props.projectName : '';
   const projectSummaryProp = props.mode === 'project' ? props.projectSummary : null;
   const projectBoardProp = props.mode === 'project' ? props.projectBoard : null;
+  const onSaveProjectCatchupProp =
+    props.mode === 'project' ? props.onSaveProjectCatchup : undefined;
+  const sopDocIdProp = props.mode === 'sop' ? props.doc.id : '';
   const sopDocTitleProp = props.mode === 'sop' ? props.doc.title : '';
   const sopDocBodyProp = props.mode === 'sop' ? props.doc.body : '';
+  const sopDocKindProp = props.mode === 'sop' ? props.doc.docKind : 'note';
+  const sopDocStatusProp = props.mode === 'sop' ? props.doc.sopStatus : null;
 
   const localProjectSummary = useMemo(() => {
     if (!isProjectMode) return '';
@@ -139,11 +145,11 @@ export function VyCatchupCard(props: VyCatchupCardProps) {
     setFallbackReason(null);
 
     try {
-      if (props.mode === 'project') {
+      if (isProjectMode) {
         const outcome = await loadProjectWeeklyCatchupFromServer({
           client,
           role,
-          projectId: props.projectId,
+          projectId: projectIdProp,
           language: locale,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -161,15 +167,16 @@ export function VyCatchupCard(props: VyCatchupCardProps) {
         const cachedItem = toCachedProjectCatchupItem(outcome.value, locale, Date.now());
         setLiveProjectCatchup(cachedItem);
         if (orgId && userId) {
-          props.onSaveProjectCatchup?.(cachedItem);
+          onSaveProjectCatchupProp?.(cachedItem);
         }
       } else {
         const outcome = await loadSopVyCatchupFromServer({
           client,
           role,
-          title: props.doc.title,
-          docKind: props.doc.docKind,
-          sopStatus: props.doc.sopStatus,
+          noteId: sopDocIdProp,
+          title: sopDocTitleProp,
+          docKind: sopDocKindProp,
+          sopStatus: sopDocStatusProp,
           language: locale,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -191,7 +198,23 @@ export function VyCatchupCard(props: VyCatchupCardProps) {
         setLoading(false);
       }
     }
-  }, [loading, isOfflineOrReadOnly, props, client, role, locale, isContextStillActive, orgId, userId]);
+  }, [
+    loading,
+    isOfflineOrReadOnly,
+    isProjectMode,
+    projectIdProp,
+    onSaveProjectCatchupProp,
+    sopDocIdProp,
+    sopDocTitleProp,
+    sopDocKindProp,
+    sopDocStatusProp,
+    client,
+    role,
+    locale,
+    isContextStillActive,
+    orgId,
+    userId,
+  ]);
 
   if (props.mode === 'project') {
     const activeCatchup = liveProjectCatchup ?? props.cachedProjectCatchup;

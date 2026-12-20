@@ -672,12 +672,20 @@ export function createTeamworkSopCache(store: KeyValue): TeamworkSopCache {
       userId: fitted.userId,
       orgId: fitted.orgId,
     };
-    await store.set(META_KEY, JSON.stringify(meta));
     await store.set(VERIFIED_ORG_KEY, JSON.stringify(verified));
-    await store.remove(STAGE_KEY);
+    await store.set(META_KEY, JSON.stringify(meta));
+    try {
+      await store.remove(STAGE_KEY);
+    } catch {
+      // Best-effort stage cleanup; META_KEY is already committed to nextGen.
+    }
 
     if (previous && previous.gen !== nextGen) {
-      await removeChunks(previous.gen, previous.chunks);
+      try {
+        await removeChunks(previous.gen, previous.chunks);
+      } catch {
+        // Best-effort old generation cleanup; META_KEY is already committed to nextGen.
+      }
     }
     return fitted;
   }

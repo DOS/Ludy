@@ -24,7 +24,10 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
-import { parseMarkdownBlocks, type MarkdownBlock } from './markdown-blocks.ts';
+import {
+  parseMarkdownBlocksWithStatus,
+  type MarkdownBlock,
+} from './markdown-blocks.ts';
 import type {
   CachedSopDocument,
   CachedSopListItem,
@@ -109,10 +112,14 @@ export function SopReaderView(props: SopReaderViewProps) {
   const counts = useMemo(() => countSopItemsByFilter(items), [items]);
   const visibleItems = useMemo(() => filterSopItems(items, filter), [items, filter]);
 
-  const parsedBlocks = useMemo(
-    () => (selectedDoc ? parseMarkdownBlocks(selectedDoc.body) : []),
+  const parsedMarkdown = useMemo(
+    () =>
+      selectedDoc
+        ? parseMarkdownBlocksWithStatus(selectedDoc.body)
+        : { blocks: [] as MarkdownBlock[], truncated: false },
     [selectedDoc],
   );
+  const parsedBlocks = parsedMarkdown.blocks;
 
   useEffect(() => {
     if (!userChoseFilterRef.current && filter === 'sop' && counts.sop === 0 && counts.pinned > 0) {
@@ -356,6 +363,9 @@ export function SopReaderView(props: SopReaderViewProps) {
     const hasNewerRevisionOnServer = Boolean(
       selectedDoc && listItem && listItem.revision > selectedDoc.revision,
     );
+    const isContentTruncated = Boolean(
+      selectedDoc && (selectedDoc.bodyTruncated || parsedMarkdown.truncated),
+    );
     const showRevisionReloadBanner = ackConflict || hasNewerRevisionOnServer;
 
     return (
@@ -543,13 +553,18 @@ export function SopReaderView(props: SopReaderViewProps) {
                       acknowledging ||
                       docLoading ||
                       refreshing ||
-                      hasNewerRevisionOnServer
+                      hasNewerRevisionOnServer ||
+                      isContentTruncated
                     }
                     onPress={() => onAcknowledgeSop(selectedDoc)}
                   />
                   {isOfflineOrReadOnly ? (
                     <Text style={[styles.meta, { color: palette.warning }]}>
                       {t('teamwork.sop.ack.offlineBlocked')}
+                    </Text>
+                  ) : isContentTruncated ? (
+                    <Text style={[styles.meta, { color: palette.warning }]}>
+                      {t('teamwork.sop.bodyTruncatedHint')}
                     </Text>
                   ) : null}
                 </View>
@@ -584,7 +599,7 @@ export function SopReaderView(props: SopReaderViewProps) {
                 parsedBlocks.map((block, idx) => renderMarkdownBlock(block, idx))
               )}
 
-              {selectedDoc.bodyTruncated ? (
+              {isContentTruncated ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('teamwork.sop.bodyTruncatedHint')}
                 </Text>

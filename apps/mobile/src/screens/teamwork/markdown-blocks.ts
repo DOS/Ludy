@@ -81,9 +81,15 @@ function truncateAtCodeUnitBoundary(raw: string, maxChars: number): string {
   return raw.slice(0, maxChars);
 }
 
-export function parseMarkdownBlocks(rawBody: string): MarkdownBlock[] {
-  if (!rawBody) return [];
+interface ParsedMarkdownResult {
+  blocks: MarkdownBlock[];
+  truncated: boolean;
+}
+
+export function parseMarkdownBlocksWithStatus(rawBody: string): ParsedMarkdownResult {
+  if (!rawBody) return { blocks: [], truncated: false };
   const normalized = stripUnsafeControlChars(rawBody).replace(/\r\n?/g, '\n');
+  const charTruncated = normalized.length > MAX_MARKDOWN_PARSE_CHARS;
   const bounded = truncateAtCodeUnitBoundary(normalized, MAX_MARKDOWN_PARSE_CHARS);
   const lines = bounded.split('\n');
   const blocks: MarkdownBlock[] = [];
@@ -211,5 +217,20 @@ export function parseMarkdownBlocks(rawBody: string): MarkdownBlock[] {
     }
   }
 
-  return blocks;
+  let blockTruncated = false;
+  for (let k = i; k < lines.length; k += 1) {
+    if ((lines[k] ?? '').trim().length > 0) {
+      blockTruncated = true;
+      break;
+    }
+  }
+
+  return {
+    blocks,
+    truncated: charTruncated || blockTruncated,
+  };
+}
+
+export function parseMarkdownBlocks(rawBody: string): MarkdownBlock[] {
+  return parseMarkdownBlocksWithStatus(rawBody).blocks;
 }
