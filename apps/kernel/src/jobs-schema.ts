@@ -197,7 +197,7 @@ export const QUEUES = {
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
   signHookDeliver: 'sign-hook-deliver',
   signHookSweep: 'sign-hook-sweep',
-  // Created by the External Email API v1.1 webhooks migration (20270603010000): signed HMAC outbound delivery webhook and its minute sweep (#10370).
+  // Created by the External Email API v1.1 webhooks migration (20270603020000): signed HMAC outbound delivery webhook and its minute sweep (#10370).
   emailHookDeliver: 'email-hook-deliver',
   emailHookSweep: 'email-hook-sweep',
   // Created by the eSign hash anchor receipt migration (20270526170000): two-stage post-seal Merkle hash anchoring sweep ('none') and submit (['tenant_url']) (ADR-0069, #9230).
