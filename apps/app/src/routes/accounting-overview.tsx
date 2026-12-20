@@ -335,7 +335,7 @@ export function AccountingOverviewPage() {
               <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <CashForecastCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <ResultsChart months={data.months} />
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />

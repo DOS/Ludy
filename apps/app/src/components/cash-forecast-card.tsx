@@ -1,25 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The 30/60/90-day cash forecast of the Kế toán app (#4391), a card on the Tổng quan: the booked cash of the chosen legal entity, the lowest balance the next 90 days are expected to reach and its day, the balance
-// after 30, 60 and 90 days with what comes in and goes out, what the figures leave out (less of it once the owner has entered an item, #5326), and the dates they are estimated from. Every figure comes from the books (finance.cash_forecast, decided by code); the coworker's
-// note on the low point is read from the same figures by the model and hidden when there is no model, the AI budget is spent or its text was refused, so the figures, and the lowest balance among them, never wait for it.
+// The 30/60/90-day cash forecast of the Kế toán app (#4391, #10611), a card on the Tổng quan: the booked cash of the chosen legal entity, the lowest balance the next 90 days are expected to reach and its day,
+// the 30-day cash-dip warning banner with deep-links to overdue AR reminders and AP supplier payment scheduling, the balance after 30, 60 and 90 days with what comes in and goes out, auto-projected recurring fixed
+// expenses and monthly payroll/statutory insurance breakdowns, derived tax estimates (VAT/CIT/FCT), what the figures leave out (less of it once covered automatically or entered manually, #5326), and the dates
+// they are estimated from. Every figure comes from the books (finance.cash_forecast, decided by code); the coworker's read-only note on the low point is hidden when AI is off, over budget, or refused.
 // Nothing here is a promise or an advice: the card says it is a forecast. The daily balance is drawn as a line under the low point (cash-forecast-line.tsx, #6194).
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { TAX_OBLIGATIONS, type CashForecast, type TaxObligation } from '@ludy/kernel-contract';
+import {
+  EXPENSE_BUDGET_CATEGORIES,
+  TAX_OBLIGATIONS,
+  type CashForecast,
+  type CashForecastCashDipAlert,
+  type CashForecastPayrollEstimate,
+  type CashForecastRecurringExpense,
+  type ExpenseBudgetCategory,
+  type TaxObligation,
+} from '@ludy/kernel-contract';
+import { sum, toMoney } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
+import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
-import { LoadError } from './ui.tsx';
+import { LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
 const isNegative = (amount: string): boolean => amount.startsWith('-') && !/^-0(\.0+)?$/.test(amount);
 const isObligation = (value: string): value is TaxObligation => (TAX_OBLIGATIONS as readonly string[]).includes(value);
+const isExpenseCategory = (value: string): value is ExpenseBudgetCategory => (EXPENSE_BUDGET_CATEGORIES as readonly string[]).includes(value);
 const isZero = (amount: string): boolean => /^-?0(\.0+)?$/.test(amount);
+
+const WRAPPING_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left';
+const DEEP_LINK_BUTTON_CLASS = 'h-auto min-h-11 max-w-full whitespace-normal py-2 text-left';
+const RECURRING_PREVIEW_LIMIT = 6;
 
 // The coworker's note: nothing at all unless it came back used. `version` is when the figures on screen were read: the note is asked again whenever they are, so it never sits beside figures it was not written from
 // (the server keeps a note by its facts, so asking again over unchanged figures costs no model call).
@@ -38,16 +58,235 @@ function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEnt
   );
 }
 
+// Deterministic 30-day cash-dip warning banner (#10611): works 100% with AI off, highlights the shortfall date and upcoming payroll/tax obligations, and links directly to overdue AR reminders and AP payment scheduling.
+function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?: string | undefined }) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  const hasObligations = !isZero(alert.obligations.total);
+  const hasPayroll = !isZero(alert.obligations.payroll);
+  const hasTax = !isZero(alert.obligations.tax);
+  const uniqueLinks = Array.from(new Set(alert.actionLinks));
+  const showLinks = Boolean(slug) && uniqueLinks.length > 0;
+  return (
+    <div role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm" data-testid="cash-forecast-dip-alert">
+      <div className="flex flex-wrap items-center gap-2">
+        <ProjectIcon name="alertTriangle" className="size-4 shrink-0 text-destructive" />
+        <h3 className="min-w-0 font-semibold text-destructive">{t('dipAlert.title')}</h3>
+        <Badge variant="destructive" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-dip-badge">
+          {t('dipAlert.badge')}
+        </Badge>
+      </div>
+      <p className="mt-1.5 break-words text-sm text-foreground" data-testid="cash-forecast-dip-summary">
+        {t('dipAlert.summary', {
+          shortfall: f.money(alert.shortfall),
+          date: f.date(alert.date),
+          balance: f.money(alert.projectedBalance),
+        })}
+      </p>
+      {hasObligations && (
+        <div className="mt-2 space-y-1 text-xs text-muted-foreground" data-testid="cash-forecast-dip-obligations">
+          <p className="font-medium text-foreground">{t('dipAlert.obligationsLine', { total: f.money(alert.obligations.total) })}</p>
+          {(hasPayroll || hasTax) && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {hasPayroll && <span>{t('dipAlert.obligationsPayroll', { amount: f.money(alert.obligations.payroll) })}</span>}
+              {hasTax && <span>{t('dipAlert.obligationsTax', { amount: f.money(alert.obligations.tax) })}</span>}
+            </div>
+          )}
+        </div>
+      )}
+      {showLinks && slug && (
+        <div className="mt-3">
+          <p className="text-xs font-medium text-muted-foreground">{t('dipAlert.actionsHint')}</p>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {uniqueLinks.map((link) =>
+              link === 'overdue_ar' ? (
+                <Link
+                  key="overdue_ar"
+                  to="/$slug/payment-reminders"
+                  params={{ slug }}
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: DEEP_LINK_BUTTON_CLASS })}
+                  data-testid="cash-forecast-dip-link-overdue-ar"
+                >
+                  {t('dipAlert.overdueArLink')}
+                </Link>
+              ) : (
+                <Link
+                  key="ap_batch"
+                  to="/$slug/vendors"
+                  params={{ slug }}
+                  hash="supplier-payable"
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: DEEP_LINK_BUTTON_CLASS })}
+                  data-testid="cash-forecast-dip-link-ap-batch"
+                >
+                  {t('dipAlert.apBatchLink')}
+                </Link>
+              ),
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Itemized auto-projected recurring fixed expenses from active templates (#10611). Hidden when empty for clean 1-person company zero-state.
+function RecurringExpensesSection({ items, truncated }: { items: readonly CashForecastRecurringExpense[]; truncated: boolean }) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  const [expanded, setExpanded] = useState(false);
+  if (items.length === 0) return null;
+  const total = toMoney(sum(items.map((item) => item.amount)));
+  const visibleItems = expanded || items.length <= RECURRING_PREVIEW_LIMIT ? items : items.slice(0, RECURRING_PREVIEW_LIMIT);
+  const hiddenCount = items.length - visibleItems.length;
+  return (
+    <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-recurring-expenses">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium text-foreground">{t('autoOutflows.recurringTitle')}</h3>
+          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-recurring-badge">
+            {t('autoOutflows.badge')}
+          </Badge>
+          {truncated && (
+            <Badge variant="warning" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-recurring-truncated-badge">
+              {t('autoOutflows.truncatedBadge')}
+            </Badge>
+          )}
+        </div>
+        <MoneyText className="text-xs font-semibold text-foreground" data-testid="cash-forecast-recurring-total">
+          {f.money(total)}
+        </MoneyText>
+      </div>
+      <p className="mt-1 text-xs text-subtle-foreground">{t('autoOutflows.recurringCount', { count: items.length })}</p>
+      <ul className="mt-2 divide-y text-sm">
+        {visibleItems.map((item, idx) => {
+          const categoryKey = isExpenseCategory(item.category) ? item.category : 'office_other';
+          return (
+            <li key={`${item.templateId}:${item.period}:${item.dueDate}:${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="cash-forecast-recurring-row">
+              <div className="min-w-0 flex-1">
+                <p className="break-words font-medium text-foreground">{t(`autoOutflows.categories.${categoryKey}`)}</p>
+                <p className="text-xs text-subtle-foreground">{t('autoOutflows.recurringDue', { period: item.period, date: f.date(item.dueDate) })}</p>
+              </div>
+              <MoneyText className="shrink-0 font-medium text-foreground">{f.money(item.amount)}</MoneyText>
+            </li>
+          );
+        })}
+      </ul>
+      {items.length > RECURRING_PREVIEW_LIMIT && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className="mt-2 inline-flex min-h-11 items-center rounded-md border px-3 py-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="cash-forecast-recurring-toggle"
+        >
+          {expanded ? t('autoOutflows.recurringShowLess') : t('autoOutflows.recurringShowMore', { count: hiddenCount })}
+        </button>
+      )}
+      <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-recurring-dedup-note">
+        {t('autoOutflows.recurringDedupNote')}
+      </p>
+      {truncated && (
+        <p className="mt-1 text-xs text-warning" role="status">
+          {t('autoOutflows.truncatedNote')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// Itemized auto-projected monthly payroll and statutory insurance outflow derived from posted ledger history (#10611). Hidden when no payroll baseline exists.
+function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecastPayrollEstimate | undefined; truncated: boolean }) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  if (!estimate || estimate.baselinePeriod === null || (isZero(estimate.monthlyTotal) && estimate.occurrences.length === 0)) return null;
+  const hasOccurrences = estimate.occurrences.length > 0;
+  const total = hasOccurrences ? toMoney(sum(estimate.occurrences.map((occ) => occ.totalAmount))) : '0';
+  return (
+    <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-payroll-estimate">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium text-foreground">{t('autoOutflows.payrollTitle')}</h3>
+          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-payroll-badge">
+            {t('autoOutflows.badge')}
+          </Badge>
+          {truncated && (
+            <Badge variant="warning" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-payroll-truncated-badge">
+              {t('autoOutflows.truncatedBadge')}
+            </Badge>
+          )}
+        </div>
+        {hasOccurrences && (
+          <MoneyText className="text-xs font-semibold text-foreground" data-testid="cash-forecast-payroll-total">
+            {f.money(total)}
+          </MoneyText>
+        )}
+      </div>
+      {hasOccurrences ? (
+        <>
+          <p className="mt-1 text-xs text-subtle-foreground" data-testid="cash-forecast-payroll-baseline">
+            {t('autoOutflows.payrollBaseline', {
+              period: estimate.baselinePeriod,
+              day: String(estimate.payDayOfMonth),
+              monthly: f.money(estimate.monthlyTotal),
+            })}
+          </p>
+          <ul className="mt-2 divide-y text-sm">
+            {estimate.occurrences.map((occ) => {
+              const hasNet = !isZero(occ.netPayAmount);
+              const hasIns = !isZero(occ.statutoryInsuranceAmount);
+              return (
+                <li key={`${occ.period}:${occ.dueDate}`} className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="cash-forecast-payroll-row">
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words font-medium text-foreground">{t('autoOutflows.payrollOccurrence', { period: occ.period })}</p>
+                    <p className="text-xs text-subtle-foreground">{t('autoOutflows.payrollDue', { date: f.date(occ.dueDate) })}</p>
+                    {(hasNet || hasIns) && (
+                      <p className="break-words text-xs text-muted-foreground">
+                        {hasNet && hasIns
+                          ? t('autoOutflows.payrollNetAndInsurance', { net: f.money(occ.netPayAmount), insurance: f.money(occ.statutoryInsuranceAmount) })
+                          : hasNet
+                            ? t('autoOutflows.payrollNetOnly', { net: f.money(occ.netPayAmount) })
+                            : t('autoOutflows.payrollInsuranceOnly', { insurance: f.money(occ.statutoryInsuranceAmount) })}
+                      </p>
+                    )}
+                  </div>
+                  <MoneyText className="shrink-0 font-medium text-foreground">{f.money(occ.totalAmount)}</MoneyText>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-payroll-dedup-note">
+            {t('autoOutflows.payrollDedupNote')}
+          </p>
+        </>
+      ) : (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-payroll-all-deduped">
+          {t('autoOutflows.payrollAllDeduped', {
+            period: estimate.baselinePeriod,
+            monthly: f.money(estimate.monthlyTotal),
+          })}
+        </p>
+      )}
+      {truncated && (
+        <p className="mt-1 text-xs text-warning" role="status">
+          {t('autoOutflows.truncatedNote')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function CashForecastView({
   data,
   version,
+  slug,
   includeTaxEstimates = data.includeTaxEstimates,
   onToggleTaxEstimates,
 }: {
   data: CashForecast;
   version: number;
-  includeTaxEstimates?: boolean;
-  onToggleTaxEstimates?: () => void;
+  slug?: string | undefined;
+  includeTaxEstimates?: boolean | undefined;
+  onToggleTaxEstimates?: (() => void) | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
   const obligations = useTranslations('taxCalendar.obligations');
@@ -55,6 +294,7 @@ export function CashForecastView({
   const negative = isNegative(data.low.balance);
   const left = data.notIncluded.map((key) => t(`notIncluded.${key}`)).join(', ');
   const showTaxSection = data.taxEstimates.length > 0 || !includeTaxEstimates;
+  const recurringExpenses = data.recurringExpenses ?? [];
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
       <div className="flex items-center gap-1.5">
@@ -76,6 +316,7 @@ export function CashForecastView({
             {t('lowNegative')}
           </p>
         )}
+        {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} />}
         <CashForecastLine data={data} />
         <div className="mt-4">
           <Table>
@@ -110,10 +351,12 @@ export function CashForecastView({
           </Table>
         </div>
         <Explanation legalEntityId={data.legalEntityId} version={version} includeTaxEstimates={includeTaxEstimates} />
+        <RecurringExpensesSection items={recurringExpenses} truncated={data.truncated} />
+        <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} />
         {showTaxSection && (
           <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-tax-estimates">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-foreground">{t('taxEstimates.title')}</p>
+              <h3 className="text-xs font-medium text-foreground">{t('taxEstimates.title')}</h3>
               <button
                 type="button"
                 aria-pressed={includeTaxEstimates}
@@ -130,25 +373,22 @@ export function CashForecastView({
                 <ul className="mt-2 divide-y text-sm">
                   {data.taxEstimates.map((est) => (
                     <li key={`${est.kind}:${est.period}:${est.dueDate}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-foreground">
+                          <span className="break-words font-medium text-foreground">
                             {est.kind === 'vat_payable'
                               ? t('taxEstimates.vatPayable', { period: est.period })
                               : est.kind === 'fct_payable'
                                 ? t('taxEstimates.fctPayable', { period: est.period })
                                 : t('taxEstimates.citProvisional', { period: est.period })}
                           </span>
-                          <span
-                            className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
-                            data-testid="cash-forecast-tax-estimate-badge"
-                          >
+                          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-tax-estimate-badge">
                             {t('taxEstimates.badge')}
-                          </span>
+                          </Badge>
                         </div>
                         <p className="text-xs text-subtle-foreground">{t('taxEstimates.dueDate', { date: f.date(est.dueDate) })}</p>
                       </div>
-                      <span className="font-medium tabular-nums text-foreground">{f.money(est.amount)}</span>
+                      <MoneyText className="shrink-0 font-medium text-foreground">{f.money(est.amount)}</MoneyText>
                     </li>
                   ))}
                 </ul>
@@ -187,7 +427,7 @@ export function CashForecastView({
 }
 
 // The card of the Tổng quan: the forecast of the chosen legal entity, read again with the screen.
-export function CashForecastCard({ legalEntityId, ready }: { legalEntityId: string | undefined; ready: boolean }) {
+export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string | undefined; legalEntityId: string | undefined; ready: boolean }) {
   const live = useStreamLive();
   const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
   const input = legalEntityId ? { legalEntityId, includeTaxEstimates } : { includeTaxEstimates };
@@ -204,6 +444,7 @@ export function CashForecastCard({ legalEntityId, ready }: { legalEntityId: stri
     <CashForecastView
       data={query.data}
       version={query.dataUpdatedAt}
+      slug={slug}
       includeTaxEstimates={includeTaxEstimates}
       onToggleTaxEstimates={() => setIncludeTaxEstimates((on) => !on)}
     />
