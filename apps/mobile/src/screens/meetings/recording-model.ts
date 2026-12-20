@@ -18,7 +18,7 @@ export const NOTES_BODY_MAX = 6000;
 export const NOTES_APPEND_TEXT_MAX = 500;
 export const MAX_NOTE_ELAPSED_SECONDS = 86_400;
 /** Matches max meeting audio duration (24 hours) enforced by server schema. */
-export const MAX_RECORDING_DURATION_SECONDS = MAX_NOTE_ELAPSED_SECONDS;
+export const MAX_RECORDING_DURATION_SECONDS = 86_400;
 
 export interface PendingRecordingNote {
   elapsedSeconds: number;
