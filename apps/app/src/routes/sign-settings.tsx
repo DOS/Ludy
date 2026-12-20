@@ -914,8 +914,11 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     );
   };
 
+  const createStampInFlightRef = useRef(false);
+
   const handleCreateStamp = (event: FormEvent) => {
     event.preventDefault();
+    if (createStampMutation.isPending || createStampInFlightRef.current) return;
     setStampFormError(null);
     const trimmedTitle = stampTitle.trim();
     if (!trimmedTitle) {
@@ -927,11 +930,19 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
       setStampFormError(t('stampPngInvalid'));
       return;
     }
-    createStampMutation.mutate({
-      name: trimmedTitle,
-      stampKind,
-      pngDataUrl,
-    });
+    createStampInFlightRef.current = true;
+    createStampMutation.mutate(
+      {
+        name: trimmedTitle,
+        stampKind,
+        pngDataUrl,
+      },
+      {
+        onSettled: () => {
+          createStampInFlightRef.current = false;
+        },
+      },
+    );
   };
 
   const canManageStamps = stampsQuery.data?.canManage ?? false;
@@ -1501,7 +1512,7 @@ export function SignApiKeysView({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!canManage) return;
+    if (!canManage || creating) return;
     const trimmed = keyName.trim();
     if (!trimmed) {
       setFormError(t('nameRequired'));
@@ -1938,8 +1949,11 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
     },
   });
 
+  const createApiKeyInFlightRef = useRef(false);
+
   const resetCreateMutation = createMutation.reset;
   useEffect(() => {
+    createApiKeyInFlightRef.current = false;
     setCreatedSecret(null);
     resetCreateMutation();
   }, [slug, resetCreateMutation]);
@@ -2034,7 +2048,15 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
         saveOptionsMutation.variables && saveOptionsMutation.mutate(saveOptionsMutation.variables)
       }
       onOptionsStepUpCancel={() => saveOptionsMutation.reset()}
-      onCreate={(input) => createMutation.mutate(input)}
+      onCreate={(input) => {
+        if (createMutation.isPending || createApiKeyInFlightRef.current) return;
+        createApiKeyInFlightRef.current = true;
+        createMutation.mutate(input, {
+          onSettled: () => {
+            createApiKeyInFlightRef.current = false;
+          },
+        });
+      }}
       onStepUpVerified={() => createMutation.variables && createMutation.mutate(createMutation.variables)}
       onStepUpCancel={() => createMutation.reset()}
       onDismissSecret={() => setCreatedSecret(null)}

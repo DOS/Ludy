@@ -725,6 +725,54 @@ export interface SignPrepareStudioProps {
 const MIN_STUDIO_SCALE = 0.4;
 const MAX_STUDIO_SCALE = 2.0;
 
+function isFocusableStudioElement(el: HTMLElement): boolean {
+  if (el.hasAttribute?.('disabled') || el.hasAttribute?.('hidden') || el.hasAttribute?.('inert')) {
+    return false;
+  }
+  const ariaHidden = el.getAttribute?.('aria-hidden');
+  if (ariaHidden === 'true') return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && el instanceof Element) {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  const tabIndexAttr = el.getAttribute?.('tabindex');
+  if (tabIndexAttr !== null && tabIndexAttr !== undefined) {
+    const parsed = Number.parseInt(tabIndexAttr, 10);
+    return Number.isFinite(parsed) && parsed >= 0;
+  }
+  const tag = (el.tagName ?? '').toLowerCase();
+  if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea') {
+    return true;
+  }
+  if (tag === 'a' && el.hasAttribute?.('href')) {
+    return true;
+  }
+  return false;
+}
+
+function getStudioFocusableElements(container: HTMLElement): HTMLElement[] {
+  const result: HTMLElement[] = [];
+  const canReadStyle = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function';
+  const visit = (node: HTMLElement) => {
+    const children = Array.from((node.childNodes ?? []) as ArrayLike<Node>);
+    for (const child of children) {
+      if (child.nodeType !== 1) continue;
+      const el = child as HTMLElement;
+      if (el.hasAttribute?.('hidden') || el.hasAttribute?.('inert')) continue;
+      if (canReadStyle && typeof Element !== 'undefined' && el instanceof Element) {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+      }
+      if (isFocusableStudioElement(el)) {
+        result.push(el);
+      }
+      visit(el);
+    }
+  };
+  visit(container);
+  return result;
+}
+
 export function SignPrepareStudio({
   open,
   onClose,
@@ -811,6 +859,7 @@ export function SignPrepareStudio({
   const t = useTranslations('sign');
   const tStudio = useTranslations('sign.prepareStudio');
   const headingId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const wasOpenRef = useRef(false);
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
@@ -859,11 +908,61 @@ export function SignPrepareStudio({
     }
   }, [open, triggerRef]);
 
-  // Global keyboard shortcuts inside Studio: Undo/Redo + Escape to close.
+  // Background inert handling: prevent focus/interaction behind Studio while open,
+  // releasing immediately whenever a nested modal dialog (e.g. Send/Preview) opens.
+  useEffect(() => {
+    if (!open || nestedDialogOpen || !dialogRef.current) return;
+    const modified: HTMLElement[] = [];
+    let current: HTMLElement | null = dialogRef.current;
+    while (current && current.parentElement) {
+      const parent: HTMLElement = current.parentElement;
+      const siblings = Array.from((parent.childNodes ?? []) as ArrayLike<Node>);
+      for (const node of siblings) {
+        if (node.nodeType !== 1 || node === current) continue;
+        const sibling = node as HTMLElement;
+        const tag = (sibling.tagName ?? '').toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'link') continue;
+        if (sibling.hasAttribute?.('inert')) continue;
+        sibling.setAttribute('inert', '');
+        modified.push(sibling);
+      }
+      if ((parent.tagName ?? '').toLowerCase() === 'body') break;
+      current = parent;
+    }
+    return () => {
+      for (const el of modified) {
+        el.removeAttribute('inert');
+      }
+    };
+  }, [open, nestedDialogOpen]);
+
+  // Global keyboard shortcuts inside Studio: Focus trap (Tab), Undo/Redo, and Escape to close.
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || nestedDialogOpen) return;
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusables = getStudioFocusableElements(dialogRef.current);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          headingRef.current?.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const insideDialog = active !== null && dialogRef.current.contains(active as Node);
+        if (event.shiftKey) {
+          if (!insideDialog || active === first || active === headingRef.current) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!insideDialog || active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key === 'Escape') {
         if (isEditableEventTarget(event.target)) return;
         event.preventDefault();
@@ -951,6 +1050,7 @@ export function SignPrepareStudio({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby={headingId}
@@ -962,46 +1062,89 @@ export function SignPrepareStudio({
         {announcement}
       </div>
 
-      {/* Top Studio Bar */}
+      {/* Top Studio Bar: compact Back + Title + Save/Send row on < lg, secondary tools in a single horizontal scroll strip */}
       <header
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-2"
+        className="flex shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:items-center lg:justify-between lg:gap-2 lg:px-3 lg:py-2"
         data-testid="studio-top-bar"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="min-h-11 shrink-0 text-xs"
-            onClick={onClose}
-            data-testid="studio-close-btn"
-          >
-            &lt; {tStudio('backButton')}
-          </Button>
-          <div className="min-w-0">
-            <h2
-              id={headingId}
-              ref={headingRef}
-              tabIndex={-1}
-              className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
-              data-testid="studio-heading"
+        <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2 lg:contents">
+          <div className="flex min-w-0 flex-1 items-center gap-2 lg:flex-initial">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 shrink-0 text-xs"
+              onClick={onClose}
+              data-testid="studio-close-btn"
             >
-              {envelopeTitle}
-            </h2>
-            <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
-              {breadcrumbText ?? tStudio('stepBreadcrumb')}
-            </p>
+              &lt; {tStudio('backButton')}
+            </Button>
+            <div className="min-w-0">
+              <h2
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
+                data-testid="studio-heading"
+              >
+                {envelopeTitle}
+              </h2>
+              <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
+                {breadcrumbText ?? tStudio('stepBreadcrumb')}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Undo / Redo */}
-          <div role="group" aria-label={tStudio('historyGroupLabel')} className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5 lg:order-3">
+            {/* Save draft */}
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              focusableWhenDisabled
+              aria-disabled={!fieldsDirty || savingFields || undefined}
+              loading={savingFields}
+              onClick={() => {
+                if (!fieldsDirty || savingFields) return;
+                onSaveDraft();
+              }}
+              data-testid={saveButtonTestId}
+            >
+              {saveButtonLabel ?? tStudio('saveDraftButton')}
+            </Button>
+
+            {!hidePrimaryAction ? (
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                focusableWhenDisabled
+                aria-disabled={!canSend || primaryActionLoading || undefined}
+                loading={primaryActionLoading}
+                onClick={() => {
+                  if (!canSend || primaryActionLoading) return;
+                  onOpenSend();
+                }}
+                data-testid={primaryActionTestId}
+              >
+                {primaryActionLabel ?? tStudio('sendButton')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        <div
+          className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-border/70 px-3 py-1.5 lg:order-2 lg:ml-auto lg:overflow-visible lg:border-t-0 lg:p-0"
+          data-testid="studio-secondary-toolbar"
+        >
+          {/* Undo / Redo */}
+          <div role="group" aria-label={tStudio('historyGroupLabel')} className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0 text-xs"
               aria-disabled={!canUndo || undefined}
               onClick={handleStudioUndo}
               data-testid="studio-undo-btn"
@@ -1012,7 +1155,7 @@ export function SignPrepareStudio({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 text-xs"
               aria-disabled={!canRedo || undefined}
               onClick={handleStudioRedo}
               data-testid="studio-redo-btn"
@@ -1022,12 +1165,12 @@ export function SignPrepareStudio({
           </div>
 
           {/* Zoom */}
-          <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex items-center gap-1">
+          <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 min-w-11 text-xs"
+              className="min-h-11 min-w-11 shrink-0 text-xs"
               disabled={scale <= MIN_STUDIO_SCALE}
               onClick={() => onScaleChange(Math.max(MIN_STUDIO_SCALE, Math.round((scale - 0.15) * 100) / 100))}
               aria-label={t('fields.zoomOut')}
@@ -1035,14 +1178,14 @@ export function SignPrepareStudio({
             >
               -
             </Button>
-            <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground" data-testid="studio-zoom-value">
+            <span className="min-w-12 shrink-0 text-center text-xs tabular-nums text-muted-foreground" data-testid="studio-zoom-value">
               {Math.round(scale * 100)}%
             </span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 min-w-11 text-xs"
+              className="min-h-11 min-w-11 shrink-0 text-xs"
               disabled={scale >= MAX_STUDIO_SCALE}
               onClick={() => onScaleChange(Math.min(MAX_STUDIO_SCALE, Math.round((scale + 0.15) * 100) / 100))}
               aria-label={t('fields.zoomIn')}
@@ -1057,7 +1200,7 @@ export function SignPrepareStudio({
             type="button"
             variant={snappingEnabled ? 'secondary' : 'outline'}
             size="sm"
-            className="min-h-11 text-xs"
+            className="min-h-11 shrink-0 whitespace-nowrap text-xs"
             aria-pressed={snappingEnabled}
             onClick={handleStudioToggleSnapping}
             data-testid="studio-snapping-toggle"
@@ -1071,7 +1214,7 @@ export function SignPrepareStudio({
               type="button"
               variant={senderPrefillMode ? 'secondary' : 'outline'}
               size="sm"
-              className="min-h-11 gap-1.5 text-xs"
+              className="min-h-11 shrink-0 gap-1.5 whitespace-nowrap text-xs"
               aria-pressed={senderPrefillMode}
               onClick={handleToggleSenderPrefillMode}
               data-testid="studio-prefill-mode-toggle"
@@ -1091,7 +1234,7 @@ export function SignPrepareStudio({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 whitespace-nowrap text-xs"
               onClick={onOpenPreview}
               data-testid="studio-preview-btn"
             >
@@ -1099,53 +1242,17 @@ export function SignPrepareStudio({
             </Button>
           ) : null}
 
-          {/* Save draft */}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            focusableWhenDisabled
-            aria-disabled={!fieldsDirty || savingFields || undefined}
-            loading={savingFields}
-            onClick={() => {
-              if (!fieldsDirty || savingFields) return;
-              onSaveDraft();
-            }}
-            data-testid={saveButtonTestId}
-          >
-            {saveButtonLabel ?? tStudio('saveDraftButton')}
-          </Button>
-
-          {/* Send / Schedule / Primary action */}
+          {/* Schedule send */}
           {canScheduleSend && onOpenSendLater ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 shrink-0 whitespace-nowrap text-xs"
               onClick={onOpenSendLater}
               data-testid="studio-schedule-send-btn"
             >
               {t('sendLater.openButton')}
-            </Button>
-          ) : null}
-
-          {!hidePrimaryAction ? (
-            <Button
-              type="button"
-              size="sm"
-              className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-              focusableWhenDisabled
-              aria-disabled={!canSend || primaryActionLoading || undefined}
-              loading={primaryActionLoading}
-              onClick={() => {
-                if (!canSend || primaryActionLoading) return;
-                onOpenSend();
-              }}
-              data-testid={primaryActionTestId}
-            >
-              {primaryActionLabel ?? tStudio('sendButton')}
             </Button>
           ) : null}
         </div>
