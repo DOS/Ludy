@@ -195,6 +195,8 @@ export const zTaxRiskFinding = z.object({
   hardBlocker: z.boolean(),
   count: z.number().int().nonnegative(),
   amount: z.string().nullable(),
+  legalRefId: z.string().optional(),
+  asOfDate: z.string().optional(),
   findingKey: z.string().optional(),
   explanationState: zTaxRiskExplanationState.optional(),
   latestDisposition: zTaxRiskExplanationDisposition.nullable().optional(),
@@ -205,6 +207,82 @@ export const zTaxRiskFinding = z.object({
   currentFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type TaxRiskFindingContract = z.infer<typeof zTaxRiskFinding>;
+
+// Wave 7A-1A (#10814): Supplier Risk & 5M Split-Invoice Scanner + Ly PII-free summary contracts.
+export const SUPPLIER_RISK_CODE_VALUES = [
+  'split_5m_cluster',
+  'round_service_undocumented',
+  'deferred_5m_overdue_or_no_contract',
+  'risky_seller_mst',
+] as const;
+export const zSupplierRiskCode = z.enum(SUPPLIER_RISK_CODE_VALUES);
+export type SupplierRiskCodeContract = z.infer<typeof zSupplierRiskCode>;
+
+export const zSupplierRiskFinding = z.object({
+  code: zSupplierRiskCode,
+  severity: zTaxRiskSeverity,
+  legalRefId: z.string().min(1),
+  asOfDate: zIsoDateContract,
+  vatExposure: z.string(),
+  citExposure: z.string(),
+  totalExposure: z.string(),
+  affectedDocumentIds: z.array(z.string()),
+  sellerKey: z.string(),
+  sellerTaxCode: z.string().nullable(),
+  partyId: z.string().nullable(),
+  remediationVi: z.string(),
+  remediationEn: z.string(),
+  metrics: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+});
+export type SupplierRiskFindingContract = z.infer<typeof zSupplierRiskFinding>;
+
+export const zSupplierRiskScanSummary = z.object({
+  totalFindings: z.number().int().nonnegative(),
+  highCount: z.number().int().nonnegative(),
+  mediumCount: z.number().int().nonnegative(),
+  lowCount: z.number().int().nonnegative(),
+  byCode: z.object({
+    split_5m_cluster: z.number().int().nonnegative(),
+    round_service_undocumented: z.number().int().nonnegative(),
+    deferred_5m_overdue_or_no_contract: z.number().int().nonnegative(),
+    risky_seller_mst: z.number().int().nonnegative(),
+  }),
+  totalVatExposure: z.string(),
+  totalCitExposure: z.string(),
+  totalExposure: z.string(),
+  affectedDocumentCount: z.number().int().nonnegative(),
+  scannedDocumentCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type SupplierRiskScanSummaryContract = z.infer<typeof zSupplierRiskScanSummary>;
+
+export const zSupplierRiskScanAsk = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+export type SupplierRiskScanAsk = z.infer<typeof zSupplierRiskScanAsk>;
+
+export const zSupplierRiskScanOut = z.object({
+  asOfDate: zIsoDateContract,
+  findings: z.array(zSupplierRiskFinding),
+  summary: zSupplierRiskScanSummary,
+});
+export type SupplierRiskScanOut = z.infer<typeof zSupplierRiskScanOut>;
+
+export const zSupplierRiskSummaryAsk = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type SupplierRiskSummaryAsk = z.infer<typeof zSupplierRiskSummaryAsk>;
+
+export const zSupplierRiskSummaryOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  summary: z.string().min(1).max(500),
+  fallback: z.boolean(),
+});
+export type SupplierRiskSummaryOut = z.infer<typeof zSupplierRiskSummaryOut>;
 
 export const zTaxRiskPairSummary = z.object({
   key: zTaxRiskPairKey,
@@ -234,6 +312,7 @@ export const zTaxRiskAuditOut = z.object({
   }),
   pairs: z.array(zTaxRiskPairSummary),
   findings: z.array(zTaxRiskFinding),
+  supplierRisk: zSupplierRiskScanOut.optional(),
   explainedCount: z.number().int().nonnegative().optional(),
   reopenedCount: z.number().int().nonnegative().optional(),
 });

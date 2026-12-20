@@ -36,6 +36,7 @@ import { closeCheckApplies, WAITING_SHORTAGE_ACCOUNT } from './domain/stock-clos
 import {
   MANAGERIAL_PNL_TOP_LIMIT_DEFAULT,
   MANAGERIAL_PNL_TOP_LIMIT_MAX,
+  attachTaxRiskLegalCitations,
   buildManagerialPnl,
   evaluateTaxRiskAudit,
   findCashVouchersAboveThreshold,
@@ -50,6 +51,15 @@ import {
   type TaxRiskAuditReport,
   type TaxRiskPair7Facts,
 } from './domain/tax-risk-audit.ts';
+import {
+  SUPPLIER_RISK_FINDINGS_CAP,
+  SUPPLIER_RISK_SCAN_DOC_LIMIT,
+  isServiceExpenseDocument,
+  normalizeSellerKey,
+  scanSupplierRisk,
+  type SupplierRiskDocumentInput,
+  type SupplierRiskScanResult,
+} from './domain/supplier-risk.ts';
 import {
   attachTaxRiskExplanations,
   parseTaxRiskEvidenceSnapshot,
@@ -75,6 +85,13 @@ export const zTaxRiskAuditPeriodInput = z.object({
   legalEntityId: zId.optional(),
 });
 export type TaxRiskAuditPeriodInput = z.infer<typeof zTaxRiskAuditPeriodInput>;
+
+export const zSupplierRiskScanInput = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(SUPPLIER_RISK_FINDINGS_CAP).optional(),
+});
+export type SupplierRiskScanInput = z.infer<typeof zSupplierRiskScanInput>;
 
 export const zManagerialPnlPeriodInput = z.object({
   month: zMonth,
@@ -798,6 +815,275 @@ function portalCheckFromShared(shared: SharedPortalCheck): {
   };
 }
 
+// Wave 7A-1A (#10814): bounded, tenant-scoped (org_id + legal_entity_id under caller RLS)
+// Supplier Risk & 5M Split-Invoice Scanner. Zero N+1 loops: 1 bounded document query + batched
+// enrichment queries over scanned docIds and normalized seller tax codes.
+async function readSupplierRiskScan(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  today: string,
+  limit?: number,
+): Promise<SupplierRiskScanResult> {
+  const asOfDate = today > b.last ? today : b.last;
+
+  const { rows: rawDocs } = await sql<{
+    id: string;
+    invoice_date: string;
+    due_date: string | null;
+    canonical_party_id: string | null;
+    tax_code: string | null;
+    invoice_series: string;
+    invoice_number: string;
+    subtotal: string;
+    vat_amount: string;
+    total: string;
+    payment_method: string | null;
+  }>`
+    SELECT
+      d.id,
+      pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+      CASE WHEN d.due_date IS NOT NULL THEN pg_catalog.to_char(d.due_date, 'YYYY-MM-DD') ELSE NULL END AS due_date,
+      COALESCE(p.duplicate_of, d.party_id)::text AS canonical_party_id,
+      p.tax_code,
+      d.invoice_series,
+      d.invoice_number,
+      d.subtotal::text AS subtotal,
+      d.vat_amount::text AS vat_amount,
+      d.total::text AS total,
+      d.payment_method
+    FROM ludy_finance.purchase_document d
+    LEFT JOIN ludy_kernel.party p
+      ON p.org_id = d.org_id AND p.id = d.party_id
+    WHERE d.org_id = ${ctx.orgId}::uuid
+      AND d.legal_entity_id = ${entity}::uuid
+      AND d.direction = 'purchase'
+      AND d.invoice_date >= (${b.from}::date - INTERVAL '6 days')
+      AND d.invoice_date <= ${b.last}::date
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.purchase_document_void v
+        WHERE v.org_id = d.org_id AND v.document_id = d.id
+      )
+    ORDER BY d.invoice_date DESC, d.id ASC
+    LIMIT ${SUPPLIER_RISK_SCAN_DOC_LIMIT + 1}`.execute(ctx.trx);
+
+  const sourceTruncated = rawDocs.length > SUPPLIER_RISK_SCAN_DOC_LIMIT;
+  const docs = sourceTruncated ? rawDocs.slice(0, SUPPLIER_RISK_SCAN_DOC_LIMIT) : rawDocs;
+
+  if (docs.length === 0) {
+    return scanSupplierRisk([], {
+      asOfDate,
+      periodFrom: b.from,
+      periodTo: b.last,
+      ...(limit !== undefined ? { limit } : {}),
+      sourceTruncated: false,
+    });
+  }
+
+  const docIds = docs.map((d) => d.id);
+  const taxCodeSet = new Set<string>();
+  for (const d of docs) {
+    const raw = d.tax_code?.trim();
+    if (raw) {
+      taxCodeSet.add(raw);
+      const seller = normalizeSellerKey(raw, null);
+      if (seller?.normalizedTaxCode) taxCodeSet.add(seller.normalizedTaxCode);
+    }
+  }
+  const taxCodes = [...taxCodeSet];
+
+  const [vatChecksRes, paidPaymentsRes, matchedVouchersRes, lineFactsRes, ledgerAccountsRes, stockMoveRes, supportFilesRes, taxCacheRes] =
+    await Promise.all([
+      sql<{ document_id: string; outcome: string }>`
+        SELECT DISTINCT ON (c.document_id)
+          c.document_id::text AS document_id,
+          c.outcome
+        FROM ludy_finance.input_vat_check c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.document_id = ANY(${docIds}::uuid[])
+        ORDER BY c.document_id, c.created_at DESC, c.id DESC`.execute(ctx.trx),
+      sql<{ document_id: string; paid_amount: string }>`
+        SELECT
+          sp.purchase_document_id::text AS document_id,
+          COALESCE(pg_catalog.sum(sp.amount), 0)::text AS paid_amount
+        FROM ludy_finance.supplier_payment sp
+        WHERE sp.org_id = ${ctx.orgId}::uuid
+          AND sp.legal_entity_id = ${entity}::uuid
+          AND sp.purchase_document_id = ANY(${docIds}::uuid[])
+          AND sp.status = 'paid'
+        GROUP BY sp.purchase_document_id`.execute(ctx.trx),
+      sql<{ document_id: string; voucher_amount: string }>`
+        SELECT
+          d.id::text AS document_id,
+          COALESCE(pg_catalog.sum(cv.amount), 0)::text AS voucher_amount
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = d.org_id
+         AND cv.legal_entity_id = d.legal_entity_id
+         AND cv.voucher_type = 'bank_debit'
+         AND cv.party_id = d.party_id
+         AND cv.supplier_payment_id IS NULL
+         AND cv.proposal_id IS NOT NULL
+        JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
+         AND q.payload #>> '{matchedBy,invoice,series}' = d.invoice_series
+         AND q.payload #>> '{matchedBy,invoice,number}' = d.invoice_number
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.legal_entity_id = ${entity}::uuid
+          AND d.id = ANY(${docIds}::uuid[])
+          AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+        GROUP BY d.id`.execute(ctx.trx),
+      sql<{ document_id: string; debit_account: string | null; has_source_link: boolean }>`
+        SELECT
+          pl.document_id::text AS document_id,
+          pl.debit_account,
+          (pl.source_kind IS NOT NULL) AS has_source_link
+        FROM ludy_finance.purchase_line pl
+        WHERE pl.org_id = ${ctx.orgId}::uuid
+          AND pl.document_id = ANY(${docIds}::uuid[])`.execute(ctx.trx),
+      sql<{ document_id: string; account_code: string }>`
+        SELECT
+          e.source_id::text AS document_id,
+          jl.account_code
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.journal_line jl
+          ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${entity}::uuid
+          AND e.source_type = ${INVOICE_SOURCE}
+          AND e.source_id = ANY(${docIds}::uuid[])
+          AND e.reverses_entry_id IS NULL
+          AND ${latestRevision('e')}
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+          )
+          AND jl.debit > 0
+          AND jl.account_code NOT LIKE '133%'`.execute(ctx.trx),
+      sql<{ document_id: string }>`
+        SELECT DISTINCT sm.document_id::text AS document_id
+        FROM ludy_finance.stock_move sm
+        WHERE sm.org_id = ${ctx.orgId}::uuid
+          AND sm.legal_entity_id = ${entity}::uuid
+          AND sm.document_id = ANY(${docIds}::uuid[])
+          AND sm.reverses_move_id IS NULL`.execute(ctx.trx),
+      sql<{ document_id: string }>`
+        SELECT DISTINCT dri.matched_document_id::text AS document_id
+        FROM ludy_finance.document_request_item dri
+        WHERE dri.org_id = ${ctx.orgId}::uuid
+          AND dri.legal_entity_id = ${entity}::uuid
+          AND dri.matched_document_id = ANY(${docIds}::uuid[])
+          AND pg_catalog.coalesce(pg_catalog.array_length(dri.received_file_ids, 1), 0) > 0`.execute(ctx.trx),
+      taxCodes.length > 0
+        ? sql<{ tax_code: string; found: boolean; status_text: string | null }>`
+            SELECT DISTINCT ON (t.tax_code)
+              t.tax_code,
+              t.found,
+              t.status_text
+            FROM ludy_kernel.tax_lookup_cache t
+            WHERE t.org_id = ${ctx.orgId}::uuid
+              AND t.tax_code = ANY(${taxCodes}::text[])
+              AND t.expires_at > pg_catalog.now()
+            ORDER BY t.tax_code, t.updated_at DESC`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as { tax_code: string; found: boolean; status_text: string | null }[] }),
+    ]);
+
+  const paidByCheck = new Set<string>();
+  for (const r of vatChecksRes.rows) {
+    if (r.outcome === 'paid_by_bank') paidByCheck.add(r.document_id);
+  }
+
+  const bankSettledByDoc = new Map<string, ReturnType<typeof money>>();
+  for (const r of paidPaymentsRes.rows) {
+    bankSettledByDoc.set(r.document_id, money(r.paid_amount));
+  }
+  for (const r of matchedVouchersRes.rows) {
+    const prev = bankSettledByDoc.get(r.document_id) ?? money(0);
+    bankSettledByDoc.set(r.document_id, prev.plus(money(r.voucher_amount)));
+  }
+
+  const debitAccountsByDoc = new Map<string, string[]>();
+  const poLinkedDocs = new Set<string>();
+  for (const r of lineFactsRes.rows) {
+    if (r.has_source_link) poLinkedDocs.add(r.document_id);
+    if (r.debit_account) {
+      const arr = debitAccountsByDoc.get(r.document_id);
+      if (arr) arr.push(r.debit_account);
+      else debitAccountsByDoc.set(r.document_id, [r.debit_account]);
+    }
+  }
+  for (const r of ledgerAccountsRes.rows) {
+    const arr = debitAccountsByDoc.get(r.document_id);
+    if (arr) arr.push(r.account_code);
+    else debitAccountsByDoc.set(r.document_id, [r.account_code]);
+  }
+
+  const stockMoveDocs = new Set<string>(stockMoveRes.rows.map((r) => r.document_id));
+  const supportFileDocs = new Set<string>(supportFilesRes.rows.map((r) => r.document_id));
+
+  const mstCacheByCode = new Map<string, { found: boolean; statusText: string | null }>();
+  for (const r of taxCacheRes.rows) {
+    const normalized = normalizeSellerKey(r.tax_code, null)?.normalizedTaxCode ?? r.tax_code.trim();
+    mstCacheByCode.set(normalized, { found: r.found, statusText: r.status_text });
+    mstCacheByCode.set(r.tax_code.trim(), { found: r.found, statusText: r.status_text });
+  }
+
+  const inputs: SupplierRiskDocumentInput[] = docs.map((d) => {
+    const totalDec = money(d.total);
+    const settledDec = paidByCheck.has(d.id)
+      ? totalDec
+      : (bankSettledByDoc.get(d.id) ?? money(0));
+    const hasVerifiedBankSettlement =
+      paidByCheck.has(d.id) || (totalDec.greaterThan(0) && settledDec.greaterThanOrEqualTo(totalDec));
+    const accounts = debitAccountsByDoc.get(d.id) ?? [];
+    const hasStockMove = stockMoveDocs.has(d.id);
+    const hasPo = poLinkedDocs.has(d.id);
+    const hasFiles = supportFileDocs.has(d.id);
+
+    const rawCode = d.tax_code?.trim() ?? '';
+    const normCode = rawCode ? (normalizeSellerKey(rawCode, null)?.normalizedTaxCode ?? rawCode) : '';
+    const cachedMst = normCode ? (mstCacheByCode.get(normCode) ?? mstCacheByCode.get(rawCode)) : undefined;
+
+    return {
+      id: d.id,
+      invoiceDate: d.invoice_date,
+      dueDate: d.due_date,
+      partyId: d.canonical_party_id,
+      sellerTaxCode: d.tax_code,
+      subtotal: d.subtotal,
+      vatAmount: d.vat_amount,
+      total: d.total,
+      paymentMethod: d.payment_method,
+      hasVerifiedBankSettlement,
+      nonCashSettledAmount: canonical(settledDec),
+      isServiceOrExpense: isServiceExpenseDocument(accounts, hasStockMove),
+      hasSupportingEvidence: hasPo || hasFiles,
+      hasContractOrPoRef: hasPo || hasFiles,
+      sellerMstStatusText: cachedMst?.statusText ?? null,
+      sellerMstNotFound: cachedMst !== undefined && cachedMst.found === false,
+    };
+  });
+
+  return scanSupplierRisk(inputs, {
+    asOfDate,
+    periodFrom: b.from,
+    periodTo: b.last,
+    ...(limit !== undefined ? { limit } : {}),
+    sourceTruncated,
+  });
+}
+
+export async function financeSupplierRiskScan(
+  ctx: QueryContext,
+  input: SupplierRiskScanInput,
+): Promise<SupplierRiskScanResult> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const b = monthBounds(input.month);
+  const today = await databaseToday(ctx.trx);
+  return readSupplierRiskScan(ctx, entity, b, today, input.limit);
+}
+
 export async function evaluateFinanceTaxRiskAuditPeriodRaw(
   ctx: QueryContext,
   input: TaxRiskAuditPeriodInput,
@@ -820,6 +1106,7 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     stockFacts,
     cashThreshold,
     citPair7Facts,
+    supplierRisk,
   ] = await Promise.all([
     shared ? Promise.resolve(portalCheckFromShared(shared.portalCheck)) : readPortalCheck(ctx, entity, b.month, kind),
     loadVatReport(ctx, b.month, entity),
@@ -831,6 +1118,7 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     readStockLedgerFacts(ctx, entity, b, today, books.regime),
     readCashPaymentVouchersAboveThreshold(ctx, entity, b),
     readCitDeductibilityProvisionalFacts(ctx, entity, b, today),
+    readSupplierRiskScan(ctx, entity, b, today),
   ]);
 
   const tie = await vatLedgerTie(
@@ -887,7 +1175,7 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     unreviewedOffDay = counts.off_day;
   }
 
-  return evaluateTaxRiskAudit({
+  const evaluated = evaluateTaxRiskAudit({
     month: b.month,
     legalEntityId: entity,
     regime: books.regime,
@@ -930,6 +1218,12 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     },
     pair7CitDeductibilityProvisional: citPair7Facts,
   });
+
+  const withCitations = attachTaxRiskLegalCitations(evaluated, b.last);
+  return {
+    ...withCitations,
+    supplierRisk,
+  };
 }
 
 export async function financeTaxRiskAuditPeriod(
@@ -1512,6 +1806,13 @@ export const financeTaxRiskAuditQuery = defineQuery({
   input: zTaxRiskAuditPeriodInput,
   access: ALL,
   handler: (ctx, input): Promise<TaxRiskAuditReport> => financeTaxRiskAuditPeriod(ctx, input),
+});
+
+export const financeSupplierRiskScanQuery = defineQuery({
+  name: 'finance.supplier_risk.scan',
+  input: zSupplierRiskScanInput,
+  access: ALL,
+  handler: (ctx, input): Promise<SupplierRiskScanResult> => financeSupplierRiskScan(ctx, input),
 });
 
 export const financeManagerialPnlQuery = defineQuery({

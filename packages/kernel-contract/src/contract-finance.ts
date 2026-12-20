@@ -440,6 +440,10 @@ import {
   zTaxFilingReceiptRecordOut,
   zTaxRiskAuditAsk,
   zTaxRiskAuditOut,
+  zSupplierRiskScanAsk,
+  zSupplierRiskScanOut,
+  zSupplierRiskSummaryAsk,
+  zSupplierRiskSummaryOut,
   zTaxRiskExplanationHistoryAsk,
   zTaxRiskExplanationHistoryOut,
   zTaxRiskExplanationDraftAsk,
@@ -1451,6 +1455,8 @@ export const financeContractParts = {
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
+    supplierRisk: oc.input(zSupplierRiskScanAsk).output(zSupplierRiskScanOut),
+    supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
