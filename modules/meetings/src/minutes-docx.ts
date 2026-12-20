@@ -278,7 +278,7 @@ export const minutesDocxDownload = defineQuery({
       .execute();
     if (items.length > DOCX_ACTION_ITEMS_MAX) {
       throw new DomainError(
-        'MINUTES_TOO_LARGE',
+        'TOO_MANY_ITEMS',
         409,
         `The published minutes exceed the ${DOCX_ACTION_ITEMS_MAX} action-item limit for Word export`,
       );

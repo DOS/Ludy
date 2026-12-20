@@ -373,7 +373,7 @@ describe('minutes-docx hardening (#10585)', () => {
       expect(readerQuery?.parameters).toContain(DOCX_READERS_MAX + 1);
     });
 
-    it('fails closed with 409 MINUTES_TOO_LARGE when published action items exceed DOCX_ACTION_ITEMS_MAX', async () => {
+    it('fails closed with 409 TOO_MANY_ITEMS when published action items exceed DOCX_ACTION_ITEMS_MAX', async () => {
       const overCapItems: MockActionItemRow[] = [];
       for (let i = 1; i <= DOCX_ACTION_ITEMS_MAX + 1; i += 1) {
         overCapItems.push({ id: makeUuid(10_000 + i), title: `Action ${i}`, who_parsed: null, when_parsed: null });
@@ -385,7 +385,7 @@ describe('minutes-docx hardening (#10585)', () => {
       });
 
       const err = await catchDomainError(() => minutesDocxDownload.handler(h.queryCtx, { meetingId: MEETING_ID, place: '' }));
-      expect(err.code).toBe('MINUTES_TOO_LARGE');
+      expect(err.code).toBe('TOO_MANY_ITEMS');
       expect(err.status).toBe(409);
     });
 
