@@ -315,6 +315,66 @@ describe('projects.portfolio_margin_audit (Wave 34B Slice 3)', () => {
       ),
     ).toBeNull();
 
+    // Prefix-overlap negative sign bypass: allowed -10.0 must NEVER strip minus off positive 105.0 (-105%)
+    const overlapInput = sampleInput({
+      currencyTotals: [
+        {
+          ...sampleInput().currencyTotals[0]!,
+          netMarginPct: '-10.0',
+        },
+      ],
+      overServicedRetainers: [
+        {
+          ...sampleInput().overServicedRetainers[0]!,
+          retainerHoursUsedPct: '105.0',
+          netMarginPct: '-10.0',
+        },
+      ],
+    });
+    expect(
+      verifyProjectMarginAuditOutput(
+        {
+          bullets: [
+            'Nhóm VND có 2 dự án với doanh thu 33.000.000 VND và lãi ròng -2.000.000 VND (-10%).',
+            'Gói bảo trì Minh An ghi nhận tỷ lệ dùng giờ -105% trên hạn mức.',
+          ],
+        },
+        overlapInput,
+      ),
+    ).toBeNull();
+
+    // 3-currency multi-billion deterministic output never truncates mid-number and passes verifier
+    const multiCurrencyInput = sampleInput({
+      currencyTotals: [
+        {
+          ...sampleInput().currencyTotals[0]!,
+          recognizedRevenueAmount: '12500000000.00',
+          netProfitAmount: '-1250000000.00',
+          netMarginPct: '-10.0',
+          effectiveHourlyRate: '1450000.00',
+        },
+        {
+          ...sampleInput().currencyTotals[1]!,
+          recognizedRevenueAmount: '450000.00',
+          netProfitAmount: '180000.00',
+          netMarginPct: '40.0',
+          effectiveHourlyRate: '185.50',
+        },
+        {
+          ...sampleInput().currencyTotals[1]!,
+          currency: 'EUR',
+          recognizedRevenueAmount: '320000.00',
+          netProfitAmount: '96000.00',
+          netMarginPct: '30.0',
+          effectiveHourlyRate: '140.25',
+        },
+      ],
+    });
+    const multiDet = buildDeterministicMarginAudit(multiCurrencyInput);
+    expect(multiDet.bullets.length).toBeGreaterThanOrEqual(2);
+    expect(multiDet.bullets.length).toBeLessThanOrEqual(6);
+    expect(verifyProjectMarginAuditOutput({ bullets: multiDet.bullets }, multiCurrencyInput)).not.toBeNull();
+
     // Em dash and en dash
     expect(
       verifyProjectMarginAuditOutput(

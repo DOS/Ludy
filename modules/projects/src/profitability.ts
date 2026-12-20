@@ -1119,7 +1119,7 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
         marginHealth: p.marginHealth,
       }));
 
-    const lowRateClients: ProjectPortfolioMarginAuditLowRateClient[] = profData.clients
+    const allLowRateClients = profData.clients
       .filter(
         (c) =>
           c.marginHealth === 'negative' ||
@@ -1139,7 +1139,9 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
           return b.totalLoggedMinutes - a.totalLoggedMinutes;
         }
         return (a.clientPartyName ?? '').localeCompare(b.clientPartyName ?? '');
-      })
+      });
+
+    const lowRateClients: ProjectPortfolioMarginAuditLowRateClient[] = allLowRateClients
       .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX)
       .map((c) => ({
         clientLabel: clampAuditLabel(c.clientPartyName),
@@ -1156,7 +1158,7 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
         effectiveHourlyRate: c.effectiveHourlyRate,
       }));
 
-    const hotspotCandidates = utilData.members
+    const allHotspotCandidates = utilData.members
       .filter(
         (m) =>
           m.status === 'overloaded' ||
@@ -1177,8 +1179,12 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
           if (billableDiff !== 0) return billableDiff;
         }
         return a.userId.localeCompare(b.userId);
-      })
-      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX);
+      });
+
+    const hotspotCandidates = allHotspotCandidates.slice(
+      0,
+      PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX,
+    );
 
     const utilizationHotspots: ProjectPortfolioMarginAuditUtilizationHotspot[] = hotspotCandidates.map(
       (m, index) => ({
@@ -1228,9 +1234,11 @@ export const projectsPortfolioMarginAuditInputs = defineQuery({
       truncated:
         profData.truncated ||
         utilData.truncated ||
+        profData.totalsByCurrency.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_CURRENCIES_MAX ||
         allOverServicedRetainers.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX ||
         allUnbilledWipProjects.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX ||
-        profData.clients.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX,
+        allLowRateClients.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX ||
+        allHotspotCandidates.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX,
     };
   },
 });

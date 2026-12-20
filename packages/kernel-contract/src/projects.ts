@@ -6655,7 +6655,7 @@ export type ProjectPortfolioMarginAuditState = (typeof PROJECT_PORTFOLIO_MARGIN_
 const refineMarginAuditWindow = <
   T extends { fromOn?: string | undefined; toOn?: string | undefined },
 >(
-  schema: z.ZodType<T>,
+  schema: z.ZodType<T, T>,
 ) =>
   schema
     .refine((v) => (v.fromOn === undefined) === (v.toOn === undefined), {

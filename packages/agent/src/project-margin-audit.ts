@@ -423,7 +423,7 @@ function stripAllowedNegativeValues(text: string, input: ProjectMarginAuditInput
   let out = text;
   for (const form of sortedForms) {
     const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`(?<!\\d)-\\s*${escaped}`, 'g'), form);
+    out = out.replace(new RegExp(`(?<![\\p{Nd}])-\\s*${escaped}(?![\\p{Nd}.,])`, 'gu'), form);
   }
   return out;
 }
@@ -465,8 +465,8 @@ export function buildDeterministicMarginAudit(
 
   const bullets: string[] = [];
 
-  // Bullet 1: Portfolio margin & per-currency totals (never mixing currencies).
-  const currencySummaries = currencyTotals.map((bucket) => {
+  // Bullet 1: Portfolio margin & per-currency totals (never mixing currencies, never clipping mid-number).
+  const fullCurrencySummaries = currencyTotals.map((bucket) => {
     const rev = `${formatPrimaryDecimal(bucket.recognizedRevenueAmount, language)} ${bucket.currency}`;
     const profit = `${formatPrimaryDecimal(bucket.netProfitAmount, language)} ${bucket.currency}`;
     const marginPart =
@@ -479,12 +479,40 @@ export function buildDeterministicMarginAudit(
       ? `${bucket.currency}: rev ${rev}, net ${profit}${marginPart}${ehrPart}`
       : `${bucket.currency}: doanh thu ${rev}, lãi ròng ${profit}${marginPart}${ehrPart}`;
   });
+  const compactCurrencySummaries = currencyTotals.map((bucket) => {
+    const rev = `${formatPrimaryDecimal(bucket.recognizedRevenueAmount, language)} ${bucket.currency}`;
+    const profit = `${formatPrimaryDecimal(bucket.netProfitAmount, language)} ${bucket.currency}`;
+    const marginPart =
+      bucket.netMarginPct !== null ? ` (${formatPrimaryDecimal(bucket.netMarginPct, language)}%)` : '';
+    return language === 'en'
+      ? `${bucket.currency}: rev ${rev}, net ${profit}${marginPart}`
+      : `${bucket.currency}: thu ${rev}, lãi ${profit}${marginPart}`;
+  });
 
-  const overviewLine =
+  const overviewPrefix =
     language === 'en'
-      ? `Margin snapshot (${dateLabel}): ${counts.managedProjectCount} projects (${counts.negativeMarginProjectCount} negative, ${counts.thinMarginProjectCount} thin). ${currencySummaries.join('; ')}.`
-      : `Tổng quan biên (${dateLabel}): ${counts.managedProjectCount} dự án (${counts.negativeMarginProjectCount} âm, ${counts.thinMarginProjectCount} mỏng). ${currencySummaries.join('; ')}.`;
-  bullets.push(plainLine(overviewLine, PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX).replace(EM_OR_EN_DASH_GLOBAL_RE, '-'));
+      ? `Margin snapshot (${dateLabel}): ${counts.managedProjectCount} projects (${counts.negativeMarginProjectCount} negative, ${counts.thinMarginProjectCount} thin).`
+      : `Tổng quan biên (${dateLabel}): ${counts.managedProjectCount} dự án (${counts.negativeMarginProjectCount} âm, ${counts.thinMarginProjectCount} mỏng).`;
+
+  const fullOverview = `${overviewPrefix} ${fullCurrencySummaries.join('; ')}.`;
+  const compactOverview = `${overviewPrefix} ${compactCurrencySummaries.join('; ')}.`;
+
+  if (fullOverview.length <= PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX) {
+    bullets.push(fullOverview.replace(EM_OR_EN_DASH_GLOBAL_RE, '-'));
+  } else if (compactOverview.length <= PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX) {
+    bullets.push(compactOverview.replace(EM_OR_EN_DASH_GLOBAL_RE, '-'));
+  } else {
+    bullets.push(overviewPrefix.replace(EM_OR_EN_DASH_GLOBAL_RE, '-'));
+    for (const summary of compactCurrencySummaries) {
+      if (bullets.length >= PROJECT_MARGIN_AUDIT_BULLETS_MAX - 1) break;
+      bullets.push(
+        plainLine(`${summary}.`, PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX).replace(
+          EM_OR_EN_DASH_GLOBAL_RE,
+          '-',
+        ),
+      );
+    }
+  }
 
   // Bullet 2: Over-serviced retainers (if any).
   const retainers = input.overServicedRetainers.slice(0, PROJECT_MARGIN_AUDIT_RETAINERS_MAX);
@@ -565,14 +593,15 @@ export function buildDeterministicMarginAudit(
     bullets.push(plainLine(hotspotLine, PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX).replace(EM_OR_EN_DASH_GLOBAL_RE, '-'));
   }
 
-  // Final bullet: Read-only human review action.
+  // Final bullet: Read-only human review action (keep 2..6 bullets cleanly without dropping the closing bullet).
   const closingLine =
     language === 'en'
       ? 'Read-only check: review over-serviced retainers, issue pending WIP invoices, and adjust renewal rate cards manually after manager approval.'
       : 'Bản kiểm tra chỉ đọc: rà soát gói định kỳ vượt giờ, lập hóa đơn cho khoản chưa xuất và tự điều chỉnh đơn giá gia hạn sau khi duyệt.';
-  bullets.push(plainLine(closingLine, PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX));
-
-  const bounded = bullets.slice(0, PROJECT_MARGIN_AUDIT_BULLETS_MAX);
+  const bounded = [
+    ...bullets.slice(0, PROJECT_MARGIN_AUDIT_BULLETS_MAX - 1),
+    plainLine(closingLine, PROJECT_MARGIN_AUDIT_BULLET_CHARS_MAX),
+  ];
   return { title, bullets: bounded, markdown: formatMarginAuditMarkdown(title, bounded) };
 }
 

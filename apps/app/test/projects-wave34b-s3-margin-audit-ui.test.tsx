@@ -485,4 +485,37 @@ describe('Wave 34B Slice 3: ProjectMarginAuditDialog, Trigger, Wiring & i18n (#1
       await domHarness.teardownScopedDom();
     }
   });
+
+  it('closes without firing an unrequested AI mutation for the new org when slug switches while open', async () => {
+    const onOpenChange = vi.fn();
+    state.mutationHandlers.set('projects.portfolioMarginAudit', () => Promise.resolve(SAMPLE_AUDIT));
+
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    try {
+      await act(async () => {
+        root.render(
+          wrap('vi', <ProjectMarginAuditDialog slug="org-a" open onOpenChange={onOpenChange} />),
+        );
+      });
+      expect(state.mutationCalls).toHaveLength(1);
+
+      state.currentOrg = 'org-b';
+      await act(async () => {
+        root.render(
+          wrap('vi', <ProjectMarginAuditDialog slug="org-b" open onOpenChange={onOpenChange} />),
+        );
+      });
+
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(state.mutationCalls).toHaveLength(1);
+    } finally {
+      await domHarness.teardownScopedDom();
+    }
+  });
 });

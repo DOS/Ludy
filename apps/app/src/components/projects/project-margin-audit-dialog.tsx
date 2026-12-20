@@ -156,11 +156,13 @@ function ProjectMarginAuditDialogContent({
 
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
+  const activeFiltersRef = useRef(filters);
+  activeFiltersRef.current = filters;
   const activeFiltersKeyRef = useRef(filtersKey);
   activeFiltersKeyRef.current = filtersKey;
   const prevSlugRef = useRef(slug);
   const requestSeqRef = useRef(0);
-  const fetchedKeyRef = useRef<string | null>(null);
+  const hasFetchedOnOpenRef = useRef(false);
 
   const [audit, setAudit] = useState<ProjectPortfolioMarginAuditResult | null>(initialAudit);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -221,35 +223,33 @@ function ProjectMarginAuditDialogContent({
   const triggerFetch = () => {
     setActionError(null);
     setCopyStatus(null);
-    generateAudit.mutate(buildAuditRequestPayload(locale, filters));
+    generateAudit.mutate(buildAuditRequestPayload(locale, activeFiltersRef.current));
   };
+
+  const generateMutate = generateAudit.mutate;
 
   useEffect(() => {
     if (prevSlugRef.current !== slug) {
       prevSlugRef.current = slug;
       requestSeqRef.current += 1;
+      hasFetchedOnOpenRef.current = true;
       setAudit(null);
       setActionError(null);
       setCopyStatus(null);
       onOpenChange(false);
+      return;
     }
-  }, [slug, onOpenChange]);
-
-  const generateMutate = generateAudit.mutate;
-
-  useEffect(() => {
     if (initialAudit) {
       setAudit(initialAudit);
       return;
     }
-    const fetchKey = `${slug}:${locale}:${filtersKey}`;
-    if (fetchedKeyRef.current !== fetchKey) {
-      fetchedKeyRef.current = fetchKey;
+    if (!hasFetchedOnOpenRef.current) {
+      hasFetchedOnOpenRef.current = true;
       setActionError(null);
       setCopyStatus(null);
-      generateMutate(buildAuditRequestPayload(locale, filters));
+      generateMutate(buildAuditRequestPayload(locale, activeFiltersRef.current));
     }
-  }, [initialAudit, generateMutate, slug, locale, filtersKey, filters]);
+  }, [slug, initialAudit, generateMutate, locale, onOpenChange]);
 
   const handleCopy = async () => {
     if (!audit) return;

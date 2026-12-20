@@ -167,11 +167,12 @@ export async function prepareProjectMarginAudit(
       markdown: out.markdown,
     });
   } catch (error: unknown) {
-    ticket.refund?.();
     if (error instanceof AiMeterMissingError) {
+      ticket.refund?.();
       throw error;
     }
     if (error instanceof AiBudgetExhaustedError) {
+      ticket.refund?.();
       return deterministicFallback('budget');
     }
     console.error(
