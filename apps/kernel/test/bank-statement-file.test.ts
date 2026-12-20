@@ -388,6 +388,23 @@ describe('readStatementFile', () => {
     expect(await tooManyPdf.run()).toEqual({ handled: true });
     expect(tooManyPdf.calls[0]?.input).toMatchObject({ status: 'failed' });
 
+    // 4b. PDF with a malformed dated transaction row fails closed rather than staging with missing transactions.
+    const malformedRowPdf = harness(pdfBytes, PDF, staged, {
+      extract: {
+        extract: async () =>
+          ({
+            ok: true,
+            kind: 'pdf_text',
+            text: `${vcbText}\n02/09/2026 | 5201.00002 | 500.000 | 500.000 | 12.000.000 | Dong loi ca no va co`,
+            pages: 1,
+          }) as never,
+      },
+    });
+    expect(await malformedRowPdf.run()).toEqual({ handled: true });
+    expect(malformedRowPdf.stages).toEqual([]);
+    expect(malformedRowPdf.calls[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(malformedRowPdf.calls[0]?.input['error'])).toContain('1 dòng giao dịch không đọc được');
+
     // 5. Already-read PDF (hasExtraction) and non-due re-read (due: false) return handled: true without calling extract.
     const neverExtract: ExtractClient = { extract: async () => Promise.reject(new Error('not called')) };
     const seenPdf = harness(pdfBytes, PDF, staged, { hasExtraction: true, extract: neverExtract });

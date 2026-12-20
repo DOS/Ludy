@@ -435,6 +435,12 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
       await record('failed', { error: TOO_MANY });
       return { handled: true };
     }
+    if (parsed.skippedRowCount > 0) {
+      await record('failed', {
+        error: `Sao kê PDF có ${vnNumber(parsed.skippedRowCount)} dòng giao dịch không đọc được; hãy kiểm tra lại tệp hoặc xuất tệp Excel/CSV từ ngân hàng để nhập đầy đủ`,
+      });
+      return { handled: true };
+    }
     if (parsed.rows.length === 0) return { handled: false };
     const rows = pdfStatementFileRows(parsed.rows);
     if ('tooLongRow' in rows) {

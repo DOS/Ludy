@@ -8941,13 +8941,13 @@ export function createRpcHandler(
         ),
         parse: os.financeMonthEnd.taxFilingReceipts.parse.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
+            const target = await runtime.query<TaxFilingReceiptParseTarget>('finance.tax_filing_receipt.parse', input, { actor, orgId });
             const limit = receiptParsesPerOrg.take(orgId);
             if (!limit.allowed) {
               throw new DomainError('RATE_LIMITED', 429, 'Đã đọc quá nhiều biên nhận trong phút này; hãy đợi một lát rồi thử lại', {
                 retryAfterSeconds: limit.retryAfterSeconds,
               });
             }
-            const target = await runtime.query<TaxFilingReceiptParseTarget>('finance.tax_filing_receipt.parse', input, { actor, orgId });
             // Defense-in-depth (#8257, #10904): enforce kernel.file.get and exact file ID + SHA-256 + storage binding at the RPC edge.
             const file = await runtime.query<{
               id: string;
