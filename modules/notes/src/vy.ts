@@ -10,7 +10,10 @@ import {
   MY_WORK_WEEK_CAPACITY_MAX_DAYS,
   NOTE_BODY_MAX,
   NOTE_KNOWLEDGE_QA_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX,
+  NOTE_WIKI_SOP_AUDIT_PAGES_MAX,
   PROJECT_TASK_MAP_LIMIT,
+  SOP_ONBOARDING_PACKS_MAX,
   TODO_DURATION_MAX,
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
@@ -44,7 +47,14 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { canOpen, insertRecordLink } from './links.ts';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
-import { assertAuthor, assertNotInTrash, clearsSopVerification, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
+import {
+  assertAuthor,
+  assertNotInTrash,
+  clearsSopVerification,
+  hasWholeOrgScope,
+  loadForChange,
+  recordNoteVersionSnapshot,
+} from './notes.ts';
 import { TODO_SUMMARY_COLUMNS, detailsOf, due, lockTodoSortOrder, placeFrontBatch, remindAt, todoSummaryRow } from './todos.ts';
 
 const MODULE = 'notes';
@@ -1643,6 +1653,367 @@ export const notesVyWeekPlanInputs = defineQuery({
   },
 });
 
+export interface NotesWikiSopAuditPageInput {
+  id: string;
+  title: string;
+  excerpt: string;
+  docKind: NoteDocKind;
+  sopStatus: NoteSopStatus | null;
+  reviewDueOn: string | null;
+  reviewOverdue: boolean;
+  verifiedAt: string | null;
+  parentNoteId: string | null;
+  childCount: number;
+  inboundLinkCount: number;
+  tags: string[];
+  updatedAt: string;
+  daysSinceUpdate: number;
+}
+
+export interface NotesWikiSopAuditPackInput {
+  id: string;
+  title: string;
+  roleLabel: string | null;
+  itemCount: number;
+  requiredItemCount: number;
+  assigneeCount: number;
+  completedAssignees: number;
+  pendingAckCount: number;
+  outdatedAckCount: number;
+  overdueAssignees: number;
+  itemNoteIds: string[];
+}
+
+export interface NotesWikiSopAuditInputs {
+  asOfDate: string;
+  notebookId: string | null;
+  notebookName: string | null;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  pages: NotesWikiSopAuditPageInput[];
+  packs: NotesWikiSopAuditPackInput[];
+  truncated: boolean;
+}
+
+function isoDateOnly(value: Date | string | null): string | null {
+  if (value === null) return null;
+  if (typeof value === 'string') return value.slice(0, 10);
+  return value.toISOString().slice(0, 10);
+}
+
+// Wave 34D Slice 3 (Refs #10721, ADR-0037): read-only input builder for metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter.
+// Structurally excludes private notes (`visibility = 'org'` only), requires whole-org writer scope (`viewer` -> 403),
+// caps scanned shared pages at 40 with bounded excerpts, and aggregates Onboarding SOP Pack completion with zero member PII.
+export const notesVyWikiSopAuditInputs = defineQuery({
+  name: 'notes.vy.wiki_sop_audit_inputs',
+  input: z.strictObject({
+    notebookId: zId.optional(),
+  }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<NotesWikiSopAuditInputs> => {
+    const userId = userOf(ctx.actor);
+    if (!(await hasWholeOrgScope(ctx.trx))) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên phạm vi toàn tổ chức mới kiểm tra được Wiki & SOP dùng chung');
+    }
+
+    let notebookId: string | null = null;
+    let notebookName: string | null = null;
+    if (input.notebookId !== undefined) {
+      const nb = await ctx.trx
+        .selectFrom('ludy_notes.notebook')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.notebookId)
+        .where('visibility', '=', 'org')
+        .executeTakeFirst();
+      if (!nb) {
+        throw new DomainError('NOTEBOOK_NOT_FOUND', 404, 'Không tìm thấy sổ ghi chú dùng chung này');
+      }
+      notebookId = nb.id;
+      notebookName = nb.name;
+    }
+
+    // Evaluate org/member AI gate using the same checks as notesVyStatus without leaking private state.
+    let aiAllowed = false;
+    let aiStopped = false;
+    let aiBudgetSpent = false;
+    if (ctx.installed(MODULE)) {
+      const [vyUseRes, agentRow] = await Promise.all([
+        sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx),
+        ctx.trx
+          .selectFrom('ludy_kernel.agent')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('kind', '=', 'member_vy')
+          .where('member_user_id', '=', userId)
+          .executeTakeFirst(),
+      ]);
+      const vyEnabled = vyUseRes.rows[0]?.ok === true && (!agentRow || agentRow.status === 'active');
+      if (vyEnabled) {
+        aiAllowed = true;
+        const agentId = agentRow?.id ?? null;
+        const [stoppedRes, budgetRes] = await Promise.all([
+          sql<{ stopped: boolean }>`
+            SELECT ludy_kernel.global_kill_switch_on('ai') OR EXISTS (
+              SELECT 1 FROM ludy_kernel.kill_switch k
+               WHERE k.org_id = ${ctx.orgId}::uuid
+                 AND k.released_at IS NULL
+                 AND (
+                   k.scope = 'org'
+                   OR (k.scope = 'module' AND k.target = ${MODULE})
+                   OR (${agentId}::uuid IS NOT NULL AND k.scope = 'agent' AND k.target = ${agentId}::text)
+                 )
+            ) AS stopped`.execute(ctx.trx),
+          sql<{ spent: boolean }>`
+            SELECT ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${MODULE}, ${agentId}::uuid) AS spent`
+            .execute(ctx.trx),
+        ]);
+        aiStopped = stoppedRes.rows[0]?.stopped === true;
+        aiBudgetSpent = budgetRes.rows[0]?.spent === true;
+      }
+    }
+
+    const now = new Date();
+    const asOfDate = zonedDate(DEFAULT_TIME_ZONE, now.getTime());
+
+    let notesQ = ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select([
+        'id',
+        'title',
+        'body',
+        'doc_kind',
+        'sop_status',
+        'review_due_on',
+        'verified_at',
+        'parent_note_id',
+        'linked_note_ids',
+        'tags',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('visibility', '=', 'org')
+      .where('deleted_at', 'is', null)
+      .where('archived_at', 'is', null)
+      .where((eb) => eb.or([eb('sop_status', 'is', null), eb('sop_status', '!=', 'archived')]));
+
+    if (notebookId !== null) {
+      notesQ = notesQ.where('notebook_id', '=', notebookId);
+    }
+
+    const [noteRowsRaw, packRows] = await Promise.all([
+      notesQ
+        .orderBy('updated_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(NOTE_WIKI_SOP_AUDIT_PAGES_MAX + 1)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_notes.sop_onboarding_pack')
+        .select(['id', 'title', 'role_label'])
+        .where('org_id', '=', ctx.orgId)
+        .where('active', '=', true)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(SOP_ONBOARDING_PACKS_MAX)
+        .execute(),
+    ]);
+
+    const truncated = noteRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PAGES_MAX;
+    const noteRows = truncated ? noteRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PAGES_MAX) : noteRowsRaw;
+
+    const childCountById = new Map<string, number>();
+    const inboundLinkCountById = new Map<string, number>();
+    const scannedIds = new Set(noteRows.map((r) => r.id));
+
+    for (const row of noteRows) {
+      if (row.parent_note_id && scannedIds.has(row.parent_note_id)) {
+        childCountById.set(row.parent_note_id, (childCountById.get(row.parent_note_id) ?? 0) + 1);
+      }
+      if (Array.isArray(row.linked_note_ids)) {
+        const seenTargets = new Set<string>();
+        for (const targetId of row.linked_note_ids) {
+          if (targetId === row.id || seenTargets.has(targetId) || !scannedIds.has(targetId)) continue;
+          seenTargets.add(targetId);
+          inboundLinkCountById.set(targetId, (inboundLinkCountById.get(targetId) ?? 0) + 1);
+        }
+      }
+    }
+
+    const msPerDay = 86_400_000;
+    const pages: NotesWikiSopAuditPageInput[] = noteRows.map((row) => {
+      const updatedDate = row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at);
+      const diffMs = Math.max(0, now.getTime() - updatedDate.getTime());
+      const daysSinceUpdate = Math.floor(diffMs / msPerDay);
+      const docKind = (row.doc_kind === 'sop' ? 'sop' : 'note') as NoteDocKind;
+      const sopStatus = (row.sop_status ?? null) as NoteSopStatus | null;
+      const reviewDueOn = isoDateOnly(row.review_due_on);
+      const verifiedAt = row.verified_at ? new Date(row.verified_at).toISOString() : null;
+      const excerpt = stripMarkdownForExcerpt(row.body).slice(0, NOTE_WIKI_SOP_AUDIT_EXCERPT_MAX);
+      return {
+        id: row.id,
+        title: row.title,
+        excerpt,
+        docKind,
+        sopStatus,
+        reviewDueOn,
+        reviewOverdue: isSopReviewOverdue(docKind, sopStatus, reviewDueOn, asOfDate),
+        verifiedAt,
+        parentNoteId: row.parent_note_id,
+        childCount: childCountById.get(row.id) ?? 0,
+        inboundLinkCount: inboundLinkCountById.get(row.id) ?? 0,
+        tags: Array.isArray(row.tags) ? row.tags : [],
+        updatedAt: updatedDate.toISOString(),
+        daysSinceUpdate,
+      };
+    });
+
+    const packs: NotesWikiSopAuditPackInput[] = [];
+    if (packRows.length > 0) {
+      const packIds = packRows.map((p) => p.id);
+      const [itemRows, assignmentRows] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_notes.sop_onboarding_pack_item as i')
+          .innerJoin('ludy_notes.note as n', (join) =>
+            join.onRef('n.org_id', '=', 'i.org_id').onRef('n.id', '=', 'i.note_id'),
+          )
+          .select([
+            'i.pack_id',
+            'i.note_id',
+            'i.required',
+            'n.revision',
+            'n.notebook_id',
+          ])
+          .where('i.org_id', '=', ctx.orgId)
+          .where('i.pack_id', 'in', packIds)
+          .where('n.visibility', '=', 'org')
+          .where('n.doc_kind', '=', 'sop')
+          .where('n.sop_status', '=', 'active')
+          .where('n.deleted_at', 'is', null)
+          .where('n.archived_at', 'is', null)
+          .orderBy('i.position', 'asc')
+          .orderBy('i.id', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_notes.sop_onboarding_assignment')
+          .select(['pack_id', 'assignee_user_id', 'due_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('pack_id', 'in', packIds)
+          .limit(500)
+          .execute(),
+      ]);
+
+      const itemsByPack = new Map<
+        string,
+        Array<{ noteId: string; required: boolean; revision: number; notebookId: string | null }>
+      >();
+      const allPackNoteIds = new Set<string>();
+      for (const item of itemRows) {
+        const list = itemsByPack.get(item.pack_id) ?? [];
+        list.push({
+          noteId: item.note_id,
+          required: Boolean(item.required),
+          revision: item.revision,
+          notebookId: item.notebook_id,
+        });
+        itemsByPack.set(item.pack_id, list);
+        allPackNoteIds.add(item.note_id);
+      }
+
+      const assignmentsByPack = new Map<string, Array<{ assigneeUserId: string; dueOn: string | null }>>();
+      const allAssigneeIds = new Set<string>();
+      for (const assignment of assignmentRows) {
+        const list = assignmentsByPack.get(assignment.pack_id) ?? [];
+        list.push({
+          assigneeUserId: assignment.assignee_user_id,
+          dueOn: isoDateOnly(assignment.due_on),
+        });
+        assignmentsByPack.set(assignment.pack_id, list);
+        allAssigneeIds.add(assignment.assignee_user_id);
+      }
+
+      const ackRows =
+        allPackNoteIds.size > 0 && allAssigneeIds.size > 0
+          ? await ctx.trx
+              .selectFrom('ludy_notes.note_read_ack')
+              .select(['user_id', 'note_id', 'acknowledged_revision'])
+              .where('org_id', '=', ctx.orgId)
+              .where('note_id', 'in', [...allPackNoteIds])
+              .where('user_id', 'in', [...allAssigneeIds])
+              .execute()
+          : [];
+
+      const ackByUserNote = new Map<string, number>();
+      for (const ack of ackRows) {
+        ackByUserNote.set(`${ack.user_id}:${ack.note_id}`, ack.acknowledged_revision);
+      }
+
+      for (const pack of packRows) {
+        const packItems = itemsByPack.get(pack.id) ?? [];
+        if (notebookId !== null && !packItems.some((item) => item.notebookId === notebookId)) {
+          continue;
+        }
+        const packAssignments = assignmentsByPack.get(pack.id) ?? [];
+        const requiredItems = packItems.filter((i) => i.required);
+        let completedAssignees = 0;
+        let pendingAckCount = 0;
+        let outdatedAckCount = 0;
+        let overdueAssignees = 0;
+
+        for (const assignment of packAssignments) {
+          let allRequiredDone = true;
+          let allItemsDone = true;
+          for (const item of packItems) {
+            const ackRev = ackByUserNote.get(`${assignment.assigneeUserId}:${item.noteId}`);
+            if (ackRev === undefined) {
+              pendingAckCount += 1;
+              allItemsDone = false;
+              if (item.required) allRequiredDone = false;
+            } else if (ackRev < item.revision) {
+              outdatedAckCount += 1;
+              allItemsDone = false;
+              if (item.required) allRequiredDone = false;
+            }
+          }
+          const completed =
+            requiredItems.length > 0 ? allRequiredDone : packItems.length > 0 && allItemsDone;
+          if (completed) {
+            completedAssignees += 1;
+          } else if (assignment.dueOn !== null && assignment.dueOn < asOfDate) {
+            overdueAssignees += 1;
+          }
+        }
+
+        packs.push({
+          id: pack.id,
+          title: pack.title,
+          roleLabel: pack.role_label,
+          itemCount: packItems.length,
+          requiredItemCount: requiredItems.length,
+          assigneeCount: packAssignments.length,
+          completedAssignees,
+          pendingAckCount,
+          outdatedAckCount,
+          overdueAssignees,
+          itemNoteIds: packItems.map((i) => i.noteId),
+        });
+      }
+    }
+
+    return {
+      asOfDate,
+      notebookId,
+      notebookName,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      pages,
+      packs,
+      truncated,
+    };
+  },
+});
+
 export const vyCommands = [noteAcceptSummary, todoAcceptSuggestions];
 export const vyQueries = [
   notesVyStatus,
@@ -1653,4 +2024,5 @@ export const vyQueries = [
   notesVyDailyReviewInputs,
   todoWeekCapacity,
   notesVyWeekPlanInputs,
+  notesVyWikiSopAuditInputs,
 ];

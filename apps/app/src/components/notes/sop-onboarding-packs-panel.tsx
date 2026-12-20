@@ -204,6 +204,11 @@ export function SopOnboardingPacksPanel({
     setDueOnDraft('');
   }, [resolvedPackId, slug]);
 
+  useEffect(() => {
+    setEditorOpen(false);
+    setDeleteTarget(null);
+  }, [slug]);
+
   const captureContext = (): PackMutationContext => ({
     originOrg: slug,
     originEpoch: getCacheEpoch(queryClient),

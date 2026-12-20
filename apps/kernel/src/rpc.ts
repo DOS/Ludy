@@ -423,6 +423,8 @@ import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
 import { prepareProjectMarginAudit, projectMarginAuditAi } from './project-margin-audit-ai.ts';
+import type { NotesWikiSopAuditInputs } from '@ludy/mod-notes';
+import { notesWikiSopAuditAi, prepareNotesWikiSopAudit } from './notes-wiki-sop-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
@@ -2079,6 +2081,15 @@ export function createRpcHandler(
       ? {
           projectMarginAudit:
             conversationReader.projectMarginAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const notesWikiSopAuditCoworker = notesWikiSopAuditAi(
+    conversationReader?.notesWikiSopAudit
+      ? {
+          notesWikiSopAudit:
+            conversationReader.notesWikiSopAudit.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -4948,6 +4959,23 @@ export function createRpcHandler(
         inNotes(context, (orgId, actor) =>
           runNotesAuditWiki({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
+      ),
+      wikiSopAudit: os.notes.wikiSopAudit.handler(({ context, input }) =>
+        inNotes(context, async (orgId, actor) => {
+          const source = await runtime.query<NotesWikiSopAuditInputs>(
+            'notes.vy.wiki_sop_audit_inputs',
+            input.notebookId !== undefined ? { notebookId: input.notebookId } : {},
+            { actor, orgId },
+          );
+          return prepareNotesWikiSopAudit(
+            notesWikiSopAuditCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+            { meter: aiMeter ? aiMeter(actor) : null },
+          );
+        }),
       ),
       dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
