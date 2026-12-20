@@ -88,7 +88,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'crm.quotes.defaults') return { defaultVat: '10%', hints: [] };
                 if (route === 'crm.quotes.list') return { items: [], nextCursor: null };
-                if (route === 'crm.quotes.setting') return { logoFileId: 'logo-1', phone: '0901234567', email: 'sales@acme.vn' };
+                if (route === 'crm.quotes.setting') return { logoFileId: 'logo-1', phone: '0901234567', email: 'sales@example.com' };
                 if (route === 'crm.quotes.presets.list') return [];
                 if (route === 'financeSalesOrders.settlement') return { items: [] };
                 if (route === 'sign.envelope.by_source') return { items: [] };
