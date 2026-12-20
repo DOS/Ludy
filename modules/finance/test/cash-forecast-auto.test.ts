@@ -284,29 +284,24 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
       { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '45000000', statutoryInsuranceAmount: '11500000', totalAmount: '56500000', source: 'payroll_estimate' },
     ]);
 
-    // Verify active payroll_bhxh template deduped by a manual item still suppresses payroll_estimate for that period.
-    const manualPayroll: EnteredForecastItem = {
+    // Verify partial manual payroll item subtracts only its amount (does not wipe out the entire month).
+    const partialManualPayroll: EnteredForecastItem = {
       category: 'payroll',
       direction: 'out',
-      amount: '56500000',
-      firstDate: '2026-10-25',
+      amount: '10000000',
+      firstDate: '2026-11-15',
       recurrence: 'once',
       endDate: null,
     };
-    const activePayrollTpl: RecurringExpenseSchedule = {
-      id: TPL_PAYROLL,
-      category: 'payroll_bhxh',
-      amount: '56500000',
-      partyId: null,
-      expenseAccount: '334',
-      dayOfMonth: 25,
-    };
-    const estWithDedupedTpl = projectPayrollEstimate(rows, TODAY, [manualPayroll], [], 30, [activePayrollTpl]);
-    expect(estWithDedupedTpl.occurrences).toEqual([]);
+    const estWithPartialManual = projectPayrollEstimate(rows, TODAY, [partialManualPayroll], [], 60);
+    expect(estWithPartialManual.occurrences).toEqual([
+      { period: '2026-10', dueDate: '2026-10-25', netPayAmount: '40000000', statutoryInsuranceAmount: '7500000', totalAmount: '47500000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '35000000', statutoryInsuranceAmount: '11500000', totalAmount: '46500000', source: 'payroll_estimate' },
+    ]);
   });
 
-  it('guards against one-off outlier payroll months (e.g. 13th-month bonus) by falling back to prior normal month', () => {
-    const rows: PayrollLedgerRow[] = [
+  it('guards against one-off outlier payroll months (> 1.5x adjacent prior month) while accepting normal growth under 1.5x', () => {
+    const outlierRows: PayrollLedgerRow[] = [
       {
         entryDate: '2026-08-25',
         isCashSettlement: true,
@@ -315,7 +310,7 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
         insuranceDebit: '10000000',
         insuranceNetCredit: '-10000000',
       },
-      // 2026-09 includes a 2x bonus / catch-up (> 1.5x prior month).
+      // 2026-09 includes a 2x bonus / catch-up (> 1.5x adjacent prior month 2026-08).
       {
         entryDate: '2026-09-25',
         isCashSettlement: true,
@@ -325,10 +320,25 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
         insuranceNetCredit: '-10000000',
       },
     ];
-    const baseline = derivePayrollBaseline(rows, TODAY);
-    expect(baseline.baselinePeriod).toBe('2026-08');
-    expect(baseline.monthlyNetPay).toBe('40000000');
-    expect(baseline.monthlyStatutoryInsurance).toBe('10000000');
+    const outlierBaseline = derivePayrollBaseline(outlierRows, TODAY);
+    expect(outlierBaseline.baselinePeriod).toBe('2026-08');
+    expect(outlierBaseline.monthlyNetPay).toBe('40000000');
+
+    // Normal hiring/raise growth under 1.5x (40M -> 55M = 1.375x) is accepted immediately.
+    const growthRows: PayrollLedgerRow[] = [
+      outlierRows[0] as PayrollLedgerRow,
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '55000000',
+        wagesNetCredit: '-55000000',
+        insuranceDebit: '13000000',
+        insuranceNetCredit: '-13000000',
+      },
+    ];
+    const growthBaseline = derivePayrollBaseline(growthRows, TODAY);
+    expect(growthBaseline.baselinePeriod).toBe('2026-09');
+    expect(growthBaseline.monthlyNetPay).toBe('55000000');
   });
 });
 

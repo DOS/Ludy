@@ -147,10 +147,14 @@ async function loadRecurringDedupSignals(
   currency: string,
   templates: readonly RecurringExpenseSchedule[],
   months: readonly string[],
-): Promise<RecurringExpenseDedupSignals> {
+): Promise<{ signals: RecurringExpenseDedupSignals; truncated: boolean }> {
   if (templates.length === 0) {
-    return { postedTemplatePeriods: new Set<string>(), postedPartyAmounts: [], postedAccountAmounts: [] };
+    return {
+      signals: { postedTemplatePeriods: new Set<string>(), postedPartyAmounts: [], postedAccountAmounts: [] },
+      truncated: false,
+    };
   }
+  let hitLimit = false;
   const templateIds = templates.map((t) => t.id);
   const firstMonthStart = `${today.slice(0, 7)}-01`;
 
@@ -173,10 +177,11 @@ async function loadRecurringDedupSignals(
           AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
       )
     ORDER BY g.period_ym ASC, g.template_id ASC
-    LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx);
+    LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx);
 
+  if (generated.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
   const postedTemplatePeriods = new Set<string>();
-  for (const row of generated.rows) {
+  for (const row of generated.rows.slice(0, DEDUP_ROWS_MAX)) {
     postedTemplatePeriods.add(`${row.template_id}:${row.period_ym}`);
   }
 
@@ -195,7 +200,7 @@ async function loadRecurringDedupSignals(
           AND v.voucher_date <= ${today}::date
           AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
         ORDER BY v.voucher_date DESC, v.id DESC
-        LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx),
+        LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx),
       sql<{ party_id: string; period_ym: string; amount: string }>`
         SELECT d.party_id, pg_catalog.to_char(d.invoice_date, 'YYYY-MM') AS period_ym, d.total::text AS amount
         FROM ludy_finance.purchase_document d
@@ -208,10 +213,11 @@ async function loadRecurringDedupSignals(
           AND d.invoice_date <= ${today}::date
           AND NOT ${reversedSource('d', 'finance.purchase_document')}
         ORDER BY d.invoice_date DESC, d.id DESC
-        LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx),
+        LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx),
     ]);
-    for (const r of vouchers.rows) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
-    for (const r of docs.rows) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
+    if (vouchers.rows.length > DEDUP_ROWS_MAX || docs.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
+    for (const r of vouchers.rows.slice(0, DEDUP_ROWS_MAX)) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
+    for (const r of docs.rows.slice(0, DEDUP_ROWS_MAX)) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
   }
 
   // Account-level voucher dedup excludes vouchers already matched by party_id above so one voucher cannot suppress two distinct templates.
@@ -238,20 +244,24 @@ async function loadRecurringDedupSignals(
         WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
       )
     ORDER BY je.entry_date DESC, je.id DESC
-    LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx);
+    LIMIT ${DEDUP_ROWS_MAX + 1}`.execute(ctx.trx);
 
-  const postedAccountAmounts = accountVouchers.rows.map((r) => ({
+  if (accountVouchers.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
+  const postedAccountAmounts = accountVouchers.rows.slice(0, DEDUP_ROWS_MAX).map((r) => ({
     expenseAccount: r.expense_account,
     period: r.period_ym,
     amount: r.amount,
   }));
 
-  return { postedTemplatePeriods, postedPartyAmounts, postedAccountAmounts };
+  return {
+    signals: { postedTemplatePeriods, postedPartyAmounts, postedAccountAmounts },
+    truncated: hitLimit,
+  };
 }
 
 // Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
 // Under TT133, 3385 is unemployment insurance (BHTN) and 3386 is deposits received; under TT99/TT200, 3386 is BHTN and 3385 is equitization payables.
-async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<PayrollLedgerRow[]> {
+async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<{ rows: PayrollLedgerRow[]; truncated: boolean }> {
   const lookback = addDays(today, -PAYROLL_LOOKBACK_DAYS);
   const books = await booksOn(ctx, entity, today);
   const unemploymentPrefix = books.regime === 'tt133' ? '3385%' : '3386%';
@@ -297,16 +307,20 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
       )
     GROUP BY je.id, je.entry_date
     ORDER BY je.entry_date DESC, je.id DESC
-    LIMIT ${PAYROLL_ROWS_MAX}`.execute(ctx.trx);
+    LIMIT ${PAYROLL_ROWS_MAX + 1}`.execute(ctx.trx);
 
-  return rows.map((r) => ({
-    entryDate: r.entry_date,
-    isCashSettlement: Boolean(r.is_cash_settlement),
-    wagesDebit: r.wages_debit,
-    wagesNetCredit: r.wages_net_credit,
-    insuranceDebit: r.insurance_debit,
-    insuranceNetCredit: r.insurance_net_credit,
-  }));
+  const isTruncated = rows.length > PAYROLL_ROWS_MAX;
+  return {
+    truncated: isTruncated,
+    rows: rows.slice(0, PAYROLL_ROWS_MAX).map((r) => ({
+      entryDate: r.entry_date,
+      isCashSettlement: Boolean(r.is_cash_settlement),
+      wagesDebit: r.wages_debit,
+      wagesNetCredit: r.wages_net_credit,
+      insuranceDebit: r.insurance_debit,
+      insuranceNetCredit: r.insurance_net_credit,
+    })),
+  };
 }
 
 // The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity, plus any open FCT 10-day deadlines within 90 days (#9886).
@@ -489,15 +503,16 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   if (derivedTax.truncated) truncated = true;
 
   const months = horizonMonths(today, CASH_FORECAST_DAYS);
-  const [entered, recurringResult, payrollRows, markers] = await Promise.all([
+  const [entered, recurringResult, payrollResult, markers] = await Promise.all([
     enteredItems(ctx, entity),
     loadActiveRecurringTemplates(ctx, entity),
     loadPayrollLedgerRows(ctx, entity, today),
     taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
   ]);
-  if (recurringResult.truncated) truncated = true;
+  if (recurringResult.truncated || payrollResult.truncated) truncated = true;
   const recurringTemplates = recurringResult.templates;
-  const recurringDedup = await loadRecurringDedupSignals(ctx, entity, today, currency, recurringTemplates, months);
+  const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, currency, recurringTemplates, months);
+  if (recurringDedupResult.truncated) truncated = true;
 
   return buildCashForecast({
     legalEntityId: entity,
@@ -514,8 +529,8 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     includeTaxEstimates,
     entered,
     recurringTemplates,
-    recurringDedup,
-    payrollRows,
+    recurringDedup: recurringDedupResult.signals,
+    payrollRows: payrollResult.rows,
     truncated,
   });
 }
