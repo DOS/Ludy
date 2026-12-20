@@ -40,9 +40,10 @@ export interface BookingDetailSheetProps {
   open: boolean;
   booking: BookingItem | null;
   loading?: boolean;
+  error?: unknown;
   slug: string;
   zone: string;
-  userId?: string | undefined;
+  userId?: string | null | undefined;
   editor: boolean;
   nameOf: (userId: string) => string | null;
   initialTab?: BookingDetailTab;
@@ -53,6 +54,7 @@ export function BookingDetailSheet({
   open,
   booking,
   loading = false,
+  error,
   slug,
   zone,
   userId,
@@ -81,7 +83,7 @@ export function BookingDetailSheet({
   const aiEnabled = isCrmAiEnabled();
   const when = booking ? whenOf({ start: booking.startsAt, end: booking.endsAt }, zone, locale) : '';
   const name = booking ? `${booking.eventType.title}, ${when}` : '';
-  const rowLabel = booking ? (booking.visitor.name ? `${booking.visitor.name}, ${name}` : name) : '';
+  const rowLabel = booking ? `${booking.visitor.name ?? t('erased')}, ${name}` : '';
   const hosts = booking
     ? booking.hostUserIds
         .map(nameOf)
@@ -161,7 +163,9 @@ export function BookingDetailSheet({
         </SheetHeader>
 
         <SheetBody>
-          {loading ? (
+          {error ? (
+            <ErrorText>{errorMessage(error)}</ErrorText>
+          ) : loading ? (
             <p className="text-sm text-muted-foreground" role="status">
               {tCommon('loading')}
             </p>
@@ -198,7 +202,7 @@ export function BookingDetailSheet({
                       <div className="space-y-0.5">
                         <dt className="text-xs text-muted-foreground">{t('detail.email')}</dt>
                         <dd className="break-all text-foreground">
-                          <a href={`mailto:${booking.visitor.email}`} className="text-link underline-offset-4 hover:underline">
+                          <a href={`mailto:${booking.visitor.email}`} className={`inline-flex items-center text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
                             {booking.visitor.email}
                           </a>
                         </dd>
@@ -208,7 +212,7 @@ export function BookingDetailSheet({
                       <div className="space-y-0.5">
                         <dt className="text-xs text-muted-foreground">{t('detail.phone')}</dt>
                         <dd className="text-foreground">
-                          <a href={`tel:${booking.visitor.phone.replace(/[^\d+]/g, '')}`} className="text-link underline-offset-4 hover:underline">
+                          <a href={`tel:${booking.visitor.phone.replace(/[^\d+]/g, '')}`} className={`inline-flex items-center text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
                             {booking.visitor.phone}
                           </a>
                         </dd>
@@ -223,7 +227,7 @@ export function BookingDetailSheet({
                               href={booking.meeting.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-link underline-offset-4 hover:underline"
+                              className={`inline-flex items-center text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
                             >
                               {t('meet.join')}
                             </a>
@@ -345,6 +349,10 @@ export function BookingDetailSheet({
                       </p>
                     ) : (
                       <>
+                        <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground" data-testid="booking-detail-prep-context">
+                          <p className="font-medium text-foreground">{booking.eventType.title}</p>
+                          <p className="mt-0.5">{t('detail.prepReadyHint', { when })}</p>
+                        </div>
                         <PreMeetingBriefSection slug={slug} bookingId={booking.id} canEdit={editor} compact />
                         {editor && <BookingPrepCard booking={booking} slug={slug} />}
                         <ContactMeetingFacts

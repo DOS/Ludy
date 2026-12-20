@@ -20561,6 +20561,7 @@ export const en = {
       tabNotes: 'Notes',
       aiOffTitle: 'AI is turned off for this organization',
       aiOffHint: 'All booking metadata, linked deal details, meeting history and notes remain available from your records.',
+      prepReadyHint: 'Scheduled for {when}. Meeting briefs and contact history appear here as they become available.',
       prepUnavailable: 'Meeting preparation is only available for confirmed bookings.',
       notFoundTitle: 'This booking is not in the current list.',
       notFoundHint: 'It may be under Past, Whole business scope, or no longer available.',

@@ -20582,6 +20582,7 @@ export const vi = {
       tabNotes: 'Ghi chú',
       aiOffTitle: 'AI đang tắt cho tổ chức này',
       aiOffHint: 'Bạn vẫn xem đầy đủ thông tin lịch hẹn, deal liên kết, lịch sử cuộc hẹn và ghi chú từ dữ liệu sẵn có.',
+      prepReadyHint: 'Lịch hẹn diễn ra lúc {when}. Các bản chuẩn bị và lịch sử liên quan sẽ hiển thị tại đây.',
       prepUnavailable: 'Lịch hẹn này không còn ở trạng thái đã xác nhận nên không tạo bản chuẩn bị họp.',
       notFoundTitle: 'Không tìm thấy lịch hẹn này trong danh sách hiện tại.',
       notFoundHint: 'Lịch hẹn có thể nằm ở mục Đã qua, phạm vi Cả doanh nghiệp, hoặc đã bị hủy.',

@@ -165,7 +165,7 @@ const makeEventType = (id: string, over: Partial<EventType> = {}): EventType => 
   durationMin: 30,
   bufferBeforeMin: 0,
   bufferAfterMin: 0,
-  minNoticeHours: 2,
+  minNoticeMin: 120,
   horizonDays: 30,
   dailyLimit: null,
   dueBackDays: null,
@@ -222,8 +222,8 @@ function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 }
 
 function seedBookingsWorkspace(bookings: BookingItem[], eventTypes: EventType[], role: 'owner' | 'member' | 'viewer' = 'owner') {
-  qcState.current.setQueryData(['auth', 'me'], { user: { id: HOST_ID } });
-  qcState.current.setQueryData(['org', 'get'], { name: 'Acme', role, members: MEMBERS });
+  qcState.current.setQueryData(['me', 'get'], { userId: HOST_ID, orgs: [{ slug: 'acme', role }] });
+  qcState.current.setQueryData(['org', 'get'], { name: 'Acme', slug: 'acme', role, members: MEMBERS });
   qcState.current.setQueryData(['crm', 'bookings', 'list'], bookings);
   qcState.current.setQueryData(['crm', 'eventTypes', 'list'], eventTypes);
 }
@@ -377,8 +377,15 @@ describe('CRM UX Wave 2 Slice 2 (#10658): Bookings & Event-Types modernization',
     expect(html).toContain('data-testid="booking-detail-deal"');
     expect(html).toContain(`href="/acme/deals/${DEAL_ID}"`);
     expect(html).toContain('data-testid="booking-detail-ai-off-fallback"');
+    expect(html).toContain('data-testid="booking-detail-prep-context"');
     expect(html).toContain('data-testid="booking-detail-tab-prep"');
     expect(html).toContain('data-testid="booking-detail-tab-notes"');
+
+    // When AI is enabled and no brief data is loaded yet, prep tab still renders deterministic context.
+    configState.current = { ...configState.current, aiEnabled: true };
+    const aiOnHtml = render(<BookingsPage />);
+    expect(aiOnHtml).not.toContain('data-testid="booking-detail-ai-off-fallback"');
+    expect(aiOnHtml).toContain('data-testid="booking-detail-prep-context"');
 
     // Strictly valid HTML <dl>: direct children must be <div> wrapping <dt>/<dd>, never bare <p> or <button>.
     const dlMatch = html.match(/<dl[^>]*data-testid="booking-detail-meta"[^>]*>([\s\S]*?)<\/dl>/);

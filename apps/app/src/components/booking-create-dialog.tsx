@@ -88,6 +88,7 @@ export function BookingCreateDialog({
       testId="booking-create-dialog"
       submitTestId="booking-create-submit"
       submitLabel={t('submit')}
+      wide
       busy={create.isPending}
       dirty={Boolean(selectedContact || selectedSlot || note.trim())}
       submitDisabled={!chosenType || !selectedContact || !selectedSlot}

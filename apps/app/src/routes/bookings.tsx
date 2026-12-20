@@ -6,7 +6,7 @@
 // viewer's own zone; each row names its hosts.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   defaultBookingEventTypeInput,
@@ -212,7 +212,7 @@ function BookingRow({
   );
   const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
   const name = `${b.eventType.title}, ${when}`;
-  const rowLabel = b.visitor.name ? `${b.visitor.name}, ${name}` : name;
+  const rowLabel = `${b.visitor.name ?? t('erased')}, ${name}`;
   const ended = Date.parse(b.endsAt) <= now;
   const canUndoNoShow = b.status === 'no_show' && b.noShowAt !== null && now - Date.parse(b.noShowAt) <= NO_SHOW_UNDO_WINDOW_MS;
   const canRebookInvite = editor && (b.status === 'no_show' || b.status === 'cancelled') && b.rebookInvitedAt === null && b.eventType.active && b.visitor.email !== null;
@@ -225,18 +225,7 @@ function BookingRow({
       <TableRow data-testid="booking-row">
         <TableCell className="text-sm font-medium text-foreground">
           <div className="space-y-1">
-            <button
-              type="button"
-              onClick={() => onOpenDetail(b.id, 'prep')}
-              aria-label={t('detail.openOf', { name: rowLabel })}
-              className={cn(
-                'rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50',
-                PHONE_TARGET,
-              )}
-              data-testid="booking-row-time"
-            >
-              {when}
-            </button>
+            <span>{when}</span>
             {b.status === 'confirmed' && b.meeting.state === 'ready' && b.meeting.url && (
               <div>
                 <a
@@ -529,17 +518,22 @@ export function BookingsPage() {
   );
   const [detailTab, setDetailTab] = useState<BookingDetailTab>('prep');
 
+  const prevSearchRef = useRef({ period: search.period, tab: search.tab, booking: search.booking });
   useEffect(() => {
-    if (search.period === 'past' || search.period === 'upcoming') setPeriod(search.period);
-  }, [search.period]);
-  useEffect(() => {
-    if (search.tab === 'event-types' || search.tab === 'bookings') setActiveTab(search.tab);
-  }, [search.tab]);
-  useEffect(() => {
-    if (typeof search.booking === 'string' && BOOKING_UUID_RE.test(search.booking)) {
-      setSelectedBookingId(search.booking.toLowerCase());
+    const prev = prevSearchRef.current;
+    if (search.period !== prev.period) {
+      setPeriod(search.period === 'past' ? 'past' : 'upcoming');
     }
-  }, [search.booking]);
+    if (search.tab !== prev.tab) {
+      setActiveTab(search.tab === 'event-types' ? 'event-types' : 'bookings');
+    }
+    if (search.booking !== prev.booking) {
+      setSelectedBookingId(
+        typeof search.booking === 'string' && BOOKING_UUID_RE.test(search.booking) ? search.booking.toLowerCase() : null,
+      );
+    }
+    prevSearchRef.current = { period: search.period, tab: search.tab, booking: search.booking };
+  }, [search.period, search.tab, search.booking]);
 
   const [scope, setScope] = useState<Scope>('mine');
   const [filter, setFilter] = useState<BookingFilterState>(EMPTY_BOOKING_FILTER);
@@ -553,7 +547,7 @@ export function BookingsPage() {
   const manager = org.data?.role === 'owner' || org.data?.role === 'admin';
   const bookings = useQuery({
     ...orpc.crm.bookings.list.queryOptions({ input: { scope: manager ? scope : 'mine', period, withSuggestions: true } }),
-    enabled: org.data !== undefined,
+    enabled: org.data !== undefined && (activeTab === 'bookings' || selectedBookingId !== null),
     // A Google Meet that is still being made (C7, #1375) settles within minutes and sends no stream hint: while a listed booking waits for it, the list is read again.
     // A cancelled booking never settles, so only confirmed ones keep the poll going.
     refetchInterval: (query) => (query.state.data?.some((b) => b.status === 'confirmed' && b.meeting.state === 'pending') ? MEET_POLL_MS : false),
@@ -604,6 +598,13 @@ export function BookingsPage() {
     }
     return [...byId.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [link.types, bookings.data]);
+
+  useEffect(() => {
+    if (!filter.eventTypeId || !bookings.isSuccess) return;
+    if (!eventTypeOptions.some(([id]) => id === filter.eventTypeId)) {
+      setFilter((prev) => (prev.eventTypeId === filter.eventTypeId ? { ...prev, eventTypeId: '' } : prev));
+    }
+  }, [filter.eventTypeId, bookings.isSuccess, eventTypeOptions]);
 
   const popoverFilterCount = countPopoverBookingFilters(filter);
   const activeFilters = hasActiveBookingFilters(filter);
@@ -816,6 +817,7 @@ export function BookingsPage() {
                           <NativeSelect
                             id="booking-filter-status"
                             size="sm"
+                            className="w-full"
                             value={filter.status}
                             onChange={(e) => setFilter((prev) => ({ ...prev, status: e.target.value as BookingStatusFilter }))}
                             data-testid="booking-filter-status"
@@ -834,6 +836,7 @@ export function BookingsPage() {
                           <NativeSelect
                             id="booking-filter-event-type"
                             size="sm"
+                            className="w-full"
                             value={filter.eventTypeId}
                             onChange={(e) => setFilter((prev) => ({ ...prev, eventTypeId: e.target.value }))}
                             data-testid="booking-filter-event-type"
@@ -854,6 +857,7 @@ export function BookingsPage() {
                           <NativeSelect
                             id="booking-filter-deal"
                             size="sm"
+                            className="w-full"
                             value={filter.deal}
                             onChange={(e) => setFilter((prev) => ({ ...prev, deal: e.target.value as BookingDealFilter }))}
                             data-testid="booking-filter-deal"
@@ -872,6 +876,7 @@ export function BookingsPage() {
                           <NativeSelect
                             id="booking-filter-review"
                             size="sm"
+                            className="w-full"
                             value={filter.review}
                             onChange={(e) => setFilter((prev) => ({ ...prev, review: e.target.value as BookingReviewFilter }))}
                             data-testid="booking-filter-review"
@@ -997,15 +1002,16 @@ export function BookingsPage() {
           {activeTab === 'event-types' ? (
             org.error ? (
               <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
-            ) : !org.data ? (
+            ) : !org.data || !userId ? (
               <TableSkeleton columns={4} />
             ) : (
               <EventTypesCard
+                key={`event-types:${slug}`}
                 variant="workspace"
                 slug={slug}
                 orgName={org.data.name}
                 members={org.data.members}
-                me={userId ?? ''}
+                me={userId}
                 role={org.data.role}
               />
             )
@@ -1015,9 +1021,11 @@ export function BookingsPage() {
 
       {selectedBookingId !== null && (
         <BookingDetailSheet
+          key={selectedBookingId}
           open={selectedBookingId !== null}
           booking={selectedBooking}
-          loading={bookings.isPending}
+          loading={!org.error && !bookings.error && (org.isPending || bookings.isPending)}
+          error={org.error ?? bookings.error}
           slug={slug}
           zone={zone}
           userId={userId}
