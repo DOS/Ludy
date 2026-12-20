@@ -1467,6 +1467,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrAttendancePayBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-10: 3/5 nhân sự đạt thưởng Chuyên cần, 1 nhân sự suýt đạt, 1 nhân sự vượt trần miễn thuế phụ cấp ăn trưa 1.200.000 đồng và 1/2 chi nhánh tăng chi phí nhân công.',
+        highlights: [
+          'E1 suýt đạt thưởng 500.000 đồng do đi trễ 1 lần; E2 có 200.000 đồng phụ cấp ăn trưa chịu thuế.',
+          'B1 có chi phí nhân công 60.000.000 đồng, tăng 33,3% so với 45.000.000 đồng tháng trước.',
+        ],
+        nextActions: [
+          'HR kiểm tra lại chấm công của E1 và chủ doanh nghiệp rà soát chi phí điều chuyển tại B1 trước khi duyệt kỳ lương.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

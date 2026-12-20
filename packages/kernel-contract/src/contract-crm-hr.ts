@@ -32,6 +32,16 @@ import {
   zHrAttendanceBonusPolicyRef,
   zHrAttendanceBonusPolicyUpdate,
   zHrAttendanceBonusPolicyView,
+  zHrAttendancePayPreviewAsk,
+  zHrAttendancePayPreviewResult,
+  zHrBranchPayrollCostAsk,
+  zHrBranchPayrollCostExportAsk,
+  zHrBranchPayrollCostExportResult,
+  zHrBranchPayrollCostResult,
+  zHrRunSyncAttendancePay,
+  zHrRunSyncAttendancePayResult,
+  zHrSelfAttendancePayAsk,
+  zHrSelfAttendancePayResult,
 } from './hr-stage39a.ts';
 import { z } from 'zod';
 import {
@@ -1580,6 +1590,9 @@ export const hrContract = {
         cancel: oc.input(zHrAttendanceCorrectionRef).output(zHrAttendanceCorrectionActionResult),
       },
     },
+    attendancePay: {
+      get: oc.input(zHrSelfAttendancePayAsk).output(zHrSelfAttendancePayResult),
+    },
     kiosk: {
       pin: {
         status: oc.input(zHrSelfKioskPinStatus).output(zHrSelfKioskPinStatusResult),
@@ -2022,6 +2035,7 @@ export const hrContract = {
       syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
       syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
+      syncAttendancePay: oc.input(zHrRunSyncAttendancePay).output(zHrRunSyncAttendancePayResult),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
       variance: oc.input(zHrPayrollVarianceQuery).output(zHrPayrollVarianceView),
       varianceDigest: oc.input(zHrPayrollVarianceDigestAsk).output(zHrPayrollVarianceDigestResult),
@@ -2037,6 +2051,13 @@ export const hrContract = {
       create: oc.input(zHrAttendanceBonusPolicyCreate).output(zHrAttendanceBonusPolicyActionResult),
       update: oc.input(zHrAttendanceBonusPolicyUpdate).output(zHrAttendanceBonusPolicyActionResult),
       archive: oc.input(zHrAttendanceBonusPolicyRef).output(zHrAttendanceBonusPolicyActionResult),
+    },
+    attendancePay: {
+      preview: oc.input(zHrAttendancePayPreviewAsk).output(zHrAttendancePayPreviewResult),
+    },
+    branchCost: {
+      get: oc.input(zHrBranchPayrollCostAsk).output(zHrBranchPayrollCostResult),
+      exportXlsx: oc.input(zHrBranchPayrollCostExportAsk).output(zHrBranchPayrollCostExportResult),
     },
     kpiCommissions: {
       list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),

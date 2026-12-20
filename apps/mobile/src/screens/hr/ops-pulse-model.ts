@@ -338,6 +338,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.kiosk-offline-pending';
     case 'kiosk-anomaly-review':
       return 'hr.ops.feed.items.kiosk-anomaly-review';
+    case 'chuyen-can-near-miss':
+      return 'hr.ops.feed.items.chuyen-can-near-miss';
+    case 'branch-cost-spike':
+      return 'hr.ops.feed.items.branch-cost-spike';
   }
 }
 
@@ -387,6 +391,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.kioskOfflinePending';
     case 'kioskAnomalyReview':
       return 'hr.ops.feed.brief.kioskAnomalyReview';
+    case 'chuyenCanNearMiss':
+      return 'hr.ops.feed.brief.chuyenCanNearMiss';
+    case 'branchCostSpike':
+      return 'hr.ops.feed.brief.branchCostSpike';
   }
 }
 

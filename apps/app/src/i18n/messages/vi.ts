@@ -7543,6 +7543,8 @@ export const vi = {
         'overtime-cap-risk': 'Nhân sự sắp đạt hoặc vượt trần làm thêm Điều 107',
         'kiosk-offline-pending': 'Lượt chấm công kiosk ngoại tuyến chờ duyệt',
         'kiosk-anomaly-review': 'Cảnh báo bất thường chấm công kiosk cần rà soát',
+        'chuyen-can-near-miss': 'Nhân sự sát ngưỡng thưởng chuyên cần trong tháng',
+        'branch-cost-spike': 'Chi nhánh tăng chi phí lương vượt 20% so với tháng trước',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -7567,6 +7569,8 @@ export const vi = {
         overtimeCapRisk: '{count, plural, other {Có # nhân sự gần hoặc vượt giới hạn làm thêm Điều 107 (12g/ngày, 40g/tháng, 200g/300g/năm).}}',
         kioskOfflinePending: '{count, plural, other {Có # lượt chấm công kiosk ngoại tuyến đang chờ quản lý xác nhận trước khi chốt công.}}',
         kioskAnomalyReview: '{count, plural, other {Phát hiện # dấu hiệu bất thường chấm công kiosk (sai PIN nhiều lần, lệch giờ hoặc dồn lượt) cần rà soát.}}',
+        chuyenCanNearMiss: '{count, plural, other {Có # nhân sự sát ngưỡng thưởng chuyên cần trong tháng cần rà soát trước khi chốt lương.}}',
+        branchCostSpike: '{count, plural, other {Có # chi nhánh tăng chi phí lương vượt 20% so với tháng trước cần rà soát.}}',
       },
     },
   },
@@ -28034,6 +28038,7 @@ export const vi = {
       hr_self_payslip_variance_explain: '{finance} giải thích biến động phiếu lương theo tháng từ phần trăm và mã nguyên nhân (không gửi PII hay số tiền VND)',
       hr_payroll_close_audit: '{finance} rà soát cổng chốt lương và kiểm tra sẵn sàng trước chi trả theo tháng từ trạng thái tổng hợp (không gửi PII hay số tiền VND)',
       hr_team_manager_coverage_advise: '{finance} tư vấn ưu tiên duyệt đơn và rủi ro độ phủ nhân sự cho quản lý bộ phận từ dữ liệu ẩn danh (không gửi tên, lương hay PII)',
+      hr_attendance_pay_brief: 'Tóm tắt thưởng chuyên cần, phụ cấp theo ngày công và biến động lương chi nhánh (chỉ mã ẩn danh E1..En, B1..Bn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -43536,6 +43541,9 @@ export const vi = {
           get: 'Xem chi tiết một kỳ bảng chấm công tháng đã phát hành của chính bạn',
           list: 'Xem danh sách các kỳ bảng chấm công tháng đã phát hành hoặc đã khóa của bạn',
         },
+        attendance_pay: {
+          get: 'Xem tiến độ thưởng chuyên cần và phụ cấp theo ngày công lũy kế trong tháng của chính bạn',
+        },
         pulse: {
           list: 'Xem các đợt khảo sát gắn kết eNPS ẩn danh dành cho bạn',
           submit: 'Gửi phản hồi khảo sát gắn kết eNPS ẩn danh một lần duy nhất',
@@ -43835,6 +43843,7 @@ export const vi = {
           sync_overtime: 'Đồng bộ giờ làm thêm đã duyệt vào bảng lương đang soạn',
           sync_stage6b: 'Đồng bộ tạm ứng lương và truy lĩnh/bù trừ đã duyệt vào bảng lương đang soạn',
           sync_stage8c: 'Đồng bộ phụ cấp định kỳ và thưởng KPI/hoa hồng đã duyệt vào bảng lương đang soạn',
+          sync_attendance_pay: 'Đồng bộ thưởng chuyên cần và phụ cấp theo ngày công từ chấm công vào bảng lương đang soạn',
           thirteenth_month_preview: 'Xem trước tính lương tháng 13 theo tỷ lệ cho bảng lương đang soạn',
           variance: 'Đối chiếu biến động bảng lương theo tháng với kỳ đối chiếu',
         },
@@ -43853,6 +43862,13 @@ export const vi = {
           create: 'Tạo chính sách thưởng chuyên cần theo công ty, chi nhánh hoặc phòng ban',
           list: 'Xem danh sách chính sách thưởng chuyên cần',
           update: 'Cập nhật chính sách thưởng chuyên cần',
+        },
+        attendance_pay: {
+          preview: 'Xem trước thưởng chuyên cần, phụ cấp theo ngày công và chênh lệch so với bảng lương nháp',
+        },
+        branch_cost: {
+          export_xlsx: 'Xuất báo cáo chi phí lương thực tế theo chi nhánh và điều chuyển nhân sự sang Excel',
+          get: 'Xem phân bổ chi phí lương thực tế theo chi nhánh và giờ mượn nhân sự liên chi nhánh',
         },
         kpi: {
           approve: 'Duyệt khoản thưởng KPI hoặc hoa hồng và đồng bộ vào bảng lương đang soạn',

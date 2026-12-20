@@ -38,6 +38,8 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'overtime_cap_risk',
   'kiosk_offline_pending',
   'kiosk_anomaly_review',
+  'chuyen_can_near_miss',
+  'branch_cost_spike',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -64,6 +66,8 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'overtime-cap-risk',
   'kiosk-offline-pending',
   'kiosk-anomaly-review',
+  'chuyen-can-near-miss',
+  'branch-cost-spike',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -90,6 +94,8 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'overtimeCapRisk',
   'kioskOfflinePending',
   'kioskAnomalyReview',
+  'chuyenCanNearMiss',
+  'branchCostSpike',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 
