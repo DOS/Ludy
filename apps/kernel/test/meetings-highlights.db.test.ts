@@ -338,17 +338,34 @@ suite('Highlights (#4819)', () => {
       );
 
     const waitForLockWaiters = async (blockingPid: number, expectedCount = 1): Promise<void> => {
-      for (let i = 0; i < 80; i += 1) {
-        const res = await sqlAdmin<{ n: string }>(
-          `SELECT count(*)::text AS n
-           FROM pg_catalog.pg_stat_activity
-           WHERE datname = $1
-             AND wait_event_type = 'Lock'
-             AND $2::int = ANY(pg_catalog.pg_blocking_pids(pid))`,
-          [dbName, blockingPid],
-        );
-        if (Number(res.rows[0]?.n ?? 0) >= expectedCount) return;
-        await new Promise((resolve) => setTimeout(resolve, 25));
+      const poller = new pg.Client({ connectionString: adminUrl });
+      await poller.connect();
+      try {
+        for (let i = 0; i < 80; i += 1) {
+          // Walk blocking chains transitively: two concurrent DELETEs waiting behind a FOR SHARE
+          // holder queue as locker -> waiter1 -> waiter2 on the tuple heavyweight lock.
+          const res = await poller.query<{ n: string }>(
+            `WITH RECURSIVE blocked(pid) AS (
+               SELECT pid
+               FROM pg_catalog.pg_stat_activity
+               WHERE datname = $1
+                 AND wait_event_type = 'Lock'
+                 AND $2::int = ANY(pg_catalog.pg_blocking_pids(pid))
+               UNION
+               SELECT a.pid
+               FROM pg_catalog.pg_stat_activity a
+               JOIN blocked b ON b.pid = ANY(pg_catalog.pg_blocking_pids(a.pid))
+               WHERE a.datname = $1
+                 AND a.wait_event_type = 'Lock'
+             )
+             SELECT count(*)::text AS n FROM blocked`,
+            [dbName, blockingPid],
+          );
+          if (Number(res.rows[0]?.n ?? 0) >= expectedCount) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      } finally {
+        await poller.end();
       }
       throw new Error(`Timed out waiting for ${expectedCount} highlight command(s) to block on lock`);
     };
