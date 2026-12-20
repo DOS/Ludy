@@ -104,8 +104,9 @@ describe('activeRecordingStore and heldRecordingStore listener isolation & safe 
     let lateUnsub: (() => void) | null = null;
     let addedDuringEmitCalls = 0;
 
-    store.subscribe(() => {
+    const firstUnsub = store.subscribe(() => {
       events.push('first');
+      firstUnsub();
       lateUnsub?.();
       store.subscribe(() => {
         addedDuringEmitCalls += 1;
