@@ -273,12 +273,20 @@ import {
   type PartyProjectProgressInput,
 } from './party-summary.ts';
 import {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+} from './retainer-cash-inflows.ts';
+import {
   projectClientDeliveryBriefQueries,
   projectClientDeliveryBriefSource,
   type ProjectClientDeliveryBriefMilestoneItem,
   type ProjectClientDeliveryBriefProjectItem,
   type ProjectClientDeliveryBriefSource,
 } from './client-delivery-brief.ts';
+export {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+};
 export {
   projectClientDeliveryBriefQueries,
   projectClientDeliveryBriefSource,
@@ -1182,6 +1190,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
   ...projectRetainerOpsQueries,
+  ...projectRetainerCashInflowQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,

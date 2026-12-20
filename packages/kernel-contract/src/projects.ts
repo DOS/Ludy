@@ -25,7 +25,7 @@ import {
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalHrAlignment, zProjectGoalStatus } from './projects-goals.ts';
-import { zAccountCode, zExchangeRate, zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
+import { zAccountCode, zExchangeRate, zId, zLocalDate, zMoney, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
 export const PROJECT_DESCRIPTION_MAX = 2000;
@@ -7138,4 +7138,97 @@ export const zProjectRetainerBatchRequestBillingProposalsResult = z.object({
 });
 export type ProjectRetainerBatchRequestBillingProposalsResult = z.infer<
   typeof zProjectRetainerBatchRequestBillingProposalsResult
+>;
+
+// Wave 35D Slice 2 (#10863): Read-only Milestone & Retainer Cash Inflow Bridge contract.
+export const PROJECT_CASH_INFLOW_HORIZONS = [30, 60, 90] as const;
+export const zProjectCashForecastHorizonDays = z.union([z.literal(30), z.literal(60), z.literal(90)]);
+export type ProjectCashForecastHorizonDays = z.infer<typeof zProjectCashForecastHorizonDays>;
+
+export const PROJECT_CASH_INFLOW_CONFIDENCE_TIERS = ['high', 'medium', 'projected'] as const;
+export const zProjectCashForecastConfidence = z.enum(PROJECT_CASH_INFLOW_CONFIDENCE_TIERS);
+export type ProjectCashForecastConfidence = z.infer<typeof zProjectCashForecastConfidence>;
+
+export const PROJECT_CASH_INFLOW_SOURCE_KINDS = [
+  'accepted_unbilled',
+  'invoice_proposed',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'scheduled_milestone',
+  'projected_retainer',
+] as const;
+export const zProjectCashForecastSourceKind = z.enum(PROJECT_CASH_INFLOW_SOURCE_KINDS);
+export type ProjectCashForecastSourceKind = z.infer<typeof zProjectCashForecastSourceKind>;
+
+export const PROJECT_CASH_INFLOW_ITEMS_MAX = 200;
+
+export const zProjectCashForecastUpcomingInflowsInput = z.strictObject({
+  asOf: zLocalDate.optional(),
+  horizonDays: zProjectCashForecastHorizonDays.optional(),
+  currency: zProjectBudgetCurrency.optional(),
+  summaryOnly: z.boolean().optional(),
+  limit: z.number().int().min(1).max(PROJECT_CASH_INFLOW_ITEMS_MAX).optional(),
+});
+export type ProjectCashForecastUpcomingInflowsInput = z.input<
+  typeof zProjectCashForecastUpcomingInflowsInput
+>;
+
+export const zProjectCashForecastInflowItem = z.object({
+  id: z.string().min(1).max(160),
+  expectedDate: zLocalDate,
+  amount: zMoney,
+  currency: zProjectBudgetCurrency,
+  confidence: zProjectCashForecastConfidence,
+  sourceKind: zProjectCashForecastSourceKind,
+  periodKey: z.string().max(32).nullable(),
+  // Strictly omitted when summaryOnly: true so Finance consumes zero project/milestone/client names (PII-free).
+  projectId: zId.optional(),
+  milestoneId: zId.nullable().optional(),
+  projectName: z.string().optional(),
+  milestoneName: z.string().nullable().optional(),
+  clientName: z.string().nullable().optional(),
+});
+export type ProjectCashForecastInflowItem = z.infer<typeof zProjectCashForecastInflowItem>;
+
+export const zProjectCashForecastHorizonBucket = z.object({
+  total: zMoney,
+  high: zMoney,
+  medium: zMoney,
+  projected: zMoney,
+  itemCount: z.number().int().nonnegative(),
+});
+export type ProjectCashForecastHorizonBucket = z.infer<typeof zProjectCashForecastHorizonBucket>;
+
+export const zProjectCashForecastCurrencyBuckets = z.object({
+  currency: zProjectBudgetCurrency,
+  d30: zProjectCashForecastHorizonBucket,
+  d60: zProjectCashForecastHorizonBucket,
+  d90: zProjectCashForecastHorizonBucket,
+});
+export type ProjectCashForecastCurrencyBuckets = z.infer<typeof zProjectCashForecastCurrencyBuckets>;
+
+export const zProjectCashForecastExcludedCurrencyTotal = z.object({
+  currency: zProjectBudgetCurrency,
+  count: z.number().int().nonnegative(),
+  amount: zMoney,
+});
+export type ProjectCashForecastExcludedCurrencyTotal = z.infer<
+  typeof zProjectCashForecastExcludedCurrencyTotal
+>;
+
+export const zProjectCashForecastUpcomingInflowsResult = z.object({
+  asOf: zLocalDate,
+  horizonDays: zProjectCashForecastHorizonDays,
+  currency: zProjectBudgetCurrency.nullable(),
+  canManageAny: z.boolean(),
+  buckets: z.array(zProjectCashForecastCurrencyBuckets),
+  items: z.array(zProjectCashForecastInflowItem).max(PROJECT_CASH_INFLOW_ITEMS_MAX),
+  excludedAlreadyInvoicedCount: z.number().int().nonnegative(),
+  excludedAlreadyInvoicedAmount: zMoney.nullable(),
+  excludedAlreadyInvoicedByCurrency: z.array(zProjectCashForecastExcludedCurrencyTotal),
+  otherCurrenciesCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type ProjectCashForecastUpcomingInflowsResult = z.infer<
+  typeof zProjectCashForecastUpcomingInflowsResult
 >;
