@@ -9,6 +9,7 @@
 //   overdue one on day 0, and the approved supplier payments on the first day the bank file may go;
 // - NOT counted: payroll, social insurance, tax payments, rent, loans and any other recurring cost (CASH_FORECAST_NOT_INCLUDED); the tax due dates are markers with no amount.
 import { z } from 'zod';
+import { zExpenseBudgetCategory } from './finance-expense-budgets.ts';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const CASH_FORECAST_DAYS = 90;
@@ -29,7 +30,19 @@ export type CashForecastNotIncluded = z.infer<typeof zCashForecastNotIncluded>;
 // receipt: an open sales invoice on its due date. payable: an open purchase invoice on its estimated date (an overdue one on day 0). approved_payment: an approved supplier payment on the first
 // day its bank file may go. unlinked_payable: the part of 331 no purchase invoice covers, on day 0. entered_in and entered_out: an occurrence of an item the owner entered (#5326), money coming in or going out.
 // derived_tax: an estimated tax outflow derived from the books (VAT payable or provisional CIT) on its statutory due date (#6773).
-export const CASH_FORECAST_ITEM_KINDS = ['receipt', 'payable', 'approved_payment', 'unlinked_payable', 'entered_in', 'entered_out', 'derived_tax'] as const;
+// recurring_expense: an active recurring fixed-expense template occurrence projected within the horizon (#10610).
+// payroll_estimate: a monthly payroll and statutory insurance outflow derived from the latest posted payroll in ludy_finance (#10610).
+export const CASH_FORECAST_ITEM_KINDS = [
+  'receipt',
+  'payable',
+  'approved_payment',
+  'unlinked_payable',
+  'entered_in',
+  'entered_out',
+  'derived_tax',
+  'recurring_expense',
+  'payroll_estimate',
+] as const;
 export const zCashForecastItemKind = z.enum(CASH_FORECAST_ITEM_KINDS);
 export type CashForecastItemKind = z.infer<typeof zCashForecastItemKind>;
 
@@ -71,6 +84,59 @@ export const zCashForecastTaxEstimate = z.object({
 });
 export type CashForecastTaxEstimate = z.infer<typeof zCashForecastTaxEstimate>;
 
+const zForecastPeriodYm = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM period');
+
+// Projected outflow occurrence from an active recurring_expense_template (#10610). Carries no template label (PII-free, #5333).
+export const zCashForecastRecurringExpense = z.object({
+  templateId: zId,
+  category: zExpenseBudgetCategory,
+  period: zForecastPeriodYm,
+  dueDate: zLocalDate,
+  amount: zMoney,
+  source: z.literal('recurring_template'),
+});
+export type CashForecastRecurringExpense = z.infer<typeof zCashForecastRecurringExpense>;
+
+// Projected monthly payroll + statutory insurance outflow derived deterministically from ludy_finance ledger (TK 334 / TK 338, #10610).
+export const zCashForecastPayrollOccurrence = z.object({
+  period: zForecastPeriodYm,
+  dueDate: zLocalDate,
+  netPayAmount: zMoney,
+  statutoryInsuranceAmount: zMoney,
+  totalAmount: zMoney,
+  source: z.literal('payroll_estimate'),
+});
+export type CashForecastPayrollOccurrence = z.infer<typeof zCashForecastPayrollOccurrence>;
+
+export const zCashForecastPayrollEstimate = z.object({
+  baselinePeriod: zForecastPeriodYm.nullable(),
+  payDayOfMonth: z.number().int().min(1).max(31),
+  monthlyNetPay: zMoney,
+  monthlyStatutoryInsurance: zMoney,
+  monthlyTotal: zMoney,
+  occurrences: z.array(zCashForecastPayrollOccurrence),
+});
+export type CashForecastPayrollEstimate = z.infer<typeof zCashForecastPayrollEstimate>;
+
+// Deterministic 30-day cash-dip detection (#10610): flags when projected cash within 30 days drops below zero (unable to cover upcoming payroll + tax and other obligations), with actionable deep-link flags.
+export const CASH_FORECAST_DIP_WINDOW_DAYS = 30;
+export const CASH_FORECAST_DIP_ACTION_LINKS = ['overdue_ar', 'ap_batch'] as const;
+export const zCashForecastDipActionLink = z.enum(CASH_FORECAST_DIP_ACTION_LINKS);
+export type CashForecastDipActionLink = z.infer<typeof zCashForecastDipActionLink>;
+
+export const zCashForecastCashDipAlert = z.object({
+  date: zLocalDate,
+  projectedBalance: zMoney,
+  shortfall: zMoney,
+  obligations: z.object({
+    payroll: zMoney,
+    tax: zMoney,
+    total: zMoney,
+  }),
+  actionLinks: z.array(zCashForecastDipActionLink),
+});
+export type CashForecastCashDipAlert = z.infer<typeof zCashForecastCashDipAlert>;
+
 // asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out. It lies between these days: past the year 9999 a date has no four-digit text and the forecast's own day series (addDays)
 // would answer odd dates, and no books reach so far (the same bounds as the dates of an entered item below).
 const CASH_FORECAST_AS_OF_FIRST_DAY = '2000-01-01';
@@ -109,6 +175,12 @@ export const zCashForecast = z.object({
   taxEstimates: z.array(zCashForecastTaxEstimate).max(CASH_FORECAST_TAX_ESTIMATES_MAX),
   // Whether derived tax estimates were included in the forecast projection (true by default).
   includeTaxEstimates: z.boolean(),
+  // Auto-populated recurring fixed expenses from active recurring_expense_template rows (#10610), deduplicated against paid vouchers, purchase documents and manual items.
+  recurringExpenses: z.array(zCashForecastRecurringExpense).optional(),
+  // Auto-populated monthly payroll + statutory insurance outflow derived from the latest posted payroll in ludy_finance (#10610).
+  payrollEstimate: zCashForecastPayrollEstimate.optional(),
+  // Deterministic 30-day cash-dip alert when projected cash falls short within 30 days (#10610); null when projected cash stays non-negative across days 0..30.
+  cashDipAlert: zCashForecastCashDipAlert.nullable().optional(),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
   truncated: z.boolean(),
 });
