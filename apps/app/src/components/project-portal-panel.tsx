@@ -123,6 +123,8 @@ export function ProjectPortalPanelView({
   initialAllowedEmailsError = null,
   initialFeedbackFilter = 'all',
   initialResolvingFeedbackId = null,
+  sharedNotebooks,
+  notesAvailable = false,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
