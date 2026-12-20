@@ -332,7 +332,7 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
   it('checks commitment grounding per category and rejects negated commitments in trusted notes', async () => {
     const crossCategory = await draftClientResolutionReply(
       makeResolutionInput({
-        taskNotes: ['Nhóm xác nhận chương trình giảm giá 10% áp dụng cho đơn tiếp theo.'],
+        completionNotes: ['Nhóm xác nhận chương trình giảm giá 10% áp dụng cho đơn tiếp theo.'],
       }),
       {
         generate: async () => ({
@@ -350,7 +350,7 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
 
     const negated = await draftClientResolutionReply(
       makeResolutionInput({
-        taskNotes: ['Chính sách đơn hàng này không hoàn tiền sau khi đã xuất kho.'],
+        completionNotes: ['Chính sách đơn hàng này không hoàn tiền sau khi đã xuất kho.'],
       }),
       {
         generate: async () => ({
@@ -368,7 +368,7 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
 
     const grounded = await draftClientResolutionReply(
       makeResolutionInput({
-        taskNotes: ['Quản lý đã duyệt hoàn tiền cho đơn hàng theo chính sách.'],
+        completionNotes: ['Quản lý đã duyệt hoàn tiền cho đơn hàng theo chính sách.'],
       }),
       {
         generate: async () => ({

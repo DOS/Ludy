@@ -34412,7 +34412,7 @@ export const vi = {
           copiedToast: 'Đã sao chép nội dung báo khách.',
           copyFailedToast: 'Không thể sao chép tự động. Hãy bôi đen và sao chép nội dung phía trên.',
           markNotifiedBtn: 'Đánh dấu đã báo khách',
-          noAutoSendNote: 'Ludy không tự động gửi tin nhắn cho khách. Bạn kiểm tra, gửi thủ công rồi bấm Đánh dấu đã báo khách.',
+          noAutoSendNote: '{brand} không tự động gửi tin nhắn cho khách. Bạn kiểm tra, gửi thủ công rồi bấm Đánh dấu đã báo khách.',
           failed: 'Không thể tạo bản nháp báo khách lúc này. Bạn vẫn có thể tự soạn nội dung ở ô bên dưới.',
         },
       },
