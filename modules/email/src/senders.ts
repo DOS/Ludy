@@ -481,7 +481,7 @@ export const emailApiGuardEvaluate = defineCommand({
     const complained = Number(evRows[0]?.complaints ?? '0');
     const hardBounced = Number(evRows[0]?.hard_bounces ?? '0');
     const evaluation = evaluateApiGuardRates({ sent, hardBounced, complained });
-    if (!evaluation.breached || !evaluation.reason) {
+    if (!evaluation.breached || !evaluation.pauseReason) {
       return { evaluated: true, paused: false, newlyPaused: false, reason: null };
     }
 
@@ -490,7 +490,7 @@ export const emailApiGuardEvaluate = defineCommand({
     const { rows: pauseRows } = await sql<{ paused: boolean }>`
       SELECT ludy_email.api_guard_pause(
         ${ctx.now.toISOString()}::timestamptz,
-        ${evaluation.reason},
+        ${evaluation.pauseReason},
         ${String(complaintRateFixed)}::numeric,
         ${String(bounceRateFixed)}::numeric
       ) AS paused`.execute(ctx.trx);
@@ -506,7 +506,7 @@ export const emailApiGuardEvaluate = defineCommand({
           key: `email_api_guard_paused:${ctx.orgId}:${hourBucket}`,
           required: true,
           detail: {
-            reason: evaluation.reason,
+            reason: evaluation.pauseReason,
             complaintRate: String(complaintRateFixed),
             hardBounceRate: String(bounceRateFixed),
             sent: String(sent),
@@ -515,7 +515,7 @@ export const emailApiGuardEvaluate = defineCommand({
       }
       ctx.audit({
         event: 'api_guard_paused',
-        pauseReason: evaluation.reason,
+        pauseReason: evaluation.pauseReason,
         complaintRate: complaintRateFixed,
         hardBounceRate: bounceRateFixed,
         sent,
@@ -523,7 +523,7 @@ export const emailApiGuardEvaluate = defineCommand({
       });
     }
 
-    return { evaluated: true, paused: true, newlyPaused, reason: evaluation.reason };
+    return { evaluated: true, paused: true, newlyPaused, reason: evaluation.pauseReason };
   },
 });
 

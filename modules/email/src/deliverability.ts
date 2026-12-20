@@ -17,7 +17,7 @@ export const EMAIL_DELIVERABILITY_HARD_BOUNCE_WARN_THRESHOLD = 0.02; // 2.0%
 
 export interface ApiGuardEvaluation {
   breached: boolean;
-  reason: EmailGuardPauseReason | null;
+  pauseReason: EmailGuardPauseReason | null;
   complaintRate: number;
   hardBounceRate: number;
 }
@@ -28,16 +28,16 @@ export function evaluateApiGuardRates(input: {
   complained: number;
 }): ApiGuardEvaluation {
   if (input.sent <= 0) {
-    return { breached: false, reason: null, complaintRate: 0, hardBounceRate: 0 };
+    return { breached: false, pauseReason: null, complaintRate: 0, hardBounceRate: 0 };
   }
   const complaintRate = Math.min(1, Math.max(0, input.complained / input.sent));
   const hardBounceRate = Math.min(1, Math.max(0, input.hardBounced / input.sent));
   if (input.sent < EMAIL_API_GUARD_MIN_SENT) {
-    return { breached: false, reason: null, complaintRate, hardBounceRate };
+    return { breached: false, pauseReason: null, complaintRate, hardBounceRate };
   }
   const complaintBreached = complaintRate > EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD;
   const bounceBreached = hardBounceRate > EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD;
-  const reason: EmailGuardPauseReason | null =
+  const pauseReason: EmailGuardPauseReason | null =
     complaintBreached && bounceBreached
       ? 'both'
       : complaintBreached
@@ -46,8 +46,8 @@ export function evaluateApiGuardRates(input: {
           ? 'hard_bounce_rate'
           : null;
   return {
-    breached: reason !== null,
-    reason,
+    breached: pauseReason !== null,
+    pauseReason,
     complaintRate,
     hardBounceRate,
   };

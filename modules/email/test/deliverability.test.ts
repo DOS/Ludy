@@ -55,14 +55,14 @@ describe('evaluateApiGuardRates and computeStreamDeliverabilityStatus (#10875)',
   it('does not breach when zero messages were sent or when rates sit at or below strict > thresholds', () => {
     expect(evaluateApiGuardRates({ sent: 0, hardBounced: 0, complained: 0 })).toEqual({
       breached: false,
-      reason: null,
+      pauseReason: null,
       complaintRate: 0,
       hardBounceRate: 0,
     });
     // Below minimum volume floor (99 < 100): rates are still reported for dashboard visibility, but guard does not pause.
     const belowFloor = evaluateApiGuardRates({ sent: EMAIL_API_GUARD_MIN_SENT - 1, hardBounced: 20, complained: 2 });
     expect(belowFloor.breached).toBe(false);
-    expect(belowFloor.reason).toBeNull();
+    expect(belowFloor.pauseReason).toBeNull();
     expect(belowFloor.hardBounceRate).toBeCloseTo(20 / 99, 5);
     expect(belowFloor.complaintRate).toBeCloseTo(2 / 99, 5);
     // Exact boundary at or above floor: 0.3% complaint and 5.0% hard bounce do not trip (strict >).
@@ -70,21 +70,21 @@ describe('evaluateApiGuardRates and computeStreamDeliverabilityStatus (#10875)',
     expect(boundary.complaintRate).toBe(EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD);
     expect(boundary.hardBounceRate).toBe(EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD);
     expect(boundary.breached).toBe(false);
-    expect(boundary.reason).toBeNull();
+    expect(boundary.pauseReason).toBeNull();
   });
 
   it('detects complaint_rate, hard_bounce_rate, and both breaches cleanly', () => {
     expect(evaluateApiGuardRates({ sent: 100, hardBounced: 0, complained: 1 })).toMatchObject({
       breached: true,
-      reason: 'complaint_rate',
+      pauseReason: 'complaint_rate',
     });
     expect(evaluateApiGuardRates({ sent: 100, hardBounced: 6, complained: 0 })).toMatchObject({
       breached: true,
-      reason: 'hard_bounce_rate',
+      pauseReason: 'hard_bounce_rate',
     });
     expect(evaluateApiGuardRates({ sent: 100, hardBounced: 6, complained: 1 })).toMatchObject({
       breached: true,
-      reason: 'both',
+      pauseReason: 'both',
     });
   });
 
