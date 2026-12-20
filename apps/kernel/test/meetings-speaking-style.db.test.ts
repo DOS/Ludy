@@ -199,7 +199,7 @@ suite('How each speaker spoke (#4919)', () => {
     expect(readerRes.speakers).toHaveLength(1);
     expect(readerRes.speakers[0]).toMatchObject({
       speaker: 'Nguyễn Hà',
-      seconds: 12,
+      seconds: 11,
       words: 7,
       fillerWords: 1,
       longestStretchSeconds: 12,

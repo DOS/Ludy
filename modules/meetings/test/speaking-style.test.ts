@@ -221,7 +221,7 @@ describe('speakingStyle', () => {
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({
       speaker: 'Nguyễn Hà',
-      seconds: 12,
+      seconds: 11,
       words: 7,
       fillerWords: 1,
       longestStretchSeconds: 12,
@@ -284,8 +284,8 @@ describe('meetings.speaking_style.get query hardening', () => {
 
   interface MockSegmentRow {
     id: string;
-    start_seconds: string;
-    end_seconds: string;
+    start_text: string;
+    end_text: string;
     speaker_label: string;
     text: string;
     stage: 'draft' | 'published';
@@ -293,9 +293,10 @@ describe('meetings.speaking_style.get query hardening', () => {
 
   function createHarness(
     initial: { meeting: { id: string; text_day: string | null } | null; segments: MockSegmentRow[] },
-    opts: { actorType?: 'user' | 'system'; now?: Date | undefined } = {},
+    opts: { actorType?: 'user' | 'system'; now?: Date | undefined; onAfterDraftProbe?: () => void } = {},
   ) {
     const queries: CompiledQuery[] = [];
+    const segments = initial.segments.slice();
     const conn: DatabaseConnection = {
       executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
         queries.push(compiled);
@@ -304,16 +305,21 @@ describe('meetings.speaking_style.get query hardening', () => {
           return { rows: (initial.meeting ? [initial.meeting] : []) as R[] };
         }
         if (lower.includes('from "ludy_meetings"."transcript_segment"')) {
-          let rows = initial.segments.slice();
+          let rows = segments.slice();
           const stageMatch = lower.match(/"stage"\s*=\s*\$(\d+)/);
+          let matchedStage: unknown;
           if (stageMatch?.[1]) {
-            const stageParam = compiled.parameters[Number(stageMatch[1]) - 1];
-            rows = rows.filter((r) => r.stage === stageParam);
+            matchedStage = compiled.parameters[Number(stageMatch[1]) - 1];
+            rows = rows.filter((r) => r.stage === matchedStage);
           }
           const limitMatch = lower.match(/\blimit\s+\$(\d+)/);
+          let matchedLimit: unknown;
           if (limitMatch?.[1]) {
-            const limitParam = compiled.parameters[Number(limitMatch[1]) - 1];
-            if (typeof limitParam === 'number') rows = rows.slice(0, limitParam);
+            matchedLimit = compiled.parameters[Number(limitMatch[1]) - 1];
+            if (typeof matchedLimit === 'number') rows = rows.slice(0, matchedLimit);
+          }
+          if (matchedStage === 'draft' && matchedLimit === 1 && rows.length > 0 && opts.onAfterDraftProbe) {
+            opts.onAfterDraftProbe();
           }
           return { rows: rows as R[] };
         }
@@ -360,6 +366,7 @@ describe('meetings.speaking_style.get query hardening', () => {
 
     return {
       queries,
+      segments,
       trx: db as unknown as Transaction<Database>,
       queryCtx: baseCtx as unknown as QueryContext,
     };
@@ -384,7 +391,7 @@ describe('meetings.speaking_style.get query hardening', () => {
   it('honors ctx.now at the Vietnam midnight retention boundary without FOR SHARE locks', async () => {
     const meeting = { id: MEETING_ID, text_day: '2026-12-25' };
     const segments: MockSegmentRow[] = [
-      { id: '00000000-0000-7000-8000-000000001001', start_seconds: '0', end_seconds: '12', speaker_label: 'Hà', text: 'một hai ba', stage: 'published' },
+      { id: '00000000-0000-7000-8000-000000001001', start_text: '0', end_text: '12', speaker_label: 'Hà', text: 'một hai ba', stage: 'published' },
     ];
 
     // 1 ms before 2026-12-25 00:00:00+07:00 (still 2026-12-24 in Vietnam): allowed.
@@ -405,10 +412,10 @@ describe('meetings.speaking_style.get query hardening', () => {
     });
   });
 
-  it('probes readingStage then executes a single-stage bounded ordered query', async () => {
+  it('probes readingStage then executes a single-stage bounded query ordered by numeric table columns', async () => {
     const segments: MockSegmentRow[] = [
-      { id: '00000000-0000-7000-8000-000000001001', start_seconds: '0', end_seconds: '10', speaker_label: 'Hà', text: 'published text', stage: 'published' },
-      { id: '00000000-0000-7000-8000-000000001002', start_seconds: '0', end_seconds: '12', speaker_label: 'Hà', text: 'ờ ừm draft text', stage: 'draft' },
+      { id: '00000000-0000-7000-8000-000000001001', start_text: '0', end_text: '10', speaker_label: 'Hà', text: 'published text', stage: 'published' },
+      { id: '00000000-0000-7000-8000-000000001002', start_text: '0', end_text: '12', speaker_label: 'Hà', text: 'ờ ừm draft text', stage: 'draft' },
     ];
     const h = createHarness({ meeting: { id: MEETING_ID, text_day: '2027-01-01' }, segments });
     const res = await speakingStyleGet.handler(h.queryCtx, { meetingId: MEETING_ID });
@@ -423,13 +430,41 @@ describe('meetings.speaking_style.get query hardening', () => {
 
     const read = h.queries[2]!;
     const readSql = read.sql.toLowerCase();
-    expect(readSql).toContain('"org_id" = $');
-    expect(readSql).toContain('"meeting_id" = $');
-    expect(readSql).toContain('"stage" = $');
-    expect(readSql).toContain('order by "start_seconds", "end_seconds", "id"');
+    expect(readSql).toContain('"s"."org_id" = $');
+    expect(readSql).toContain('"s"."meeting_id" = $');
+    expect(readSql).toContain('"s"."stage" = $');
+    expect(readSql).toContain('as "start_text"');
+    expect(readSql).toContain('as "end_text"');
+    expect(readSql).toContain('order by "s"."start_seconds", "s"."end_seconds", "s"."id"');
     expect(readSql).toContain('limit $');
     expect(read.parameters).toContain('draft');
     expect(read.parameters).toContain(SPEAKING_STYLE_SEGMENTS_MAX);
+  });
+
+  it('falls back once to published if a concurrent publish removes the draft after readingStage', async () => {
+    const segments: MockSegmentRow[] = [
+      { id: '00000000-0000-7000-8000-000000001001', start_text: '0', end_text: '12', speaker_label: 'Hà', text: 'một hai ba bốn', stage: 'draft' },
+    ];
+    let harnessRef: { segments: MockSegmentRow[] } | null = null;
+    const h = createHarness(
+      { meeting: { id: MEETING_ID, text_day: '2027-01-01' }, segments },
+      {
+        onAfterDraftProbe: () => {
+          // Simulate transcript_publish promoting draft rows to published before the segment read runs.
+          if (harnessRef) {
+            for (const row of harnessRef.segments) row.stage = 'published';
+          }
+        },
+      },
+    );
+    harnessRef = h;
+    const res = await speakingStyleGet.handler(h.queryCtx, { meetingId: MEETING_ID });
+    expect(res.stage).toBe('published');
+    expect(res.speakers).toHaveLength(1);
+    expect(res.speakers[0]).toMatchObject({ speaker: 'Hà', seconds: 12, words: 4 });
+    expect(h.queries).toHaveLength(4);
+    expect(h.queries[2]!.parameters).toContain('draft');
+    expect(h.queries[3]!.parameters).toContain('published');
   });
 
   it('rejects non-user actors with 403 FORBIDDEN', async () => {

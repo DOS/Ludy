@@ -248,6 +248,30 @@ export function speakingStyle(lines: readonly StyleLine[]): SpeakerStyle[] {
   return out.slice(0, SPEAKING_STYLE_SPEAKERS_MAX);
 }
 
+async function readStageSegments(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  stage: 'draft' | 'published',
+) {
+  return trx
+    .selectFrom('ludy_meetings.transcript_segment as s')
+    .select([
+      sql<string>`s.start_seconds::text`.as('start_text'),
+      sql<string>`s.end_seconds::text`.as('end_text'),
+      's.speaker_label',
+      's.text',
+    ])
+    .where('s.org_id', '=', orgId)
+    .where('s.meeting_id', '=', meetingId)
+    .where('s.stage', '=', stage)
+    .orderBy('s.start_seconds')
+    .orderBy('s.end_seconds')
+    .orderBy('s.id')
+    .limit(SPEAKING_STYLE_SEGMENTS_MAX)
+    .execute();
+}
+
 export const speakingStyleGet = defineQuery({
   name: 'meetings.speaking_style.get',
   input: zSpeakingStyleInput,
@@ -259,26 +283,16 @@ export const speakingStyleGet = defineQuery({
     const now = clockNow(ctx);
     await openSpeakingStyleMeeting(ctx, input.meetingId, now);
     // The stage the caller sees on the page: their draft while one exists, else the published lines.
-    const stage = await readingStage(ctx.trx, ctx.orgId, input.meetingId);
-    const rows = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select([
-        sql<string>`start_seconds::text`.as('start_seconds'),
-        sql<string>`end_seconds::text`.as('end_seconds'),
-        'speaker_label',
-        'text',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', stage)
-      .orderBy('start_seconds')
-      .orderBy('end_seconds')
-      .orderBy('id')
-      .limit(SPEAKING_STYLE_SEGMENTS_MAX)
-      .execute();
+    let stage = await readingStage(ctx.trx, ctx.orgId, input.meetingId);
+    let rows = await readStageSegments(ctx.trx, ctx.orgId, input.meetingId, stage);
+    // Under READ COMMITTED, if the recorder publishes or clears their draft between readingStage() and the segment read, fall back once to published.
+    if (stage === 'draft' && rows.length === 0) {
+      stage = 'published';
+      rows = await readStageSegments(ctx.trx, ctx.orgId, input.meetingId, stage);
+    }
     const lines = rows.map((r) => ({
-      startSeconds: Number(r.start_seconds),
-      endSeconds: Number(r.end_seconds),
+      startSeconds: Number(r.start_text),
+      endSeconds: Number(r.end_text),
       speakerLabel: r.speaker_label,
       text: r.text,
     }));
