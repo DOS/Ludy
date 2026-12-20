@@ -9,24 +9,27 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  MeetingBriefDraftListOutput,
-  MeetingFactsContact,
-  MeetingFactsOutput,
-  MeetingOwnerList,
-  MeetingResults,
-  MeetingsHrLinksResult,
-  SignEnvelopeBySourceItem,
+import {
+  SIGN_MAX_SIGNERS,
+  type MeetingBriefDraftListOutput,
+  type MeetingFactsContact,
+  type MeetingFactsOutput,
+  type MeetingOwnerList,
+  type MeetingResults,
+  type MeetingsHrLinksResult,
+  type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import { HR_MINUTES_COPY_NOTICE } from '@ludy/meeting-recorder';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
+  CONTACT_BRIEF_DRAFT_MAX_CHARS,
   buildContactBriefCopyText,
   copyPlainText,
   countCodePoints,
   countOwnerDeletionVisibility,
+  execPlainTextCopyFallback,
   filterHrAttachTargets,
   filterOwnerDeletionItems,
   getContactBriefCharBudget,
@@ -544,6 +547,282 @@ describe('meeting-governance-handoffs-workbench pure helpers (#9883)', () => {
       Object.defineProperty(navigator, 'clipboard', origClipboard);
     } else {
       delete (navigator as unknown as Record<string, unknown>).clipboard;
+    }
+  });
+
+  it('hardens countCodePoints and getContactBriefCharBudget for non-strings, NFD/NFC Vietnamese, lone surrogates, and non-finite bounds (#10778)', () => {
+    expect(countCodePoints(null as unknown as string)).toBe(0);
+    expect(countCodePoints(undefined as unknown as string)).toBe(0);
+    expect(countCodePoints(42 as unknown as string)).toBe(0);
+
+    // Vietnamese NFD and NFC produce identical code point counts.
+    const nfdViet = 'Vi\u0065\u0302\u0323t Nam';
+    const nfcViet = 'Việt Nam';
+    expect(countCodePoints(nfdViet)).toBe(countCodePoints(nfcViet));
+    expect(countCodePoints(nfdViet)).toBe(8);
+
+    // Lone UTF-16 surrogates are stripped while valid surrogate pairs (emoji) are kept.
+    expect(countCodePoints('ab\uD800cd\uDC00')).toBe(4);
+    expect(countCodePoints('Xin chào 👋')).toBe(10);
+
+    // Non-finite maxChars fall back to CONTACT_BRIEF_DRAFT_MAX_CHARS without NaN/Infinity.
+    for (const badMax of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const budget = getContactBriefCharBudget(nfdViet, badMax);
+      expect(budget).toEqual({
+        used: 8,
+        max: CONTACT_BRIEF_DRAFT_MAX_CHARS,
+        remaining: CONTACT_BRIEF_DRAFT_MAX_CHARS - 8,
+        nearLimit: false,
+        atLimit: false,
+      });
+    }
+
+    // Finite <= 0 or fractional bounds clamp cleanly to >= 1.
+    expect(getContactBriefCharBudget('', 0)).toEqual({
+      used: 0,
+      max: 1,
+      remaining: 1,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getContactBriefCharBudget('a', -5)).toEqual({
+      used: 1,
+      max: 1,
+      remaining: 0,
+      nearLimit: true,
+      atLimit: true,
+    });
+    expect(getContactBriefCharBudget('ab', 0.5)).toEqual({
+      used: 2,
+      max: 1,
+      remaining: 0,
+      nearLimit: true,
+      atLimit: true,
+    });
+  });
+
+  it('hardens buildContactBriefCopyText against invisible-only drafts, bidi/control spoofing, and NFD text (#10778)', () => {
+    const invisibleOnly =
+      '\u200B\u200C\u200D\u202E\u00AD\u034F\u115F\u1160\u180B\u180E\u2800\u3164\uFFA0\uFFF9\u0007\uD800 \n\t';
+    expect(buildContactBriefCopyText(invisibleOnly, '  Co\u0302ng ty Hoa Mai\u202E  ')).toBe('Công ty Hoa Mai');
+
+    // Multiline draft preserves newlines and tabs while normalizing CRLF, NFC, and stripping controls/bidi/fillers.
+    expect(
+      buildContactBriefCopyText(
+        'Do\u0300ng 1\u200B\r\n\tDo\u0300ng 2\u0000\u202E\u2800\uD800',
+        'Fallback brief',
+      ),
+    ).toBe('Dòng 1\n\tDòng 2');
+
+    // Non-string inputs never throw.
+    expect(buildContactBriefCopyText(null as unknown as string, undefined as unknown as string)).toBe('');
+    expect(buildContactBriefCopyText(invisibleOnly, invisibleOnly)).toBe('');
+  });
+
+  it('hardens filterHrAttachTargets for invisible/bidi/NFD normalization, dedupe, and 24-token cap (#10778)', () => {
+    const targets = [
+      {
+        id: 'c1',
+        name: 'Ngu\u200Bye\u0302\u0303n Thi\u0323 Mai',
+        label: 'Nguye\u0302\u0303n Thi\u0323 Mai (Ke\u0302\u0301 toa\u0301n tru\u031Bo\u031B\u0309ng)\u202E',
+      },
+      {
+        id: 'c2',
+        name: 'Đặng Quốc Bảo',
+        label: 'Đặng Quốc Bảo (Kỹ sư phần mềm)',
+      },
+    ];
+
+    expect(filterHrAttachTargets(targets, 'ngu\u200Byen\u202E \u0007ma\u0300i\uD800').map((t) => t.id)).toEqual(['c1']);
+    expect(filterHrAttachTargets(targets, 'ke\u0302\u0301\ttoa\u0301n').map((t) => t.id)).toEqual(['c1']);
+    expect(filterHrAttachTargets(targets, 'khong\u200B ton\u202E tai').map((t) => t.id)).toEqual([]);
+
+    // Invisible-only or non-string queries return all targets; non-array targets return [].
+    expect(filterHrAttachTargets(targets, '\u200B\u202E\u2800\u3164\u0007')).toHaveLength(2);
+    expect(filterHrAttachTargets(targets, null as unknown as string)).toHaveLength(2);
+    expect(filterHrAttachTargets(null as unknown as typeof targets, 'mai')).toEqual([]);
+
+    // Repeated tokens are deduplicated before enforcing the 24 distinct token cap.
+    expect(filterHrAttachTargets(targets, `${'nguyen '.repeat(40)}mai`).map((t) => t.id)).toEqual(['c1']);
+
+    // Distinct query tokens beyond 24 are capped to keep worst-case filtering bounded.
+    const richTarget = {
+      id: 'rich',
+      name: Array.from({ length: 24 }, (_v, i) => `tok${i}`).join(' '),
+      label: 'Rich Target',
+    };
+    const twentyFiveTokens = `${Array.from({ length: 24 }, (_v, i) => `tok${i}`).join(' ')} zzznomatch`;
+    expect(filterHrAttachTargets([richTarget], twentyFiveTokens).map((t) => t.id)).toEqual(['rich']);
+  });
+
+  it('hardens summarizeInternalMeetingSigners for mixed-case UUIDs, invisible email spoofing, and finite bounds (#10778)', () => {
+    const hexRecorderLower = '01900000-0000-7000-8000-000000abcdef';
+    const hexRecorderUpper = hexRecorderLower.toUpperCase();
+    const hexAttendeeLower = '01900000-0000-7000-8000-000000fedcba';
+    const hexAttendeeUpper = hexAttendeeLower.toUpperCase();
+    const readiness = summarizeInternalMeetingSigners({
+      meeting: {
+        recorderUserId: `  ${hexRecorderLower}\u200B `,
+        readers: [hexRecorderUpper, hexAttendeeUpper, ` ${hexAttendeeLower} `, 'u-dup-bidi', 'u-crlf-email'],
+      },
+      orgMembers: [
+        { userId: hexRecorderUpper, displayName: 'Bảo', email: '  \u200Bbao@example.com\u202E ' },
+        { userId: hexAttendeeLower, displayName: 'Ánh', email: 'anh@example.com' },
+        { userId: 'U-DUP-BIDI', displayName: 'Ánh dup', email: '\u200B\u202EANH@EXAMPLE.COM\u0007\uD800' },
+        { userId: 'u-crlf-email', displayName: 'CRLF', email: 'huy@example.com\r\nbcc:evil@example.com' },
+      ],
+    });
+    // Recorder + Attendee (deduped across case/spaces/bidi) + u-crlf-email (rejected email -> linkOnly).
+    expect(readiness).toEqual({ total: 3, withEmail: 2, linkOnly: 1, capped: false });
+
+    // Non-finite maxSigners falls back to SIGN_MAX_SIGNERS.
+    const manyIds = Array.from({ length: SIGN_MAX_SIGNERS + 2 }, (_v, i) => `u-${i}`);
+    const manySource = {
+      meeting: { recorderUserId: manyIds[0]!, readers: manyIds.slice(1) },
+      orgMembers: manyIds.map((userId, i) => ({ userId, displayName: `User ${i}`, email: `u${i}@example.com` })),
+    };
+    for (const badLimit of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(summarizeInternalMeetingSigners(manySource, badLimit)).toEqual({
+        total: SIGN_MAX_SIGNERS,
+        withEmail: SIGN_MAX_SIGNERS,
+        linkOnly: 0,
+        capped: true,
+      });
+    }
+
+    // Negative / zero maxSigners clamps to 0.
+    expect(summarizeInternalMeetingSigners(manySource, -3)).toEqual({
+      total: 0,
+      withEmail: 0,
+      linkOnly: 0,
+      capped: true,
+    });
+    expect(
+      summarizeInternalMeetingSigners(
+        {
+          meeting: { recorderUserId: '', readers: null as unknown as string[] },
+          orgMembers: null as unknown as [],
+        },
+        0,
+      ),
+    ).toEqual({ total: 0, withEmail: 0, linkOnly: 0, capped: false });
+  });
+
+  it('hardens owner deletion visibility counts and emptied-later-page finite guards (#10778)', () => {
+    expect(countOwnerDeletionVisibility(null as unknown as [])).toEqual({ all: 0, attendees: 0, org: 0 });
+    const sparse = [
+      { id: '1', visibility: 'attendees' as const },
+      null as unknown as { id: string; visibility: 'attendees' },
+      undefined as unknown as { id: string; visibility: 'org' },
+      { id: '2', visibility: 'org' as const },
+    ];
+    expect(countOwnerDeletionVisibility(sparse)).toEqual({ all: 2, attendees: 1, org: 1 });
+    expect(filterOwnerDeletionItems(sparse, 'all')).toHaveLength(2);
+    expect(filterOwnerDeletionItems(null as unknown as typeof sparse, 'org')).toEqual([]);
+
+    expect(isOwnerDeletionEmptiedLaterPage(['c1'], Number.NaN)).toBe(false);
+    expect(isOwnerDeletionEmptiedLaterPage(['c1'], Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isOwnerDeletionEmptiedLaterPage(['c1'], Number.NEGATIVE_INFINITY)).toBe(false);
+    expect(isOwnerDeletionEmptiedLaterPage(['c1'], -1)).toBe(true);
+    expect(isOwnerDeletionEmptiedLaterPage(['c1'], 0)).toBe(true);
+    expect(isOwnerDeletionEmptiedLaterPage(null as unknown as [], 0)).toBe(false);
+    expect(getOwnerDeletionPageNumber(null as unknown as [])).toBe(1);
+    expect(popOwnerDeletionPage(null as unknown as [])).toEqual([]);
+  });
+
+  it('hardens copyPlainText and execPlainTextCopyFallback for invisible inputs and keyboard focus restore (#10778)', async () => {
+    const copied: string[] = [];
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const harness = createScopedDomHarness();
+    let domInstalled = false;
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (txt: string) => {
+            copied.push(txt);
+          },
+        },
+      });
+
+      // Rejects non-strings, whitespace-only, and invisible-only inputs cleanly without invoking clipboard.
+      expect(await copyPlainText(null as unknown as string)).toBe(false);
+      expect(await copyPlainText(undefined as unknown as string)).toBe(false);
+      expect(await copyPlainText('   \n\t  ')).toBe(false);
+      expect(await copyPlainText('\u200B\u202E\u2800\u3164\u0007\uD800')).toBe(false);
+      expect(copied).toEqual([]);
+
+      // Sanitizes bidi/control/lone-surrogate characters and normalizes NFC before writing.
+      expect(await copyPlainText('Co\u0302ng ty\u202E\u0007\uD800')).toBe(true);
+      expect(copied).toEqual(['Công ty']);
+
+      // Fallback restores focus to triggering Copy button with { preventScroll: true } in finally.
+      const body = harness.installScopedDom();
+      domInstalled = true;
+      const triggerBtn = new FakeDomNode(1, 'button');
+      body.appendChild(triggerBtn);
+      const focusCalls: unknown[] = [];
+      const origFocus = triggerBtn.focus.bind(triggerBtn);
+      triggerBtn.focus = ((opts?: { preventScroll?: boolean }) => {
+        focusCalls.push(opts);
+        origFocus();
+      }) as unknown as typeof triggerBtn.focus;
+      triggerBtn.focus();
+      focusCalls.length = 0;
+
+      expect(globalThis.document.activeElement).toBe(triggerBtn);
+      let copiedInTextarea = '';
+      (globalThis.document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand = () => {
+        const ta = body.querySelector('textarea');
+        copiedInTextarea = ta?.value ?? '';
+        // During copy, focus moved to the temporary textarea.
+        expect(globalThis.document.activeElement).toBe(ta);
+        return true;
+      };
+
+      expect(execPlainTextCopyFallback('\u200B\u202E\u2800')).toBe(false);
+      expect(execPlainTextCopyFallback(null as unknown as string)).toBe(false);
+      expect(execPlainTextCopyFallback('Brief\u202E\r\nLine 2')).toBe(true);
+      expect(copiedInTextarea).toBe('Brief\nLine 2');
+      expect(body.childNodes).toEqual([triggerBtn]);
+      expect(globalThis.document.activeElement).toBe(triggerBtn);
+      expect(focusCalls).toEqual([{ preventScroll: true }]);
+
+      // Even when execCommand throws, temp textarea is removed and focus is restored.
+      focusCalls.length = 0;
+      (globalThis.document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand = () => {
+        throw new Error('copy blocked');
+      };
+      expect(execPlainTextCopyFallback('Retry copy')).toBe(false);
+      expect(body.childNodes).toEqual([triggerBtn]);
+      expect(globalThis.document.activeElement).toBe(triggerBtn);
+      expect(focusCalls).toEqual([{ preventScroll: true }]);
+
+      // Detached previousFocus is NOT refocused, and throwing focus() never propagates.
+      focusCalls.length = 0;
+      (globalThis.document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand = () => {
+        body.removeChild(triggerBtn);
+        return true;
+      };
+      expect(execPlainTextCopyFallback('Detached copy')).toBe(true);
+      expect(focusCalls).toEqual([]);
+
+      const throwingFocusBtn = new FakeDomNode(1, 'button');
+      body.appendChild(throwingFocusBtn);
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = throwingFocusBtn;
+      throwingFocusBtn.focus = () => {
+        throw new Error('focus denied');
+      };
+      (globalThis.document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand = () => true;
+      expect(execPlainTextCopyFallback('Throw focus copy')).toBe(true);
+      expect(body.childNodes).toEqual([throwingFocusBtn]);
+    } finally {
+      if (domInstalled) await harness.teardownScopedDom();
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
     }
   });
 });

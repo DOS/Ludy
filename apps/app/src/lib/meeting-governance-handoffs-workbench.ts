@@ -8,7 +8,64 @@ import { foldWord } from './search-fold.ts';
 
 export const CONTACT_BRIEF_DRAFT_MAX_CHARS = 8000;
 const CONTACT_BRIEF_NEAR_LIMIT_RATIO = 0.9;
+const HR_ATTACH_SEARCH_MAX_TOKENS = 24;
 const zValidEmail = z.email().max(254);
+
+const FORMAT_CHAR_RE = /\p{Cf}/u;
+
+type FocusableLike = {
+  focus?: (options?: { preventScroll?: boolean }) => void;
+  isConnected?: boolean;
+};
+
+function stripLoneSurrogates(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || (code >= 0xd800 && code <= 0xdfff)) continue;
+    out += ch;
+  }
+  return out;
+}
+
+function isStrippedInvisibleOrControl(code: number, ch: string, preserveMultiline: boolean): boolean {
+  if (code >= 0x20 && code <= 0x7e) return false;
+  if (preserveMultiline && (code === 0x0a || code === 0x09)) return false;
+  if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  ) {
+    return true;
+  }
+  return FORMAT_CHAR_RE.test(ch);
+}
+
+function sanitizeInvisibleAndSurrogates(raw: unknown, preserveMultiline = false): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const normalizedBreaks = preserveMultiline
+    ? raw.replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
+    : raw.replace(/\r\n?|\n|\t|\u0085|\u2028|\u2029/g, ' ');
+  let out = '';
+  for (const ch of normalizedBreaks) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || isStrippedInvisibleOrControl(code, ch, preserveMultiline)) continue;
+    out += ch;
+  }
+  return out.normalize('NFC');
+}
+
+function normalizeId(raw: unknown): string {
+  return sanitizeInvisibleAndSurrogates(raw, false).trim().toLowerCase();
+}
 
 export interface ContactBriefCharBudget {
   used: number;
@@ -56,7 +113,13 @@ export interface OwnerDeletionVisibilityCounts {
 
 /** Counts Unicode code points (matching server and draft truncation behavior for Vietnamese text). */
 export function countCodePoints(text: string): number {
-  return Array.from(text).length;
+  if (typeof text !== 'string' || text === '') return 0;
+  const normalized = stripLoneSurrogates(text).normalize('NFC');
+  let count = 0;
+  for (const _ of normalized) {
+    count += 1;
+  }
+  return count;
 }
 
 /** Computes live character budget metadata for the pre-call contact brief draft textarea. */
@@ -64,13 +127,18 @@ export function getContactBriefCharBudget(
   text: string,
   maxChars: number = CONTACT_BRIEF_DRAFT_MAX_CHARS,
 ): ContactBriefCharBudget {
-  const safeMax = Math.max(1, Math.floor(maxChars));
+  const validMax =
+    typeof maxChars === 'number' && Number.isFinite(maxChars)
+      ? maxChars
+      : CONTACT_BRIEF_DRAFT_MAX_CHARS;
+  const safeMax = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(validMax)));
   const used = countCodePoints(text);
+  const nearThreshold = Math.max(1, Math.floor(safeMax * CONTACT_BRIEF_NEAR_LIMIT_RATIO));
   return {
     used,
     max: safeMax,
     remaining: Math.max(0, safeMax - used),
-    nearLimit: used >= Math.floor(safeMax * CONTACT_BRIEF_NEAR_LIMIT_RATIO),
+    nearLimit: used >= nearThreshold,
     atLimit: used >= safeMax,
   };
 }
@@ -80,9 +148,9 @@ export function getContactBriefCharBudget(
  * Prefers a non-empty user draft when present; otherwise copies the freshly built contact brief.
  */
 export function buildContactBriefCopyText(draftText: string, builtBrief: string): string {
-  const trimmedDraft = draftText.trim();
-  if (trimmedDraft !== '') return trimmedDraft;
-  return builtBrief.trim();
+  const cleanedDraft = sanitizeInvisibleAndSurrogates(draftText, true).trim();
+  if (cleanedDraft !== '') return cleanedDraft;
+  return sanitizeInvisibleAndSurrogates(builtBrief, true).trim();
 }
 
 /** True when the keyboard event is Ctrl+Enter or Cmd+Enter (without Alt). */
@@ -110,21 +178,31 @@ export function filterHrAttachTargets<T extends HrAttachTargetOption>(
   targets: readonly T[],
   query: string,
 ): T[] {
-  const tokens = query
-    .trim()
-    .split(/\s+/)
-    .map(foldWord)
-    .filter((token) => token !== '');
-  if (tokens.length === 0) return [...targets];
-  return targets.filter((target) => {
-    const haystack = foldWord(`${target.label} ${target.name}`);
+  if (!Array.isArray(targets)) return [];
+  const validTargets = targets.filter((target): target is T => Boolean(target) && typeof target === 'object');
+  const cleanedQuery = sanitizeInvisibleAndSurrogates(query, false).trim();
+  if (cleanedQuery === '') return validTargets;
+  const seenTokens = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of cleanedQuery.split(/\s+/)) {
+    const folded = foldWord(part);
+    if (folded === '' || seenTokens.has(folded)) continue;
+    seenTokens.add(folded);
+    tokens.push(folded);
+    if (tokens.length >= HR_ATTACH_SEARCH_MAX_TOKENS) break;
+  }
+  if (tokens.length === 0) return validTargets;
+  return validTargets.filter((target) => {
+    const haystack = foldWord(
+      `${sanitizeInvisibleAndSurrogates(target.label, false)} ${sanitizeInvisibleAndSurrogates(target.name, false)}`,
+    );
     return tokens.every((token) => haystack.includes(token));
   });
 }
 
 function normalizeSignerEmail(raw: string | null | undefined): string | null {
-  const trimmed = raw?.trim().toLowerCase() ?? '';
-  return trimmed && zValidEmail.safeParse(trimmed).success ? trimmed : null;
+  const trimmed = sanitizeInvisibleAndSurrogates(raw, false).trim().toLowerCase();
+  return trimmed !== '' && zValidEmail.safeParse(trimmed).success ? trimmed : null;
 }
 
 /**
@@ -135,19 +213,32 @@ export function summarizeInternalMeetingSigners(
   source: InternalSignerSourceLike,
   maxSigners: number = SIGN_MAX_SIGNERS,
 ): InternalSignerReadiness {
-  const limit = Math.max(0, Math.floor(maxSigners));
+  const validMax =
+    typeof maxSigners === 'number' && Number.isFinite(maxSigners) ? maxSigners : SIGN_MAX_SIGNERS;
+  const limit = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(validMax)));
+
+  const orgMembers = Array.isArray(source?.orgMembers) ? source.orgMembers : [];
   const membersByUserId = new Map<string, InternalSignerMemberLike>();
-  for (const member of source.orgMembers) {
-    if (!membersByUserId.has(member.userId)) {
-      membersByUserId.set(member.userId, member);
+  for (const member of orgMembers) {
+    if (!member || typeof member !== 'object') continue;
+    const key = normalizeId(member.userId);
+    if (key !== '' && !membersByUserId.has(key)) {
+      membersByUserId.set(key, member);
     }
   }
+
   const seenUsers = new Set<string>();
   const seenEmails = new Set<string>();
-  const orderedUserIds = [
-    source.meeting.recorderUserId,
-    ...source.meeting.readers.filter((id) => id !== source.meeting.recorderUserId),
-  ];
+  const recorderId = normalizeId(source?.meeting?.recorderUserId);
+  const rawReaders = Array.isArray(source?.meeting?.readers) ? source.meeting.readers : [];
+  const orderedUserIds: string[] = [];
+  if (recorderId !== '') orderedUserIds.push(recorderId);
+  for (const readerId of rawReaders) {
+    const normalizedReader = normalizeId(readerId);
+    if (normalizedReader !== '' && normalizedReader !== recorderId) {
+      orderedUserIds.push(normalizedReader);
+    }
+  }
 
   let total = 0;
   let withEmail = 0;
@@ -155,7 +246,7 @@ export function summarizeInternalMeetingSigners(
   let capped = false;
 
   for (const userId of orderedUserIds) {
-    if (!userId || seenUsers.has(userId)) continue;
+    if (seenUsers.has(userId)) continue;
     seenUsers.add(userId);
     const member = membersByUserId.get(userId);
     const email = normalizeSignerEmail(member?.email ?? null);
@@ -183,62 +274,75 @@ export function filterOwnerDeletionItems<T extends Pick<MeetingOwnerListItem, 'v
   items: readonly T[],
   filter: OwnerDeletionVisibilityFilter,
 ): T[] {
-  if (filter === 'all') return [...items];
-  return items.filter((item) => item.visibility === filter);
+  if (!Array.isArray(items)) return [];
+  if (filter === 'all') return items.filter((item): item is T => Boolean(item) && typeof item === 'object');
+  return items.filter((item): item is T => Boolean(item) && typeof item === 'object' && item.visibility === filter);
 }
 
 /** Counts visibility buckets on the already-loaded owner deletion page (metadata only). */
 export function countOwnerDeletionVisibility(
   items: readonly Pick<MeetingOwnerListItem, 'visibility'>[],
 ): OwnerDeletionVisibilityCounts {
+  if (!Array.isArray(items)) return { all: 0, attendees: 0, org: 0 };
+  let all = 0;
   let attendees = 0;
   let org = 0;
   for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    all += 1;
     if (item.visibility === 'attendees') attendees += 1;
     else if (item.visibility === 'org') org += 1;
   }
-  return { all: items.length, attendees, org };
+  return { all, attendees, org };
 }
 
 /** 1-based page number from the owner deletion cursor stack. */
 export function getOwnerDeletionPageNumber(pages: readonly unknown[]): number {
-  return pages.length + 1;
+  return Array.isArray(pages) ? pages.length + 1 : 1;
 }
 
 /** Moves back one page in the owner deletion cursor stack without mutating the input array. */
 export function popOwnerDeletionPage<T>(pages: readonly T[]): T[] {
-  return pages.length > 0 ? pages.slice(0, -1) : [];
+  return Array.isArray(pages) && pages.length > 0 ? pages.slice(0, -1) : [];
 }
 
 /** True when a non-first page has been emptied (for example after deleting its last row). */
 export function isOwnerDeletionEmptiedLaterPage(pages: readonly unknown[], itemCount: number): boolean {
-  return pages.length > 0 && itemCount === 0;
+  return (
+    Array.isArray(pages) &&
+    pages.length > 0 &&
+    typeof itemCount === 'number' &&
+    Number.isFinite(itemCount) &&
+    itemCount <= 0
+  );
 }
 
 /**
  * Legacy `document.execCommand('copy')` fallback when `navigator.clipboard` is unavailable or denied.
- * Always removes any temporary off-screen textarea in `finally`.
+ * Always removes any temporary off-screen textarea and restores keyboard focus in `finally`.
  */
 export function execPlainTextCopyFallback(text: string): boolean {
-  if (text === '' || typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+  const clean = sanitizeInvisibleAndSurrogates(text, true);
+  if (clean.trim() === '' || typeof document === 'undefined' || typeof document.execCommand !== 'function') {
     return false;
   }
   if (typeof document.createElement !== 'function' || !document.body) {
     return false;
   }
+  const previousFocus = (document.activeElement ?? null) as FocusableLike | null;
   const temp = document.createElement('textarea');
-  temp.value = text;
+  temp.value = clean;
   temp.readOnly = true;
   if (temp.style) {
     temp.style.position = 'fixed';
     temp.style.opacity = '0';
     temp.style.pointerEvents = 'none';
   }
-  document.body.appendChild(temp);
   try {
+    document.body.appendChild(temp);
     temp.focus?.({ preventScroll: true });
     temp.select?.();
-    temp.setSelectionRange?.(0, text.length);
+    temp.setSelectionRange?.(0, clean.length);
     return document.execCommand('copy') === true;
   } catch {
     return false;
@@ -248,19 +352,32 @@ export function execPlainTextCopyFallback(text: string): boolean {
     } else {
       temp.parentNode?.removeChild(temp);
     }
+    if (
+      previousFocus &&
+      previousFocus !== (temp as unknown as FocusableLike) &&
+      typeof previousFocus.focus === 'function' &&
+      previousFocus.isConnected !== false
+    ) {
+      try {
+        previousFocus.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restoration errors if the element became unfocusable.
+      }
+    }
   }
 }
 
 /** Copies plain text to the clipboard, falling back safely to `execCommand('copy')`. */
 export async function copyPlainText(text: string): Promise<boolean> {
-  if (text === '') return false;
+  const clean = sanitizeInvisibleAndSurrogates(text, true);
+  if (clean.trim() === '') return false;
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(clean);
       return true;
     } catch {
       // Fall through to execCommand fallback when clipboard permission is blocked.
     }
   }
-  return execPlainTextCopyFallback(text);
+  return execPlainTextCopyFallback(clean);
 }
