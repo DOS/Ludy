@@ -5,10 +5,12 @@ import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  acceleratorConflictSignature,
   bootSettingsUi,
   formatAcceleratorLabel,
   isReservedSingleModifierShortcut,
   keyFromKeyboardEvent,
+  scopeKeyFor,
   validateHotkeyConflicts,
   type SettingsViewState,
 } from '../src/capture/ui/settings-ui.ts';
@@ -1435,6 +1437,436 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       expect(closeCalls).toBe(4);
     } finally {
       hAux.cleanup();
+    }
+  });
+
+  it('hardens accelerator/state sanitization, prototype-safe aliases, Vietnamese NFD error mapping, and bridge init resilience (#10685)', async () => {
+    // 1. formatAcceleratorLabel & isReservedSingleModifierShortcut guards and sanitization.
+    expect(formatAcceleratorLabel(null as unknown as string)).toBe('');
+    expect(formatAcceleratorLabel(undefined as unknown as string)).toBe('');
+    expect(formatAcceleratorLabel(123 as unknown as string)).toBe('');
+    expect(formatAcceleratorLabel('Ctrl++A', 'win32')).toBe('Ctrl+A');
+    expect(formatAcceleratorLabel('+++', 'win32')).toBe('');
+    expect(formatAcceleratorLabel(' + CommandOrControl + \u200B + + Shift + \u202EL + ', 'darwin')).toBe('Cmd+Shift+L');
+    expect(formatAcceleratorLabel('\uD800Ctrl+\u{E0001}\u0007Alt+\uFEFFK\uDC00', 'win32')).toBe('Ctrl+Alt+K');
+    expect(formatAcceleratorLabel('CommandOrControl+Shift+L', 'linux')).toBe('Ctrl+Shift+L');
+    expect(formatAcceleratorLabel('CommandOrControl+Shift+L', 'solaris')).toBe('Ctrl+Shift+L');
+    expect(formatAcceleratorLabel('Ctrl+Shift+' + 'e\u0301', 'win32')).toBe('Ctrl+Shift+\u00e9');
+
+    expect(isReservedSingleModifierShortcut(null as unknown as string)).toBe(false);
+    expect(isReservedSingleModifierShortcut(undefined as unknown as string)).toBe(false);
+    expect(isReservedSingleModifierShortcut(42 as unknown as string)).toBe(false);
+    expect(isReservedSingleModifierShortcut({} as unknown as string)).toBe(false);
+    expect(isReservedSingleModifierShortcut('Ctrl+\u200BC')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Ctrl++Q')).toBe(true);
+
+    // 2. Prototype-safe SPECIAL_KEY_ALIASES and case-insensitive unknown modifiers.
+    expect(acceleratorConflictSignature('Ctrl+toString', 'win32')).toBe('Control+TOSTRING');
+    expect(acceleratorConflictSignature('Ctrl+constructor', 'win32')).toBe('Control+CONSTRUCTOR');
+    expect(acceleratorConflictSignature('Ctrl+__proto__', 'win32')).toBe('Control+__PROTO__');
+    expect(acceleratorConflictSignature('Ctrl+valueOf', 'win32')).toBe('Control+VALUEOF');
+    expect(acceleratorConflictSignature('Ctrl+Enter', 'win32')).toBe('Control+RETURN');
+    expect(acceleratorConflictSignature('Ctrl+Esc', 'win32')).toBe('Control+ESCAPE');
+    expect(acceleratorConflictSignature('Ctrl+Spacebar', 'win32')).toBe('Control+SPACE');
+    expect(acceleratorConflictSignature(null as unknown as string, 'win32')).toBe('');
+    expect(acceleratorConflictSignature('AltGr+M', 'win32')).toBe(acceleratorConflictSignature('altgr+M', 'win32'));
+    expect(acceleratorConflictSignature('AltGr+M', 'win32')).toBe('altgr+M');
+
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'AltGr+M' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'altgr+m' },
+        ],
+        'win32',
+      ),
+    ).toMatchObject({ kind: 'duplicate', invalidIds: ['recording-bookmark', 'quick-add'] });
+
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'Ctrl+toString' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'Ctrl+constructor' },
+          { id: 'recording-note', label: 'Ghi chú nhanh', value: 'Ctrl+__proto__' },
+        ],
+        'win32',
+      ),
+    ).toBeNull();
+
+    // 3. Collision-free, normalized scopeKeyFor.
+    expect(scopeKeyFor({ serverHost: 'a|b', orgSlug: 'c' })).not.toBe(scopeKeyFor({ serverHost: 'a', orgSlug: 'b|c' }));
+    expect(scopeKeyFor({ serverHost: ' APP.LUDY.VN\u200B ', orgSlug: ' acme\u202E ' })).toBe(
+      scopeKeyFor({ serverHost: 'app.ludy.vn', orgSlug: 'acme' }),
+    );
+    expect(scopeKeyFor({ serverHost: 'app.ludy.vn', orgSlug: '   \u200B\uFEFF  ' })).toBe(
+      scopeKeyFor({ serverHost: 'app.ludy.vn', orgSlug: null }),
+    );
+
+    const ALL_IDS = [
+      'settings-heading',
+      'settings-account',
+      'settings-signed-out',
+      'settings-reconnect-box',
+      'settings-reconnect-btn',
+      'settings-form',
+      'notify-toggle',
+      'open-web-notify-btn',
+      'quick-add-toggle',
+      'quick-add-shortcut',
+      'shortcut-reset-btn',
+      'shortcut-error',
+      'recording-hotkeys-toggle',
+      'recording-bookmark-shortcut',
+      'recording-bookmark-reset-btn',
+      'recording-note-shortcut',
+      'recording-note-reset-btn',
+      'recording-pause-shortcut',
+      'recording-pause-reset-btn',
+      'recording-hotkeys-status',
+      'recording-hotkeys-error',
+      'hotkey-conflict-preview',
+      'hotkeys-reset-all-btn',
+      'settings-error',
+      'settings-status',
+      'settings-close',
+      'settings-save',
+    ] as const;
+
+    const makeState = (overrides: Partial<SettingsViewState> = {}): SettingsViewState => ({
+      orgSlug: 'acme',
+      serverHost: 'app.ludy.vn',
+      notificationsAvailable: true,
+      notesAvailable: true,
+      reconnectNeeded: false,
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+L',
+      defaultAccelerator: 'CommandOrControl+Shift+L',
+      recordingHotkeysEnabled: true,
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      recordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      recordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      defaultRecordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      defaultRecordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      defaultRecordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      platform: 'darwin',
+      shortcutError: null,
+      recordingHotkeyError: null,
+      ...overrides,
+    });
+
+    const flush = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    const createHarness = (opts: {
+      settingsInit: () => Promise<SettingsViewState | null>;
+      settingsSave?: (patch: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; state?: SettingsViewState }>;
+      onSettingsStateMode?: 'normal' | 'missing' | 'throws';
+    }) => {
+      const byId = new Map<string, ReturnType<typeof makeEl>>(ALL_IDS.map((id) => [id, makeEl()]));
+      const winListeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+      let pushState: ((s: unknown) => void) | null = null;
+      let initCalls = 0;
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWindow = g.window;
+      const prevDocument = g.document;
+
+      const bridge: Record<string, unknown> = {
+        settingsInit: () => {
+          initCalls += 1;
+          return opts.settingsInit();
+        },
+        settingsSave: opts.settingsSave ?? (async () => ({ ok: true })),
+        settingsOpenWebNotifications: async () => undefined,
+        settingsReconnect: async () => undefined,
+        settingsClose: async () => undefined,
+      };
+      if (opts.onSettingsStateMode === 'throws') {
+        bridge.onSettingsState = () => {
+          throw new Error('onSettingsState failed');
+        };
+      } else if (opts.onSettingsStateMode !== 'missing') {
+        bridge.onSettingsState = (cb: (s: unknown) => void) => {
+          pushState = cb;
+          return () => undefined;
+        };
+      }
+
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: bridge,
+        addEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          const set = winListeners.get(type) ?? new Set<(ev: FakeEvent) => void>();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+      };
+
+      bootSettingsUi();
+
+      return {
+        byId,
+        push: (state: unknown) => pushState?.(state),
+        get initCalls() {
+          return initCalls;
+        },
+        windowListenerCount: () => {
+          let total = 0;
+          for (const set of winListeners.values()) total += set.size;
+          return total;
+        },
+        dispatchWindow: (type: string, ev: Partial<FakeEvent> = {}) => {
+          const full: FakeEvent = { preventDefault: () => undefined, ...ev };
+          for (const cb of Array.from(winListeners.get(type) ?? [])) cb(full);
+        },
+        cleanup: () => {
+          g.window = prevWindow;
+          g.document = prevDocument;
+        },
+      };
+    };
+
+    // 4. Whitespace/invisible-only orgSlug renders signed-out; bidi/control/Unicode-tag/lone-surrogates stripped & bounded.
+    const hSan = createHarness({
+      settingsInit: async () =>
+        makeState({
+          orgSlug: '   \u200B\u202E\u{E0001}\uFEFF  ',
+          serverHost: '\u202Eapp.\u200Bludy.vn\u0007\uD800',
+          recordingHotkeysEnabled: true,
+        }),
+    });
+    try {
+      await flush();
+      expect(hSan.byId.get('settings-signed-out')!.classList.contains('hidden')).toBe(false);
+      expect(hSan.byId.get('settings-save')!.disabled).toBe(true);
+      expect(hSan.byId.get('settings-account')!.textContent).toBe('Chưa đăng nhập vào Ludy · Máy chủ: app.ludy.vn');
+      expect(hSan.byId.get('recording-hotkeys-status')!.classList.contains('hidden')).toBe(true);
+
+      // Push signed-in state with hostile strings and overlong errors.
+      const overlongErr = `Lỗi: ${'x'.repeat(500)}`;
+      hSan.push(
+        makeState({
+          orgSlug: '\u202Eacme\u200B\u{E0041}\u0000\uDC00',
+          serverHost: `host-${'h'.repeat(300)}`,
+          shortcutError: `\u202E\u200B${overlongErr}`,
+          recordingHotkeyError: `\uD800\u0007Phím tắt ghi âm lỗi\u202E`,
+        }),
+      );
+      expect(hSan.byId.get('settings-signed-out')!.classList.contains('hidden')).toBe(true);
+      expect(hSan.byId.get('settings-save')!.disabled).toBe(false);
+      expect(hSan.byId.get('settings-account')!.textContent).toBe(
+        `Tổ chức: acme · Hệ điều hành: macOS · Máy chủ: host-${'h'.repeat(251)}`,
+      );
+      expect(hSan.byId.get('shortcut-error')!.textContent.length).toBeLessThanOrEqual(320);
+      expect(hSan.byId.get('recording-hotkeys-error')!.textContent).toBe('Phím tắt ghi âm lỗi');
+
+      // Malformed SettingsViewState (non-string or separator-only accelerators, non-boolean toggles, invalid platform) never crashes.
+      expect(() => {
+        hSan.push({
+          ...makeState(),
+          orgSlug: 'acme',
+          platform: 'solaris',
+          notificationsEnabled: 'true' as unknown as boolean,
+          quickAddEnabled: 1 as unknown as boolean,
+          recordingHotkeysEnabled: 'yes' as unknown as boolean,
+          quickAddAccelerator: '+++' as unknown as string,
+          defaultAccelerator: null as unknown as string,
+          recordingBookmarkAccelerator: {} as unknown as string,
+          recordingNoteAccelerator: null as unknown as string,
+          recordingPauseAccelerator: 99 as unknown as string,
+        });
+      }).not.toThrow();
+      expect(hSan.byId.get('settings-account')!.textContent).toContain('Hệ điều hành: Windows');
+      expect(hSan.byId.get('notify-toggle')!.checked).toBe(false);
+      expect(hSan.byId.get('quick-add-toggle')!.checked).toBe(false);
+      expect(hSan.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+      expect(hSan.byId.get('quick-add-shortcut')!.value).toBe('Ctrl+Shift+L');
+      expect(hSan.byId.get('recording-bookmark-shortcut')!.value).toBe('Ctrl+Alt+M');
+      expect(hSan.byId.get('recording-note-shortcut')!.value).toBe('Ctrl+Alt+N');
+      expect(hSan.byId.get('recording-pause-shortcut')!.value).toBe('Ctrl+Alt+P');
+
+      // Linux platform is accepted cleanly.
+      hSan.push(makeState({ platform: 'linux' }));
+      expect(hSan.byId.get('settings-account')!.textContent).toContain('Hệ điều hành: Linux');
+      expect(hSan.byId.get('quick-add-shortcut')!.value).toBe('Ctrl+Shift+L');
+    } finally {
+      hSan.cleanup();
+    }
+
+    // 5. Vietnamese NFD save errors highlight and focus the correct input, strip unsafe chars, and match NFD rollback.
+    const nextSaveResponses: Array<{ ok: boolean; error?: string; state?: SettingsViewState; onSave?: () => void }> = [];
+    const savedPatches: Array<Record<string, unknown>> = [];
+    const hNfd = createHarness({
+      settingsInit: async () => makeState({ platform: 'darwin' }),
+      settingsSave: async (patch) => {
+        savedPatches.push(patch);
+        const next = nextSaveResponses.shift() ?? { ok: true };
+        next.onSave?.();
+        return next;
+      },
+    });
+    try {
+      await flush();
+
+      // 5a. NFD Đánh dấu error highlights & focuses recording-bookmark-shortcut.
+      nextSaveResponses.push({
+        ok: false,
+        error: `\u200B${'Phím tắt Đánh dấu: không hợp lệ'.normalize('NFD')}\u202E`,
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('recording-bookmark-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('recording-bookmark-shortcut')!.focused).toBe(true);
+      expect(hNfd.byId.get('settings-error')!.textContent).toBe('Phím tắt Đánh dấu: không hợp lệ');
+
+      // 5b. NFD Ghi chú nhanh error highlights & focuses recording-note-shortcut.
+      nextSaveResponses.push({
+        ok: false,
+        error: 'Phím tắt Ghi chú nhanh: bị trùng'.normalize('NFD'),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('recording-note-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('recording-note-shortcut')!.focused).toBe(true);
+
+      // 5c. NFD Tạm dừng/Tiếp tục and Bắt đầu/Dừng ghi errors highlight & focus recording-pause-shortcut.
+      nextSaveResponses.push({
+        ok: false,
+        error: 'Phím tắt Tạm dừng/Tiếp tục: đã được sử dụng'.normalize('NFD'),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('recording-pause-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('recording-pause-shortcut')!.focused).toBe(true);
+
+      hNfd.byId.get('recording-pause-shortcut')!.removeAttribute('aria-invalid');
+      nextSaveResponses.push({
+        ok: false,
+        error: 'Phím tắt Bắt đầu/Dừng ghi: đã được sử dụng'.normalize('NFD'),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('recording-pause-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('recording-pause-shortcut')!.focused).toBe(true);
+
+      // 5d. NFD Thêm nhanh error highlights & focuses quick-add-shortcut.
+      nextSaveResponses.push({
+        ok: false,
+        error: 'Phím tắt Thêm nhanh: thiếu phím bổ trợ'.normalize('NFD'),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('quick-add-shortcut')!.focused).toBe(true);
+
+      // 5d2. NFD res.error matches NFC state.recordingHotkeyError to roll back recordingHotkeysToggle while dirty.
+      hNfd.push(makeState({ recordingHotkeysEnabled: false, recordingHotkeyError: null }));
+      hNfd.byId.get('recording-hotkeys-toggle')!.checked = true;
+      hNfd.byId.get('recording-hotkeys-toggle')!.dispatch('change');
+      nextSaveResponses.push({
+        ok: false,
+        error: 'Không đăng ký được phím tắt ghi âm.'.normalize('NFD'),
+        state: makeState({
+          recordingHotkeysEnabled: false,
+          recordingHotkeyError: 'Không đăng ký được phím tắt ghi âm.',
+        }),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+
+      // 5e. valueToSave() strips invisible/bidi/tag/lone-surrogate characters before settingsSave,
+      // and successful save with omitted res.state clears stale conflict preview and invalid markers injected mid-save.
+      hNfd.byId.get('quick-add-shortcut')!.value = '  Ctrl+\u200BShift+\u202E\u{E0041}K\uD800  ';
+      hNfd.byId.get('quick-add-shortcut')!.dispatch('input');
+      nextSaveResponses.push({
+        ok: true,
+        onSave: () => {
+          hNfd.byId.get('quick-add-shortcut')!.setAttribute('aria-invalid', 'true');
+          hNfd.byId.get('hotkey-conflict-preview')!.textContent = 'Stale conflict';
+          hNfd.byId.get('hotkey-conflict-preview')!.classList.remove('hidden');
+        },
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(savedPatches[savedPatches.length - 1]?.quickAddAccelerator).toBe('Ctrl+Shift+K');
+      expect(hNfd.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.classList.contains('hidden')).toBe(true);
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.textContent).toBe('');
+      expect(hNfd.byId.get('settings-status')!.textContent).toBe('Đã lưu cài đặt.');
+
+      // 5f. Platform change while dirty (preserveEdits=true) refreshes conflict preview immediately.
+      hNfd.push(makeState({ platform: 'darwin', recordingBookmarkAccelerator: 'CommandOrControl+Alt+M' }));
+      hNfd.byId.get('quick-add-shortcut')!.value = 'Control+Alt+M';
+      hNfd.byId.get('quick-add-shortcut')!.dispatch('input');
+      // Distinct on darwin (Control+Alt+M vs Command+Alt+M).
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.classList.contains('hidden')).toBe(true);
+      // Push win32 while dirty -> Control+Alt+M collides with CommandOrControl+Alt+M.
+      hNfd.push(makeState({ platform: 'win32', recordingBookmarkAccelerator: 'CommandOrControl+Alt+M' }));
+      expect(hNfd.byId.get('quick-add-shortcut')!.value).toBe('Control+Alt+M');
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.classList.contains('hidden')).toBe(false);
+      expect(hNfd.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hNfd.byId.get('recording-bookmark-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+
+      // Switching org triggers resetTransientState and clears hotkeyConflictPreviewBox.
+      hNfd.push(makeState({ orgSlug: 'beta', platform: 'win32' }));
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.classList.contains('hidden')).toBe(true);
+      expect(hNfd.byId.get('hotkey-conflict-preview')!.textContent).toBe('');
+      expect(hNfd.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+
+      // Save returning whitespace-only orgSlug treats user as signed out without showing saved banner.
+      nextSaveResponses.push({
+        ok: true,
+        state: makeState({ orgSlug: '   \u200B  ' }),
+      });
+      hNfd.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      expect(hNfd.byId.get('settings-signed-out')!.classList.contains('hidden')).toBe(false);
+      expect(hNfd.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+    } finally {
+      hNfd.cleanup();
+    }
+
+    // 6. Missing or throwing bridge.onSettingsState does not abort bootSettingsUi, unload hooks, or settingsInit().
+    const missingRef: { current: ReturnType<typeof createHarness> | null } = { current: null };
+    try {
+      expect(() => {
+        missingRef.current = createHarness({
+          settingsInit: async () => makeState({ orgSlug: 'missing-hook-org' }),
+          onSettingsStateMode: 'missing',
+        });
+      }).not.toThrow();
+      await flush();
+      expect(missingRef.current!.initCalls).toBe(1);
+      expect(missingRef.current!.byId.get('settings-account')!.textContent).toContain('Tổ chức: missing-hook-org');
+      expect(missingRef.current!.windowListenerCount()).toBe(3);
+      missingRef.current!.dispatchWindow('pagehide');
+      expect(missingRef.current!.windowListenerCount()).toBe(0);
+    } finally {
+      missingRef.current?.cleanup();
+    }
+
+    const throwingRef: { current: ReturnType<typeof createHarness> | null } = { current: null };
+    try {
+      expect(() => {
+        throwingRef.current = createHarness({
+          settingsInit: async () => makeState({ orgSlug: 'throwing-hook-org' }),
+          onSettingsStateMode: 'throws',
+        });
+      }).not.toThrow();
+      await flush();
+      expect(throwingRef.current!.initCalls).toBe(1);
+      expect(throwingRef.current!.byId.get('settings-account')!.textContent).toContain('Tổ chức: throwing-hook-org');
+      expect(throwingRef.current!.windowListenerCount()).toBe(3);
+      expect(() => throwingRef.current!.dispatchWindow('pagehide')).not.toThrow();
+      expect(throwingRef.current!.windowListenerCount()).toBe(0);
+    } finally {
+      throwingRef.current?.cleanup();
     }
   });
 });
