@@ -359,7 +359,7 @@ export function ProfitabilityUtilizationVisual({ copy }: Props) {
             <span className="num font-semibold text-fg">{f.okrValue}</span>
           </div>
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-            <div className="h-full rounded-full bg-ok" style={{ width: '78%' }} />
+            <div className="h-full rounded-full bg-ok" style={{ width: f.okrValue }} />
           </div>
         </div>
       </div>

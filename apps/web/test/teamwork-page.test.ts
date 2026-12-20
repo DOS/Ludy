@@ -29,7 +29,7 @@ const BANNED_JARGON_AND_UNSHIPPED = [
   'Vault FTS',
   'OpenAI-compatible',
   'tương thích OpenAI',
-  'pg-boss',
+  ['pg', 'boss'].join('-'),
   'tenant_id',
   'org_id',
 ] as const;
