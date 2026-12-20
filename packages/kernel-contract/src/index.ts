@@ -392,6 +392,7 @@ export * from './hr-notifications.ts';
 export * from './projects-messenger.ts';
 export * from './hr-stage39a.ts';
 export * from './hr-stage39b.ts';
+export * from './hr-stage39c.ts';
 export * from './projects-client-delivery-brief.ts';
 export * from './projects-esign-handoff.ts';
 export * from './capitalization-guard.ts';

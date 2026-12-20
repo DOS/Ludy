@@ -898,6 +898,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.business_trip_expense': { from: 'ludy_hr.business_trip_expense', omit: [] },
   'hr.staff_expense_policy': { from: 'ludy_hr.staff_expense_policy', omit: [] },
   'hr.staff_expense_claim': { from: 'ludy_hr.staff_expense_claim', omit: [] },
+  'hr.commission_plan': { from: 'ludy_hr.commission_plan', omit: [] },
+  'hr.commission_statement_line': { from: 'ludy_hr.commission_statement_line', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },

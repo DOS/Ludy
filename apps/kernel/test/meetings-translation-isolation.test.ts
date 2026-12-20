@@ -435,6 +435,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage39b_staff_expenses_petty_cash.sql',
       // #10803 (Projects Wave 35A Slice 1): org_purge restates the full table list adding ludy_projects.portal_csat_rating ahead of ludy_projects.portal_link, preserving the meetings translation policy intact.
       'ludy_projects_portal_cash_retainer_csat.sql',
+      // #10855 (HR Stage 39C S39C-1): org_purge restates the full table list adding ludy_hr.commission_statement_line and ludy_hr.commission_plan, preserving the meetings translation policy intact.
+      'ludy_hr_stage39c_sales_commission.sql',
     ]);
   });
 });

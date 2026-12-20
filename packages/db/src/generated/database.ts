@@ -232,6 +232,8 @@ export interface LudyHrSchema {
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.chat_channel': HrChatChannelTable;
   'ludy_hr.chat_delivery': HrChatDeliveryTable;
+  'ludy_hr.commission_plan': HrCommissionPlanTable;
+  'ludy_hr.commission_statement_line': HrCommissionStatementLineTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.contractor': HrContractorTable;
@@ -4421,6 +4423,65 @@ export interface HrChatDeliveryTable {
   last_error_code: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_hr.commission_plan */
+export interface HrCommissionPlanTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  preset_kind: string;
+  recognition_basis: Generated<string>;
+  revenue_basis: Generated<string>;
+  flat_rate_pct: string | null;
+  tiers_json: ColumnType<unknown, string | undefined, string>;
+  default_clawback_enabled: Generated<boolean>;
+  department_id: string | null;
+  employee_id: string | null;
+  is_default: Generated<boolean>;
+  active: Generated<boolean>;
+  effective_from: string | null;
+  effective_to: string | null;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.commission_statement_line */
+export interface HrCommissionStatementLineTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_month: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  plan_id: string | null;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  line_kind: ColumnType<string, string | undefined, NotGranted>;
+  source_kind: ColumnType<string, string, NotGranted>;
+  source_order_id: ColumnType<string | null, string | null, NotGranted>;
+  source_order_number: string | null;
+  source_deal_id: ColumnType<string | null, string | null, NotGranted>;
+  order_date: string | null;
+  settlement_state: Generated<string>;
+  split_pct: Generated<string>;
+  eligible_revenue_vnd: string;
+  quota_target_vnd: string | null;
+  quota_attainment_pct: string | null;
+  effective_rate_pct: string;
+  commission_amount_vnd: string;
+  clawback_of_line_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  note: string | null;
+  decision_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payroll_run_id: string | null;
+  synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_hr.comp_off_entry */

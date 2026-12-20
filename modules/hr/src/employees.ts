@@ -1026,6 +1026,14 @@ export const employeeErase = defineCommand({
       'decision_note',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_plan', ['active', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'status',
+      'source_order_number',
+      'note',
+      'decision_note',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
@@ -1200,6 +1208,14 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('status', 'in', ['draft', 'submitted'])
+      .returning('id')
+      .execute();
+    const cancelledCommissionLines = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'draft')
       .returning('id')
       .execute();
     const cancelledShiftClaims = await ctx.trx
@@ -1697,6 +1713,47 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedCommissionPlans = await ctx.trx
+      .updateTable('ludy_hr.commission_plan')
+      .set({ active: false, note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('active', '=', true), eb('note', 'is not', null)]))
+      .returning('id')
+      .execute();
+    const erasedManualCommissionLines = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({
+        source_order_number: null,
+        note: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('source_kind', '=', 'manual_batch')
+      .where((eb) =>
+        eb.or([
+          eb('source_order_number', 'is not', null),
+          eb('note', 'is not', null),
+          eb('decision_note', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    const erasedCrmCommissionLines = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({
+        note: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('source_kind', '=', 'crm_sales_order')
+      .where((eb) => eb.or([eb('note', 'is not', null), eb('decision_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     const erasedRecurringAllowances = await ctx.trx
       .updateTable('ludy_hr.recurring_allowance')
       .set({ label: 'Phụ cấp', note: null, updated_at: ctx.now })
@@ -1906,6 +1963,7 @@ export const employeeErase = defineCommand({
       cancelledBusinessTrips: cancelledTrips.length,
       cancelledBusinessTripExpenses: cancelledTripExpenses.length,
       cancelledStaffExpenses: cancelledStaffExpenses.length,
+      cancelledCommissionLines: cancelledCommissionLines.length,
       cancelledShiftClaims: cancelledShiftClaims.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
       cancelledKpiCommissions: cancelledKpiCommissions.length,
@@ -1933,6 +1991,9 @@ export const employeeErase = defineCommand({
       erasedTimesheetConfirmations: erasedTimesheetConfirmations.length,
       erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedStaffExpenses: erasedStaffExpenses.length,
+      erasedCommissionPlans: erasedCommissionPlans.length,
+      erasedCommissionLines:
+        erasedManualCommissionLines.length + erasedCrmCommissionLines.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
       erasedKpiCommissions: erasedKpiCommissions.length,
       cancelledCarryovers: cancelledCarryovers.length,

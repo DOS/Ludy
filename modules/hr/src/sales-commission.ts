@@ -1,0 +1,1592 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// HR Stage 39C S39C-1 (#10855, docs/plan/payroll.md section 40):
+// Sales commission plans (flat %, progressive marginal tiers, quota attainment),
+// zero-setup VN SME presets, manual statement CRUD/approval with L1 department-manager
+// scoping, anti-self-approval (sole-owner OPC exception), and rep self-service queries.
+import { sql } from 'kysely';
+import {
+  HR_ERASED_NAME,
+  tableWrite,
+  zHrCommissionPlanList,
+  zHrCommissionPlanRef,
+  zHrCommissionPlanUpsert,
+  zHrCommissionStatementApprove,
+  zHrCommissionStatementCreateManual,
+  zHrCommissionStatementList,
+  zHrCommissionStatementRef,
+  zHrCommissionStatementReject,
+  zHrSelfCommissionStatementList,
+  type HrCommissionLineKindValue,
+  type HrCommissionLineStatusValue,
+  type HrCommissionPlanActionResult,
+  type HrCommissionPlanListResult,
+  type HrCommissionPlanView,
+  type HrCommissionPresetKindValue,
+  type HrCommissionPresetView,
+  type HrCommissionRecognitionBasisValue,
+  type HrCommissionRevenueBasisValue,
+  type HrCommissionSettlementStateValue,
+  type HrCommissionSourceKindValue,
+  type HrCommissionStatementActionResult,
+  type HrCommissionStatementLineView,
+  type HrCommissionStatementListResult,
+  type HrCommissionStatementSummary,
+  type HrCommissionTier,
+  type HrSelfCommissionStatementListResult,
+} from '@ludy/kernel-contract';
+import {
+  VN_SME_COMMISSION_PRESETS,
+  calculateCommissionClawback,
+  calculateNetPayrollCommission,
+  calculateSalesCommission,
+  money,
+  validateCommissionPlanRule,
+  type CommissionTier,
+} from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  MANAGERS,
+  assertLegalEntityAllowed,
+  legalEntityScopeSql,
+  lockEmployeeErasure,
+  resolveEntity,
+  userOf,
+} from './employees.ts';
+import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
+import { hrManifest } from './manifest.ts';
+import { isoDate as iso } from './payroll-dates.ts';
+import {
+  assertStage6bNotSelfApprover,
+  isoTimestamp,
+  loadActiveEmployeeStatus,
+  loadDepartmentNameMap,
+  loadManagedDepartmentSet,
+  normalizeStage6bMoney,
+  requireStage6bRole,
+} from './stage6b-shared.ts';
+
+type Trx = QueryContext['trx'];
+
+const planNotFound = () =>
+  new DomainError('HR_COMMISSION_PLAN_NOT_FOUND', 404, 'Không tìm thấy chính sách hoa hồng này');
+
+const planInvalidRule = (detail: string) =>
+  new DomainError(
+    'HR_COMMISSION_PLAN_INVALID_RULE',
+    422,
+    `Cấu hình tỷ lệ hoặc bậc thang hoa hồng không hợp lệ: ${detail}`,
+  );
+
+const planScopeConflict = () =>
+  new DomainError(
+    'HR_COMMISSION_PLAN_SCOPE_CONFLICT',
+    409,
+    'Phạm vi pháp nhân, phòng ban hoặc nhân viên này đã có một chính sách hoa hồng đang áp dụng',
+  );
+
+const planDepartmentInvalid = () =>
+  new DomainError(
+    'HR_COMMISSION_PLAN_DEPARTMENT_INVALID',
+    422,
+    'Phòng ban áp dụng không tồn tại, đã lưu trữ hoặc không thuộc pháp nhân này',
+  );
+
+const planDatesInvalid = () =>
+  new DomainError(
+    'HR_COMMISSION_PLAN_DATES_INVALID',
+    422,
+    'Ngày kết thúc hiệu lực phải bằng hoặc sau ngày bắt đầu hiệu lực',
+  );
+
+const lineNotFound = () =>
+  new DomainError('HR_COMMISSION_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê hoa hồng này');
+
+const invalidLineState = (msg: string) =>
+  new DomainError('HR_COMMISSION_INVALID_STATE', 409, msg);
+
+const employeeInactive = () =>
+  new DomainError(
+    'HR_COMMISSION_EMPLOYEE_INACTIVE',
+    409,
+    'Nhân viên đã nghỉ việc hoặc đã bị xóa dữ liệu cá nhân nên không thể tạo hoặc duyệt hoa hồng',
+  );
+
+const clawbackSourceInvalid = () =>
+  new DomainError(
+    'HR_COMMISSION_CLAWBACK_SOURCE_INVALID',
+    409,
+    'Dòng hoa hồng gốc để hoàn trừ không tồn tại, không cùng nhân viên hoặc chưa ở trạng thái đã duyệt',
+  );
+
+const duplicateLine = () =>
+  new DomainError(
+    'HR_COMMISSION_DUPLICATE_LINE',
+    409,
+    'Dòng hoa hồng hoặc hoàn trừ tương ứng đã tồn tại trong kỳ và đang hoạt động',
+  );
+
+const departmentForbidden = () =>
+  new DomainError(
+    'HR_COMMISSION_DEPARTMENT_FORBIDDEN',
+    403,
+    'Quản lý phòng ban chỉ được xem và duyệt hoa hồng của nhân viên thuộc phòng ban mình phụ trách',
+  );
+
+const amountInvalid = (msg: string) =>
+  new DomainError('HR_COMMISSION_AMOUNT_INVALID', 422, msg);
+
+const statementQueueForbidden = () =>
+  new DomainError(
+    'FORBIDDEN',
+    403,
+    'Chỉ chủ doanh nghiệp, quản trị viên hoặc quản lý phòng ban mới được truy cập bảng kê hoa hồng',
+  );
+
+interface RawCommissionPlanRow {
+  id: string;
+  legal_entity_id: string;
+  name: string;
+  preset_kind: HrCommissionPresetKindValue;
+  recognition_basis: HrCommissionRecognitionBasisValue;
+  revenue_basis: HrCommissionRevenueBasisValue;
+  flat_rate_pct: string | null;
+  tiers_json: unknown;
+  default_clawback_enabled: boolean;
+  department_id: string | null;
+  employee_id: string | null;
+  is_default: boolean;
+  active: boolean;
+  effective_from: Date | string | null;
+  effective_to: Date | string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface RawCommissionLineRow {
+  id: string;
+  legal_entity_id: string;
+  period_month: string;
+  employee_id: string;
+  plan_id: string | null;
+  department_id: string | null;
+  line_kind: HrCommissionLineKindValue;
+  source_kind: HrCommissionSourceKindValue;
+  source_order_id: string | null;
+  source_order_number: string | null;
+  source_deal_id: string | null;
+  order_date: Date | string | null;
+  settlement_state: HrCommissionSettlementStateValue;
+  split_pct: string;
+  eligible_revenue_vnd: string;
+  quota_target_vnd: string | null;
+  quota_attainment_pct: string | null;
+  effective_rate_pct: string;
+  commission_amount_vnd: string;
+  clawback_of_line_id: string | null;
+  status: HrCommissionLineStatusValue;
+  note: string | null;
+  decision_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: Date | string | null;
+  payroll_run_id: string | null;
+  synced_at: Date | string | null;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function isPgUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '23505'
+  );
+}
+
+function parseTiersJson(raw: unknown): HrCommissionTier[] {
+  if (!Array.isArray(raw)) return [];
+  const tiers: HrCommissionTier[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.minVnd === 'string' && typeof obj.ratePct === 'string') {
+      tiers.push({
+        minVnd: obj.minVnd,
+        maxVnd: typeof obj.maxVnd === 'string' ? obj.maxVnd : null,
+        ratePct: obj.ratePct,
+      });
+    } else if (typeof obj.minAttainmentPct === 'string' && typeof obj.ratePct === 'string') {
+      tiers.push({
+        minAttainmentPct: obj.minAttainmentPct,
+        maxAttainmentPct: typeof obj.maxAttainmentPct === 'string' ? obj.maxAttainmentPct : null,
+        ratePct: obj.ratePct,
+      });
+    }
+  }
+  return tiers;
+}
+
+function toPresetViews(): HrCommissionPresetView[] {
+  return VN_SME_COMMISSION_PRESETS.map((p) => ({
+    code: p.code,
+    nameVi: p.nameVi,
+    nameEn: p.nameEn,
+    presetKind: p.presetKind,
+    recognitionBasis: p.recognitionBasis,
+    revenueBasis: p.revenueBasis,
+    flatRatePct: p.flatRatePct,
+    tiers: p.tiers.map((t) => ({ ...t })) as HrCommissionTier[],
+    defaultClawbackEnabled: p.defaultClawbackEnabled,
+  }));
+}
+
+function toPlanView(
+  row: RawCommissionPlanRow,
+  deptNames: Map<string, { name: string }>,
+  empNames: Map<string, string>,
+): HrCommissionPlanView {
+  return {
+    id: row.id,
+    legalEntityId: row.legal_entity_id,
+    name: row.name,
+    presetKind: row.preset_kind,
+    recognitionBasis: row.recognition_basis,
+    revenueBasis: row.revenue_basis,
+    flatRatePct: row.flat_rate_pct,
+    tiers: parseTiersJson(row.tiers_json),
+    defaultClawbackEnabled: row.default_clawback_enabled,
+    departmentId: row.department_id,
+    departmentName: row.department_id ? (deptNames.get(row.department_id)?.name ?? null) : null,
+    employeeId: row.employee_id,
+    employeeName: row.employee_id ? (empNames.get(row.employee_id) ?? null) : null,
+    isDefault: row.is_default,
+    active: row.active,
+    effectiveFrom: row.effective_from === null ? null : iso(row.effective_from),
+    effectiveTo: row.effective_to === null ? null : iso(row.effective_to),
+    note: row.note,
+    createdBy: row.created_by,
+    createdAt: isoTimestamp(row.created_at)!,
+    updatedAt: isoTimestamp(row.updated_at)!,
+  };
+}
+
+function toLineView(
+  row: RawCommissionLineRow,
+  empNames: Map<string, string>,
+  deptNames: Map<string, { name: string }>,
+  planNames: Map<string, string>,
+): HrCommissionStatementLineView {
+  return {
+    id: row.id,
+    legalEntityId: row.legal_entity_id,
+    periodMonth: row.period_month,
+    employeeId: row.employee_id,
+    employeeName: empNames.get(row.employee_id) ?? null,
+    departmentId: row.department_id,
+    departmentName: row.department_id ? (deptNames.get(row.department_id)?.name ?? null) : null,
+    planId: row.plan_id,
+    planName: row.plan_id ? (planNames.get(row.plan_id) ?? null) : null,
+    lineKind: row.line_kind,
+    sourceKind: row.source_kind,
+    sourceOrderId: row.source_order_id,
+    sourceOrderNumber: row.source_order_number,
+    sourceDealId: row.source_deal_id,
+    orderDate: row.order_date === null ? null : iso(row.order_date),
+    settlementState: row.settlement_state,
+    splitPct: row.split_pct,
+    eligibleRevenueVnd: row.eligible_revenue_vnd,
+    quotaTargetVnd: row.quota_target_vnd,
+    quotaAttainmentPct: row.quota_attainment_pct,
+    effectiveRatePct: row.effective_rate_pct,
+    commissionAmountVnd: row.commission_amount_vnd,
+    clawbackOfLineId: row.clawback_of_line_id,
+    status: row.status,
+    note: row.note,
+    decisionNote: row.decision_note,
+    reviewedBy: row.reviewed_by,
+    reviewedAt: isoTimestamp(row.reviewed_at),
+    payrollRunId: row.payroll_run_id,
+    syncedAt: isoTimestamp(row.synced_at),
+    createdBy: row.created_by,
+    createdAt: isoTimestamp(row.created_at)!,
+    updatedAt: isoTimestamp(row.updated_at)!,
+  };
+}
+
+function computeStatementSummary(
+  rows: readonly Pick<
+    RawCommissionLineRow,
+    'status' | 'payroll_run_id' | 'commission_amount_vnd'
+  >[],
+): HrCommissionStatementSummary {
+  let draftCount = 0;
+  let approvedCount = 0;
+  let rejectedCount = 0;
+  let cancelledCount = 0;
+  let syncedCount = 0;
+  let unsyncedApprovedCount = 0;
+  const approvedLines: Array<{ commissionAmountVnd: string }> = [];
+
+  for (const row of rows) {
+    if (row.status === 'draft') draftCount += 1;
+    else if (row.status === 'approved') {
+      approvedCount += 1;
+      approvedLines.push({ commissionAmountVnd: row.commission_amount_vnd });
+      if (row.payroll_run_id !== null) syncedCount += 1;
+      else unsyncedApprovedCount += 1;
+    } else if (row.status === 'rejected') rejectedCount += 1;
+    else if (row.status === 'cancelled') cancelledCount += 1;
+  }
+
+  const net = calculateNetPayrollCommission(approvedLines);
+  return {
+    draftCount,
+    approvedCount,
+    rejectedCount,
+    cancelledCount,
+    syncedCount,
+    unsyncedApprovedCount,
+    grossCommissionVnd: net.grossCommissionVnd,
+    totalClawbackVnd: net.totalClawbackVnd,
+    rawNetVnd: net.rawNetVnd,
+    payableCommissionVnd: net.payableCommissionVnd,
+    carryoverClawbackVnd: net.carryoverClawbackVnd,
+    art102FloorApplied: net.art102FloorApplied,
+  };
+}
+
+async function loadEmployeeDisplayNamesForCaller(
+  trx: Trx,
+  orgId: string,
+  legalEntityIds: readonly string[],
+  employeeIds: readonly string[],
+  isOwnerOrAdmin: boolean,
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (employeeIds.length === 0) return map;
+
+  if (isOwnerOrAdmin) {
+    const rows = await trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'display_name', 'erased_at'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', [...employeeIds])
+      .execute();
+    for (const r of rows) {
+      map.set(r.id, r.erased_at ? HR_ERASED_NAME : r.display_name);
+    }
+    return map;
+  }
+
+  // L1 department managers must NEVER read payroll_employee directly (zero salary exposure);
+  // enrich names strictly via the whitelisted shift_visible_employees helper.
+  const uniqueLeIds = [...new Set(legalEntityIds)];
+  for (const leId of uniqueLeIds) {
+    const res = await sql<{ id: string; display_name: string }>`
+      SELECT id, display_name
+        FROM ludy_hr.shift_visible_employees(${orgId}::uuid, ${leId}::uuid)
+    `.execute(trx);
+    for (const r of res.rows) {
+      map.set(r.id, r.display_name);
+    }
+  }
+  return map;
+}
+
+async function loadPlanNameMap(
+  trx: Trx,
+  orgId: string,
+  planIds: readonly string[],
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (planIds.length === 0) return map;
+  const rows = await trx
+    .selectFrom('ludy_hr.commission_plan')
+    .select(['id', 'name'])
+    .where('org_id', '=', orgId)
+    .where('id', 'in', [...planIds])
+    .execute();
+  for (const r of rows) {
+    map.set(r.id, r.name);
+  }
+  return map;
+}
+
+async function lockAndVerifyActiveEmployeeForReviewer(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  isOwnerOrAdmin: boolean,
+): Promise<void> {
+  await lockEmployeeErasure(trx, orgId, employeeId);
+  if (isOwnerOrAdmin) {
+    const emp = await loadActiveEmployeeStatus(trx, orgId, employeeId);
+    if (!emp || emp.erased_at !== null || emp.status !== 'active') {
+      throw employeeInactive();
+    }
+    return;
+  }
+  const res = await sql<{ status: string; is_erased: boolean }>`
+    SELECT status, is_erased
+      FROM ludy_hr.lock_shift_employee_active(${orgId}::uuid, ${employeeId}::uuid)
+  `.execute(trx);
+  const row = res.rows[0];
+  if (!row || row.is_erased || row.status !== 'active') {
+    throw employeeInactive();
+  }
+}
+
+async function resolveApplicableActivePlan(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  employeeId: string,
+  departmentId: string | null,
+): Promise<RawCommissionPlanRow | null> {
+  const candidates = await trx
+    .selectFrom('ludy_hr.commission_plan')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('active', '=', true)
+    .where((eb) => {
+      const orClauses = [
+        eb('employee_id', '=', employeeId),
+        eb.and([eb('employee_id', 'is', null), eb('department_id', 'is', null)]),
+      ];
+      if (departmentId !== null) {
+        orClauses.push(
+          eb.and([eb('employee_id', 'is', null), eb('department_id', '=', departmentId)]),
+        );
+      }
+      return eb.or(orClauses);
+    })
+    .execute();
+
+  if (candidates.length === 0) return null;
+  const empPlan = candidates.find((p) => p.employee_id === employeeId);
+  if (empPlan) return empPlan;
+  if (departmentId !== null) {
+    const deptPlan = candidates.find(
+      (p) => p.employee_id === null && p.department_id === departmentId,
+    );
+    if (deptPlan) return deptPlan;
+  }
+  return (
+    candidates.find((p) => p.employee_id === null && p.department_id === null && p.is_default) ??
+    candidates.find((p) => p.employee_id === null && p.department_id === null) ??
+    null
+  );
+}
+
+// ============================================================================
+// 1. Commission Plan Queries & Commands
+// ============================================================================
+
+export const commissionPlanList = defineQuery({
+  name: 'hr.commission.plan.list',
+  input: zHrCommissionPlanList,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrCommissionPlanListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+
+    let legalEntityId: string;
+    let selfEmp: Awaited<ReturnType<typeof resolveSelfEmployee>> | undefined;
+    if (isOwnerOrAdmin) {
+      legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+    } else {
+      selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+      if (input.legalEntityId) {
+        assertLegalEntityAllowed(input.legalEntityId, ctx.leScope);
+        legalEntityId = input.legalEntityId;
+      } else if (selfEmp) {
+        legalEntityId = selfEmp.legal_entity_id;
+      } else if (managedDepts.length > 0) {
+        const deptRow = await ctx.trx
+          .selectFrom('ludy_hr.department')
+          .select('legal_entity_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', managedDepts[0]!.id)
+          .executeTakeFirst();
+        if (!deptRow) throw statementQueueForbidden();
+        legalEntityId = deptRow.legal_entity_id;
+      } else {
+        throw selfNotLinked();
+      }
+    }
+
+    let query = ctx.trx
+      .selectFrom('ludy_hr.commission_plan')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId);
+
+    if (!isOwnerOrAdmin || !input.includeInactive) {
+      query = query.where('active', '=', true);
+    }
+    if (input.departmentId) {
+      query = query.where('department_id', '=', input.departmentId);
+    }
+    if (input.employeeId) {
+      query = query.where('employee_id', '=', input.employeeId);
+    }
+
+    const rows = await query
+      .orderBy('active', 'desc')
+      .orderBy('is_default', 'desc')
+      .orderBy('name', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    const deptIds = [
+      ...new Set(rows.map((r) => r.department_id).filter((id): id is string => id !== null)),
+    ];
+    const empIds = [
+      ...new Set(rows.map((r) => r.employee_id).filter((id): id is string => id !== null)),
+    ];
+
+    const deptNames = await loadDepartmentNameMap(ctx.trx, ctx.orgId, deptIds);
+    const empNames =
+      !isOwnerOrAdmin && selfEmp && empIds.every((id) => id === selfEmp!.id)
+        ? new Map<string, string>([[selfEmp.id, selfEmp.display_name]])
+        : await loadEmployeeDisplayNamesForCaller(
+            ctx.trx,
+            ctx.orgId,
+            [legalEntityId],
+            empIds,
+            isOwnerOrAdmin,
+          );
+
+    const activeCount = rows.filter((r) => r.active).length;
+
+    return {
+      legalEntityId,
+      usingDefaults: activeCount === 0,
+      presets: toPresetViews(),
+      items: rows.map((r) => toPlanView(r, deptNames, empNames)),
+    };
+  },
+});
+
+export const commissionPlanUpsert = defineCommand({
+  name: 'hr.commission.plan.upsert',
+  input: zHrCommissionPlanUpsert,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_plan', [
+      'id',
+      'legal_entity_id',
+      'name',
+      'preset_kind',
+      'recognition_basis',
+      'revenue_basis',
+      'flat_rate_pct',
+      'tiers_json',
+      'default_clawback_enabled',
+      'department_id',
+      'employee_id',
+      'is_default',
+      'active',
+      'effective_from',
+      'effective_to',
+      'note',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrCommissionPlanActionResult> => {
+    const callerUserId = userOf(ctx.actor);
+
+    if (input.effectiveFrom && input.effectiveTo && input.effectiveTo < input.effectiveFrom) {
+      throw planDatesInvalid();
+    }
+
+    let normalizedRule: ReturnType<typeof validateCommissionPlanRule>;
+    try {
+      normalizedRule = validateCommissionPlanRule({
+        presetKind: input.presetKind,
+        flatRatePct: input.flatRatePct ?? null,
+        tiers: input.tiers as readonly CommissionTier[],
+      });
+    } catch (err) {
+      throw planInvalidRule(err instanceof Error ? err.message : 'invalid rule');
+    }
+
+    let existingById: RawCommissionPlanRow | undefined;
+    if (input.planId) {
+      existingById = await ctx.trx
+        .selectFrom('ludy_hr.commission_plan')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.planId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existingById) throw planNotFound();
+      assertLegalEntityAllowed(existingById.legal_entity_id, ctx.leScope);
+    }
+
+    const legalEntityId = existingById
+      ? existingById.legal_entity_id
+      : await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+    const departmentId = input.departmentId ?? null;
+    const employeeId = input.employeeId ?? null;
+
+    if (departmentId !== null) {
+      const dept = await ctx.trx
+        .selectFrom('ludy_hr.department')
+        .select(['id', 'legal_entity_id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', departmentId)
+        .executeTakeFirst();
+      if (!dept || dept.legal_entity_id !== legalEntityId || dept.archived_at !== null) {
+        throw planDepartmentInvalid();
+      }
+    }
+
+    if (employeeId !== null) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
+      const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
+      if (
+        !emp ||
+        emp.legal_entity_id !== legalEntityId ||
+        emp.erased_at !== null ||
+        emp.status !== 'active'
+      ) {
+        throw employeeInactive();
+      }
+    }
+
+    const tiersJson = JSON.stringify(normalizedRule.tiers);
+    const note = input.note ?? null;
+    const effectiveFrom = input.effectiveFrom ?? null;
+    const effectiveTo = input.effectiveTo ?? null;
+
+    try {
+      let targetId = existingById?.id;
+      if (!targetId) {
+        let scopeQuery = ctx.trx
+          .selectFrom('ludy_hr.commission_plan')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('active', '=', true);
+        scopeQuery =
+          departmentId === null
+            ? scopeQuery.where('department_id', 'is', null)
+            : scopeQuery.where('department_id', '=', departmentId);
+        scopeQuery =
+          employeeId === null
+            ? scopeQuery.where('employee_id', 'is', null)
+            : scopeQuery.where('employee_id', '=', employeeId);
+        const existingScope = await scopeQuery.forUpdate().executeTakeFirst();
+        targetId = existingScope?.id;
+      }
+
+      if (targetId) {
+        const updated = await ctx.trx
+          .updateTable('ludy_hr.commission_plan')
+          .set({
+            name: input.name,
+            preset_kind: normalizedRule.presetKind,
+            recognition_basis: input.recognitionBasis,
+            revenue_basis: input.revenueBasis,
+            flat_rate_pct: normalizedRule.flatRatePct,
+            tiers_json: tiersJson,
+            default_clawback_enabled: input.defaultClawbackEnabled,
+            department_id: departmentId,
+            employee_id: employeeId,
+            is_default: input.isDefault,
+            active: true,
+            effective_from: effectiveFrom,
+            effective_to: effectiveTo,
+            note,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', targetId)
+          .returning(['id', 'legal_entity_id', 'preset_kind', 'department_id', 'employee_id', 'is_default', 'active'])
+          .executeTakeFirstOrThrow();
+
+        ctx.audit({
+          planId: updated.id,
+          legalEntityId: updated.legal_entity_id,
+          presetKind: updated.preset_kind,
+          hasDepartmentScope: updated.department_id !== null,
+          hasEmployeeScope: updated.employee_id !== null,
+          isDefault: updated.is_default,
+          action: 'updated',
+        });
+
+        return {
+          planId: updated.id,
+          legalEntityId: updated.legal_entity_id,
+          presetKind: updated.preset_kind,
+          departmentId: updated.department_id,
+          employeeId: updated.employee_id,
+          isDefault: updated.is_default,
+          active: updated.active,
+        };
+      }
+
+      const inserted = await ctx.trx
+        .insertInto('ludy_hr.commission_plan')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          name: input.name,
+          preset_kind: normalizedRule.presetKind,
+          recognition_basis: input.recognitionBasis,
+          revenue_basis: input.revenueBasis,
+          flat_rate_pct: normalizedRule.flatRatePct,
+          tiers_json: tiersJson,
+          default_clawback_enabled: input.defaultClawbackEnabled,
+          department_id: departmentId,
+          employee_id: employeeId,
+          is_default: input.isDefault,
+          active: true,
+          effective_from: effectiveFrom,
+          effective_to: effectiveTo,
+          note,
+          created_by: callerUserId,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'legal_entity_id', 'preset_kind', 'department_id', 'employee_id', 'is_default', 'active'])
+        .executeTakeFirstOrThrow();
+
+      ctx.audit({
+        planId: inserted.id,
+        legalEntityId: inserted.legal_entity_id,
+        presetKind: inserted.preset_kind,
+        hasDepartmentScope: inserted.department_id !== null,
+        hasEmployeeScope: inserted.employee_id !== null,
+        isDefault: inserted.is_default,
+        action: 'created',
+      });
+
+      return {
+        planId: inserted.id,
+        legalEntityId: inserted.legal_entity_id,
+        presetKind: inserted.preset_kind,
+        departmentId: inserted.department_id,
+        employeeId: inserted.employee_id,
+        isDefault: inserted.is_default,
+        active: inserted.active,
+      };
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        throw planScopeConflict();
+      }
+      throw err;
+    }
+  },
+});
+
+export const commissionPlanArchive = defineCommand({
+  name: 'hr.commission.plan.archive',
+  input: zHrCommissionPlanRef,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input: { planId: string }) => ({
+    type: 'hr.commission_plan',
+    id: input.planId,
+  }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_plan', ['active', 'is_default', 'updated_at'])],
+  handler: async (ctx, input): Promise<HrCommissionPlanActionResult> => {
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.commission_plan')
+      .select(['id', 'legal_entity_id', 'preset_kind', 'department_id', 'employee_id', 'is_default', 'active'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.planId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw planNotFound();
+    assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+
+    if (!existing.active) {
+      return {
+        planId: existing.id,
+        legalEntityId: existing.legal_entity_id,
+        presetKind: existing.preset_kind,
+        departmentId: existing.department_id,
+        employeeId: existing.employee_id,
+        isDefault: existing.is_default,
+        active: false,
+      };
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.commission_plan')
+      .set({ active: false, is_default: false, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.planId)
+      .returning(['id', 'legal_entity_id', 'preset_kind', 'department_id', 'employee_id', 'is_default', 'active'])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      planId: updated.id,
+      legalEntityId: updated.legal_entity_id,
+      presetKind: updated.preset_kind,
+      active: false,
+    });
+
+    return {
+      planId: updated.id,
+      legalEntityId: updated.legal_entity_id,
+      presetKind: updated.preset_kind,
+      departmentId: updated.department_id,
+      employeeId: updated.employee_id,
+      isDefault: updated.is_default,
+      active: updated.active,
+    };
+  },
+});
+
+// ============================================================================
+// 2. Commission Statement Queries & Commands
+// ============================================================================
+
+export const commissionStatementList = defineQuery({
+  name: 'hr.commission.statement.list',
+  input: zHrCommissionStatementList,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrCommissionStatementListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+
+    const managedDepts = isOwnerOrAdmin
+      ? []
+      : await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+    const managedDeptIds = new Set(managedDepts.map((d) => d.id));
+
+    if (!isOwnerOrAdmin && managedDeptIds.size === 0) {
+      throw statementQueueForbidden();
+    }
+    if (!isOwnerOrAdmin && input.departmentId && !managedDeptIds.has(input.departmentId)) {
+      throw departmentForbidden();
+    }
+
+    let legalEntityId: string;
+    if (isOwnerOrAdmin) {
+      legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+    } else if (input.legalEntityId) {
+      assertLegalEntityAllowed(input.legalEntityId, ctx.leScope);
+      legalEntityId = input.legalEntityId;
+    } else {
+      const deptRow = await ctx.trx
+        .selectFrom('ludy_hr.department')
+        .select('legal_entity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', managedDepts[0]!.id)
+        .executeTakeFirst();
+      if (!deptRow) throw statementQueueForbidden();
+      legalEntityId = deptRow.legal_entity_id;
+    }
+
+    let query = ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where(legalEntityScopeSql(ctx.leScope));
+
+    if (!isOwnerOrAdmin) {
+      query = query.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (input.periodMonth) {
+      query = query.where('period_month', '=', input.periodMonth);
+    }
+    if (input.employeeId) {
+      query = query.where('employee_id', '=', input.employeeId);
+    }
+    if (input.departmentId) {
+      query = query.where('department_id', '=', input.departmentId);
+    }
+    if (input.status) {
+      query = query.where('status', '=', input.status);
+    }
+    if (input.lineKind) {
+      query = query.where('line_kind', '=', input.lineKind);
+    }
+
+    const rows = await query
+      .orderBy('period_month', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(input.limit)
+      .execute();
+
+    const empIds = [...new Set(rows.map((r) => r.employee_id))];
+    const deptIds = [
+      ...new Set(rows.map((r) => r.department_id).filter((id): id is string => id !== null)),
+    ];
+    const planIds = [
+      ...new Set(rows.map((r) => r.plan_id).filter((id): id is string => id !== null)),
+    ];
+
+    const [empNames, deptNames, planNames] = await Promise.all([
+      loadEmployeeDisplayNamesForCaller(
+        ctx.trx,
+        ctx.orgId,
+        [legalEntityId],
+        empIds,
+        isOwnerOrAdmin,
+      ),
+      loadDepartmentNameMap(ctx.trx, ctx.orgId, deptIds),
+      loadPlanNameMap(ctx.trx, ctx.orgId, planIds),
+    ]);
+
+    return {
+      legalEntityId,
+      periodMonth: input.periodMonth ?? null,
+      summary: computeStatementSummary(rows),
+      items: rows.map((r) => toLineView(r, empNames, deptNames, planNames)),
+    };
+  },
+});
+
+export const commissionStatementCreateManual = defineCommand({
+  name: 'hr.commission.statement.create_manual',
+  input: zHrCommissionStatementCreateManual,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'id',
+      'legal_entity_id',
+      'period_month',
+      'employee_id',
+      'plan_id',
+      'department_id',
+      'line_kind',
+      'source_kind',
+      'source_order_number',
+      'order_date',
+      'settlement_state',
+      'split_pct',
+      'eligible_revenue_vnd',
+      'quota_target_vnd',
+      'quota_attainment_pct',
+      'effective_rate_pct',
+      'commission_amount_vnd',
+      'clawback_of_line_id',
+      'status',
+      'note',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
+    const callerUserId = userOf(ctx.actor);
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
+    const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, input.employeeId);
+    if (!emp || emp.erased_at !== null || emp.status !== 'active') {
+      throw employeeInactive();
+    }
+    assertLegalEntityAllowed(emp.legal_entity_id, ctx.leScope);
+    if (input.legalEntityId && input.legalEntityId !== emp.legal_entity_id) {
+      throw employeeInactive();
+    }
+    const legalEntityId = emp.legal_entity_id;
+
+    let planId: string | null = input.planId ?? null;
+    let eligibleRevenueVnd = '0';
+    let quotaTargetVnd: string | null = input.quotaTargetVnd ?? null;
+    let quotaAttainmentPct: string | null = null;
+    let effectiveRatePct = '0.000';
+    let commissionAmountVnd = '0';
+    let splitPct = money(input.splitPct).toDecimalPlaces(3).toFixed(3);
+    let clawbackOfLineId: string | null = null;
+
+    if (input.lineKind === 'commission') {
+      if (input.clawbackOfLineId) {
+        throw clawbackSourceInvalid();
+      }
+      if (input.grossRevenueVnd === undefined) {
+        throw amountInvalid('Cần nhập doanh thu đủ điều kiện để tính hoa hồng');
+      }
+
+      let planRow: RawCommissionPlanRow | null = null;
+      if (planId !== null) {
+        const fetched = await ctx.trx
+          .selectFrom('ludy_hr.commission_plan')
+          .selectAll()
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', planId)
+          .executeTakeFirst();
+        if (!fetched || fetched.legal_entity_id !== legalEntityId) {
+          throw planNotFound();
+        }
+        planRow = fetched;
+      } else {
+        planRow = await resolveApplicableActivePlan(
+          ctx.trx,
+          ctx.orgId,
+          legalEntityId,
+          emp.id,
+          emp.department_id,
+        );
+        planId = planRow?.id ?? null;
+      }
+
+      const defaultPreset = VN_SME_COMMISSION_PRESETS[0]!;
+      const rule = planRow
+        ? {
+            presetKind: planRow.preset_kind,
+            flatRatePct: planRow.flat_rate_pct,
+            tiers: parseTiersJson(planRow.tiers_json) as readonly CommissionTier[],
+          }
+        : {
+            presetKind: defaultPreset.presetKind,
+            flatRatePct: defaultPreset.flatRatePct,
+            tiers: defaultPreset.tiers,
+          };
+
+      let priorCumulativeRevenueVnd = input.priorCumulativeRevenueVnd;
+      if (priorCumulativeRevenueVnd === undefined) {
+        const priorRows = await ctx.trx
+          .selectFrom('ludy_hr.commission_statement_line')
+          .select('eligible_revenue_vnd')
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('employee_id', '=', emp.id)
+          .where('period_month', '=', input.periodMonth)
+          .where('line_kind', '=', 'commission')
+          .where('status', 'in', ['draft', 'approved'])
+          .execute();
+        let sumPrior = money('0');
+        for (const r of priorRows) {
+          sumPrior = sumPrior.plus(money(r.eligible_revenue_vnd));
+        }
+        priorCumulativeRevenueVnd = sumPrior.toDecimalPlaces(2).toFixed();
+      }
+
+      const calc = calculateSalesCommission({
+        plan: rule,
+        grossRevenueVnd: input.grossRevenueVnd,
+        splitPct: input.splitPct,
+        priorCumulativeRevenueVnd,
+        quotaTargetVnd: input.quotaTargetVnd ?? null,
+      });
+
+      splitPct = calc.splitPct;
+      eligibleRevenueVnd = calc.eligibleRevenueVnd;
+      quotaTargetVnd = calc.quotaTargetVnd;
+      quotaAttainmentPct = calc.quotaAttainmentPct;
+      effectiveRatePct = calc.effectiveRatePct;
+      commissionAmountVnd = calc.commissionAmountVnd;
+    } else if (input.lineKind === 'clawback') {
+      if (input.clawbackOfLineId) {
+        const orig = await ctx.trx
+          .selectFrom('ludy_hr.commission_statement_line')
+          .select([
+            'id',
+            'legal_entity_id',
+            'employee_id',
+            'plan_id',
+            'line_kind',
+            'status',
+            'effective_rate_pct',
+            'commission_amount_vnd',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.clawbackOfLineId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (
+          !orig ||
+          orig.legal_entity_id !== legalEntityId ||
+          orig.employee_id !== emp.id ||
+          orig.line_kind !== 'commission' ||
+          orig.status !== 'approved'
+        ) {
+          throw clawbackSourceInvalid();
+        }
+        clawbackOfLineId = orig.id;
+        planId = orig.plan_id;
+        effectiveRatePct = orig.effective_rate_pct;
+        const cb = calculateCommissionClawback({
+          originalCommissionVnd: orig.commission_amount_vnd,
+          refundRatioPct: input.refundRatioPct,
+        });
+        if (!money(cb.clawbackAmountVnd).isNegative()) {
+          throw amountInvalid('Số tiền hoàn trừ hoa hồng phải nhỏ hơn 0');
+        }
+        commissionAmountVnd = cb.clawbackAmountVnd;
+        eligibleRevenueVnd = input.grossRevenueVnd
+          ? normalizeStage6bMoney(input.grossRevenueVnd)
+          : '0';
+      } else {
+        if (input.commissionAmountVnd === undefined || !money(input.commissionAmountVnd).isNegative()) {
+          throw amountInvalid('Dòng hoàn trừ hoa hồng phải có số tiền âm (< 0 VND)');
+        }
+        commissionAmountVnd = normalizeStage6bMoney(input.commissionAmountVnd);
+        eligibleRevenueVnd = input.grossRevenueVnd
+          ? normalizeStage6bMoney(input.grossRevenueVnd)
+          : '0';
+        effectiveRatePct = '0.000';
+      }
+    } else {
+      // adjustment
+      if (input.clawbackOfLineId) {
+        throw clawbackSourceInvalid();
+      }
+      if (input.commissionAmountVnd === undefined || money(input.commissionAmountVnd).isNegative()) {
+        throw amountInvalid('Dòng điều chỉnh hoa hồng phải có số tiền không âm (>= 0 VND)');
+      }
+      commissionAmountVnd = normalizeStage6bMoney(input.commissionAmountVnd);
+      eligibleRevenueVnd = input.grossRevenueVnd
+        ? normalizeStage6bMoney(input.grossRevenueVnd)
+        : '0';
+      effectiveRatePct = '0.000';
+    }
+
+    try {
+      const inserted = await ctx.trx
+        .insertInto('ludy_hr.commission_statement_line')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          period_month: input.periodMonth,
+          employee_id: emp.id,
+          plan_id: planId,
+          department_id: emp.department_id,
+          line_kind: input.lineKind,
+          source_kind: 'manual_batch',
+          source_order_number: input.sourceOrderNumber ?? null,
+          order_date: input.orderDate ?? null,
+          settlement_state: 'manual',
+          split_pct: splitPct,
+          eligible_revenue_vnd: eligibleRevenueVnd,
+          quota_target_vnd: quotaTargetVnd,
+          quota_attainment_pct: quotaAttainmentPct,
+          effective_rate_pct: effectiveRatePct,
+          commission_amount_vnd: commissionAmountVnd,
+          clawback_of_line_id: clawbackOfLineId,
+          status: 'draft',
+          note: input.note ?? null,
+          created_by: callerUserId,
+          updated_at: ctx.now,
+        })
+        .returning([
+          'id',
+          'period_month',
+          'employee_id',
+          'line_kind',
+          'status',
+          'commission_amount_vnd',
+          'effective_rate_pct',
+        ])
+        .executeTakeFirstOrThrow();
+
+      ctx.audit({
+        lineId: inserted.id,
+        legalEntityId,
+        periodMonth: inserted.period_month,
+        employeeId: inserted.employee_id,
+        lineKind: inserted.line_kind,
+        sourceKind: 'manual_batch',
+        hasPlan: planId !== null,
+        hasClawbackSource: clawbackOfLineId !== null,
+      });
+
+      return {
+        lineId: inserted.id,
+        periodMonth: inserted.period_month,
+        employeeId: inserted.employee_id,
+        lineKind: inserted.line_kind,
+        status: inserted.status,
+        commissionAmountVnd: inserted.commission_amount_vnd,
+        effectiveRatePct: inserted.effective_rate_pct,
+      };
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        throw duplicateLine();
+      }
+      throw err;
+    }
+  },
+});
+
+export const commissionStatementApprove = defineCommand({
+  name: 'hr.commission.statement.approve',
+  input: zHrCommissionStatementApprove,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input: { lineId: string }) => ({
+    type: 'hr.commission_statement_line',
+    id: input.lineId,
+  }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'status',
+      'decision_note',
+      'reviewed_by',
+      'reviewed_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select([
+        'id',
+        'legal_entity_id',
+        'period_month',
+        'employee_id',
+        'department_id',
+        'line_kind',
+        'status',
+        'created_by',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw lineNotFound();
+
+    if (isOwnerOrAdmin) {
+      assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+    } else {
+      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+      const managedSet = new Set(managedDepts.map((d) => d.id));
+      if (!existing.department_id || !managedSet.has(existing.department_id)) {
+        throw departmentForbidden();
+      }
+    }
+
+    if (existing.status !== 'draft') {
+      throw invalidLineState('Chỉ duyệt được dòng sao kê hoa hồng đang ở trạng thái nháp');
+    }
+
+    await lockAndVerifyActiveEmployeeForReviewer(
+      ctx.trx,
+      ctx.orgId,
+      existing.employee_id,
+      isOwnerOrAdmin,
+    );
+
+    const selfApproved = await assertStage6bNotSelfApprover(
+      ctx.trx,
+      ctx.orgId,
+      callerUserId,
+      role,
+      existing.employee_id,
+      existing.created_by,
+      true,
+    );
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({
+        status: 'approved',
+        decision_note: input.decisionNote ?? null,
+        reviewed_by: callerUserId,
+        reviewed_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'period_month',
+        'employee_id',
+        'line_kind',
+        'status',
+        'commission_amount_vnd',
+        'effective_rate_pct',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      lineId: updated.id,
+      legalEntityId: existing.legal_entity_id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+      selfApproved,
+    });
+
+    return {
+      lineId: updated.id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+      commissionAmountVnd: updated.commission_amount_vnd,
+      effectiveRatePct: updated.effective_rate_pct,
+      selfApproved,
+    };
+  },
+});
+
+export const commissionStatementReject = defineCommand({
+  name: 'hr.commission.statement.reject',
+  input: zHrCommissionStatementReject,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input: { lineId: string }) => ({
+    type: 'hr.commission_statement_line',
+    id: input.lineId,
+  }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'status',
+      'decision_note',
+      'reviewed_by',
+      'reviewed_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select([
+        'id',
+        'legal_entity_id',
+        'period_month',
+        'employee_id',
+        'department_id',
+        'line_kind',
+        'status',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw lineNotFound();
+
+    if (isOwnerOrAdmin) {
+      assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+    } else {
+      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+      const managedSet = new Set(managedDepts.map((d) => d.id));
+      if (!existing.department_id || !managedSet.has(existing.department_id)) {
+        throw departmentForbidden();
+      }
+    }
+
+    if (existing.status !== 'draft') {
+      throw invalidLineState('Chỉ từ chối được dòng sao kê hoa hồng đang ở trạng thái nháp');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({
+        status: 'rejected',
+        decision_note: input.decisionNote,
+        reviewed_by: callerUserId,
+        reviewed_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'period_month',
+        'employee_id',
+        'line_kind',
+        'status',
+        'commission_amount_vnd',
+        'effective_rate_pct',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      lineId: updated.id,
+      legalEntityId: existing.legal_entity_id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+    });
+
+    return {
+      lineId: updated.id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+      commissionAmountVnd: updated.commission_amount_vnd,
+      effectiveRatePct: updated.effective_rate_pct,
+    };
+  },
+});
+
+export const commissionStatementCancel = defineCommand({
+  name: 'hr.commission.statement.cancel',
+  input: zHrCommissionStatementRef,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input: { lineId: string }) => ({
+    type: 'hr.commission_statement_line',
+    id: input.lineId,
+  }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
+  handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'period_month', 'employee_id', 'line_kind', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw lineNotFound();
+    assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+
+    if (existing.status !== 'draft') {
+      throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'period_month',
+        'employee_id',
+        'line_kind',
+        'status',
+        'commission_amount_vnd',
+        'effective_rate_pct',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      lineId: updated.id,
+      legalEntityId: existing.legal_entity_id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+    });
+
+    return {
+      lineId: updated.id,
+      periodMonth: updated.period_month,
+      employeeId: updated.employee_id,
+      lineKind: updated.line_kind,
+      status: updated.status,
+      commissionAmountVnd: updated.commission_amount_vnd,
+      effectiveRatePct: updated.effective_rate_pct,
+    };
+  },
+});
+
+// ============================================================================
+// 3. Rep Self-Service Commission Statement Query
+// ============================================================================
+
+export const selfCommissionStatementList = defineQuery({
+  name: 'hr.self.commission.statement.list',
+  input: zHrSelfCommissionStatementList,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrSelfCommissionStatementListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!emp) throw selfNotLinked();
+
+    let query = ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id);
+
+    if (input.periodMonth) {
+      query = query.where('period_month', '=', input.periodMonth);
+    }
+    if (input.status) {
+      query = query.where('status', '=', input.status);
+    }
+
+    const rows = await query
+      .orderBy('period_month', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(input.limit)
+      .execute();
+
+    const activePlanRow = await resolveApplicableActivePlan(
+      ctx.trx,
+      ctx.orgId,
+      emp.legal_entity_id,
+      emp.id,
+      emp.department_id,
+    );
+
+    const deptIds = [
+      ...new Set(
+        [
+          ...rows.map((r) => r.department_id),
+          activePlanRow?.department_id ?? null,
+          emp.department_id,
+        ].filter((id): id is string => id !== null),
+      ),
+    ];
+    const planIds = [
+      ...new Set(
+        [...rows.map((r) => r.plan_id), activePlanRow?.id ?? null].filter(
+          (id): id is string => id !== null,
+        ),
+      ),
+    ];
+
+    const [deptNames, planNames] = await Promise.all([
+      loadDepartmentNameMap(ctx.trx, ctx.orgId, deptIds),
+      loadPlanNameMap(ctx.trx, ctx.orgId, planIds),
+    ]);
+    const selfNameMap = new Map<string, string>([[emp.id, emp.display_name]]);
+
+    return {
+      employeeId: emp.id,
+      periodMonth: input.periodMonth ?? null,
+      activePlan: activePlanRow ? toPlanView(activePlanRow, deptNames, selfNameMap) : null,
+      summary: computeStatementSummary(rows),
+      items: rows.map((r) => toLineView(r, selfNameMap, deptNames, planNames)),
+    };
+  },
+});
+
+export const hrSalesCommissionCommands = [
+  commissionPlanUpsert,
+  commissionPlanArchive,
+  commissionStatementCreateManual,
+  commissionStatementApprove,
+  commissionStatementReject,
+  commissionStatementCancel,
+];
+
+export const hrSalesCommissionQueries = [
+  commissionPlanList,
+  commissionStatementList,
+  selfCommissionStatementList,
+];

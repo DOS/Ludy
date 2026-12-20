@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 39C S39C-1 DB integration tests (#10855, docs/plan/payroll.md section 40):
+// 1. Zero-setup Vietnam SME commission presets, plan upsert/archive across entity/department/employee
+//    scopes, validation of progressive and quota-attainment tiers, and role enforcement.
+// 2. Manual commission statement CRUD (flat, cumulative progressive brackets, quota attainment,
+//    multi-rep splitPct, linked clawback, adjustment), Art. 102 zero-VND payroll floor summary,
+//    and cancel/reject/approve lifecycle.
+// 3. Department-manager (L1) isolation and rep self-service isolation with zero salary exposure,
+//    plus anti-self-approval in multi-approver orgs vs sole-owner 1-person OPC self-approval.
+// 4. DB-level anti-duplicate order & clawback partial unique indexes, frozen-run & synced-line
+//    immutability, DELETE false, mcp_sealed_closed & member_vy_sealed_closed, zero raw VND/PII
+//    in audit_event, PDPL erasure redaction preserving accounting totals & CRM order number, and
+//    ludy_kernel.org_purge cleanup (including self-FK clawback rows).
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  HrCommissionPlanActionResult,
+  HrCommissionPlanListResult,
+  HrCommissionStatementActionResult,
+  HrCommissionStatementListResult,
+  HrDepartmentWritten,
+  HrSelfCommissionStatementListResult,
+  HrWritten,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+  sha256Hex,
+  type BlobStore,
+} from '@ludy/kernel-runtime';
+import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(key: string) {
+    const b = this.blobs.get(key);
+    if (!b) throw new Error(`missing blob ${key}`);
+    return b;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & org_purge (#10855)', () => {
+  const dbName = `ludy_test_hr39c1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let rt: Runtime;
+  let workerRt: Runtime;
+  const store = new MemoryStore();
+  const root = parseVaultKey(randomBytes(32).toString('base64'));
+  const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+
+  async function expectSqlError(
+    client: pg.PoolClient,
+    queryText: string,
+    values: unknown[],
+    matcher: RegExp | Record<string, unknown>,
+  ): Promise<void> {
+    await client.query('SAVEPOINT expect_err');
+    try {
+      await expect(client.query(queryText, values)).rejects.toMatchObject(
+        matcher instanceof RegExp ? { message: expect.stringMatching(matcher) } : matcher,
+      );
+    } finally {
+      await client.query('ROLLBACK TO SAVEPOINT expect_err');
+      await client.query('RELEASE SAVEPOINT expect_err');
+    }
+  }
+
+  async function withTenantUser<T>(
+    orgId: string,
+    userId: string,
+    role: 'owner' | 'admin' | 'member' | 'viewer',
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await adminPool.connect();
+    let broken = false;
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', $3::text,
+          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [orgId, userId, role],
+      );
+      await client.query('SET LOCAL ROLE ludy_tenant');
+      const result = await fn(client);
+      await client.query('ROLLBACK');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {
+        broken = true;
+      });
+      throw err;
+    } finally {
+      client.release(broken);
+    }
+  }
+
+  async function setupMultiUserOrg() {
+    const tag = randomUUID().slice(0, 8);
+    const db = createDb(appPool);
+    const person = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr39c1',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr39c1.test`,
+        name,
+      });
+
+    const owner = await person('owner', 'Chu Doanh Nghiep');
+    const admin = await person('admin', 'Quan Tri Nhan Su');
+    const deptMgrA = await person('deptmgra', 'Truong Phong Kinh Doanh A');
+    const deptMgrB = await person('deptmgrb', 'Truong Phong Kinh Doanh B');
+    const repA = await person('repa', 'Nguyen Van Sales A');
+    const repB = await person('repb', 'Tran Thi Sales B');
+    const plainMember = await person('plain', 'Thanh Vien Chua Lien Ket');
+    const viewer = await person('viewer', 'Nguoi Xem');
+
+    const { orgId } = await createOrg(rt, asUser(owner), `Cty Stage 39C-1 ${tag}`);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'),
+              ($1, $3, 'member'),
+              ($1, $4, 'member'),
+              ($1, $5, 'member'),
+              ($1, $6, 'member'),
+              ($1, $7, 'member'),
+              ($1, $8, 'viewer')`,
+      [orgId, admin, deptMgrA, deptMgrB, repA, repB, plainMember, viewer],
+    );
+
+    const exec = <O>(userId: string, name: string, input: unknown) =>
+      rt.execute<O>(name, input, { actor: asUser(userId), orgId });
+    const query = <O>(userId: string, name: string, input: unknown = {}) =>
+      rt.query<O>(name, input, { actor: asUser(userId), orgId });
+
+    const deptA = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Kinh doanh Mien Nam',
+      code: 'KD-MN',
+      payFunction: 'sales',
+    });
+    const deptB = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Kinh doanh Mien Bac',
+      code: 'KD-MB',
+      payFunction: 'sales',
+    });
+
+    await exec(owner, 'hr.department.set_manager', {
+      departmentId: deptA.departmentId,
+      managerUserId: deptMgrA,
+    });
+    await exec(owner, 'hr.department.set_manager', {
+      departmentId: deptB.departmentId,
+      managerUserId: deptMgrB,
+    });
+
+    const empA = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Nguyen Van Sales A',
+      departmentId: deptA.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    const empAId = empA.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empAId, userId: repA });
+
+    const empB = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Tran Thi Sales B',
+      departmentId: deptB.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '18000000',
+        region: 'I',
+      },
+    });
+    const empBId = empB.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empBId, userId: repB });
+
+    const empMgrA = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Truong Phong Kinh Doanh A',
+      departmentId: deptA.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '24000000',
+        region: 'I',
+      },
+    });
+    const empMgrAId = empMgrA.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empMgrAId, userId: deptMgrA });
+
+    const leRow = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
+      [orgId],
+    );
+    const legalEntityId = leRow.rows[0]!.id;
+
+    return {
+      orgId,
+      legalEntityId,
+      owner,
+      admin,
+      deptMgrA,
+      deptMgrB,
+      repA,
+      repB,
+      plainMember,
+      viewer,
+      deptAId: deptA.departmentId,
+      deptBId: deptB.departmentId,
+      empAId,
+      empBId,
+      empMgrAId,
+      exec,
+      query,
+    };
+  }
+
+  async function setupSoleOwnerOpc() {
+    const tag = randomUUID().slice(0, 8);
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr39c1-opc',
+      subject: `opc-${tag}`,
+      email: `opc-${tag}@hr39c1.test`,
+      name: 'Chu OPC Mot Thanh Vien',
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), `OPC Stage 39C ${tag}`);
+    const exec = <O>(userId: string, name: string, input: unknown) =>
+      rt.execute<O>(name, input, { actor: asUser(userId), orgId });
+    const query = <O>(userId: string, name: string, input: unknown = {}) =>
+      rt.query<O>(name, input, { actor: asUser(userId), orgId });
+
+    const empOwner = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Chu OPC Mot Thanh Vien',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '25000000',
+        region: 'I',
+      },
+    });
+    const empOwnerId = empOwner.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empOwnerId, userId: owner });
+    return { orgId, owner, empOwnerId, exec, query };
+  }
+
+  beforeAll(async () => {
+    const rootPool = new pg.Client({ connectionString: ADMIN as string });
+    await rootPool.connect();
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+
+    const rtOpts = {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required' as const,
+    };
+    rt = new Runtime(createDb(appPool), rtOpts).register({
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...kernelCommands, ...hrCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
+  }, 420_000);
+
+  afterAll(async () => {
+    await Promise.allSettled([adminPool?.end(), appPool?.end(), workerPool?.end()]);
+    if (ADMIN) {
+      const rootPool = new pg.Client({ connectionString: ADMIN });
+      await rootPool.connect();
+      await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await rootPool.end();
+    }
+  });
+
+  it('provides zero-setup VN SME presets, supports plan CRUD & archiving, and enforces validation/roles', async () => {
+    const o = await setupMultiUserOrg();
+
+    // Zero-setup defaults before any plan is saved
+    const initial = await o.query<HrCommissionPlanListResult>(o.owner, 'hr.commission.plan.list', {});
+    expect(initial.usingDefaults).toBe(true);
+    expect(initial.items).toHaveLength(0);
+    expect(initial.presets.map((p) => p.code)).toEqual([
+      'vn_sme_flat_3pct',
+      'vn_sme_progressive_3tier',
+      'vn_sme_quota_attainment',
+    ]);
+
+    // Non-managers cannot upsert plans
+    await expect(
+      o.exec(o.deptMgrA, 'hr.commission.plan.upsert', {
+        name: 'Unauthorized',
+        presetKind: 'flat_rate',
+        flatRatePct: '3',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Invalid tier rule and invalid date range rejected cleanly
+    await expect(
+      o.exec(o.owner, 'hr.commission.plan.upsert', {
+        name: 'Broken progressive',
+        presetKind: 'progressive_tiers',
+        tiers: [
+          { minVnd: '0', maxVnd: '100000000', ratePct: '2' },
+          { minVnd: '120000000', maxVnd: null, ratePct: '4' },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_INVALID_RULE', status: 422 });
+
+    await expect(
+      o.exec(o.owner, 'hr.commission.plan.upsert', {
+        name: 'Bad dates',
+        presetKind: 'flat_rate',
+        flatRatePct: '3',
+        effectiveFrom: '2026-12-31',
+        effectiveTo: '2026-01-01',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_DATES_INVALID', status: 422 });
+
+    // Upsert entity default flat plan, dept progressive plan, and employee quota plan
+    const entityPlan = await o.exec<HrCommissionPlanActionResult>(
+      o.owner,
+      'hr.commission.plan.upsert',
+      {
+        name: 'Hoa hong mac dinh 3%',
+        presetKind: 'flat_rate',
+        flatRatePct: '3.000',
+        isDefault: true,
+      },
+    );
+    expect(entityPlan.active).toBe(true);
+    expect(entityPlan.isDefault).toBe(true);
+
+    const deptPlan = await o.exec<HrCommissionPlanActionResult>(
+      o.owner,
+      'hr.commission.plan.upsert',
+      {
+        name: 'Bac thang Mien Nam',
+        presetKind: 'progressive_tiers',
+        departmentId: o.deptAId,
+        tiers: [
+          { minVnd: '0', maxVnd: '100000000', ratePct: '2.000' },
+          { minVnd: '100000000', maxVnd: '300000000', ratePct: '4.000' },
+          { minVnd: '300000000', maxVnd: null, ratePct: '6.000' },
+        ],
+      },
+    );
+    expect(deptPlan.departmentId).toBe(o.deptAId);
+
+    const empPlan = await o.exec<HrCommissionPlanActionResult>(
+      o.owner,
+      'hr.commission.plan.upsert',
+      {
+        name: 'Chi tieu rieng Sales B',
+        presetKind: 'quota_attainment',
+        employeeId: o.empBId,
+        tiers: [
+          { minAttainmentPct: '80', maxAttainmentPct: '100', ratePct: '2' },
+          { minAttainmentPct: '100', maxAttainmentPct: '120', ratePct: '4' },
+          { minAttainmentPct: '120', maxAttainmentPct: null, ratePct: '6' },
+        ],
+        note: 'Ghi chu rieng cho Sales B',
+      },
+    );
+    expect(empPlan.employeeId).toBe(o.empBId);
+
+    // Dept A manager sees only entity default + Dept A plan (NOT Sales B's personal plan)
+    const mgrPlans = await o.query<HrCommissionPlanListResult>(
+      o.deptMgrA,
+      'hr.commission.plan.list',
+      {},
+    );
+    expect(mgrPlans.items.map((p) => p.id).sort()).toEqual(
+      [entityPlan.planId, deptPlan.planId].sort(),
+    );
+
+    // Rep A sees entity default + Dept A plan; Rep B sees entity default + own plan (NOT Dept A plan)
+    const repAPlans = await o.query<HrCommissionPlanListResult>(
+      o.repA,
+      'hr.commission.plan.list',
+      {},
+    );
+    expect(repAPlans.items.map((p) => p.id).sort()).toEqual(
+      [entityPlan.planId, deptPlan.planId].sort(),
+    );
+    const repBPlans = await o.query<HrCommissionPlanListResult>(
+      o.repB,
+      'hr.commission.plan.list',
+      {},
+    );
+    expect(repBPlans.items.map((p) => p.id).sort()).toEqual(
+      [entityPlan.planId, empPlan.planId].sort(),
+    );
+
+    // Archive and verify hidden unless includeInactive = true
+    const archived = await o.exec<HrCommissionPlanActionResult>(
+      o.owner,
+      'hr.commission.plan.archive',
+      { planId: empPlan.planId },
+    );
+    expect(archived.active).toBe(false);
+
+    const activeOnly = await o.query<HrCommissionPlanListResult>(
+      o.owner,
+      'hr.commission.plan.list',
+      {},
+    );
+    expect(activeOnly.items.some((p) => p.id === empPlan.planId)).toBe(false);
+    const withInactive = await o.query<HrCommissionPlanListResult>(
+      o.owner,
+      'hr.commission.plan.list',
+      { includeInactive: true },
+    );
+    expect(withInactive.items.some((p) => p.id === empPlan.planId && !p.active)).toBe(true);
+  });
+
+  it('computes cumulative progressive, quota, split, clawback, and Art. 102 floor; enforces L1 dept scope, self-service isolation, and anti-self-approval', async () => {
+    const o = await setupMultiUserOrg();
+
+    // Dept A progressive plan (2% / 4% / 6%)
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Bac thang Dept A',
+      presetKind: 'progressive_tiers',
+      departmentId: o.deptAId,
+      tiers: [
+        { minVnd: '0', maxVnd: '100000000', ratePct: '2' },
+        { minVnd: '100000000', maxVnd: '300000000', ratePct: '4' },
+        { minVnd: '300000000', maxVnd: null, ratePct: '6' },
+      ],
+    });
+
+    // Line 1 for Rep A: 80M @ 2% = 1,600,000 VND
+    const line1 = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-2026-001',
+        orderDate: '2026-11-05',
+        grossRevenueVnd: '80000000',
+        note: 'Don hang thang 11 dot 1',
+      },
+    );
+    expect(line1.commissionAmountVnd).toBe('1600000.00');
+    expect(line1.effectiveRatePct).toBe('2.000');
+    expect(line1.status).toBe('draft');
+
+    // Line 2 for Rep A: 270M gross with 100% split -> auto-cumulates 80M prior -> spans 2%/4%/6% = 11,400,000 VND
+    const line2 = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-2026-002',
+        orderDate: '2026-11-18',
+        grossRevenueVnd: '270000000',
+      },
+    );
+    expect(line2.commissionAmountVnd).toBe('11400000.00');
+    expect(line2.effectiveRatePct).toBe('4.222');
+
+    // Rep B has no dept/emp plan -> zero-setup 3% flat fallback with 50% split on 100M = 1,500,000 VND
+    const lineB = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empBId,
+        sourceOrderNumber: 'SO-2026-B1',
+        grossRevenueVnd: '100000000',
+        splitPct: '50',
+      },
+    );
+    expect(lineB.commissionAmountVnd).toBe('1500000.00');
+    expect(lineB.effectiveRatePct).toBe('3.000');
+
+    // Anti-self-approval: owner created line1 in a multi-approver org (owner + admin) -> cannot approve own created line
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.approve', { lineId: line1.lineId }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
+
+    // Dept A manager approves line1 (L1 authority) -> succeeds, and cannot touch Dept B's lineB
+    const approved1 = await o.exec<HrCommissionStatementActionResult>(
+      o.deptMgrA,
+      'hr.commission.statement.approve',
+      { lineId: line1.lineId, decisionNote: 'Xac nhan da thu tien' },
+    );
+    expect(approved1.status).toBe('approved');
+    expect(approved1.selfApproved).toBe(false);
+
+    await expect(
+      o.exec(o.deptMgrA, 'hr.commission.statement.approve', { lineId: lineB.lineId }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_LINE_NOT_FOUND', status: 404 });
+
+    await expect(
+      o.query(o.deptMgrA, 'hr.commission.statement.list', { departmentId: o.deptBId }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_DEPARTMENT_FORBIDDEN', status: 403 });
+
+    // Dept A manager list sees ONLY Dept A lines, and zero salary/baseWage fields leak
+    const mgrList = await o.query<HrCommissionStatementListResult>(
+      o.deptMgrA,
+      'hr.commission.statement.list',
+      { periodMonth: '2026-11' },
+    );
+    expect(mgrList.items.map((i) => i.id).sort()).toEqual([line1.lineId, line2.lineId].sort());
+    expect(mgrList.items[0]?.employeeName).toBe('Nguyen Van Sales A');
+    const serializedMgr = JSON.stringify(mgrList);
+    expect(serializedMgr).not.toContain('15000000');
+    expect(serializedMgr).not.toContain('baseWage');
+    expect(serializedMgr).not.toContain('Tran Thi Sales B');
+
+    // Dept A manager rejects line2
+    const rejected2 = await o.exec<HrCommissionStatementActionResult>(
+      o.deptMgrA,
+      'hr.commission.statement.reject',
+      { lineId: line2.lineId, decisionNote: 'Sai ngay ghi nhan' },
+    );
+    expect(rejected2.status).toBe('rejected');
+
+    // Linked clawback against approved line1 (50% refund -> -800,000 VND) + duplicate clawback rejected
+    const clawback1 = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        lineKind: 'clawback',
+        clawbackOfLineId: line1.lineId,
+        refundRatioPct: '50',
+        note: 'Khach hoan 50% don SO-2026-001',
+      },
+    );
+    expect(clawback1.commissionAmountVnd).toBe('-800000.00');
+
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.create_manual', {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        lineKind: 'clawback',
+        clawbackOfLineId: line1.lineId,
+        refundRatioPct: '50',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_DUPLICATE_LINE', status: 409 });
+
+    // Standalone heavy clawback (-2,000,000 VND) approved by admin to trigger Art. 102 zero-VND payroll floor
+    const bigClawback = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-2000000',
+        note: 'Hoan tru don thang truoc',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: clawback1.lineId });
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: bigClawback.lineId });
+
+    // Rep A self-service sees ONLY own lines, applicable Dept A plan, and Art. 102 floor summary
+    // Approved net = +1,600,000 - 800,000 - 2,000,000 = -1,200,000 -> payable 0, carryover 1,200,000
+    const selfA = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-11' },
+    );
+    expect(selfA.employeeId).toBe(o.empAId);
+    expect(selfA.activePlan?.departmentId).toBe(o.deptAId);
+    expect(selfA.items.every((i) => i.employeeId === o.empAId)).toBe(true);
+    expect(selfA.summary.grossCommissionVnd).toBe('1600000');
+    expect(selfA.summary.totalClawbackVnd).toBe('-2800000');
+    expect(selfA.summary.rawNetVnd).toBe('-1200000');
+    expect(selfA.summary.payableCommissionVnd).toBe('0');
+    expect(selfA.summary.carryoverClawbackVnd).toBe('1200000');
+    expect(selfA.summary.art102FloorApplied).toBe(true);
+    expect(JSON.stringify(selfA)).not.toContain('Tran Thi Sales B');
+    expect(JSON.stringify(selfA)).not.toContain('15000000');
+
+    // Unlinked member gets 403 HR_SELF_NOT_LINKED
+    await expect(
+      o.query(o.plainMember, 'hr.self.commission.statement.list', {}),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED', status: 403 });
+
+    // Draft line for Rep B can be cancelled by owner; audit_event carries zero raw VND amounts
+    const cancelledB = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.cancel',
+      { lineId: lineB.lineId },
+    );
+    expect(cancelledB.status).toBe('cancelled');
+
+    const auditRows = await adminPool.query<{ detail: string }>(
+      `SELECT detail::text AS detail
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1
+          AND command LIKE 'hr.commission.%'`,
+      [o.orgId],
+    );
+    expect(auditRows.rows.length).toBeGreaterThan(0);
+    for (const r of auditRows.rows) {
+      expect(r.detail).not.toContain('1600000');
+      expect(r.detail).not.toContain('11400000');
+      expect(r.detail).not.toContain('SO-2026-001');
+      expect(r.detail).not.toContain('Don hang thang 11');
+    }
+
+    // Sole-owner 1-person OPC self-approval succeeds with selfApproved = true
+    const opc = await setupSoleOwnerOpc();
+    const opcLine = await opc.exec<HrCommissionStatementActionResult>(
+      opc.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: opc.empOwnerId,
+        grossRevenueVnd: '50000000',
+      },
+    );
+    const opcApproved = await opc.exec<HrCommissionStatementActionResult>(
+      opc.owner,
+      'hr.commission.statement.approve',
+      { lineId: opcLine.lineId },
+    );
+    expect(opcApproved.status).toBe('approved');
+    expect(opcApproved.selfApproved).toBe(true);
+  });
+
+  it('enforces DB-level anti-duplicate indexes, sync immutability, DELETE false, sealed contexts, PDPL erasure, and org_purge', async () => {
+    const o1 = await setupMultiUserOrg();
+    const o2 = await setupMultiUserOrg();
+
+    // Employee-scoped plan + approved manual line + draft line + simulated CRM order line + clawback
+    const empPlan = await o1.exec<HrCommissionPlanActionResult>(
+      o1.owner,
+      'hr.commission.plan.upsert',
+      {
+        name: 'Chinh sach rieng Rep A',
+        presetKind: 'flat_rate',
+        flatRatePct: '4',
+        employeeId: o1.empAId,
+        note: 'Ghi chu nhay cam PDPL cua Rep A',
+      },
+    );
+
+    const approvedLine = await o1.exec<HrCommissionStatementActionResult>(
+      o1.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o1.empAId,
+        sourceOrderNumber: 'MANUAL-REF-A1',
+        grossRevenueVnd: '25000000',
+        note: 'Ghi chu thu cong PDPL',
+      },
+    );
+    await o1.exec(o1.admin, 'hr.commission.statement.approve', {
+      lineId: approvedLine.lineId,
+      decisionNote: 'Ghi chu duyet PDPL',
+    });
+
+    const draftLine = await o1.exec<HrCommissionStatementActionResult>(
+      o1.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o1.empAId,
+        sourceOrderNumber: 'MANUAL-DRAFT-A2',
+        grossRevenueVnd: '10000000',
+        note: 'Dong nhap se bi huy khi xoa PDPL',
+      },
+    );
+
+    // Seed a CRM-sourced approved line & linked clawback directly to verify order unique index,
+    // frozen-run sync immutability, CRM order-number retention on PDPL erase, and self-FK org_purge
+    const orderId = randomUUID();
+    const crmLineId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.commission_statement_line (
+         org_id, id, legal_entity_id, period_month, employee_id, plan_id, department_id,
+         line_kind, source_kind, source_order_id, source_order_number, settlement_state,
+         split_pct, eligible_revenue_vnd, effective_rate_pct, commission_amount_vnd,
+         status, note, decision_note, reviewed_by, reviewed_at, created_by
+       ) VALUES (
+         $1, $2, $3, '2026-10', $4, $5, $6,
+         'commission', 'crm_sales_order', $7, 'SO-CRM-9001', 'paid',
+         100.000, 50000000.00, 4.000, 2000000.00,
+         'approved', 'Ghi chu CRM PDPL', 'Duyet CRM PDPL', $8, now(), $9
+       )`,
+      [o1.orgId, crmLineId, o1.legalEntityId, o1.empAId, empPlan.planId, o1.deptAId, orderId, o1.admin, o1.owner],
+    );
+
+    const crmClawback = await o1.exec<HrCommissionStatementActionResult>(
+      o1.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o1.empAId,
+        lineKind: 'clawback',
+        clawbackOfLineId: crmLineId,
+        refundRatioPct: '25',
+      },
+    );
+    await o1.exec(o1.admin, 'hr.commission.statement.approve', { lineId: crmClawback.lineId });
+
+    // Create a draft payroll run and an approved (frozen) payroll run to test sync immutability
+    const draftRunId = randomUUID();
+    const frozenRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at)
+       VALUES ($1, $2, $3, '2026-10', 'draft', 22, NULL, NULL),
+              ($1, $4, $3, '2026-09', 'approved', 22, $5, now())`,
+      [o1.orgId, draftRunId, o1.legalEntityId, frozenRunId, o1.owner],
+    );
+
+    // 1. DB invariants under tenant user context
+    await withTenantUser(o1.orgId, o1.owner, 'owner', async (client) => {
+      // Anti-duplicate order partial unique index blocks second active line for same (emp, order, kind)
+      await expectSqlError(
+        client,
+        `INSERT INTO ludy_hr.commission_statement_line (
+           org_id, legal_entity_id, period_month, employee_id, line_kind, source_kind,
+           source_order_id, settlement_state, split_pct, eligible_revenue_vnd,
+           effective_rate_pct, commission_amount_vnd, status, created_by
+         ) VALUES (
+           $1, $2, '2026-10', $3, 'commission', 'crm_sales_order',
+           $4, 'paid', 100.000, 50000000.00, 4.000, 2000000.00, 'draft', $5
+         )`,
+        [o1.orgId, o1.legalEntityId, o1.empAId, orderId, o1.owner],
+        { code: '23505' },
+      );
+
+      // Cannot sync an approved line onto a frozen (non-draft) payroll run
+      await expectSqlError(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET payroll_run_id = $1, synced_at = now()
+          WHERE org_id = $2 AND id = $3`,
+        [frozenRunId, o1.orgId, crmLineId],
+        /HR_RUN_NOT_DRAFT/,
+      );
+
+      // Single-shot sync onto draft payroll run succeeds, then re-sync or amount mutation is blocked forever
+      await client.query(
+        `UPDATE ludy_hr.commission_statement_line
+            SET payroll_run_id = $1, synced_at = now()
+          WHERE org_id = $2 AND id = $3`,
+        [draftRunId, o1.orgId, crmLineId],
+      );
+
+      await expectSqlError(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET payroll_run_id = $1, synced_at = now()
+          WHERE org_id = $2 AND id = $3`,
+        [draftRunId, o1.orgId, crmLineId],
+        /HR_COMMISSION_SYNC_IMMUTABLE/,
+      );
+
+      await expectSqlError(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET commission_amount_vnd = '9999999'
+          WHERE org_id = $1 AND id = $2`,
+        [o1.orgId, crmLineId],
+        /HR_COMMISSION_APPROVED_IMMUTABLE/,
+      );
+
+      // DELETE is denied on both tables
+      await expectSqlError(
+        client,
+        `DELETE FROM ludy_hr.commission_plan WHERE org_id = $1`,
+        [o1.orgId],
+        { code: '42501' },
+      );
+      await expectSqlError(
+        client,
+        `DELETE FROM ludy_hr.commission_statement_line WHERE org_id = $1`,
+        [o1.orgId],
+        { code: '42501' },
+      );
+    });
+
+    // Cross-org isolation: org2 owner sees zero org1 rows
+    await withTenantUser(o2.orgId, o2.owner, 'owner', async (client) => {
+      const plans = await client.query(
+        `SELECT id FROM ludy_hr.commission_plan WHERE id = $1`,
+        [empPlan.planId],
+      );
+      const lines = await client.query(
+        `SELECT id FROM ludy_hr.commission_statement_line WHERE id = $1`,
+        [approvedLine.lineId],
+      );
+      expect(plans.rows).toHaveLength(0);
+      expect(lines.rows).toHaveLength(0);
+    });
+
+    // 2. PDPL erasure (`hr.payroll.employee.erase`): end employee, push ended_on > 10 years ago so retention passes
+    await o1.exec(o1.owner, 'hr.payroll.employee.end', {
+      employeeId: o1.empAId,
+      endedOn: '2026-10-20',
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET ended_on = ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date,
+              updated_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o1.orgId, o1.empAId],
+    );
+
+    await o1.exec(o1.owner, 'hr.payroll.employee.erase', { employeeId: o1.empAId });
+
+    // Employee-scoped plan is deactivated and note scrubbed
+    const planAfterErase = await adminPool.query<{ active: boolean; note: string | null }>(
+      `SELECT active, note FROM ludy_hr.commission_plan WHERE org_id = $1 AND id = $2`,
+      [o1.orgId, empPlan.planId],
+    );
+    expect(planAfterErase.rows[0]).toEqual({ active: false, note: null });
+
+    // Statement lines: draft cancelled, manual source_order_number/notes redacted, CRM order number & totals preserved
+    const linesAfterErase = await adminPool.query<{
+      id: string;
+      status: string;
+      source_kind: string;
+      source_order_number: string | null;
+      commission_amount_vnd: string;
+      note: string | null;
+      decision_note: string | null;
+    }>(
+      `SELECT id, status, source_kind, source_order_number, commission_amount_vnd::text, note, decision_note
+         FROM ludy_hr.commission_statement_line
+        WHERE org_id = $1 AND employee_id = $2`,
+      [o1.orgId, o1.empAId],
+    );
+    const byId = new Map(linesAfterErase.rows.map((r) => [r.id, r]));
+    expect(byId.get(approvedLine.lineId)).toEqual({
+      id: approvedLine.lineId,
+      status: 'approved',
+      source_kind: 'manual_batch',
+      source_order_number: null,
+      commission_amount_vnd: '1000000.00',
+      note: null,
+      decision_note: null,
+    });
+    expect(byId.get(draftLine.lineId)).toEqual({
+      id: draftLine.lineId,
+      status: 'cancelled',
+      source_kind: 'manual_batch',
+      source_order_number: null,
+      commission_amount_vnd: '400000.00',
+      note: null,
+      decision_note: null,
+    });
+    expect(byId.get(crmLineId)).toEqual({
+      id: crmLineId,
+      status: 'approved',
+      source_kind: 'crm_sales_order',
+      source_order_number: 'SO-CRM-9001',
+      commission_amount_vnd: '2000000.00',
+      note: null,
+      decision_note: null,
+    });
+
+    // 3. `ludy_kernel.org_purge` cleans up both tables (including parent + child self-FK clawback rows)
+    const dayMs = 24 * 60 * 60 * 1000;
+    const pClient = await adminPool.connect();
+    let pInTx = false;
+    let pBroken = false;
+    try {
+      await pClient.query('BEGIN');
+      pInTx = true;
+      await pClient.query('SET LOCAL session_replication_role = replica');
+      await pClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await pClient.query('COMMIT');
+      pInTx = false;
+      await pClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o1.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o1.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } catch (err) {
+      if (pInTx) {
+        await pClient.query('ROLLBACK').catch(() => {
+          pBroken = true;
+        });
+      }
+      throw err;
+    } finally {
+      pClient.release(pBroken);
+    }
+
+    const purged = await purgeOrg(workerRt, 30, { ref: o1.orgId, reason: 'Stage 39C-1 test cleanup' });
+    expect(purged.kind).toBe('purged');
+
+    for (const tbl of ['ludy_hr.commission_statement_line', 'ludy_hr.commission_plan']) {
+      const left = (
+        await adminPool.query<{ c: string }>(`SELECT count(*)::text AS c FROM ${tbl} WHERE org_id = $1`, [o1.orgId])
+      ).rows[0]?.c;
+      expect(left, tbl).toBe('0');
+    }
+  });
+});
