@@ -13,7 +13,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
-import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
+import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
@@ -3508,6 +3508,41 @@ export function createRpcHandler(
             );
           }),
         },
+        staffExpense: {
+          list: os.hr.self.staffExpense.list.handler(hrQuery('hr.self.staff_expense.list')),
+          checkDuplicate: os.hr.self.staffExpense.checkDuplicate.handler(
+            hrQuery('hr.self.staff_expense.check_duplicate'),
+          ),
+          submit: os.hr.self.staffExpense.submit.handler(hrCommand('hr.self.staff_expense.submit')),
+          updateDraft: os.hr.self.staffExpense.updateDraft.handler(
+            hrCommand('hr.self.staff_expense.update_draft'),
+          ),
+          submitDraft: os.hr.self.staffExpense.submitDraft.handler(
+            hrCommand('hr.self.staff_expense.submit_draft'),
+          ),
+          cancel: os.hr.self.staffExpense.cancel.handler(hrCommand('hr.self.staff_expense.cancel')),
+          ocrAutofill: os.hr.self.staffExpense.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Extension không có quyền sử dụng OCR chứng từ hoàn ứng',
+              );
+            }
+            return inHr(context, (orgId, actor) =>
+              runHrStaffExpenseOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -3881,6 +3916,20 @@ export function createRpcHandler(
             );
           }),
         },
+      },
+      staffExpense: {
+        policy: {
+          list: os.hr.staffExpense.policy.list.handler(hrQuery('hr.staff_expense.policy.list')),
+          upsert: os.hr.staffExpense.policy.upsert.handler(
+            hrCommand('hr.staff_expense.policy.upsert'),
+          ),
+          archive: os.hr.staffExpense.policy.archive.handler(
+            hrCommand('hr.staff_expense.policy.archive'),
+          ),
+        },
+        list: os.hr.staffExpense.list.handler(hrQuery('hr.staff_expense.list')),
+        approve: os.hr.staffExpense.approve.handler(hrCommand('hr.staff_expense.approve')),
+        reject: os.hr.staffExpense.reject.handler(hrCommand('hr.staff_expense.reject')),
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),

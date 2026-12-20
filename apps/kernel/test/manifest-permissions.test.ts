@@ -189,6 +189,8 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.shift.template.create: hr.payroll.run',
       'command hr.shift.template.seed_defaults: hr.payroll.run',
       'command hr.shift.template.update: hr.payroll.run',
+      'command hr.staff_expense.policy.archive: hr.payroll.run',
+      'command hr.staff_expense.policy.upsert: hr.payroll.run',
       'command hr.workLocation.archive: hr.payroll.run',
       'command hr.workLocation.create: hr.payroll.run',
       'command hr.workLocation.setManager: hr.payroll.run',
