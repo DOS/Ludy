@@ -25,7 +25,7 @@ import {
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
 import { type ProjectTriageIntakeAiState } from './project-triage-intake.ts';
-import { summaryNumbersOutside, type SummaryRequest } from './summary.ts';
+import { numbersIn } from './summary.ts';
 
 export const PROJECT_TRIAGE_EXTRACT_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
 export type ProjectTriageThreadExtractPriority = (typeof PROJECT_TRIAGE_EXTRACT_PRIORITIES)[number];
@@ -361,15 +361,14 @@ export function buildDeterministicThreadExtract(
   };
 }
 
-function buildAllowedSummaryInput(language: 'vi' | 'en', trustedTexts: readonly string[]): SummaryRequest {
-  const items = trustedTexts
-    .filter((t) => t.trim().length > 0)
-    .map((text, idx) => ({
-      ref: `T${idx + 1}`,
-      group: 'trusted',
-      text,
-    }));
-  return { language, items };
+function hasUngroundedNumber(text: string, trustedTexts: readonly string[]): boolean {
+  const allowed = new Set<string>();
+  for (const trusted of trustedTexts) {
+    for (const num of numbersIn(trusted)) {
+      allowed.add(num);
+    }
+  }
+  return numbersIn(text).some((num) => !allowed.has(num));
 }
 
 function hasLeakOrInjection(text: string): boolean {
@@ -695,7 +694,6 @@ export function verifyProjectTriageResolutionReplyAiOutput(
     ...input.completionNotes.map((n) => plainLine(n, 600)),
   ].filter((t) => t.length > 0);
   const trustedJoined = trustedTexts.join('\n');
-  const summaryInput = buildAllowedSummaryInput(input.locale, trustedTexts);
 
   // Guard against ungrounded pricing, refund, discount, compensation, or legal promises not present in task notes.
   const strippedForMoneyCheck = stripTrustedPhrases(sanitizedBody, trustedTexts);
@@ -708,7 +706,7 @@ export function verifyProjectTriageResolutionReplyAiOutput(
   }
 
   // Reject invented numbers not grounded in trusted task title/description/completion notes.
-  if (summaryNumbersOutside(sanitizedBody, summaryInput).length > 0) {
+  if (hasUngroundedNumber(sanitizedBody, trustedTexts)) {
     return null;
   }
 
@@ -722,7 +720,7 @@ export function verifyProjectTriageResolutionReplyAiOutput(
         hasUngroundedCommitment(cleanedSubject, trustedJoined) ||
         hasUngroundedMoneyOrScaleWords(strippedSubject) ||
         hasUngroundedMoneyOrIdToken(cleanedSubject, trustedTexts) ||
-        summaryNumbersOutside(cleanedSubject, summaryInput).length > 0
+        hasUngroundedNumber(cleanedSubject, trustedTexts)
       ) {
         return null;
       }

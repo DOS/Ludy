@@ -261,9 +261,14 @@ function collectBoundedMessages(
   for (let i = nonEmpty.length - 1; i >= 0 && remaining > 0; i -= 1) {
     const m = nonEmpty[i]!;
     const trimmed = m.body.trim();
-    const sliceLen = Math.min(trimmed.length, remaining);
-    if (sliceLen <= 0) break;
-    const body = sliceLen < trimmed.length ? `${trimmed.slice(0, Math.max(1, sliceLen - 1)).trimEnd()}...` : trimmed;
+    let body: string;
+    if (trimmed.length <= remaining) {
+      body = trimmed;
+    } else if (remaining <= 3) {
+      break;
+    } else {
+      body = `${trimmed.slice(0, remaining - 3).trimEnd()}...`;
+    }
     pickedReversed.push({
       direction: m.direction,
       authorKind: m.authorKind,
@@ -283,8 +288,14 @@ function collectBoundedNotes(bodies: readonly string[], maxTotalChars: number): 
     if (remaining <= 0) break;
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const sliceLen = Math.min(trimmed.length, remaining);
-    const body = sliceLen < trimmed.length ? `${trimmed.slice(0, Math.max(1, sliceLen - 1)).trimEnd()}...` : trimmed;
+    let body: string;
+    if (trimmed.length <= remaining) {
+      body = trimmed;
+    } else if (remaining <= 3) {
+      break;
+    } else {
+      body = `${trimmed.slice(0, remaining - 3).trimEnd()}...`;
+    }
     pickedReversed.push(body);
     remaining -= body.length;
   }
@@ -2202,7 +2213,8 @@ export const projectTriageThreadExtractSource = defineQuery({
     }
 
     const conv = convRes.value.conversation;
-    const contactLabel = conv.contact.name ? shortText(conv.contact.name, 120) : null;
+    const rawContactLabel = conv.contact.partyName ?? conv.contact.displayName;
+    const contactLabel = rawContactLabel ? shortText(rawContactLabel, 120) : null;
     const subject = conv.subject ? shortText(conv.subject, 200) : null;
 
     return {
@@ -2210,7 +2222,7 @@ export const projectTriageThreadExtractSource = defineQuery({
       channelProvider: conv.channel.provider,
       conversationKind: conv.kind,
       sourceChannel: mapConversationProviderToTriageChannel(conv.channel.provider),
-      senderUnverified: conv.senderUnverified,
+      senderUnverified: conv.senderUnverified === true,
       subject,
       contactLabel,
       messages: collectBoundedMessages(
@@ -2303,7 +2315,8 @@ export const projectTriageResolutionDraftSource = defineQuery({
         .select(['body'])
         .where('org_id', '=', ctx.orgId)
         .where('task_id', '=', linkedTaskId)
-        .where('tainted', '=', false)
+        .where('author_type', '=', 'user')
+        .where('run_id', 'is', null)
         .orderBy('created_at', 'desc')
         .orderBy('id', 'desc')
         .limit(RESOLUTION_DRAFT_COMMENTS_LIMIT)
@@ -2318,6 +2331,7 @@ export const projectTriageResolutionDraftSource = defineQuery({
     const conv = convRes.value.conversation;
     const channelProvider = conv.channel.provider;
     const conversationKind = conv.kind;
+    const rawContactLabel = conv.contact.partyName ?? conv.contact.displayName;
 
     return {
       triageItemId: row.id,
@@ -2329,9 +2343,9 @@ export const projectTriageResolutionDraftSource = defineQuery({
       sourceChannel: mapConversationProviderToTriageChannel(channelProvider),
       replyAllowed: convRes.value.reply.allowed,
       replyMaxLength: resolveConversationReplyMaxLength(channelProvider, conversationKind),
-      senderUnverified: conv.senderUnverified,
+      senderUnverified: conv.senderUnverified === true,
       conversationSubject: conv.subject ? shortText(conv.subject, 200) : null,
-      contactLabel: conv.contact.name ? shortText(conv.contact.name, 120) : null,
+      contactLabel: rawContactLabel ? shortText(rawContactLabel, 120) : null,
       triageTitle: shortText(row.title, ASSIST_TITLE_CHARS),
       task: {
         id: taskRow.id,

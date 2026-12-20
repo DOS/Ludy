@@ -34400,7 +34400,6 @@ export const vi = {
           refreshBtn: '@Vy Soạn lại',
           refreshing: 'Vy đang soạn...',
           deterministicNotice: 'Vy AI đang tắt hoặc tạm không khả dụng. Đang hiển thị mẫu phản hồi mặc định để bạn chỉnh sửa.',
-          taintedNotice: 'Nội dung được soạn từ dữ liệu chưa kiểm chứng. Hãy kiểm tra kỹ trước khi gửi cho khách.',
           truncatedNotice: 'Nội dung đã được rút gọn để phù hợp giới hạn ký tự của kênh.',
           charCount: '{count} / {max} ký tự',
           overLimit: 'Nội dung vượt giới hạn {max} ký tự của kênh này. Hãy rút gọn trước khi gửi.',

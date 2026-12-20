@@ -175,6 +175,8 @@ export function ProjectTriageResolutionDraftDialog({
 
   const runDraftRef = useRef(runDraft);
   runDraftRef.current = runDraft;
+  const triageItemRef = useRef(triageItem);
+  triageItemRef.current = triageItem;
   const resetMarkRef = useRef(markNotifiedMutation.reset);
   resetMarkRef.current = markNotifiedMutation.reset;
   const resetDraftRef = useRef(draftMutation.reset);
@@ -194,7 +196,7 @@ export function ProjectTriageResolutionDraftDialog({
     resetMarkRef.current();
     resetDraftRef.current();
     const initialFallback = buildLocalFallbackResolutionDraft({
-      item: triageItem,
+      item: triageItemRef.current,
       locale: startLocale,
       tone: 'polite',
     });
@@ -211,14 +213,13 @@ export function ProjectTriageResolutionDraftDialog({
   const isEmail = resolvedChannel === 'email';
   const trimmedBody = editedBody.trim();
   const isOverLimit = trimmedBody.length > replyMaxLength;
+  const directReplySupported =
+    replyAllowed && (resolvedKind === null ? mode === 'triage-panel' : canInsertQuoteLink(resolvedKind));
   const canInsertInThread =
-    mode === 'in-thread' &&
-    Boolean(resolvedConversationId) &&
-    resolvedKind !== null &&
-    canInsertQuoteLink(resolvedKind) &&
-    replyAllowed;
+    mode === 'in-thread' && Boolean(resolvedConversationId) && resolvedKind !== null && directReplySupported;
+  const canOpenInboxHandoff =
+    mode === 'triage-panel' && Boolean(resolvedConversationId) && directReplySupported;
   const showDirectReplyUnavailable =
-    mode === 'in-thread' &&
     Boolean(resolvedConversationId) &&
     (!replyAllowed || (resolvedKind !== null && !canInsertQuoteLink(resolvedKind)));
 
@@ -507,7 +508,7 @@ export function ProjectTriageResolutionDraftDialog({
             </Button>
           )}
 
-          {mode === 'triage-panel' && resolvedConversationId && trimmedBody && !isOverLimit && (
+          {canOpenInboxHandoff && resolvedConversationId && trimmedBody && !isOverLimit && (
             <Link
               to="/$slug/social/inbox"
               params={{ slug: orgSlug }}

@@ -34376,7 +34376,6 @@ export const en = {
           refreshBtn: '@Vy Redraft',
           refreshing: 'Vy is drafting...',
           deterministicNotice: 'Vy AI is off or unavailable. Showing a deterministic template ready to edit.',
-          taintedNotice: 'Drafted from untrusted input. Review carefully before sending to the client.',
           truncatedNotice: 'Draft was shortened to fit this channel character limit.',
           charCount: '{count} / {max} chars',
           overLimit: 'Exceeds this channel limit ({max} chars). Shorten before sending.',

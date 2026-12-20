@@ -36,7 +36,6 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
-import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   computeSlaPresetIso,
@@ -139,10 +138,6 @@ export function SendToTriageDialog({
   const initializedOnOpenRef = useRef(false);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const slaDueAtByKeyRef = useRef<{ key: string; value: string | null } | null>(null);
-
-  const aiAvailability = useAiAvailability('projects', {
-    enabled: open && projectsEnabled && sourceType === 'kernel.conversation',
-  });
 
   const wasOpenRef = useRef(false);
   const resolvedChannel = useMemo(() => {
@@ -397,11 +392,6 @@ export function SendToTriageDialog({
                       size="sm"
                       variant="outline"
                       aiModule="projects"
-                      blockedReason={
-                        aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop'
-                          ? undefined
-                          : null
-                      }
                       className="min-h-11"
                       loading={extractMutation.isPending}
                       disabled={writableProjects.length === 0}
@@ -428,11 +418,6 @@ export function SendToTriageDialog({
                     size="sm"
                     variant="outline"
                     aiModule="projects"
-                    blockedReason={
-                      aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop'
-                        ? undefined
-                        : null
-                    }
                     className="min-h-11"
                     loading={extractMutation.isPending}
                     disabled={writableProjects.length === 0}

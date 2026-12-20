@@ -14,7 +14,8 @@
 //       * cross-org caller rejected (404)
 //       * manual (non-conversation) triage item rejected (409)
 //       * unaccepted triage item without linked task rejected (409)
-//       * returns non-tainted completion notes (excluding tainted comments) & authoritative replyMaxLength
+//       * returns human-authored completion notes (excluding agent/run comments) & authoritative replyMaxLength
+//       * archived project rejected (409)
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -308,7 +309,9 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
       texts: ['Can ho tro gap'],
     });
 
-    // Org-visible conversation triage item with accepted task + completion comments (1 clean, 1 tainted).
+    // Org-visible conversation triage item with accepted task + completion comments (1 human, 1 agent).
+    // Note: task_comment_before_insert propagates task taint onto comments of conversation-sourced tasks,
+    // so resolution_draft_source filters on author_type = 'user' AND run_id IS NULL.
     const createdOrgItem = await runtime.execute<{ item: ProjectTriageItem }>(
       'projects.triage.create',
       {
@@ -497,7 +500,7 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
       ),
     ).rejects.toMatchObject({ status: 409 });
 
-    // 7. Authorized desk member receives non-tainted completion notes and exact Zalo replyMaxLength (2000).
+    // 7. Authorized desk member receives human-authored completion notes (excluding agent comments) and exact Zalo replyMaxLength (2000).
     const zaloRes = await runtime.query<ProjectTriageResolutionDraftSource>(
       'projects.triage.resolution_draft_source',
       { triageItemId: orgDoneTriageId },
@@ -537,5 +540,18 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
     expect(emailRes.sourceChannel).toBe('email');
     expect(emailRes.conversationKind).toBe('email');
     expect(emailRes.replyMaxLength).toBe(CONVERSATION_REPLY_MAX);
+
+    // 10. Archived project is rejected with 409.
+    await adminPool!.query(
+      `UPDATE ludy_projects.project SET status = 'archived' WHERE org_id = $1 AND id = $2`,
+      [orgId, privateProjectId],
+    );
+    await expect(
+      runtime.query<ProjectTriageResolutionDraftSource>(
+        'projects.triage.resolution_draft_source',
+        { triageItemId: privateDoneTriageId },
+        { actor: asUser(ownerUserId), orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
   });
 });

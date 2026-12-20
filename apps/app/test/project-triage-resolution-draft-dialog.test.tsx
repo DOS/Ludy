@@ -78,7 +78,7 @@ function makeReadyItem(overrides: Partial<ProjectTriageItem> = {}): ProjectTriag
 const state = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   modules: ['kernel', 'social', 'projects'] as string[],
-  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 15 },
+  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 15 as number | null },
   projectsList: [
     { id: '00000000-0000-4000-8000-000000000011', name: 'Kho vận Q4', status: 'active' },
     { id: '00000000-0000-4000-8000-000000000012', name: 'CSKH Zalo', status: 'active' },
@@ -275,7 +275,7 @@ function wrap(el: ReactElement, locale: 'vi' | 'en' = 'vi'): ReactElement {
   return createElement(
     QueryClientProvider,
     { client: state.qc },
-    createElement(IntlProvider, { locale, messages: catalog(locale) }, el),
+    createElement(IntlProvider, { locale, timeZone: 'Asia/Ho_Chi_Minh', messages: catalog(locale) }, el),
   );
 }
 
@@ -314,9 +314,18 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
   const sessionStore = new Map<string, string>();
   const dispatchedEvents: Array<CustomEvent<ReplyInsert>> = [];
   const copiedTexts: string[] = [];
+  let body!: FakeDomNode;
+
+  function mountContainer() {
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    return { container, root };
+  }
 
   beforeEach(() => {
-    harness.install();
+    body = harness.installScopedDom();
     sessionStore.clear();
     dispatchedEvents.length = 0;
     copiedTexts.length = 0;
@@ -340,15 +349,12 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
         sessionStore.delete(k);
       },
     });
-    const win = globalThis.window as unknown as {
-      dispatchEvent: (ev: Event) => boolean;
-    };
-    win.dispatchEvent = (ev: Event) => {
+    vi.stubGlobal('dispatchEvent', (ev: Event) => {
       if (ev.type === REPLY_INSERT_EVENT) {
         dispatchedEvents.push(ev as CustomEvent<ReplyInsert>);
       }
       return true;
-    };
+    });
     vi.stubGlobal('navigator', {
       clipboard: {
         writeText: async (text: string) => {
@@ -358,14 +364,13 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllGlobals();
-    harness.teardown();
+    await harness.teardownScopedDom();
   });
 
   it('in-thread mode: dispatches REPLY_INSERT_EVENT with edited text, supports locale/tone toggles, Copy, and manual mark-notified without auto-sending', async () => {
-    const container = new FakeDomNode('div');
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountContainer();
     let openState = true;
 
     await act(async () => {
@@ -437,6 +442,7 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
   });
 
   it('in-thread comment_thread mode: hides direct reply insertion and keeps Copy + manual mark-notified', async () => {
@@ -461,8 +467,7 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
       humanApprovalRequired: true,
     });
 
-    const container = new FakeDomNode('div');
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountContainer();
 
     await act(async () => {
       root.render(
@@ -499,11 +504,11 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
   });
 
   it('triage-panel mode: stages edited text in putReplyHandoff and links to /$slug/social/inbox?c=<id>', async () => {
-    const container = new FakeDomNode('div');
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountContainer();
 
     await act(async () => {
       root.render(
@@ -538,11 +543,63 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
+  });
+
+  it('triage-panel mode: hides open-in-inbox handoff when channel/kind cannot accept direct composer insert, keeping Copy and manual mark-notified', async () => {
+    state.draftResponder = (input) => ({
+      triageItemId: String(input.triageItemId),
+      projectId: PROJECT_1,
+      projectName: 'Kho vận Q4',
+      conversationId: CONV_1,
+      conversationKind: 'comment_thread',
+      channel: 'messenger',
+      channelProvider: 'facebook_page',
+      replyAllowed: false,
+      replyMaxLength: 8000,
+      locale: 'vi',
+      tone: 'polite',
+      aiState: 'used',
+      usedAi: true,
+      tainted: true,
+      subject: null,
+      body: 'Chào chị Lan, yêu cầu của chị đã hoàn tất ạ.',
+      truncated: false,
+      humanApprovalRequired: true,
+    });
+
+    const { container, root } = mountContainer();
+
+    await act(async () => {
+      root.render(
+        wrap(
+          createElement(ProjectTriageResolutionDraftDialog, {
+            open: true,
+            onOpenChange: () => undefined,
+            orgSlug: 'demo-org',
+            triageItem: makeReadyItem(),
+            mode: 'triage-panel',
+            canWrite: true,
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(findByTestId(container, 'resolution-draft-open-inbox-btn')).toBeNull();
+    expect(findByTestId(container, 'resolution-draft-reply-unavailable')).not.toBeNull();
+    expect(findByTestId(container, 'resolution-draft-copy-btn')).not.toBeNull();
+    expect(findByTestId(container, 'resolution-draft-mark-notified-btn')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    harness.setMountedRoot(null);
   });
 
   it('SendToTriageDialog @Vy extract trigger pre-fills editable fields with AiWrittenBadge and never auto-submits, and blocks cleanly when AI is off', async () => {
-    const container = new FakeDomNode('div');
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountContainer();
 
     await act(async () => {
       root.render(
@@ -584,14 +641,14 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
 
     // When AI is off, button is gated via useAiAvailability('projects') with aria-disabled="true" and never invokes extractFromThread.
     state.qc.clear();
     state.aiMeter = { aiOn: false, state: 'ok', resetAt: null, percent: null };
     state.extractCalls.length = 0;
 
-    const offContainer = new FakeDomNode('div');
-    const offRoot = createRoot(offContainer as unknown as Element);
+    const { container: offContainer, root: offRoot } = mountContainer();
     await act(async () => {
       offRoot.render(
         wrap(
@@ -623,11 +680,11 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       offRoot.unmount();
     });
+    harness.setMountedRoot(null);
   });
 
   it('ConversationProjectTaskPill renders Soạn tin báo khách button on readyToNotifyClient', async () => {
-    const container = new FakeDomNode('div');
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountContainer();
 
     await act(async () => {
       root.render(
@@ -653,6 +710,7 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
   });
 
   it('registers command labels and enforces Vy-only branding with zero em dashes in new i18n keys', () => {
