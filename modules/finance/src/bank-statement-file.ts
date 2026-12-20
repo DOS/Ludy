@@ -19,7 +19,7 @@
 //   (conflicts: stored flagged when imported, never silently dropped as duplicates).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
 import {
   BANK_IMPORT_MAX_ROWS,
@@ -411,7 +411,13 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     // Deterministic PDF bank statement staging (Wave 7B-2A, #10904): extracts PDF text inside the crove-extract sandbox
     // without AI, parses VCB/TCB/ACB/MB or generic bank tables, and stages rows for human review (never auto-posts).
     // Non-statement PDFs (invoices, contracts, scanned PDFs) return handled: false so extractAndPropose handles them as before.
-    const pdfRead = await deps.extract.extract('pdf_text', bytes);
+    let pdfRead;
+    try {
+      pdfRead = await deps.extract.extract('pdf_text', bytes);
+    } catch (error) {
+      if (error instanceof ExtractServiceError) return { handled: false };
+      throw error;
+    }
     if (!pdfRead.ok) {
       // Return handled: false immediately so heavy/unreadable invoice PDFs go straight to extractAndPropose's own handling.
       return { handled: false };

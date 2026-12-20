@@ -953,23 +953,43 @@ function extractRefFromDesc(
   };
 }
 
-function isReverseChronological(rows: readonly PdfBankStatementRow[]): boolean {
+function isReverseChronological(
+  rows: readonly PdfBankStatementRow[],
+  unresolvedByRowNo?: ReadonlyMap<number, NonNullable<ParsedLineCandidate['unresolvedTwoAmount']>>,
+): boolean {
   const first = rows[0];
   const last = rows[rows.length - 1];
   if (!first || !last) return false;
   if (first.date > last.date) return true;
   if (first.date < last.date) return false;
-  // Same day: test which direction satisfies running balance.
+  // Same day: test which direction satisfies running balance. For unresolved 2-amount rows,
+  // check whether either +amount or -amount links adjacent balances so unresolved guesses never bias direction.
   let forward = 0;
   let backward = 0;
   for (let i = 1; i < rows.length; i += 1) {
     const a = rows[i - 1];
     const b = rows[i];
     if (!a || !b || a.balance === null || b.balance === null) continue;
-    const bNet = new Decimal(b.credit || '0').minus(b.debit || '0');
-    const aNet = new Decimal(a.credit || '0').minus(a.debit || '0');
-    if (new Decimal(a.balance).plus(bNet).equals(b.balance)) forward += 1;
-    if (new Decimal(b.balance).plus(aNet).equals(a.balance)) backward += 1;
+    const aBal = new Decimal(a.balance);
+    const bBal = new Decimal(b.balance);
+
+    const bUnresolved = unresolvedByRowNo?.get(b.rowNo);
+    if (bUnresolved) {
+      const amt = bUnresolved.amountVal.abs();
+      if (aBal.plus(amt).equals(bBal) || aBal.minus(amt).equals(bBal)) forward += 1;
+    } else {
+      const bNet = new Decimal(b.credit || '0').minus(b.debit || '0');
+      if (aBal.plus(bNet).equals(bBal)) forward += 1;
+    }
+
+    const aUnresolved = unresolvedByRowNo?.get(a.rowNo);
+    if (aUnresolved) {
+      const amt = aUnresolved.amountVal.abs();
+      if (bBal.plus(amt).equals(aBal) || bBal.minus(amt).equals(aBal)) backward += 1;
+    } else {
+      const aNet = new Decimal(a.credit || '0').minus(a.debit || '0');
+      if (bBal.plus(aNet).equals(aBal)) backward += 1;
+    }
   }
   return backward > forward;
 }
@@ -1239,7 +1259,7 @@ export function parsePdfBankStatement(
 
   // Resolve direction for 2-amount rows (no explicit +/- sign) in true chronological order so newest-first
   // PDFs compare each row against its older neighbor's balance rather than the newer row above it.
-  const reverse = isReverseChronological(rows);
+  const reverse = isReverseChronological(rows, unresolvedByRowNo);
   if (unresolvedByRowNo.size > 0) {
     const chrono = reverse ? [...rows].reverse() : rows;
     let runningPrev: DecimalValue | null = openingBalance !== null ? new Decimal(openingBalance) : null;
