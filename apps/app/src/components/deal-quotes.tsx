@@ -98,7 +98,8 @@ export function summarizeDealQuotes(items: readonly QuoteSummary[]): DealQuotesK
     else if (quote.status === 'accepted') {
       acceptedCount += 1;
       try {
-        acceptedSum = acceptedSum.plus(new Decimal(quote.total));
+        const parsed = new Decimal(quote.total);
+        if (parsed.isFinite()) acceptedSum = acceptedSum.plus(parsed);
       } catch {
         // Ignore malformed amount strings in UI summary aggregation.
       }
@@ -284,7 +285,8 @@ export function QuoteEditor({
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
-  const readOnly = quote.status !== 'draft';
+  const isDraft = quote.status === 'draft';
+  const readOnly = !isDraft || !canEdit;
   const defaults = useQuery(orpc.crm.quotes.defaults.queryOptions({ input: { partyId: quote.partyId } }));
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
   const [validUntil, setValidUntil] = useState(quote.validUntil);
@@ -341,6 +343,7 @@ export function QuoteEditor({
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (readOnly) return;
     if (hasInvalidDate(e.currentTarget)) {
       e.currentTarget.reportValidity();
       return;
@@ -359,7 +362,7 @@ export function QuoteEditor({
       <form
         onSubmit={submit}
         noValidate
-        className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5"
+        className="@container/quote-editor space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5"
         aria-label={t('editor.title')}
         data-testid="quote-editor"
       >
@@ -376,11 +379,11 @@ export function QuoteEditor({
           </span>
         </div>
 
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+        <div className="flex flex-col gap-5 @3xl/quote-editor:flex-row @3xl/quote-editor:items-start">
           {/* Main left column: line items, presets, AI coworker suggestions, and notes & terms. */}
           <div className="min-w-0 flex-1 space-y-4" data-testid="quote-editor-main">
-            {readOnly && <p className="text-sm text-muted-foreground">{t('editor.readOnly')}</p>}
-            {readOnly && quote.status === 'accepted' && quote.acceptedByName && (
+            {!isDraft && <p className="text-sm text-muted-foreground">{t('editor.readOnly')}</p>}
+            {!isDraft && quote.status === 'accepted' && quote.acceptedByName && (
               <section className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm" data-testid="quote-self-accepted-record">
                 <p className="font-medium text-foreground">{t('editor.selfAcceptedTitle')}</p>
                 <p className="text-muted-foreground">{t('editor.selfAcceptedBy', { name: quote.acceptedByName })}</p>
@@ -428,7 +431,7 @@ export function QuoteEditor({
                       {(c) => (
                         <NativeSelect
                           {...c}
-                          className={cn('w-full', PHONE_TARGET)}
+                          className="w-full"
                           value=""
                           disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
                           onChange={(e) => e.target.value && copy.mutate(e.target.value)}
@@ -596,7 +599,7 @@ export function QuoteEditor({
           </div>
 
           {/* Sticky right sidebar: totals, save/close, validity/buyer details, eSign & send/links. */}
-          <aside className="w-full space-y-4 lg:sticky lg:top-4 lg:w-[320px] lg:shrink-0" data-testid="quote-editor-sidebar">
+          <div className="w-full space-y-4 @3xl/quote-editor:sticky @3xl/quote-editor:top-4 @3xl/quote-editor:w-[300px] @3xl/quote-editor:shrink-0" data-testid="quote-editor-sidebar">
             <section className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
               <h4 className="text-sm font-medium text-foreground">{t('editor.summaryTitle')}</h4>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm" data-testid="quote-totals">
@@ -646,7 +649,7 @@ export function QuoteEditor({
               <Field label={t('editor.validUntil')}>
                 {(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}
               </Field>
-              {readOnly && quote.buyer && (
+              {!isDraft && quote.buyer && (
                 <p className="text-sm text-muted-foreground" data-testid="quote-buyer">
                   {t('editor.buyer', { name: quote.buyer.name })}
                 </p>
@@ -699,12 +702,12 @@ export function QuoteEditor({
                 {sent.mailed ? t('send.mailedTo', { to: sent.mailed }) : t('send.mailed')}
               </p>
             )}
-            {!readOnly && canEdit && !sent && meetingsInstalled() && (
+            {!readOnly && !sent && meetingsInstalled() && (
               <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />
             )}
-            {!readOnly && canEdit && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
-            {readOnly && <QuoteLinks quote={quote} canEdit={canEdit} />}
-          </aside>
+            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
+            {!isDraft && <QuoteLinks quote={quote} canEdit={canEdit} />}
+          </div>
         </div>
       </form>
       {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
@@ -774,9 +777,10 @@ function QuoteRow({
   return (
     <li
       className={cn(
-        'space-y-3 rounded-xl border p-3.5 text-sm transition-colors',
+        'space-y-3 rounded-xl border p-3.5 text-sm transition-colors motion-reduce:transition-none',
         isOpen ? 'border-primary/60 bg-primary/5' : 'border-border bg-card',
       )}
+      aria-current={isOpen ? 'true' : undefined}
       data-testid="quote-row"
       data-active={isOpen ? 'true' : undefined}
     >
@@ -808,7 +812,7 @@ function QuoteRow({
                 {decisionWords('accept')}
               </Button>
             ) : (
-              <Button size="sm" variant={editing ? 'default' : 'outline'} className={PHONE_TARGET} onClick={onOpen}>
+              <Button size="sm" variant={editing ? 'default' : 'outline'} className={PHONE_TARGET} aria-expanded={Boolean(isOpen)} onClick={onOpen}>
                 {editing ? t('row.edit') : t('row.view')}
               </Button>
             )}
@@ -896,11 +900,13 @@ export function DealQuotes({
   deal,
   canEdit,
   initialQuoteId,
+  onDismissInitialQuote,
   onClose,
 }: {
   deal: Deal;
   canEdit: boolean;
   initialQuoteId?: string | null | undefined;
+  onDismissInitialQuote?: (() => void) | undefined;
   onClose?: () => void;
 }) {
   const t = useTranslations('quotes');
@@ -1059,7 +1065,7 @@ export function DealQuotes({
           </div>
         </div>
         {quotes.data && quotes.data.length > 0 && (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={t('kpi.label')} data-testid="deal-quotes-kpi">
+          <div role="group" className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={t('kpi.label')} data-testid="deal-quotes-kpi">
             <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
               <p className="text-xs text-muted-foreground">{t('kpi.draft')}</p>
               <p className="mt-0.5 text-sm font-semibold tabular-nums text-foreground" data-testid="deal-quotes-kpi-draft">
@@ -1136,7 +1142,7 @@ export function DealQuotes({
         </div>
       )}
       {openId !== null && opened.error && <ErrorText>{errorMessage(opened.error)}</ErrorText>}
-      {openId !== null && opened.data && (() => {
+      {openId !== null && opened.data && opened.data.dealId === deal.id && (() => {
         const openedOrder = confirmedOrderFor(opened.data.id);
         return (
           <QuoteEditor
@@ -1154,6 +1160,7 @@ export function DealQuotes({
             onAccepted={handleQuoteAccepted}
             onSent={(done) => setSentFor({ quoteId: opened.data.id, ...done })}
             onClose={() => {
+              if (openId === validInitialQuoteId) onDismissInitialQuote?.();
               setOpenId(null);
               setSentFor(null);
             }}

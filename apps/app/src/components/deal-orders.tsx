@@ -611,6 +611,7 @@ function OrderRow({
             )}
             {confirmed && canEdit && (
               <Button
+                type="button"
                 size="sm"
                 variant="ghost"
                 disabled={cancelBlocked}

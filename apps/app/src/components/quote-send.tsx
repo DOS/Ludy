@@ -114,7 +114,7 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
       </div>
       <Field label={t('via')}>
         {(c) => (
-          <NativeSelect {...c} className={`w-full ${PHONE_TARGET}`} value={via} onChange={(e) => setVia(e.target.value as 'link' | 'email')}>
+          <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as 'link' | 'email')}>
             <option value="link">{t('viaLink')}</option>
             <option value="email">{t('viaEmail')}</option>
           </NativeSelect>
@@ -128,7 +128,6 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
               type="email"
               autoComplete="off"
               maxLength={254}
-              className={PHONE_TARGET}
               value={to}
               onChange={(e) => setTo(e.target.value)}
               onKeyDown={(e) => {

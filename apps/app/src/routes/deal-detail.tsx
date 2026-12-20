@@ -375,6 +375,8 @@ export function DealDetailPage() {
 
   const initialTab: DealDetailTab = search?.tab ?? (search?.quote ? 'quotes' : 'overview');
   const [tab, setTab] = useState<DealDetailTab>(initialTab);
+  const [dismissedQuoteId, setDismissedQuoteId] = useState<string | null>(null);
+  const activeInitialQuoteId = search?.quote && search.quote !== dismissedQuoteId ? search.quote : null;
   const [editing, setEditing] = useState(false);
   const [losingStage, setLosingStage] = useState<PipelineStage | null>(null);
   const [lostReason, setLostReason] = useState('');
@@ -708,7 +710,17 @@ export function DealDetailPage() {
             <TabsContent value="quotes" className="space-y-4 pt-4">
               <h2 className="sr-only">{t('detail.tabQuotes')}</h2>
               <Card className="p-4">
-                <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} initialQuoteId={search?.quote ?? null} />
+                <DealQuotes
+                  key={deal.id}
+                  deal={deal}
+                  canEdit={canEdit}
+                  initialQuoteId={activeInitialQuoteId}
+                  onDismissInitialQuote={() => {
+                    if (!search?.quote) return;
+                    setDismissedQuoteId(search.quote);
+                    void navigate({ to: '/$slug/deals/$dealId', params: { slug, dealId }, search: { tab: 'quotes' }, replace: true });
+                  }}
+                />
               </Card>
             </TabsContent>
 

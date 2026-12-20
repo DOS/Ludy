@@ -325,14 +325,15 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
       makeQuoteSummary(QUOTE_2_ID, { status: 'sent', number: 'BG-2026-0002', total: '5000000' }),
       makeQuoteSummary('00000000-0000-4000-8000-000000000130', { status: 'accepted', number: 'BG-2026-0003', total: '1000000.10' }),
       makeQuoteSummary('00000000-0000-4000-8000-000000000140', { status: 'accepted', number: 'BG-2026-0004', total: '2000000.20' }),
+      makeQuoteSummary('00000000-0000-4000-8000-000000000141', { status: 'accepted', number: 'BG-2026-0004B', total: 'NaN' }),
       makeQuoteSummary('00000000-0000-4000-8000-000000000150', { status: 'declined', number: 'BG-2026-0005', total: '4000000' }),
     ]);
 
     expect(summary).toEqual({
-      totalCount: 5,
+      totalCount: 6,
       draftCount: 1,
       sentCount: 1,
-      acceptedCount: 2,
+      acceptedCount: 3,
       acceptedTotal: '3000000.3',
     });
   });
@@ -381,13 +382,16 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
       </QueryClientProvider>,
     );
 
+    expect(html).toContain('role="group"');
     expect(html).toContain('data-testid="deal-quotes-kpi"');
     expect(html).toContain('data-testid="deal-quotes-kpi-accepted-total"');
     expect(html).toContain('data-testid="quote-row-total"');
     expect(html).toContain('data-active="true"');
+    expect(html).toContain('@container/quote-editor');
     expect(html).toContain('data-testid="quote-editor"');
     expect(html).toContain('data-testid="quote-editor-main"');
     expect(html).toContain('data-testid="quote-editor-sidebar"');
+    expect(html).not.toContain('<aside');
     expect(html).toContain('data-testid="quote-totals"');
     expect(html).toContain('data-testid="quote-send"');
     expect(html).toContain('data-testid="quote-suggest"');
@@ -420,6 +424,41 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     expect(html).not.toContain('data-testid="deal-quotes-kpi"');
     expect(html).toContain(viMessages.quotes.empty);
     expect(html.split('>Tạo báo giá<').length - 1).toBe(1);
+  });
+
+  it('keeps draft QuoteEditor strictly read-only for viewers and blocks cross-deal ?quote deep links', () => {
+    const q1 = makeQuoteSummary(QUOTE_1_ID, { status: 'draft' });
+    const q1Detail = makeQuoteDetail(QUOTE_1_ID, { status: 'draft' });
+    const otherDealQuoteId = '00000000-0000-4000-8000-000000000999';
+    const otherDealQuote = makeQuoteDetail(otherDealQuoteId, { dealId: '00000000-0000-4000-8000-000000009999' });
+
+    testState.queryClient.setQueryData(['crm', 'quotes', 'byDeal', { dealId: DEAL_ID }], [q1]);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_1_ID }], q1Detail);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'get', { quoteId: otherDealQuoteId }], otherDealQuote);
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'byDeal', { dealId: DEAL_ID }], []);
+
+    const viewerHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={sampleDeal} canEdit={false} initialQuoteId={QUOTE_1_ID} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(viewerHtml).toContain('data-testid="quote-editor"');
+    expect(viewerHtml).not.toContain('data-testid="quote-suggest-ask"');
+    expect(viewerHtml).not.toContain('data-testid="quote-send"');
+    expect(viewerHtml).not.toContain(`>${viMessages.quotes.editor.save}<`);
+
+    const crossDealHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={sampleDeal} canEdit initialQuoteId={otherDealQuoteId} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(crossDealHtml).not.toContain('data-testid="quote-editor"');
   });
 
   it('updates opened QuoteEditor when initialQuoteId prop changes and closes cleanly', async () => {
