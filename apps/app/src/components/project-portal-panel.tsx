@@ -20,11 +20,14 @@ import {
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
   vietnamToday,
   type NotebookSummary,
+  type ProjectBillingMode,
   type ProjectPortalAiState,
+  type ProjectPortalCsatListResult,
   type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalLinkItem,
   type ProjectPortalLinkListResult,
+  type ProjectPortalPaymentBankOptionsResult,
   type ProjectPortalTaskItem,
   type ProjectStatus,
   type ProjectTaskCard,
@@ -51,6 +54,7 @@ import { notesInstalled } from './notes-panel.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
+import { ProjectPortalCsatPanel } from './projects/project-portal-csat-panel.tsx';
 import { ProjectPortalDocumentRequestsPanel } from './projects/project-portal-document-requests-panel.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
@@ -125,6 +129,10 @@ export function ProjectPortalPanelView({
   initialResolvingFeedbackId = null,
   sharedNotebooks,
   notesAvailable = false,
+  isOrgAdmin = false,
+  projectBillingMode = null,
+  paymentBankOptions,
+  initialCsatData,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
@@ -143,6 +151,10 @@ export function ProjectPortalPanelView({
   initialResolvingFeedbackId?: string | null | undefined;
   sharedNotebooks?: readonly NotebookSummary[] | undefined;
   notesAvailable?: boolean | undefined;
+  isOrgAdmin?: boolean | undefined;
+  projectBillingMode?: ProjectBillingMode | null | undefined;
+  paymentBankOptions?: ProjectPortalPaymentBankOptionsResult | undefined;
+  initialCsatData?: ProjectPortalCsatListResult | undefined;
 }) {
   const t = useTranslations('projects.portal.admin');
   const tPublic = useTranslations('projects.portal.public');
@@ -160,11 +172,21 @@ export function ProjectPortalPanelView({
   const [newExpiryDays, setNewExpiryDays] = useState(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
   const [newShowDueDate, setNewShowDueDate] = useState(true);
   const [newAllowFeedback, setNewAllowFeedback] = useState(false);
+  const [newShowPaymentStrip, setNewShowPaymentStrip] = useState(false);
+  const [newPaymentBankAccountId, setNewPaymentBankAccountId] = useState('');
+  const [newShowRetainerStatement, setNewShowRetainerStatement] = useState(false);
+  const [newAllowHandoverCsat, setNewAllowHandoverCsat] = useState(false);
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
   const [newWikiNotebookId, setNewWikiNotebookId] = useState('');
   const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
   const [wikiNotebookDraft, setWikiNotebookDraft] = useState(
     () => data?.links[0]?.wikiNotebookId ?? '',
+  );
+  const [paymentStripDraft, setPaymentStripDraft] = useState(
+    () => Boolean(data?.links[0]?.showPaymentStrip),
+  );
+  const [paymentBankDraft, setPaymentBankDraft] = useState(
+    () => data?.links[0]?.paymentBankAccountId ?? '',
   );
 
   const [allowedEmailsDraft, setAllowedEmailsDraft] = useState('');
@@ -224,6 +246,7 @@ export function ProjectPortalPanelView({
     [links, selectedLinkId],
   );
   const canWrite = Boolean(data?.canWrite) && projectStatus !== 'archived';
+  const canManageProject = Boolean(data?.canManage) && projectStatus !== 'archived';
 
   const allowedEmailsKey = (activeLink?.allowedEmails ?? []).join('\n');
   const brandSyncKey = `${activeLink?.brand?.name ?? ''}|${activeLink?.brand?.accent ?? ''}|${activeLink?.brand?.logo ?? ''}|${String(activeLink?.brand?.hideCrove ?? false)}`;
@@ -242,6 +265,11 @@ export function ProjectPortalPanelView({
   useEffect(() => {
     setWikiNotebookDraft(activeLink?.wikiNotebookId ?? '');
   }, [activeLink?.id, activeLink?.wikiNotebookId]);
+
+  useEffect(() => {
+    setPaymentStripDraft(Boolean(activeLink?.showPaymentStrip));
+    setPaymentBankDraft(activeLink?.paymentBankAccountId ?? '');
+  }, [activeLink?.id, activeLink?.showPaymentStrip, activeLink?.paymentBankAccountId]);
 
   useEffect(() => {
     setBrandNameOverride(undefined);
@@ -284,6 +312,10 @@ export function ProjectPortalPanelView({
         setNewExpiryDays(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
         setNewShowDueDate(true);
         setNewAllowFeedback(false);
+        setNewShowPaymentStrip(false);
+        setNewPaymentBankAccountId('');
+        setNewShowRetainerStatement(false);
+        setNewAllowHandoverCsat(false);
         setNewAllowedEmailsText('');
         setNewWikiNotebookId('');
         setCreateEmailError(null);
@@ -306,12 +338,15 @@ export function ProjectPortalPanelView({
           'brandLogo' in vars ||
           'hideBrandFooter' in vars;
         const isWikiGuideUpdate = 'wikiNotebookId' in vars;
+        const isPaymentUpdate = 'showPaymentStrip' in vars || 'paymentBankAccountId' in vars;
         toast(
           isBrandingUpdate
             ? t('brandingSavedToast')
             : isWikiGuideUpdate
               ? t('wikiGuideUpdatedToast')
-              : t('updatedToast'),
+              : isPaymentUpdate
+                ? t('paymentBankSavedToast')
+                : t('updatedToast'),
           'success',
         );
       },
@@ -635,6 +670,17 @@ export function ProjectPortalPanelView({
       expiresInDays,
       showDueDate: newShowDueDate,
       allowClientFeedback: newAllowFeedback,
+      ...(isOrgAdmin
+        ? {
+            showPaymentStrip: newShowPaymentStrip,
+            paymentBankAccountId:
+              newShowPaymentStrip && newPaymentBankAccountId ? newPaymentBankAccountId : null,
+          }
+        : {}),
+      ...(canManageProject && projectBillingMode === 'retainer'
+        ? { showRetainerStatement: newShowRetainerStatement }
+        : {}),
+      ...(canManageProject ? { allowHandoverCsat: newAllowHandoverCsat } : {}),
       ...(parsedEmails.emails.length > 0 ? { allowedEmails: parsedEmails.emails } : {}),
       ...(newWikiNotebookId ? { wikiNotebookId: newWikiNotebookId } : {}),
     });
@@ -908,6 +954,15 @@ export function ProjectPortalPanelView({
                       {link.allowClientFeedback && (
                         <Badge variant="outline">{t('feedbackEnabledBadge')}</Badge>
                       )}
+                      {link.showPaymentStrip && (
+                        <Badge variant="outline">{t('paymentStripEnabledBadge')}</Badge>
+                      )}
+                      {link.showRetainerStatement && (
+                        <Badge variant="outline">{t('retainerStatementEnabledBadge')}</Badge>
+                      )}
+                      {link.allowHandoverCsat && (
+                        <Badge variant="outline">{t('csatEnabledBadge')}</Badge>
+                      )}
                     </div>
                   </button>
                 );
@@ -997,6 +1052,157 @@ export function ProjectPortalPanelView({
                       />
                       <span>{t('allowClientFeedbackLabel')}</span>
                     </label>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                      <Checkbox
+                        data-testid="portal-allow-handover-csat-toggle"
+                        checked={Boolean(activeLink.allowHandoverCsat)}
+                        disabled={!canMutateActive || !canManageProject || updateLink.isPending}
+                        onCheckedChange={(checked) => {
+                          updateLink.mutate({
+                            portalLinkId: activeLink.id,
+                            allowHandoverCsat: checked === true,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      />
+                      <span>{t('allowHandoverCsatLabel')}</span>
+                    </label>
+                    {(projectBillingMode === 'retainer' || Boolean(activeLink.showRetainerStatement)) && (
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                        <Checkbox
+                          data-testid="portal-show-retainer-statement-toggle"
+                          checked={Boolean(activeLink.showRetainerStatement)}
+                          disabled={!canMutateActive || !canManageProject || updateLink.isPending}
+                          onCheckedChange={(checked) => {
+                            updateLink.mutate({
+                              portalLinkId: activeLink.id,
+                              showRetainerStatement: checked === true,
+                              idempotencyKey: crypto.randomUUID(),
+                            });
+                          }}
+                        />
+                        <span>{t('showRetainerStatementLabel')}</span>
+                      </label>
+                    )}
+                  </div>
+
+                  <div
+                    className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3"
+                    data-testid="portal-payment-settings-section"
+                  >
+                    {isOrgAdmin ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!activeLink || !canMutateActive) return;
+                          updateLink.mutate({
+                            portalLinkId: activeLink.id,
+                            showPaymentStrip: paymentStripDraft,
+                            paymentBankAccountId: paymentBankDraft ? paymentBankDraft : null,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                        className="space-y-2.5"
+                        data-testid="portal-payment-settings-form"
+                      >
+                        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                          <Checkbox
+                            data-testid="portal-show-payment-strip-toggle"
+                            checked={paymentStripDraft}
+                            disabled={!canMutateActive || updateLink.isPending}
+                            onCheckedChange={(checked) => setPaymentStripDraft(checked === true)}
+                          />
+                          <span>{t('showPaymentStripLabel')}</span>
+                        </label>
+                        {paymentBankOptions && !paymentBankOptions.financeAvailable && (
+                          <p
+                            className="text-xs text-muted-foreground"
+                            data-testid="portal-payment-finance-off-hint"
+                          >
+                            {t('paymentBankFinanceOffHint')}
+                          </p>
+                        )}
+                        {paymentBankOptions &&
+                          paymentBankOptions.financeAvailable &&
+                          !paymentBankOptions.banks.some((bank) => bank.vietQrSupported) && (
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="portal-payment-bank-empty-hint"
+                            >
+                              {t('paymentBankEmptyHint')}
+                            </p>
+                          )}
+                        <div className="space-y-1.5">
+                          <Label htmlFor="portal-payment-bank-select">{t('paymentBankLabel')}</Label>
+                          <NativeSelect
+                            id="portal-payment-bank-select"
+                            data-testid="portal-payment-bank-select"
+                            value={paymentBankDraft}
+                            disabled={
+                              !canMutateActive ||
+                              updateLink.isPending ||
+                              paymentBankOptions?.financeAvailable === false
+                            }
+                            onChange={(e) => setPaymentBankDraft(e.target.value)}
+                            className="w-full [&>select]:min-h-11"
+                          >
+                            <NativeSelectOption value="">{t('paymentBankNoneOption')}</NativeSelectOption>
+                            {(paymentBankOptions?.banks ?? []).map((bank) => {
+                              const bankLabel = [
+                                bank.bankName || bank.bankCode || bank.bankAccount,
+                                bank.accountNumber,
+                                !bank.vietQrSupported ? t('paymentBankNoVietQrTag') : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' - ');
+                              return (
+                                <NativeSelectOption key={bank.id} value={bank.id}>
+                                  {bankLabel}
+                                </NativeSelectOption>
+                              );
+                            })}
+                            {paymentBankDraft &&
+                              !(paymentBankOptions?.banks ?? []).some((bank) => bank.id === paymentBankDraft) && (
+                                <NativeSelectOption value={paymentBankDraft}>
+                                  {paymentBankDraft}
+                                </NativeSelectOption>
+                              )}
+                          </NativeSelect>
+                        </div>
+                        {canMutateActive && (
+                          <Button
+                            type="submit"
+                            variant="outline"
+                            className="min-h-11"
+                            data-testid="portal-payment-settings-save-btn"
+                            disabled={
+                              updateLink.isPending ||
+                              (paymentStripDraft === Boolean(activeLink.showPaymentStrip) &&
+                                (paymentBankDraft || null) === (activeLink.paymentBankAccountId ?? null))
+                            }
+                          >
+                            {t('paymentBankSaveBtn')}
+                          </Button>
+                        )}
+                      </form>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <label className="inline-flex min-h-11 items-center gap-2.5 text-sm text-muted-foreground">
+                          <Checkbox
+                            data-testid="portal-show-payment-strip-toggle"
+                            checked={Boolean(activeLink.showPaymentStrip)}
+                            disabled
+                          />
+                          <span>{t('showPaymentStripLabel')}</span>
+                        </label>
+                        <p
+                          className="text-xs text-muted-foreground"
+                          data-testid="portal-payment-admin-only-hint"
+                        >
+                          {t('showPaymentStripAdminOnlyHint')}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <form
@@ -1561,6 +1767,15 @@ export function ProjectPortalPanelView({
                 slug={slug}
                 canManageLink={canWrite && Boolean(activeLink.canManage)}
                 isArchived={projectStatus === 'archived'}
+              />
+
+              <ProjectPortalCsatPanel
+                key={`csat:${projectId}:${activeLink.id}`}
+                projectId={projectId}
+                portalLinkId={activeLink.id}
+                canManageLink={canManageProject}
+                isArchived={projectStatus === 'archived'}
+                initialData={initialCsatData}
               />
 
               <Card data-testid="portal-updates-card">
@@ -2193,6 +2408,81 @@ export function ProjectPortalPanelView({
                 />
                 <span>{t('allowClientFeedbackLabel')}</span>
               </label>
+              {canManageProject && (
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                  <Checkbox
+                    data-testid="portal-create-csat-toggle"
+                    checked={newAllowHandoverCsat}
+                    onCheckedChange={(checked) => setNewAllowHandoverCsat(checked === true)}
+                  />
+                  <span>{t('allowHandoverCsatLabel')}</span>
+                </label>
+              )}
+              {canManageProject && projectBillingMode === 'retainer' && (
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                  <Checkbox
+                    data-testid="portal-create-retainer-toggle"
+                    checked={newShowRetainerStatement}
+                    onCheckedChange={(checked) => setNewShowRetainerStatement(checked === true)}
+                  />
+                  <span>{t('showRetainerStatementLabel')}</span>
+                </label>
+              )}
+              {isOrgAdmin && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                    <Checkbox
+                      data-testid="portal-create-payment-strip-toggle"
+                      checked={newShowPaymentStrip}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        setNewShowPaymentStrip(next);
+                        if (!next) {
+                          setNewPaymentBankAccountId('');
+                        }
+                      }}
+                    />
+                    <span>{t('showPaymentStripLabel')}</span>
+                  </label>
+                  {newShowPaymentStrip && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="portal-create-payment-bank">{t('paymentBankLabel')}</Label>
+                      <NativeSelect
+                        id="portal-create-payment-bank"
+                        data-testid="portal-create-payment-bank"
+                        value={newPaymentBankAccountId}
+                        disabled={paymentBankOptions?.financeAvailable === false}
+                        onChange={(e) => setNewPaymentBankAccountId(e.target.value)}
+                        className="w-full [&>select]:min-h-11"
+                      >
+                        <NativeSelectOption value="">{t('paymentBankNoneOption')}</NativeSelectOption>
+                        {(paymentBankOptions?.banks ?? []).map((bank) => {
+                          const bankLabel = [
+                            bank.bankName || bank.bankCode || bank.bankAccount,
+                            bank.accountNumber,
+                            !bank.vietQrSupported ? t('paymentBankNoVietQrTag') : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' - ');
+                          return (
+                            <NativeSelectOption key={bank.id} value={bank.id}>
+                              {bankLabel}
+                            </NativeSelectOption>
+                          );
+                        })}
+                      </NativeSelect>
+                      {paymentBankOptions && !paymentBankOptions.financeAvailable && (
+                        <p className="text-xs text-muted-foreground">{t('paymentBankFinanceOffHint')}</p>
+                      )}
+                      {paymentBankOptions &&
+                        paymentBankOptions.financeAvailable &&
+                        !paymentBankOptions.banks.some((bank) => bank.vietQrSupported) && (
+                          <p className="text-xs text-muted-foreground">{t('paymentBankEmptyHint')}</p>
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0)) && (
               <div className="space-y-1.5">
@@ -2227,6 +2517,10 @@ export function ProjectPortalPanelView({
                 onClick={() => {
                   createLink.reset();
                   setCreateEmailError(null);
+                  setNewShowPaymentStrip(false);
+                  setNewPaymentBankAccountId('');
+                  setNewShowRetainerStatement(false);
+                  setNewAllowHandoverCsat(false);
                   setNewWikiNotebookId('');
                   setCreateOpen(false);
                 }}
@@ -2496,18 +2790,26 @@ export function ProjectPortalPanel({
   slug,
   tasks,
   onOpenTask,
+  isOrgAdmin = false,
+  projectBillingMode = null,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   tasks: readonly ProjectTaskCard[];
   onOpenTask?: ((taskId: string) => void) | undefined;
+  isOrgAdmin?: boolean | undefined;
+  projectBillingMode?: ProjectBillingMode | null | undefined;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
   const hasNotes = notesInstalled();
   const notebooksQuery = useQuery({
     ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
     enabled: hasNotes,
+  });
+  const bankOptionsQuery = useQuery({
+    ...orpc.projects.portal.paymentBankOptions.queryOptions({ input: { projectId } }),
+    enabled: Boolean(isOrgAdmin) && Boolean(projectId),
   });
   const sharedNotebooks = useMemo(
     () => (notebooksQuery.data?.notebooks ?? []).filter((nb) => nb.visibility === 'org'),
@@ -2524,6 +2826,9 @@ export function ProjectPortalPanel({
       tasks={tasks}
       sharedNotebooks={sharedNotebooks}
       notesAvailable={hasNotes}
+      isOrgAdmin={isOrgAdmin}
+      projectBillingMode={projectBillingMode}
+      paymentBankOptions={isOrgAdmin ? bankOptionsQuery.data : undefined}
       onRefresh={() => void query.refetch()}
       onOpenTask={onOpenTask}
       renderFeedbackReplyAssist={({ feedback, onInsertDraft }) => (
