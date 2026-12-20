@@ -6,7 +6,6 @@
 //   - SignApiKeysView double-submit guard while creating=true
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SignPricingTableConfig } from '@ludy/kernel-contract';
@@ -50,10 +49,31 @@ vi.mock('../src/lib/sign-pdf.ts', () => ({
   PDF_UNSUPPORTED_IMAGE_DECODER_ERROR: 'PDF_UNSUPPORTED_IMAGE_DECODER_ERROR',
 }));
 
-import { seedInitialAddons } from '../src/components/sign/ceremony-pricing-table-field.tsx';
-import { FieldOverlayLayer } from '../src/components/sign/field-placer.tsx';
-import { SignPrepareStudio } from '../src/components/sign/sign-prepare-studio.tsx';
-import { SignApiKeysView } from '../src/routes/sign-settings.tsx';
+// Install a scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 tracks form events on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { seedInitialAddons } = await import('../src/components/sign/ceremony-pricing-table-field.tsx');
+const { FieldOverlayLayer } = await import('../src/components/sign/field-placer.tsx');
+const { SignPrepareStudio } = await import('../src/components/sign/sign-prepare-studio.tsx');
+const { SignApiKeysView } = await import('../src/routes/sign-settings.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+async function typeInput(node: FakeDomNode | null, nextValue: string): Promise<void> {
+  expect(node).not.toBeNull();
+  await act(async () => {
+    if (!node) return;
+    if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+    node.focus();
+    valueSetter.call(node, nextValue);
+    node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  });
+}
 
 function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
@@ -104,6 +124,7 @@ const SAMPLE_FIELD: DraftFieldPlacement = {
   hNorm: 0.08,
   label: 'Chu ky',
   required: true,
+  proposedByAi: false,
 };
 
 describe('Wave 36B seedInitialAddons helper (#10562)', () => {
@@ -176,12 +197,19 @@ describe('Wave 36B FieldOverlayLayer a11y, touch target, and local drag state (#
       );
     });
 
-    const layer = byTestId(container, 'field-overlay-layer') as (FakeDomNode & {
-      getBoundingClientRect?: () => { width: number; height: number; left: number; top: number };
-    }) | null;
+    const layer = byTestId(container, 'field-overlay-layer');
     expect(layer).not.toBeNull();
     if (layer) {
-      layer.getBoundingClientRect = () => ({ width: 1000, height: 1000, left: 0, top: 0 });
+      layer.getBoundingClientRect = () => ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 1000,
+        width: 1000,
+        height: 1000,
+      });
     }
 
     const fieldEl = byTestId(container, 'placed-field-f-1');
@@ -407,15 +435,25 @@ describe('Wave 36B SignPrepareStudio focus trap, background inert, and mobile to
 
 describe('Wave 36B SignApiKeysView double-submit guard (#10562)', () => {
   const domHarness = createScopedDomHarness();
+  let hadLocation = false;
+  let prevLocation: unknown;
 
   afterEach(async () => {
     vi.clearAllMocks();
+    if (hadLocation) {
+      (globalThis as unknown as Record<string, unknown>).location = prevLocation;
+    } else {
+      delete (globalThis as unknown as Record<string, unknown>).location;
+    }
     await domHarness.teardownScopedDom();
   });
 
   it('ignores form submit while creating=true so rapid double-Enter cannot fire duplicate API key creation', async () => {
     const onCreate = vi.fn();
     const body = domHarness.installScopedDom();
+    hadLocation = 'location' in globalThis;
+    prevLocation = (globalThis as unknown as Record<string, unknown>).location;
+    (globalThis as unknown as Record<string, unknown>).location = { origin: 'https://app.ludy.vn' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -441,15 +479,8 @@ describe('Wave 36B SignApiKeysView double-submit guard (#10562)', () => {
     };
 
     await renderView(true);
-    const nameInput = byTestId(container, 'sign-api-key-name-input') as (FakeDomNode & { value: string }) | null;
-    expect(nameInput).not.toBeNull();
-    await act(async () => {
-      if (nameInput) {
-        nameInput.value = 'CRM key';
-        nameInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-        nameInput.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
-      }
-    });
+    const nameInput = byTestId(container, 'sign-api-key-name-input');
+    await typeInput(nameInput, 'CRM key');
 
     const form = byTestId(container, 'sign-api-key-create-form');
     expect(form).not.toBeNull();

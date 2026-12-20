@@ -102,6 +102,7 @@ export function buildPricingTableEInvoiceLines(
 
   if (computed.selectionMode === 'multi') {
     if (Array.isArray(computed.packages)) {
+      let packagesSubtotal = new Decimal(0);
       for (const pkg of computed.packages) {
         const pkgDesc = pkg.name.trim().slice(0, 500) || pkg.id.slice(0, 500) || 'Gói dịch vụ';
         const pkgUnit = (pkg.unitLabel ?? labels?.packageUnit ?? 'Gói').trim().slice(0, 50) || null;
@@ -113,7 +114,27 @@ export function buildPricingTableEInvoiceLines(
           unitPrice: pkgUnitPrice,
           vatRate,
         });
+        packagesSubtotal = packagesSubtotal.plus(new Decimal(pkgUnitPrice));
         linesSubtotal = linesSubtotal.plus(new Decimal(pkgUnitPrice));
+      }
+      // If serializeSignPricingTableComputed truncated packages[] at the 1200-char cap while preserving
+      // packagePrice, emit the truncated package remainder as a package line rather than an add-on line.
+      try {
+        const pkgTotalDec = new Decimal(computed.packagePrice.trim());
+        const pkgDiff = pkgTotalDec.minus(packagesSubtotal);
+        if (computed.packages.length > 0 && pkgDiff.isFinite() && pkgDiff.gt(0)) {
+          const pkgDiffStr = formatEInvoiceDecimal(pkgDiff.toFixed(0), 0);
+          lines.push({
+            description: 'Gói dịch vụ bổ sung theo bảng giá đã ký',
+            unit: packageUnit,
+            quantity: '1',
+            unitPrice: pkgDiffStr,
+            vatRate,
+          });
+          linesSubtotal = linesSubtotal.plus(new Decimal(pkgDiffStr));
+        }
+      } catch {
+        // Ignore malformed packagePrice; subtotal reconciliation below still guards against under-billing.
       }
     } else {
       const pkgUnitPrice = formatEInvoiceDecimal(computed.packagePrice);
@@ -161,7 +182,7 @@ export function buildPricingTableEInvoiceLines(
   }
 
   // Reconcile any remaining pre-discount subtotal difference via decimal.js: covers both pre-Slice-25 envelopes
-  // without serialized `addons` AND 1200-char truncated package/add-on lists so Finance never under-bills.
+  // without serialized `addons` AND 1200-char truncated add-on lists so Finance never under-bills.
   try {
     const subtotalDec = new Decimal(computed.subtotal.trim());
     const diff = subtotalDec.minus(linesSubtotal);
@@ -180,14 +201,10 @@ export function buildPricingTableEInvoiceLines(
     // Ignore malformed legacy numbers; emitted package/add-on lines remain valid.
   }
 
-  // Apply discount and reconcile line totals against netSubtotal (or subtotal) via decimal.js so
-  // discounted envelopes never over-bill when Finance recomputes totals from line unit prices.
+  // Apply discount and reconcile line totals against netSubtotal (or computed discounted subtotal) via decimal.js
+  // so discounted envelopes never over-bill when Finance recomputes totals from line unit prices.
   try {
-    const rawTarget =
-      typeof computed.netSubtotal === 'string' && computed.netSubtotal.trim().length > 0
-        ? computed.netSubtotal.trim()
-        : computed.subtotal.trim();
-    const targetDec = new Decimal(rawTarget);
+    const subtotalDec = new Decimal(computed.subtotal.trim());
     let discountPercentDec: InstanceType<typeof Decimal> | null = null;
     if (typeof computed.discountPercent === 'string' && computed.discountPercent.trim().length > 0) {
       const parsedDiscount = new Decimal(computed.discountPercent.trim());
@@ -196,11 +213,23 @@ export function buildPricingTableEInvoiceLines(
       }
     }
 
+    const hasExplicitNetSubtotal =
+      typeof computed.netSubtotal === 'string' && computed.netSubtotal.trim().length > 0;
+    const targetDec = hasExplicitNetSubtotal
+      ? new Decimal(computed.netSubtotal!.trim())
+      : discountPercentDec !== null && subtotalDec.isFinite()
+        ? subtotalDec.minus(
+            subtotalDec.times(discountPercentDec).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP),
+          )
+        : subtotalDec;
+
+    const hasNetReduction =
+      hasExplicitNetSubtotal && subtotalDec.isFinite() && targetDec.isFinite() && targetDec.lt(subtotalDec);
     const needsDiscount =
       lines.length > 0 &&
       targetDec.isFinite() &&
       !targetDec.isNegative() &&
-      (discountPercentDec !== null || linesSubtotal.gt(targetDec));
+      (discountPercentDec !== null || hasNetReduction);
 
     if (needsDiscount) {
       if (targetDec.eq(0)) {
@@ -215,13 +244,51 @@ export function buildPricingTableEInvoiceLines(
               ? targetDec.div(linesSubtotal)
               : new Decimal(0);
 
+        // Allocate each line's discounted total in integer VND; when qty > 1 and lineTarget / qty
+        // does not divide cleanly, split into (qty - rem) @ floorUnit and rem @ (floorUnit + 1)
+        // so rounding error never scales with quantity.
+        const discountedLines: EInvoiceLineInput[] = [];
         let discountedSubtotal = new Decimal(0);
         for (const line of lines) {
-          const scaled = new Decimal(line.unitPrice).times(factor).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-          const scaledStr = formatEInvoiceDecimal(scaled.toFixed(0), 0);
-          line.unitPrice = scaledStr;
-          discountedSubtotal = discountedSubtotal.plus(new Decimal(scaledStr).times(line.quantity));
+          const qtyDec = new Decimal(line.quantity);
+          const lineTarget = new Decimal(line.unitPrice)
+            .times(qtyDec)
+            .times(factor)
+            .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+          if (qtyDec.lte(1) || lineTarget.eq(0)) {
+            const unitStr = formatEInvoiceDecimal(lineTarget.toFixed(0), 0);
+            discountedLines.push({ ...line, unitPrice: unitStr });
+            discountedSubtotal = discountedSubtotal.plus(new Decimal(unitStr).times(qtyDec));
+            continue;
+          }
+          const exactUnit = lineTarget.div(qtyDec).toDecimalPlaces(6, Decimal.ROUND_HALF_UP);
+          if (exactUnit.times(qtyDec).eq(lineTarget)) {
+            const unitStr = formatEInvoiceDecimal(exactUnit.toFixed(6), 6);
+            discountedLines.push({ ...line, unitPrice: unitStr });
+            discountedSubtotal = discountedSubtotal.plus(lineTarget);
+            continue;
+          }
+          const floorUnit = lineTarget.divToInt(qtyDec);
+          const rem = lineTarget.minus(floorUnit.times(qtyDec));
+          const lowQty = qtyDec.minus(rem);
+          if (lowQty.gt(0)) {
+            discountedLines.push({
+              ...line,
+              quantity: formatEInvoiceDecimal(lowQty.toFixed(0), 0),
+              unitPrice: formatEInvoiceDecimal(floorUnit.toFixed(0), 0),
+            });
+          }
+          if (rem.gt(0)) {
+            discountedLines.push({
+              ...line,
+              quantity: formatEInvoiceDecimal(rem.toFixed(0), 0),
+              unitPrice: formatEInvoiceDecimal(floorUnit.plus(1).toFixed(0), 0),
+            });
+          }
+          discountedSubtotal = discountedSubtotal.plus(lineTarget);
         }
+
+        lines.splice(0, lines.length, ...discountedLines);
 
         let delta = targetDec.minus(discountedSubtotal);
         if (delta.isFinite() && !delta.eq(0)) {
@@ -255,24 +322,35 @@ export function buildPricingTableEInvoiceLines(
         }
 
         if (delta.isFinite() && !delta.eq(0)) {
-          // 3. Split 1 unit off a multi-quantity line so sum(qty * unitPrice) === targetDec exactly.
+          // 3. Re-allocate a multi-quantity line's total by delta so sum(qty * unitPrice) === targetDec exactly.
           for (let i = lines.length - 1; i >= 0; i -= 1) {
             const line = lines[i]!;
             const qtyDec = new Decimal(line.quantity);
             if (qtyDec.lte(1)) continue;
-            const candidate = new Decimal(line.unitPrice).plus(delta);
-            if (candidate.gte(0)) {
-              line.quantity = formatEInvoiceDecimal(qtyDec.minus(1).toFixed(0), 0);
-              lines.splice(i + 1, 0, {
-                description: line.description,
-                unit: line.unit,
-                quantity: '1',
-                unitPrice: formatEInvoiceDecimal(candidate.toFixed(0), 0),
-                vatRate: line.vatRate,
+            const lineTotal = new Decimal(line.unitPrice).times(qtyDec);
+            const adjustedTotal = lineTotal.plus(delta);
+            if (adjustedTotal.lt(0)) continue;
+            const floorUnit = adjustedTotal.divToInt(qtyDec);
+            const rem = adjustedTotal.minus(floorUnit.times(qtyDec));
+            const lowQty = qtyDec.minus(rem);
+            const replacement: EInvoiceLineInput[] = [];
+            if (lowQty.gt(0)) {
+              replacement.push({
+                ...line,
+                quantity: formatEInvoiceDecimal(lowQty.toFixed(0), 0),
+                unitPrice: formatEInvoiceDecimal(floorUnit.toFixed(0), 0),
               });
-              delta = new Decimal(0);
-              break;
             }
+            if (rem.gt(0)) {
+              replacement.push({
+                ...line,
+                quantity: formatEInvoiceDecimal(rem.toFixed(0), 0),
+                unitPrice: formatEInvoiceDecimal(floorUnit.plus(1).toFixed(0), 0),
+              });
+            }
+            lines.splice(i, 1, ...replacement);
+            delta = new Decimal(0);
+            break;
           }
         }
       }

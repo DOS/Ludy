@@ -379,7 +379,7 @@ describe('sign-pricing-invoice pure helpers (#7787)', () => {
     expect(sumLines.toFixed(0)).toBe('899999');
   });
 
-  it('reconciles single-select discounted envelope with odd VND rounding via decimal.js (#10562)', () => {
+  it('reconciles multi-select discounted envelope with odd VND rounding and high-qty add-on splits via decimal.js (#10562)', () => {
     const oddDiscounted: SignPricingTableComputed = {
       selectionMode: 'multi',
       packageId: 'p1',
@@ -409,6 +409,40 @@ describe('sign-pricing-invoice pure helpers (#7787)', () => {
       new Decimal(0),
     );
     expect(sumLines.toFixed(0)).toBe('255008');
+
+    // High-quantity 0-package add-on-only 50% discount: 999 x 101 = 100,899 -> 50% netSubtotal = 50,449
+    const highQtyAddon: SignPricingTableComputed = {
+      selectionMode: 'multi',
+      packageId: '',
+      packageName: '',
+      packagePrice: '0',
+      packages: [],
+      addons: [
+        {
+          id: 'sms',
+          name: 'SMS Pack',
+          qty: 999,
+          unitPrice: '101',
+          lineTotal: '100899',
+        },
+      ],
+      currency: 'VND',
+      subtotal: '100899',
+      discountPercent: '50',
+      discountAmount: '50450',
+      netSubtotal: '50449',
+      vatRate: '10',
+      vatAmount: '5045',
+      grandTotal: '55494',
+      summaryText: 'SMS Pack | Total: 55,494 VND',
+    };
+    const highQtyLines = buildPricingTableEInvoiceLines(highQtyAddon);
+    expect(highQtyLines.every((line) => new Decimal(line.unitPrice).gte(0))).toBe(true);
+    const highQtySum = highQtyLines.reduce(
+      (acc, line) => acc.plus(new Decimal(line.unitPrice).times(line.quantity)),
+      new Decimal(0),
+    );
+    expect(highQtySum.toFixed(0)).toBe('50449');
   });
 
   it('computes remaining receivable and suggested due date deterministically', () => {

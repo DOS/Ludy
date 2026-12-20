@@ -387,7 +387,7 @@ describe('Slice 12b SignCeremonyReadyView mobile bottom dock & SignaturePadModal
       canSubmit: false,
     });
 
-    expect(partialHtml).toContain('pb-28 sm:pb-8');
+    expect(partialHtml).toContain('pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8');
     expect(partialHtml).toContain('data-testid="ceremony-mobile-dock"');
     expect(partialHtml).toContain('fixed inset-x-0 bottom-0 z-40');
     expect(partialHtml).toContain('sm:hidden');

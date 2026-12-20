@@ -752,12 +752,17 @@ function isFocusableStudioElement(el: HTMLElement): boolean {
 
 function getStudioFocusableElements(container: HTMLElement): HTMLElement[] {
   const result: HTMLElement[] = [];
+  const canReadStyle = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function';
   const visit = (node: HTMLElement) => {
     const children = Array.from((node.childNodes ?? []) as ArrayLike<Node>);
     for (const child of children) {
       if (child.nodeType !== 1) continue;
       const el = child as HTMLElement;
       if (el.hasAttribute?.('hidden') || el.hasAttribute?.('inert')) continue;
+      if (canReadStyle && typeof Element !== 'undefined' && el instanceof Element) {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+      }
       if (isFocusableStudioElement(el)) {
         result.push(el);
       }
