@@ -52,6 +52,7 @@ const PROJECT_2 = '00000000-0000-7000-8000-000000000402';
 
 interface MockDbState {
   decisionRows?: DecisionRow[];
+  decisionRowsBaseOffset?: number;
   recentRows?: DecisionRow[];
   seriesRows?: Array<{ series_id: string; title: string; meetings: number }>;
   rowSeriesRows?: Array<{ series_id: string; title: string; meetings: number }>;
@@ -98,7 +99,16 @@ function createHarness(
       }
 
       if (lower.includes('cross join lateral pg_catalog.jsonb_array_elements(r.decisions)')) {
-        return { rows: (initial.decisionRows ?? []) as R[] };
+        const allRows = initial.decisionRows ?? [];
+        const params = compiled.parameters;
+        const limitParam = params[params.length - 2];
+        const offsetParam = params[params.length - 1];
+        if (typeof limitParam === 'number' && typeof offsetParam === 'number') {
+          const baseOffset = initial.decisionRowsBaseOffset ?? 0;
+          const start = Math.max(0, offsetParam - baseOffset);
+          return { rows: allRows.slice(start, start + limitParam) as R[] };
+        }
+        return { rows: allRows as R[] };
       }
 
       return { rows: [] as R[] };
@@ -544,8 +554,9 @@ describe('decisionRegisterList & decisionAskLines hardening (#10700)', () => {
     expect(page.hasMore).toBe(false);
     expect(page.capped).toBeUndefined();
 
-    // At the offset cap, an extra invisible-only row must not falsely set capped: true.
+    // At the offset cap, an extra invisible-only trailing row at EOF must not falsely set capped: true.
     const hFalseCap = createHarness({
+      decisionRowsBaseOffset: DECISIONS_OFFSET_MAX,
       decisionRows: [
         rawRow({ position: 1, text: 'Quyết định cuối 1' }),
         rawRow({ position: 2, text: 'Quyết định cuối 2' }),
@@ -557,8 +568,23 @@ describe('decisionRegisterList & decisionAskLines hardening (#10700)', () => {
     expect(atCapClean.hasMore).toBe(false);
     expect(atCapClean.capped).toBeUndefined();
 
-    // At the offset cap, a genuine 3rd valid row sets capped: true while keeping hasMore: false.
+    // When a dropped corrupt/invisible row is followed by a genuine later row, the bounded probe keeps hasMore = true so later pages are never hidden.
+    const hDroppedThenMore = createHarness({
+      decisionRows: [
+        rawRow({ position: 1, text: 'Quyết định 1' }),
+        rawRow({ position: 2, text: 'Quyết định 2' }),
+        rawRow({ position: 3, held_at: 'not-a-date', text: 'Dòng lỗi ngày' }),
+        rawRow({ position: 4, text: 'Quyết định 4 ở trang sau' }),
+      ],
+    });
+    const withMoreAfterDrop = await decisionRegisterList.handler(hDroppedThenMore.ctx, { limit: 2, offset: 0 });
+    expect(withMoreAfterDrop.rows.map((r) => r.text)).toEqual(['Quyết định 1', 'Quyết định 2']);
+    expect(withMoreAfterDrop.hasMore).toBe(true);
+    expect(withMoreAfterDrop.capped).toBeUndefined();
+
+    // At the offset cap, a genuine 3rd valid row sets capped: true while keeping hasMore: false (with no probe needed).
     const hRealCap = createHarness({
+      decisionRowsBaseOffset: DECISIONS_OFFSET_MAX,
       decisionRows: [
         rawRow({ position: 1, text: 'Quyết định 1' }),
         rawRow({ position: 2, text: 'Quyết định 2' }),
@@ -570,7 +596,7 @@ describe('decisionRegisterList & decisionAskLines hardening (#10700)', () => {
     expect(atCapReal.hasMore).toBe(false);
     expect(atCapReal.capped).toBe(true);
 
-    // SQL query uses full Unicode Cc/Cf/White_Space blank pattern instead of ASCII-only ^[[:space:]]*$.
+    // SQL query uses full Unicode Cc/Cf/White_Space blank pattern in 100% parity with JS clean() across U+0001..U+10FFFF.
     const mainSql = hFalseMore.queries[0]?.sql ?? '';
     expect(mainSql).not.toContain('^[[:space:]]*$');
     const boundPattern = hFalseMore.queries[0]?.parameters.find(
@@ -578,7 +604,13 @@ describe('decisionRegisterList & decisionAskLines hardening (#10700)', () => {
     );
     expect(boundPattern).toBeDefined();
     const blankRe = new RegExp(boundPattern ?? '', 'u');
-    expect(blankRe.test('\u00A0\u3000\uFEFF\u200B\u061C\uFFF9\u{E0001}\u2028\u2029\u0007')).toBe(true);
-    expect(blankRe.test('Chốt giá')).toBe(false);
+    const jsBlankRe = /^[\p{Cc}\p{Cf}\p{White_Space}]*$/u;
+    let mismatches = 0;
+    for (let cp = 1; cp <= 0x10ffff; cp += 1) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const ch = String.fromCodePoint(cp);
+      if (blankRe.test(ch) !== jsBlankRe.test(ch)) mismatches += 1;
+    }
+    expect(mismatches).toBe(0);
   });
 });

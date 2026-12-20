@@ -300,7 +300,7 @@ async function queryDecisionRows(
   q: string | undefined,
   limit: number,
   offset: number,
-): Promise<DecisionRegisterRow[]> {
+): Promise<{ rawCount: number; rows: DecisionRegisterRow[] }> {
   const allConditions = [...conditions];
   // Every word typed (at most DECISIONS_WORDS_MAX) must be in the decision, folded as search folds (case and Vietnamese marks; every run of other characters is one space); found by position, so no character typed is
   // ever a pattern. Pure ASCII punctuation tokens that fold to nothing ("%", "_", "-") remain no-ops, while tokens carrying meaningful non-Latin/CJK/Cyrillic/emoji runs enforce case-insensitive matches on the raw text.
@@ -328,7 +328,7 @@ async function queryDecisionRows(
       ${filters}
     ORDER BY ${HELD_AT} DESC, m.id DESC, d.ord ASC
     LIMIT ${limit} OFFSET ${offset}`.execute(ctx.trx);
-  return toDecisionRows(found.rows);
+  return { rawCount: found.rows.length, rows: toDecisionRows(found.rows) };
 }
 
 export const decisionRegisterList = defineQuery({
@@ -346,8 +346,17 @@ export const decisionRegisterList = defineQuery({
     const targetsReadable = await canReadFilterTargets(ctx, input);
 
     // One more than a page, to know whether there is a next one. Newest meeting first, then the place in the minutes.
-    const rows = targetsReadable ? await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset) : [];
-    const hasNext = rows.length > limit;
+    const { rawCount, rows } = targetsReadable
+      ? await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset)
+      : { rawCount: 0, rows: [] };
+    // Compute pagination from post-clean rows so invisible-only trailing rows never trigger false next pages.
+    // When SQL filled limit + 1 but toDecisionRows dropped >= 1 row (corrupt timestamp/position or invisible text),
+    // run one bounded lookahead probe past offset + rawCount so genuine later rows are never silently hidden.
+    let hasNext = rows.length > limit;
+    if (!hasNext && targetsReadable && rawCount > limit) {
+      const probe = await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset + rawCount);
+      hasNext = probe.rows.length > 0 || probe.rawCount > limit;
+    }
     const pageRows = rows.slice(0, limit);
 
     // The series the caller can filter by: those of the meetings they read with published decisions, named by the newest of those meetings (a series has no name of its own).
@@ -626,7 +635,8 @@ export const decisionAskLines = defineQuery({
     const words = askKeywords(input.question);
     if (words.length > 0) {
       const lines = await collectKeywordDecisionLines(words, async (q, limit) => {
-        return queryDecisionRows(ctx, live, conditions, q, limit, 0);
+        const { rows } = await queryDecisionRows(ctx, live, conditions, q, limit, 0);
+        return rows;
       });
       return zDecisionAskLines.parse({ lines });
     }
