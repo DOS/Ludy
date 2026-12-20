@@ -84,10 +84,22 @@ const INIT_FAILED_ERROR =
 const MAC_SETTINGS_OPEN_ERROR =
   'Không thể mở Cài đặt âm thanh macOS. Hãy mở thủ công trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật.';
 const CONSENT_TITLE_MAX_CHARS = 200;
+const CONSENT_OPTION_NAME_MAX_CHARS = 80;
+const CONSENT_ERROR_MAX_CHARS = 400;
+const CONSENT_NOTICE_MAX_CHARS = 4000;
+const CONSENT_JOIN_URL_MAX_CHARS = 2048;
+const ISO_TIMESTAMP_MAX_CHARS = 64;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60_000;
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const NOTICE_LINEBREAK_RE = /\r\n|\r|\u0085|\u2028|\u2029/g;
+const NOTICE_TAB_RE = /[\t\v\f]+/g;
+const CONTROL_AND_BIDI_RE =
+  /(?:[\p{Cc}\p{Cf}\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)+/gu;
+const JOIN_URL_DISALLOWED_RE =
+  /[\s\p{Cc}\p{Cf}\p{Cs}\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5/u;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))$/;
 
 const activeDisposersByWindow = new WeakMap<object, () => void>();
 const activeDisposersByDocument = new WeakMap<object, () => void>();
@@ -120,6 +132,120 @@ function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
+function capCodePoints(text: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || text.length === 0) return '';
+  const limit = Math.floor(maxChars);
+  let count = 0;
+  let endIndex = 0;
+  while (endIndex < text.length && count < limit) {
+    const code = text.charCodeAt(endIndex);
+    if (code >= 0xd800 && code <= 0xdbff && endIndex + 1 < text.length) {
+      const next = text.charCodeAt(endIndex + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        endIndex += 2;
+        count += 1;
+        continue;
+      }
+    }
+    endIndex += 1;
+    count += 1;
+  }
+  return endIndex >= text.length ? text : text.slice(0, endIndex);
+}
+
+function trimAsciiSpaces(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 0x20) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 0x20) end -= 1;
+  return start === 0 && end === raw.length ? raw : raw.slice(start, end);
+}
+
+function cleanMultilineNotice(raw: string): string {
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(NOTICE_LINEBREAK_RE, '\n')
+    .split('\n')
+    .map((line) => line.replace(NOTICE_TAB_RE, ' ').replace(CONTROL_AND_BIDI_RE, '').normalize('NFC'))
+    .join('\n');
+  return capCodePoints(cleaned, CONSENT_NOTICE_MAX_CHARS);
+}
+
+function parseStrictIsoMs(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > ISO_TIMESTAMP_MAX_CHARS) return null;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const baseUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  if (!Number.isFinite(baseUtcMs)) return null;
+  const check = new Date(baseUtcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const utcMs = baseUtcMs - offsetMs;
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
+export function formatConsentClock(iso: string): string {
+  const ms = parseStrictIsoMs(iso);
+  if (ms === null) return '';
+  const d = new Date(ms);
+  try {
+    const formatted = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (typeof formatted === 'string' && formatted.trim().length > 0) {
+      return formatted;
+    }
+  } catch {
+    // Fall back to deterministic local HH:mm if locale formatting fails.
+  }
+  return `${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}`;
+}
+
 /**
  * Strips generic app-name suffixes/prefixes from a detected meeting window title so users can fill
  * a clean meeting title in 1 click without importing any runtime module (#9717).
@@ -132,8 +258,9 @@ export function cleanOfferedWindowTitle(
   if (!cleaned) return null;
 
   const appLabels = new Set<string>(KNOWN_APP_TITLE_LABELS);
-  if (typeof win.appName === 'string' && win.appName.trim().length > 0) {
-    appLabels.add(win.appName.trim());
+  const sanitizedAppName = typeof win.appName === 'string' ? cleanSingleLine(win.appName, CONSENT_TITLE_MAX_CHARS) : '';
+  if (sanitizedAppName.length > 0) {
+    appLabels.add(sanitizedAppName);
   }
   const sortedLabels = [...appLabels].sort((a, b) => b.length - a.length);
 
@@ -157,16 +284,11 @@ export function cleanOfferedWindowTitle(
     if (!changed) break;
   }
 
-  if (cleaned.length > CONSENT_TITLE_MAX_CHARS) {
-    cleaned = Array.from(cleaned.slice(0, CONSENT_TITLE_MAX_CHARS * 2))
-      .slice(0, CONSENT_TITLE_MAX_CHARS)
-      .join('');
-  }
-  cleaned = cleaned.toWellFormed().trim();
+  cleaned = capCodePoints(cleaned, CONSENT_TITLE_MAX_CHARS).trim();
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
   if (GENERIC_WINDOW_TITLES.has(lower)) return null;
-  if (typeof win.appName === 'string' && lower === win.appName.trim().toLowerCase()) return null;
+  if (sanitizedAppName.length > 0 && lower === sanitizedAppName.toLowerCase()) return null;
   return cleaned;
 }
 
@@ -179,11 +301,11 @@ export function formatConsentAgendaCountdown(
   endsAt: string,
   nowMs: number = Date.now(),
 ): { readonly kind: 'in-progress' | 'imminent' | 'upcoming'; readonly label: string } | null {
-  if (!Number.isFinite(nowMs) || startsAt.length === 0) return null;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return null;
-  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
-  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
+  const startsAtMs = parseStrictIsoMs(startsAt);
+  if (startsAtMs === null) return null;
+  const endsAtMs = parseStrictIsoMs(endsAt);
+  const hasValidEnd = endsAtMs !== null && endsAtMs > startsAtMs;
 
   if (nowMs >= startsAtMs) {
     if (hasValidEnd && nowMs < endsAtMs) {
@@ -228,13 +350,13 @@ export function consentStartBlocker(input: {
   readonly kind: 'title' | 'joinUrl' | 'consentMethod' | 'consentAgreed' | 'systemFallback';
   readonly message: string;
 } | null {
-  if (input.title.trim().length === 0) {
+  if (cleanSingleLine(input.title).length === 0) {
     return {
       kind: 'title',
       message: 'Còn thiếu: nhập tên cuộc họp trước khi bắt đầu ghi.',
     };
   }
-  const rawJoinUrl = (input.joinUrl ?? '').trim();
+  const rawJoinUrl = typeof input.joinUrl === 'string' ? trimAsciiSpaces(input.joinUrl) : '';
   if (rawJoinUrl.length > 0 && !isValidHttpsJoinUrl(rawJoinUrl)) {
     return {
       kind: 'joinUrl',
@@ -284,7 +406,7 @@ function twoDigits(value: number): string {
 
 /** Formats local `HH:mm DD/MM` timestamp matching Chrome Extension's `formatMeetingStamp` (#9486). */
 export function formatMeetingStamp(now: Date = new Date()): string {
-  const valid = Number.isNaN(now.getTime()) ? new Date() : now;
+  const valid = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
   return `${twoDigits(valid.getHours())}:${twoDigits(valid.getMinutes())} ${twoDigits(valid.getDate())}/${twoDigits(valid.getMonth() + 1)}`;
 }
 
@@ -302,7 +424,7 @@ export function resolveQuickTitleLanguage(options?: {
 }): MeetingLanguage {
   if (options?.meetingLangEnChecked) return 'en';
   if (options?.meetingLangViChecked) return 'vi';
-  const docLang = options?.documentLang?.trim();
+  const docLang = typeof options?.documentLang === 'string' ? options.documentLang.trim() : '';
   if (docLang && /^en(-|_|$)/i.test(docLang)) return 'en';
   return DEFAULT_MEETING_LANGUAGE;
 }
@@ -325,10 +447,18 @@ function normalizeMeetingVisibility(raw: unknown): MeetingVisibility {
     : DEFAULT_MEETING_VISIBILITY;
 }
 
-function isValidHttpsJoinUrl(raw: string): boolean {
+export function isValidHttpsJoinUrl(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
+  if (raw.length === 0 || raw.length > CONSENT_JOIN_URL_MAX_CHARS) return false;
+  if (JOIN_URL_DISALLOWED_RE.test(raw)) return false;
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.length > 0 &&
+      parsed.username === '' &&
+      parsed.password === ''
+    );
   } catch {
     return false;
   }
@@ -352,13 +482,19 @@ const MEETING_VISIBILITY_LABELS: Record<MeetingVisibility, string> = {
   org: 'Toàn công ty',
 };
 
-export function cleanSingleLine(raw: string | null | undefined): string {
+export function cleanSingleLine(raw: string | null | undefined, maxChars?: number): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const cleaned = stripLoneSurrogates(raw)
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(CONTROL_AND_BIDI_RE, '')
     .replace(/\s+/gu, ' ')
-    .trim();
+    .trim()
+    .normalize('NFC');
+  if (cleaned.length === 0) return '';
+  if (maxChars !== undefined) {
+    return capCodePoints(cleaned, maxChars).trim();
+  }
+  return cleaned;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -369,7 +505,14 @@ function isValidConsentView(raw: unknown): raw is ConsentView {
   if (!isRecord(raw)) return false;
   if (!Array.isArray(raw.windows)) return false;
   if (!isRecord(raw.noticeText)) return false;
-  if (typeof raw.noticeText.vi !== 'string' || typeof raw.noticeText.en !== 'string') return false;
+  if (
+    !Object.hasOwn(raw.noticeText, 'vi') ||
+    !Object.hasOwn(raw.noticeText, 'en') ||
+    typeof raw.noticeText.vi !== 'string' ||
+    typeof raw.noticeText.en !== 'string'
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -412,8 +555,8 @@ export function formatConsentOptionsSummary(input: {
     SUMMARY_TEMPLATE_LABELS[normalizeSummaryTemplate(input.summaryTemplate)],
     MEETING_LANGUAGE_LABELS[normalizeMeetingLanguage(input.language)],
     MEETING_VISIBILITY_LABELS[normalizeMeetingVisibility(input.visibility)],
-    cleanSingleLine(input.projectName),
-    cleanSingleLine(input.partyName),
+    cleanSingleLine(input.projectName, CONSENT_OPTION_NAME_MAX_CHARS),
+    cleanSingleLine(input.partyName, CONSENT_OPTION_NAME_MAX_CHARS),
   ].filter((part) => part !== '');
   return parts.join(' · ');
 }
@@ -591,17 +734,12 @@ export function bootConsentUi(): () => void {
 
   const renderNotice = () => {
     if (!current || !isRecord(current.noticeText)) return;
-    const text = current.noticeText[noticeLang];
-    noticeText.textContent = typeof text === 'string' ? text : '';
+    const text = Object.hasOwn(current.noticeText, noticeLang) ? current.noticeText[noticeLang] : '';
+    noticeText.textContent = typeof text === 'string' ? cleanMultilineNotice(text) : '';
     langToggle.textContent = noticeLang === 'vi' ? 'English' : 'Tiếng Việt';
   };
 
-  const clockOf = (iso: string): string => {
-    if (typeof iso !== 'string' || iso.trim().length === 0) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
+  const clockOf = (iso: string): string => formatConsentClock(iso);
 
   const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
 
@@ -623,7 +761,8 @@ export function bootConsentUi(): () => void {
 
   const syncWindowTitleFill = () => {
     const cleaned = cleanOfferedWindowTitle(selectedOfferedWindow());
-    const differs = cleaned !== null && cleaned !== titleInput.value.trim();
+    const currentTitle = cleanSingleLine(titleInput.value);
+    const differs = cleaned !== null && cleaned !== currentTitle;
     pendingWindowTitle = differs ? cleaned : null;
     if (!windowTitleFillWrap || !windowTitleFillBtn) return;
     if (pendingWindowTitle) {
@@ -688,7 +827,8 @@ export function bootConsentUi(): () => void {
     const suggested = suggestedId ? events.find((e) => isRecord(e) && e.id === suggestedId) : undefined;
     const ask = Boolean(state?.agendaEnabled && suggested && nothingChosen && !answeredSuggestions.has(suggested.id ?? ''));
     if (ask && suggested) {
-      suggestTitle.textContent = typeof suggested.title === 'string' ? suggested.title : '';
+      suggestTitle.textContent =
+        typeof suggested.title === 'string' ? cleanSingleLine(suggested.title, CONSENT_TITLE_MAX_CHARS) : '';
       const startsAt = typeof suggested.startsAt === 'string' ? suggested.startsAt : '';
       const endsAt = typeof suggested.endsAt === 'string' ? suggested.endsAt : '';
       const countdown = formatConsentAgendaCountdown(startsAt, endsAt);
@@ -702,7 +842,8 @@ export function bootConsentUi(): () => void {
             : endClock
               ? `đến ${endClock}`
               : '';
-      const joinHost = typeof suggested.joinHost === 'string' ? suggested.joinHost.trim() : '';
+      const joinHost =
+        typeof suggested.joinHost === 'string' ? cleanSingleLine(suggested.joinHost, CONSENT_OPTION_NAME_MAX_CHARS) : '';
       const baseDetail = [timeRange, joinHost].filter((part) => part !== '').join(', ');
       suggestDetail.textContent = countdown
         ? baseDetail
@@ -753,7 +894,7 @@ export function bootConsentUi(): () => void {
     if (disposed) return;
     appliedPreselectId = null;
     const selected = agendaSelect.selectedOptions[0];
-    if (selected?.dataset.title && titleInput.value.trim() === '') {
+    if (selected?.dataset.title && cleanSingleLine(titleInput.value) === '') {
       titleInput.value = selected.dataset.title;
       lastAutoFilledTitle = selected.dataset.title;
     }
@@ -782,8 +923,8 @@ export function bootConsentUi(): () => void {
     clearSelectOptions(windowSelect);
     for (const w of state.windows) {
       if (!isRecord(w) || !isValidPid(w.pid)) continue;
-      const appName = cleanSingleLine(typeof w.appName === 'string' ? w.appName : '');
-      const title = cleanSingleLine(typeof w.title === 'string' ? w.title : '');
+      const appName = cleanSingleLine(typeof w.appName === 'string' ? w.appName : '', CONSENT_TITLE_MAX_CHARS);
+      const title = cleanSingleLine(typeof w.title === 'string' ? w.title : '', CONSENT_TITLE_MAX_CHARS);
       const opt = doc.createElement('option');
       opt.value = `pid:${w.pid}`;
       opt.textContent = title && title !== appName ? `${appName}: ${title}` : appName;
@@ -854,7 +995,7 @@ export function bootConsentUi(): () => void {
       const agendaEvents = Array.isArray(state.agendaEvents) ? state.agendaEvents : [];
       agendaEvents.forEach((ev, idx) => {
         if (!isRecord(ev)) return;
-        const evTitle = typeof ev.title === 'string' ? ev.title : '';
+        const evTitle = typeof ev.title === 'string' ? cleanSingleLine(ev.title, CONSENT_TITLE_MAX_CHARS) : '';
         const evStartsAt = typeof ev.startsAt === 'string' ? ev.startsAt : '';
         const evEndsAt = typeof ev.endsAt === 'string' ? ev.endsAt : '';
         const opt = doc.createElement('option');
@@ -881,9 +1022,10 @@ export function bootConsentUi(): () => void {
         if (preselectId) {
           appliedPreselectId = preselectId;
           answeredSuggestions.add(preselectId);
+          const currentSanitizedTitle = cleanSingleLine(titleInput.value);
           if (
             kept.dataset.title &&
-            (titleInput.value.trim() === '' || (lastAutoFilledTitle !== null && titleInput.value === lastAutoFilledTitle))
+            (currentSanitizedTitle === '' || (lastAutoFilledTitle !== null && currentSanitizedTitle === lastAutoFilledTitle))
           ) {
             titleInput.value = kept.dataset.title;
             lastAutoFilledTitle = kept.dataset.title;
@@ -922,7 +1064,7 @@ export function bootConsentUi(): () => void {
         for (const item of validItems) {
           const opt = doc.createElement('option');
           opt.value = item.id;
-          opt.textContent = item.name;
+          opt.textContent = cleanSingleLine(item.name, CONSENT_OPTION_NAME_MAX_CHARS);
           select.appendChild(opt);
         }
         select.value = prev && validItems.some((i) => i.id === prev) ? prev : '';
@@ -942,7 +1084,8 @@ export function bootConsentUi(): () => void {
     }
 
     renderNotice();
-    const stateError = typeof state.error === 'string' ? state.error : null;
+    const cleanedStateError = typeof state.error === 'string' ? cleanSingleLine(state.error, CONSENT_ERROR_MAX_CHARS) : '';
+    const stateError = cleanedStateError.length > 0 ? cleanedStateError : null;
     if (state.systemFallbackRequired) {
       fallbackBox.classList.remove('hidden');
       fallbackText.textContent = stateError ?? '';
@@ -1298,14 +1441,15 @@ export function bootConsentUi(): () => void {
     clearValidationState();
     showError(null);
 
-    if (titleInput.value.trim().length === 0) {
+    const sanitizedTitle = cleanSingleLine(titleInput.value, CONSENT_TITLE_MAX_CHARS);
+    if (sanitizedTitle.length === 0) {
       setFieldInvalid(titleInput, true);
       showError(TITLE_REQUIRED_ERROR);
       titleInput.focus?.();
       return;
     }
 
-    const rawJoinUrl = joinUrlInput.value.trim();
+    const rawJoinUrl = typeof joinUrlInput.value === 'string' ? trimAsciiSpaces(joinUrlInput.value) : '';
     if (rawJoinUrl.length > 0 && !isValidHttpsJoinUrl(rawJoinUrl)) {
       setFieldInvalid(joinUrlInput, true);
       showError('Liên kết cuộc họp phải bắt đầu bằng https:// (ví dụ: https://meet.google.com/... hoặc https://zoom.us/j/...).');
@@ -1356,7 +1500,7 @@ export function bootConsentUi(): () => void {
     try {
       const res = await callBridgePromise(() =>
         bridge.consentStart({
-          title: titleInput.value,
+          title: sanitizedTitle,
           language: selectedMeetingLanguage(),
           visibility: selectedMeetingVisibility(),
           consentMethod: submittedConsentMethod,
@@ -1377,8 +1521,9 @@ export function bootConsentUi(): () => void {
       if (isRecord(res) && res.ok === true) {
         resetPickers();
       } else if (!(isRecord(res) && res.systemFallbackRequired)) {
-        const errText = isRecord(res) && typeof res.error === 'string' && res.error.length > 0 ? res.error : null;
-        showError(errText ?? 'Không thể bắt đầu ghi cuộc họp.');
+        const errText =
+          isRecord(res) && typeof res.error === 'string' ? cleanSingleLine(res.error, CONSENT_ERROR_MAX_CHARS) : '';
+        showError(errText.length > 0 ? errText : 'Không thể bắt đầu ghi cuộc họp.');
       }
     } catch {
       if (disposed) return;

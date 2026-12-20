@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Hardening tests for apps/desktop/src/capture/ui/consent-ui.ts (#10527).
+// Hardening tests for apps/desktop/src/capture/ui/consent-ui.ts (#10527, #10757).
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RECORDING_NOTICE } from '../src/capture/consent.ts';
 import {
   bootConsentUi,
+  cleanOfferedWindowTitle,
   cleanSingleLine,
+  consentStartBlocker,
+  formatConsentAgendaCountdown,
+  formatConsentClock,
   formatConsentOptionsSummary,
+  formatMeetingStamp,
+  isValidHttpsJoinUrl,
+  resolveQuickTitleLanguage,
   type ConsentViewState,
 } from '../src/capture/ui/consent-ui.ts';
 
@@ -919,5 +926,383 @@ describe('consent-ui hardening (#10527)', () => {
         partyName: 'Công\u2066 ty\u2069 Beta\u0007',
       }),
     ).toBe('Tóm tắt chung · Tiếng Việt · Người dự họp · Dự án Alpha · Công ty Beta');
+  });
+
+  it('scrubs invisible/format/tag chars, prevents surrogate smuggling, NFC-normalizes titles, and blocks invisible-only submit (#10757)', async () => {
+    // 1. Complete Unicode/invisible/surrogate/NFC scrubbing in cleanSingleLine.
+    expect(cleanSingleLine('\u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F\u{E0001}\u{E0061}\u{E007F}')).toBe('');
+    expect(cleanSingleLine('Họp\u00AD \u200Bquý\u034F \u20602\u{E007F}\uFEFF')).toBe('Họp quý 2');
+    // Lone surrogates are stripped BEFORE removing invisible chars so split pairs cannot smuggle an astral emoji.
+    expect(cleanSingleLine('Họp \uD83D\u200B\uDE80 tuần')).toBe('Họp tuần');
+    expect(cleanSingleLine('Họp \uD83D\u202E\uDE80 tuần')).toBe('Họp tuần');
+    // macOS NFD Vietnamese title normalizes to NFC.
+    const nfdTitle = 'Họp sản phẩm'.normalize('NFD');
+    expect(nfdTitle).not.toBe('Họp sản phẩm');
+    expect(cleanSingleLine(nfdTitle)).toBe('Họp sản phẩm');
+
+    // 2. consentStartBlocker rejects invisible-only and non-string titles.
+    for (const emptyTitle of ['\u200B\u202E\uFEFF', '\u00AD\u034F\u200D\u2060\u{E0061}', '\uD83D\u200B\uDC00']) {
+      expect(
+        consentStartBlocker({
+          title: emptyTitle,
+          consentMethod: 'told_at_start',
+          consentAgreed: true,
+        }),
+      ).toMatchObject({ kind: 'title' });
+    }
+    expect(
+      consentStartBlocker({
+        title: 123 as unknown as string,
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+      }),
+    ).toMatchObject({ kind: 'title' });
+
+    // 3. DOM integration: invisible-only title blocks start & keeps fill chip; NFD title matches offered title; submitted payload is sanitized & NFC.
+    const harness = makeHarness();
+    let dispose: () => void = () => undefined;
+    try {
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+
+      const titleInput = harness.byId.get('title-input')!;
+      const submitBtn = harness.byId.get('submit-btn')!;
+      const fillWrap = harness.byId.get('window-title-fill-wrap')!;
+      const form = harness.byId.get('consent-form')!;
+      const errorBox = harness.byId.get('error-box')!;
+
+      titleInput.value = '\u200B\u202E\uFEFF\u00AD\u034F';
+      titleInput.dispatch('input');
+      expect(submitBtn.disabled).toBe(true);
+      expect(fillWrap.classList.contains('hidden')).toBe(false);
+      expect(form.dispatch('submit')).toBe(true);
+      await flushMicrotasks();
+      expect(harness.startDrafts).toHaveLength(0);
+      expect(titleInput.getAttribute('aria-invalid')).toBe('true');
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+
+      // macOS NFD title matching offered window title ("Họp sản phẩm") hides the duplicate fill chip.
+      titleInput.value = nfdTitle;
+      titleInput.dispatch('input');
+      expect(submitBtn.disabled).toBe(false);
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+
+      // Submitting a title with NFD + invisible/bidi/smuggled-surrogate chars sends the scrubbed NFC title.
+      titleInput.value = `  \u200B${nfdTitle}\u202E \uD83D\u200B\uDE80 quý 2\u{E0061}  `;
+      titleInput.dispatch('input');
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(harness.startDrafts).toHaveLength(1);
+      expect(harness.startDrafts[0]?.title).toBe('Họp sản phẩm quý 2');
+    } finally {
+      dispose();
+      harness.cleanup();
+    }
+  });
+
+  it('sanitizes and NFC-normalizes appName and caps cleanOfferedWindowTitle by code points without splitting surrogates (#10757)', () => {
+    expect(
+      cleanOfferedWindowTitle({
+        appName: '\u202EZoom\u200B\uFEFF',
+        title: 'Họp quý 2 - Zoom',
+      }),
+    ).toBe('Họp quý 2');
+
+    const nfdApp = 'Ứng dụng họp'.normalize('NFD');
+    expect(
+      cleanOfferedWindowTitle({
+        appName: nfdApp,
+        title: 'Trao đổi khách hàng - Ứng dụng họp',
+      }),
+    ).toBe('Trao đổi khách hàng');
+    expect(
+      cleanOfferedWindowTitle({
+        appName: `${nfdApp}\u200B`,
+        title: 'Ứng dụng họp',
+      }),
+    ).toBeNull();
+
+    // Astral pairs crossing the old 200*2 UTF-16 slice boundary stay well-formed with exact 200 code points.
+    const oddPrefixAstral = `A${'🚀'.repeat(205)}`;
+    const cappedOdd = cleanOfferedWindowTitle({ appName: 'Slack', title: oddPrefixAstral });
+    expect(cappedOdd).not.toBeNull();
+    expect(cappedOdd!.isWellFormed()).toBe(true);
+    expect(cappedOdd!).not.toContain('\uFFFD');
+    expect(Array.from(cappedOdd!)).toHaveLength(200);
+    expect(cappedOdd!.endsWith('🚀')).toBe(true);
+
+    // Multi-MB input stays fast and truncates cleanly at 200 code points.
+    const hugeTitle = `${'A'.repeat(199)}🚀${'B'.repeat(200_000)}`;
+    const cappedHuge = cleanOfferedWindowTitle({ appName: 'Slack', title: hugeTitle });
+    expect(cappedHuge).toBe(`${'A'.repeat(199)}🚀`);
+    expect(cappedHuge!.isWellFormed()).toBe(true);
+  });
+
+  it('strictly validates Gregorian ISO dates, guards locale clock formatting, and validates formatMeetingStamp (#10757)', async () => {
+    const validEnd = '2026-12-18T10:30:00.000Z';
+    const refNow = Date.parse('2026-12-18T09:50:00.000Z');
+
+    // Impossible Gregorian calendar dates and years < 100 are rejected.
+    for (const badIso of [
+      '2026-02-31T10:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-02-29T10:00:00Z',
+      '2100-02-29T10:00:00Z',
+      '0050-01-01T10:00:00Z',
+      '0099-12-31T23:59:59Z',
+      '2026-12-18T24:00:00Z',
+      '2026-12-18T10:60:00Z',
+      '2026-12-18T10:00:00+25:00',
+      '2026-12-18',
+    ]) {
+      expect(formatConsentAgendaCountdown(badIso, validEnd, refNow)).toBeNull();
+      expect(formatConsentClock(badIso)).toBe('');
+    }
+
+    // Non-string inputs do not throw.
+    for (const nonStr of [null, undefined, 123, {}]) {
+      expect(formatConsentAgendaCountdown(nonStr as unknown as string, validEnd, refNow)).toBeNull();
+      expect(formatConsentClock(nonStr as unknown as string)).toBe('');
+    }
+
+    // Invalid endsAt does not produce a false in-progress countdown.
+    expect(
+      formatConsentAgendaCountdown(
+        '2026-02-28T10:00:00Z',
+        '2026-02-31T10:30:00Z',
+        Date.parse('2026-02-28T10:05:00Z'),
+      ),
+    ).toBeNull();
+
+    // Valid leap-year dates (divisible by 4 and 400) and timezone offsets succeed.
+    expect(
+      formatConsentAgendaCountdown(
+        '2024-02-29T10:00:00Z',
+        '2024-02-29T10:30:00Z',
+        Date.parse('2024-02-29T09:50:00Z'),
+      ),
+    ).toEqual({ kind: 'upcoming', label: 'Còn 10 phút' });
+    expect(
+      formatConsentAgendaCountdown(
+        '2000-02-29T10:00:00Z',
+        '2000-02-29T10:30:00Z',
+        Date.parse('2000-02-29T10:15:00Z'),
+      ),
+    ).toEqual({ kind: 'in-progress', label: 'Đang diễn ra' });
+    expect(
+      formatConsentAgendaCountdown(
+        '2026-12-18T17:00:00+07:00',
+        '2026-12-18T17:30:00+07:00',
+        Date.parse('2026-12-18T09:50:00Z'),
+      ),
+    ).toEqual({ kind: 'upcoming', label: 'Còn 10 phút' });
+
+    // formatConsentClock and DOM rendering fall back to HH:mm if toLocaleTimeString throws.
+    const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(() => {
+      throw new RangeError('broken locale');
+    });
+    const harness = makeHarness({
+      consentInit: async () =>
+        makeDefaultState({
+          agendaEvents: [
+            {
+              id: 'ev-ok',
+              title: 'Họp hợp lệ',
+              startsAt: '2026-12-18T10:00:00.000Z',
+              endsAt: '2026-12-18T10:30:00.000Z',
+              joinHost: 'meet.google.com',
+            },
+            {
+              id: 'ev-bad',
+              title: 'Họp ngày sai',
+              startsAt: '2026-02-31T10:00:00Z',
+              endsAt: '2026-02-31T10:30:00Z',
+              joinHost: null,
+            },
+          ],
+          suggestedEventId: 'ev-ok',
+        }),
+    });
+    let dispose: () => void = () => undefined;
+    try {
+      expect(formatConsentClock('2026-12-18T10:00:00.000Z')).toMatch(/^\d{2}:\d{2}$/);
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+      expect(harness.byId.get('suggest-detail')!.textContent).toMatch(/\d{2}:\d{2} đến \d{2}:\d{2}/);
+      const agendaOpts = harness.byId.get('agenda-select')!.options;
+      expect(agendaOpts[2]?.textContent).toBe('Họp ngày sai');
+    } finally {
+      dispose();
+      harness.cleanup();
+      spy.mockRestore();
+    }
+
+    // formatMeetingStamp guards non-Date and invalid Date inputs without throwing.
+    for (const badDate of [null, '2026-12-18', 12345, { getTime: () => 0 }, new Date('invalid')]) {
+      const stamp = formatMeetingStamp(badDate as unknown as Date);
+      expect(stamp).toMatch(/^\d{2}:\d{2} \d{2}\/\d{2}$/);
+      expect(stamp).not.toContain('NaN');
+    }
+  });
+
+  it('strictly validates HTTPS join URLs against control chars, whitespace, invisible/bidi chars, and max length (#10757)', async () => {
+    expect(isValidHttpsJoinUrl('https://meet.google.com/abc-defg-hij')).toBe(true);
+    expect(isValidHttpsJoinUrl('https://zoom.us/j/123456789?pwd=ok')).toBe(true);
+    const exactMaxUrl = `https://meet.google.com/${'a'.repeat(2048 - 'https://meet.google.com/'.length)}`;
+    expect(exactMaxUrl.length).toBe(2048);
+    expect(isValidHttpsJoinUrl(exactMaxUrl)).toBe(true);
+
+    for (const badUrl of [
+      '',
+      'http://meet.google.com/abc',
+      'https://',
+      'https://user:pass@meet.google.com/abc',
+      'https://meet.google.com/a\tb',
+      'https://meet.google.com/a\nb',
+      'https://meet.google.com/a\rb',
+      'https://meet.google.com/abc\n',
+      '\thttps://meet.google.com/abc',
+      'https://meet.google.com/a b',
+      ' https://meet.google.com/abc ',
+      'https://meet.google.com/\u0000abc',
+      'https://meet.google.com/\u200Babc',
+      'https://meet.google.com/\u202Eabc',
+      'https://meet.google.com/\uFEFFabc',
+      'https://meet.google.com/\u00ADabc',
+      'https://meet.google.com/\u034Fabc',
+      'https://meet.google.com/\u{E0061}abc',
+      'https://meet.google.com/\uD83Dabc',
+      `${exactMaxUrl}a`,
+      null as unknown as string,
+      123 as unknown as string,
+    ]) {
+      expect(isValidHttpsJoinUrl(badUrl)).toBe(false);
+    }
+
+    // consentStartBlocker and onFormSubmit reject join URLs with \t/\n/\r/\u200B/bidi or >2048 chars.
+    for (const badJoinUrl of [
+      'https://meet.google.com/a\tb',
+      'https://meet.google.com/abc\n',
+      '\rhttps://meet.google.com/abc',
+      'https://meet.google.com/\u200Babc',
+      'https://meet.google.com/\u202Eabc',
+      `${exactMaxUrl}x`,
+    ]) {
+      expect(
+        consentStartBlocker({
+          title: 'Cuộc họp hợp lệ',
+          joinUrl: badJoinUrl,
+          consentMethod: 'told_at_start',
+          consentAgreed: true,
+        }),
+      ).toMatchObject({ kind: 'joinUrl' });
+    }
+
+    const harness = makeHarness();
+    let dispose: () => void = () => undefined;
+    try {
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+
+      const titleInput = harness.byId.get('title-input')!;
+      const joinUrlInput = harness.byId.get('join-url-input')!;
+      const form = harness.byId.get('consent-form')!;
+
+      titleInput.value = 'Họp kiểm tra link';
+      joinUrlInput.value = 'https://meet.google.com/abc\u200Bdef';
+      joinUrlInput.dispatch('input');
+      expect(harness.byId.get('submit-btn')!.disabled).toBe(true);
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(harness.startDrafts).toHaveLength(0);
+      expect(joinUrlInput.getAttribute('aria-invalid')).toBe('true');
+    } finally {
+      dispose();
+      harness.cleanup();
+    }
+  });
+
+  it('uses prototype-safe scrubbed notices, guards non-string documentLang, bounds option summaries, and sanitizes submit errors (#10757)', async () => {
+    // 1. resolveQuickTitleLanguage guards non-string documentLang without throwing.
+    for (const badLang of [123, {}, [], true, null, undefined]) {
+      expect(resolveQuickTitleLanguage({ documentLang: badLang as unknown as string })).toBe('vi');
+    }
+
+    // 2. formatConsentOptionsSummary bounds oversized projectName and partyName safely without splitting surrogates.
+    const longProject = `${'P'.repeat(79)}🚀${'x'.repeat(200)}`;
+    const longParty = `${'C'.repeat(79)}🎯${'y'.repeat(200)}`;
+    const summary = formatConsentOptionsSummary({
+      summaryTemplate: 'general',
+      language: 'vi',
+      visibility: 'attendees',
+      projectName: longProject,
+      partyName: longParty,
+    });
+    const parts = summary.split(' · ');
+    expect(parts).toHaveLength(5);
+    expect(parts[3]).toBe(`${'P'.repeat(79)}🚀`);
+    expect(parts[4]).toBe(`${'C'.repeat(79)}🎯`);
+    expect(summary.isWellFormed()).toBe(true);
+
+    // 3. renderNotice uses Object.hasOwn, scrubs control/bidi/invisible chars while preserving newlines, and onFormSubmit sanitizes/caps res.error.
+    let nextStartResponse: { ok: boolean; error?: string } = {
+      ok: false,
+      error: `\u202E\u0007${'Lỗi '.normalize('NFD')}${'A'.repeat(395)}🚀${'Z'.repeat(500)}`,
+    };
+    const protoNotice = { vi: 'PROTOTYPE_VI', en: 'PROTOTYPE_EN' };
+    const ownNotice = Object.create(protoNotice) as { vi: string; en?: string };
+    ownNotice.vi = `Dòng 1\r\nDòng \u202E2\u200B\u0007\n${'Biên bản'.normalize('NFD')}\uD83D\u200B\uDE80`;
+    ownNotice.en = 'Own EN line 1\nOwn EN line 2';
+
+    const harness = makeHarness({
+      consentInit: async () =>
+        makeDefaultState({
+          noticeText: ownNotice as { vi: string; en: string },
+        }),
+      consentStart: async () => nextStartResponse,
+    });
+    let dispose: () => void = () => undefined;
+    try {
+      dispose = bootConsentUi();
+      await flushMicrotasks();
+
+      const noticeEl = harness.byId.get('notice-text')!;
+      const langToggle = harness.byId.get('lang-toggle')!;
+      const titleInput = harness.byId.get('title-input')!;
+      const form = harness.byId.get('consent-form')!;
+      const errorBox = harness.byId.get('error-box')!;
+
+      // Notice text is scrubbed + NFC-normalized while preserving newlines.
+      expect(noticeEl.textContent).toBe('Dòng 1\nDòng 2\nBiên bản');
+      expect(noticeEl.textContent.isWellFormed()).toBe(true);
+
+      // Inherited prototype noticeText keys are rejected on push and never read by renderNotice even if an own key is deleted.
+      const inheritedOnly = Object.create(protoNotice) as { vi: string; en: string };
+      harness.pushRawState(makeDefaultState({ noticeText: inheritedOnly }));
+      expect(noticeEl.textContent).toBe('Dòng 1\nDòng 2\nBiên bản');
+
+      delete ownNotice.en;
+      langToggle.dispatch('click');
+      expect(noticeEl.textContent).toBe('');
+      expect(noticeEl.textContent).not.toContain('PROTOTYPE_EN');
+
+      // onFormSubmit scrubs bidi/control/NFD and caps res.error safely without splitting surrogates.
+      titleInput.value = 'Cuộc họp kiểm thử lỗi';
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+      expect(errorBox.textContent).toBe(`Lỗi ${'A'.repeat(395)}🚀`);
+      expect(errorBox.textContent.isWellFormed()).toBe(true);
+      expect(Array.from(errorBox.textContent)).toHaveLength(400);
+
+      // Invisible-only res.error falls back to default message.
+      nextStartResponse = { ok: false, error: '\u200B\u202E\u0007\uFEFF' };
+      form.dispatch('submit');
+      await flushMicrotasks();
+      expect(errorBox.textContent).toBe('Không thể bắt đầu ghi cuộc họp.');
+    } finally {
+      dispose();
+      harness.cleanup();
+    }
   });
 });
