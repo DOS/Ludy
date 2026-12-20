@@ -64,7 +64,8 @@ export function flushDocxRevokes(): void {
 /** Saves the answer as a file through the browser: a link to a Blob, clicked once and let go. Returns the name it was saved under. */
 export function saveDocx(file: MinutesDocx): string {
   const filename = cleanDocxFilename(file.filename);
-  const mimeType = typeof file.mimeType === 'string' && file.mimeType !== '' ? file.mimeType : MINUTES_DOCX_MIME;
+  const rawMime: unknown = file.mimeType;
+  const mimeType = typeof rawMime === 'string' && rawMime !== '' ? rawMime : MINUTES_DOCX_MIME;
   const url = URL.createObjectURL(new Blob([bytesOfBase64(file.contentBase64)], { type: mimeType }));
   try {
     const link = document.createElement('a');
@@ -138,8 +139,8 @@ export function MinutesDocxButton({
 
   const languageNames: Record<MeetingLanguage, string> = { vi: tt('names.vi'), en: tt('names.en') };
   const isKnownLanguage = (lang: unknown): lang is MeetingLanguage => typeof lang === 'string' && Object.hasOwn(languageNames, lang);
-  const extraLanguages = [...new Set(Array.isArray(availableLanguages) ? availableLanguages : [])].filter(
-    (lang) => isKnownLanguage(lang) && lang !== originalLanguage,
+  const extraLanguages: MeetingLanguage[] = [...new Set<unknown>(Array.isArray(availableLanguages) ? availableLanguages : [])].filter(
+    (lang): lang is MeetingLanguage => isKnownLanguage(lang) && lang !== originalLanguage,
   );
   const selectedMode =
     selection !== null && selection.meetingId === meetingId && selection.originalLanguage === originalLanguage
