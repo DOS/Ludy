@@ -89,6 +89,8 @@ export interface QueuedStopTimerOp extends QueuedTimeOpBase {
   entryId: string | null;
   stoppedAt: string;
   estimatedMinutes: number;
+  /** Immutable RFC 4122 v4 UUID used to adjust endedAt/durationMinutes after a deferred offline stop. */
+  adjustIdempotencyKey: string;
 }
 
 export type QueuedTimeOperation = QueuedLogTimeOp | QueuedStopTimerOp;
@@ -389,12 +391,17 @@ function parseQueuedTimeOp(raw: unknown): QueuedTimeOperation | null {
       return null;
     }
     const estimatedMinutes = clampDuration(op.estimatedMinutes) ?? PROJECT_TIME_DURATION_MIN;
+    const rawAdjustKey =
+      typeof op.adjustIdempotencyKey === 'string' && UUID_RE.test(op.adjustIdempotencyKey.trim())
+        ? op.adjustIdempotencyKey.trim().toLowerCase()
+        : base.id;
     return {
       ...base,
       kind: 'stop-timer',
       entryId: isNonEmptyString(op.entryId) ? op.entryId.trim().slice(0, 128) : null,
       stoppedAt: op.stoppedAt.trim(),
       estimatedMinutes,
+      adjustIdempotencyKey: rawAdjustKey,
     };
   }
 
@@ -758,6 +765,7 @@ export function createTeamworkTimeQueue(store: KeyValue): TeamworkTimeQueue {
           const item: QueuedStopTimerOp = {
             id: createIdempotencyKey(deps.crypto),
             idempotencyKey: createIdempotencyKey(deps.crypto),
+            adjustIdempotencyKey: createIdempotencyKey(deps.crypto),
             kind: 'stop-timer',
             entryId: isNonEmptyString(input.entryId) ? input.entryId.trim().slice(0, 128) : null,
             projectId: input.projectId.trim().slice(0, 128),
@@ -1036,7 +1044,37 @@ export async function flushTeamworkTimeQueue(
             ...(candidate.note ? { note: candidate.note } : {}),
             idempotencyKey: candidate.idempotencyKey,
           });
-          if (stopped.clampedToMax) {
+          // If the stop was deferred offline (> 60s before server stop time), trim the stopped draft
+          // back to the user's actual offline stop timestamp & duration so offline time never inflates billable hours.
+          const serverEndedMs = stopped.entry.endedAt ? Date.parse(stopped.entry.endedAt) : NaN;
+          const offlineStoppedMs = Date.parse(candidate.stoppedAt);
+          const entryStartedMs = Date.parse(stopped.entry.startedAt);
+          const wasDeferredOfflineStop =
+            Number.isFinite(serverEndedMs) &&
+            Number.isFinite(offlineStoppedMs) &&
+            serverEndedMs - offlineStoppedMs > 60_000;
+          const validAdjustRange =
+            Number.isFinite(entryStartedMs) &&
+            Number.isFinite(offlineStoppedMs) &&
+            offlineStoppedMs >= entryStartedMs;
+
+          let finalClamped = stopped.clampedToMax;
+          if (
+            wasDeferredOfflineStop &&
+            validAdjustRange &&
+            stopped.entry.durationMinutes !== candidate.estimatedMinutes &&
+            client.projects.updateTimeEntry
+          ) {
+            await client.projects.updateTimeEntry({
+              projectId: candidate.projectId,
+              entryId: stopped.entry.id,
+              endedAt: candidate.stoppedAt,
+              durationMinutes: candidate.estimatedMinutes,
+              idempotencyKey: candidate.adjustIdempotencyKey,
+            });
+            finalClamped = candidate.estimatedMinutes >= PROJECT_TIME_DURATION_MAX;
+          }
+          if (finalClamped) {
             clampedCount += 1;
           }
         }

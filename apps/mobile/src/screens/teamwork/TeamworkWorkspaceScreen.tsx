@@ -708,6 +708,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         .catch(() => undefined);
     } else if (grid.totals.runningCount === 0 && localTimer?.origin === 'server') {
       const parsedStartMs = Date.parse(localTimer.startedAt);
+      const gridUpdatedAt = weeklyTimesheetQuery.dataUpdatedAt;
+      if (Number.isFinite(parsedStartMs) && gridUpdatedAt > 0 && parsedStartMs >= gridUpdatedAt) {
+        return;
+      }
       const localStartYmd = Number.isFinite(parsedStartMs)
         ? todayIsoInTimeZone(timeZone, parsedStartMs)
         : '';
@@ -718,7 +722,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           .catch(() => undefined);
       }
     }
-  }, [weeklyTimesheetQuery.data, queueScope, hydratingLocal, isScopeStillActive, timeZone]);
+  }, [
+    weeklyTimesheetQuery.data,
+    weeklyTimesheetQuery.dataUpdatedAt,
+    queueScope,
+    hydratingLocal,
+    isScopeStillActive,
+    timeZone,
+  ]);
 
   const runTimeQueueFlush = useCallback(
     async (options: { forceRetry: boolean; showFeedback: boolean }) => {
@@ -1563,6 +1574,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? t('teamwork.time.feedback.switched', { project: draft.projectName })
             : t('teamwork.time.feedback.started', { project: draft.projectName }),
         });
+        void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
         void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
         return true;
       }
@@ -1864,6 +1876,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             publishFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
           } else if (flushed.stoppedReason === 'module_off') {
             publishFeedback({ tone: 'danger', text: t('teamwork.time.pulse.moduleOff') });
+          } else if (
+            flushed.state.items.some((op) => op.id === enqueued.item.id && op.status === 'failed')
+          ) {
+            // Non-retryable stop failure: server timer may still be running, so restore local state and alert user.
+            void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+            publishFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
           } else {
             publishFeedback({
               tone: 'warn',

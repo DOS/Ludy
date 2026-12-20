@@ -232,6 +232,7 @@ function makeClient(overrides?: Partial<TimeTrackingClient['projects']>): TimeTr
       startTime: vi.fn(async () => ({ entry: makeEntry({ running: true, endedAt: null, durationMinutes: null }), stoppedEntry: null })),
       stopTime: vi.fn(async () => ({ entry: makeEntry({ running: false, durationMinutes: 45 }), clampedToMax: false })),
       logTime: vi.fn(async () => ({ entry: makeEntry({ running: false, durationMinutes: 90 }) })),
+      updateTimeEntry: vi.fn(async () => ({ entry: makeEntry({ running: false, durationMinutes: 45 }) })),
       timesheet: {
         weeklyGrid: vi.fn(async () => makeWeeklyGrid()),
       },
@@ -739,6 +740,66 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
     expect(flushed2.resolvedAlreadyStoppedCount).toBe(1);
     expect(flushed2.remainingCount).toBe(0);
     expect(logTimeSpy).not.toHaveBeenCalled();
+  });
+
+  it('adjusts deferred offline stop-timer back to offline stoppedAt & estimatedMinutes via updateTimeEntry without inflating billable hours', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkTimeQueue(store);
+    const crypto = counterCrypto();
+
+    const enq = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: ENTRY_1_ID,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T02:00:00.000Z',
+        stoppedAt: '2026-12-20T02:45:00.000Z',
+        estimatedMinutes: 45,
+        billable: true,
+        note: 'Stopped offline after 45m',
+        clearActiveTimer: true,
+      },
+      { crypto },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+    expect(enq.item.adjustIdempotencyKey).toMatch(UUID_V4_RE);
+    expect(enq.item.adjustIdempotencyKey).not.toBe(enq.item.idempotencyKey);
+
+    const updateSpy = vi.fn(async () => ({
+      entry: makeEntry({
+        id: ENTRY_1_ID,
+        endedAt: '2026-12-20T02:45:00.000Z',
+        durationMinutes: 45,
+      }),
+    }));
+    // Server stops 3 hours later when the phone reconnects -> server duration is inflated to 225 min.
+    const deferredClient = makeClient({
+      stopTime: vi.fn(async () => ({
+        entry: makeEntry({
+          id: ENTRY_1_ID,
+          startedAt: '2026-12-20T02:00:00.000Z',
+          endedAt: '2026-12-20T05:45:00.000Z',
+          durationMinutes: 225,
+        }),
+        clampedToMax: false,
+      })),
+      updateTimeEntry: updateSpy,
+    });
+
+    const flushed = await flushTeamworkTimeQueue({ queue, scope: SCOPE_A, client: deferredClient });
+    expect(flushed.stoppedReason).toBe('done');
+    expect(flushed.syncedStopCount).toBe(1);
+    expect(flushed.clampedCount).toBe(0);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_1_ID,
+      entryId: ENTRY_1_ID,
+      endedAt: '2026-12-20T02:45:00.000Z',
+      durationMinutes: 45,
+      idempotencyKey: enq.item.adjustIdempotencyKey,
+    });
   });
 
   it('tracks clampedToMax from server stopTime and stops flush immediately on MFA/auth/module_off', async () => {

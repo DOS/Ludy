@@ -40,6 +40,7 @@ export interface TimeTrackingClient {
     startTime: LudyClient['projects']['startTime'];
     stopTime: LudyClient['projects']['stopTime'];
     logTime: LudyClient['projects']['logTime'];
+    updateTimeEntry?: LudyClient['projects']['updateTimeEntry'];
     timesheet: Pick<LudyClient['projects']['timesheet'], 'weeklyGrid'>;
   };
 }
