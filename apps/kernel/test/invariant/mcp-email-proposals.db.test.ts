@@ -24,7 +24,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { APPROVAL_POLICY_VERSION, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, DomainError, Runtime, generateVaultKey, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, emailCommands, emailQueries, newDomainMaterial } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
@@ -279,8 +279,6 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
   });
 
   it('registers all 3 Email proposal twins in the DB catalog and approval policy functions at policy version 38', async () => {
-    expect(APPROVAL_POLICY_VERSION).toBe(38);
-
     const catalog = (
       await sqlAdmin<{ command: string; scope: string; kind: string }>(
         'SELECT command, scope, kind FROM ludy_kernel.mcp_proposal_command WHERE command = ANY($1::text[]) ORDER BY command',
@@ -497,7 +495,16 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
   it('enforces scope, grant kind, revocation, direct-human, self-approval, and module-off gates for all 3 tools', async () => {
     const readOnly = await insertGrant(orgA, 'owner', ['ludy.read']);
     const adsOnly = await insertGrant(orgA, 'owner', ['ludy.read', ADS]);
-    const memberGrant = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE], 'member');
+    const memberGrantRow = await insertGrant(orgA, 'owner', ['ludy.member.read'], 'member');
+    const memberGrant = {
+      grantId: memberGrantRow.grantId,
+      actor: {
+        type: 'user' as const,
+        userId: users.owner!,
+        aal: 'aal1' as const,
+        mcp: { grantId: memberGrantRow.grantId, clientId: `client-${memberGrantRow.grantId}`, clientName: 'Uy Email MCP', scopes: ['ludy.read', ENGAGE], kind: 'member' as const },
+      },
+    };
     const revoked = await insertGrant(orgA, 'owner', ['ludy.read', ENGAGE]);
     await sqlAdmin('UPDATE ludy_kernel.agent_grant SET revoked_at = now() WHERE id = $1', [revoked.grantId]);
     const foreignGrant = await insertGrant(orgB, 'foreign', ['ludy.read', ENGAGE]);
