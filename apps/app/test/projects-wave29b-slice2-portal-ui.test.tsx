@@ -578,6 +578,7 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
             accent: '#facc15',
             hideCrove: false,
           },
+          wikiNotebookId: null,
           allowedEmails: null,
           allowClientFeedback: true,
           showDueDate: true,

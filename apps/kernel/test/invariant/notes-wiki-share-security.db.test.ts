@@ -21,6 +21,7 @@ import {
   type SopOnboardingPackWritten,
 } from '@ludy/kernel-contract';
 import { DomainError, mintContextToken, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { createAuthenticator } from '../../src/auth.ts';
@@ -262,8 +263,8 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
     workerDb = createDb(workerPool);
 
     const registry = {
-      commands: [...kernelCommands, ...notesCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries, ...projectsQueries],
+      commands: [...kernelCommands, ...financeCommands, ...notesCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...notesQueries, ...projectsQueries],
     };
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);

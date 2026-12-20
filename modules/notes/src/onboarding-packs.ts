@@ -332,7 +332,6 @@ export const sopOnboardingPackCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  target: (_input) => ({ type: 'notes.sop_onboarding_pack', id: 'new' }),
   handler: async (ctx, input): Promise<SopOnboardingPackWritten> => {
     const userId = await requireWholeOrgManager(ctx);
     await lockOnboardingPacksOrg(ctx);
