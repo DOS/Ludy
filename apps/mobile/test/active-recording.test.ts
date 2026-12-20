@@ -191,6 +191,18 @@ describe('fail-closed tenancy matching in matchesScope and recordingBelongsTo (#
     ).toBe(false);
     expect(
       recordingBelongsTo(
+        { serverUrl: 'https://?foo=1', orgSlug: 'acme-vn', userId: USER_UUID },
+        { serverUrl: 'https://?foo=1', orgSlug: 'acme-vn', userId: USER_UUID },
+      ),
+    ).toBe(false);
+    expect(
+      recordingBelongsTo(
+        { serverUrl: 'https://#frag', orgSlug: 'acme-vn', userId: USER_UUID },
+        { serverUrl: 'https://#frag', orgSlug: 'acme-vn', userId: USER_UUID },
+      ),
+    ).toBe(false);
+    expect(
+      recordingBelongsTo(
         { serverUrl: '///', orgSlug: 'acme-vn', userId: USER_UUID },
         { serverUrl: '///', orgSlug: 'acme-vn', userId: USER_UUID },
       ),

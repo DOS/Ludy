@@ -38,7 +38,7 @@ export interface ActiveRecordingStore {
   subscribe(listener: () => void): () => void;
 }
 
-const SCHEME_ONLY_RE = /^[a-z][a-z0-9+.-]*:\/*$/i;
+const SCHEME_NO_HOST_RE = /^[a-z][a-z0-9+.-]*:\/*(?:[?#].*)?$/i;
 const SCHEME_HOST_FALLBACK_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]+)(.*)$/i;
 const HOLDABLE_REFUSAL_REASONS = new Set<string>(['queue_full', 'invalid_scope']);
 
@@ -62,7 +62,7 @@ function clampNonNegativeFinite(value: unknown): number {
 
 function canonicalizeServerUrl(raw: unknown): string | null {
   const trimmed = normalizeNonEmptyString(raw);
-  if (trimmed === null || SCHEME_ONLY_RE.test(trimmed)) return null;
+  if (trimmed === null || SCHEME_NO_HOST_RE.test(trimmed)) return null;
 
   try {
     const parsed = new URL(trimmed);
@@ -77,10 +77,10 @@ function canonicalizeServerUrl(raw: unknown): string | null {
       return `${protocol}//${auth}${host}${pathname}${parsed.search}${parsed.hash}`;
     }
     const stripped = parsed.href.replace(/\/+$/, '');
-    return stripped.length > 0 && !SCHEME_ONLY_RE.test(stripped) ? stripped : null;
+    return stripped.length > 0 && !SCHEME_NO_HOST_RE.test(stripped) ? stripped : null;
   } catch {
     const stripped = trimmed.replace(/\/+$/, '');
-    if (stripped.length === 0 || SCHEME_ONLY_RE.test(stripped)) return null;
+    if (stripped.length === 0 || SCHEME_NO_HOST_RE.test(stripped)) return null;
     const match = SCHEME_HOST_FALLBACK_RE.exec(stripped);
     if (match) {
       const scheme = match[1]?.toLowerCase() ?? '';
@@ -163,23 +163,28 @@ function cloneRecordedAudioAsset(raw: unknown): RecordedMeetingAudio | null {
   if (!isRecord(raw)) return null;
   const uri = normalizeNonEmptyString(raw['uri']);
   if (uri === null) return null;
-  if (!isFiniteNonNegativeNumber(raw['sizeBytes']) || !isFiniteNonNegativeNumber(raw['durationMs'])) {
+  const sizeBytes = raw['sizeBytes'];
+  const durationMs = raw['durationMs'];
+  if (!isFiniteNonNegativeNumber(sizeBytes) || !isFiniteNonNegativeNumber(durationMs)) {
     return null;
   }
 
+  const filename = raw['filename'];
+  const mimeType = raw['mimeType'];
   const asset: RecordedMeetingAudio = {
     uri,
-    filename: typeof raw['filename'] === 'string' ? raw['filename'] : '',
-    mimeType: typeof raw['mimeType'] === 'string' ? raw['mimeType'] : '',
-    sizeBytes: raw['sizeBytes'] === 0 ? 0 : raw['sizeBytes'],
-    durationMs: raw['durationMs'] === 0 ? 0 : raw['durationMs'],
+    filename: typeof filename === 'string' ? filename : '',
+    mimeType: typeof mimeType === 'string' ? mimeType : '',
+    sizeBytes: sizeBytes === 0 ? 0 : sizeBytes,
+    durationMs: durationMs === 0 ? 0 : durationMs,
   };
 
-  if ('bytes' in raw && raw['bytes'] !== undefined) {
-    if (raw['bytes'] === null) {
+  if ('bytes' in raw) {
+    const bytes = raw['bytes'];
+    if (bytes === null) {
       asset.bytes = null;
-    } else if (raw['bytes'] instanceof Uint8Array) {
-      asset.bytes = new Uint8Array(raw['bytes']);
+    } else if (bytes instanceof Uint8Array) {
+      asset.bytes = new Uint8Array(bytes);
     }
   }
 
@@ -188,7 +193,8 @@ function cloneRecordedAudioAsset(raw: unknown): RecordedMeetingAudio | null {
 
 function cloneHeldRecording(raw: unknown): HeldRecording | null {
   if (!isRecord(raw)) return null;
-  if (!isHoldableRefusalReason(raw['reason'])) return null;
+  const reason = raw['reason'];
+  if (!isHoldableRefusalReason(reason)) return null;
   const meta = cloneActiveRecordingMeta(raw['meta']);
   if (meta === null) return null;
   const asset = cloneRecordedAudioAsset(raw['asset']);
@@ -196,7 +202,7 @@ function cloneHeldRecording(raw: unknown): HeldRecording | null {
   return Object.freeze({
     meta,
     asset,
-    reason: raw['reason'],
+    reason,
   });
 }
 
