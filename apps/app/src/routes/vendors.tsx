@@ -219,10 +219,10 @@ export function VendorsPage() {
       void queryClient.resetQueries?.({ queryKey: orpc.parties.vendors.key() });
     }
   }, [entity.legalEntityId]);
-  return <VendorsPageBody key={entity.legalEntityId ?? ''} />;
+  return <VendorsPageBody key={entity.legalEntityId ?? ''} legalEntityId={entity.legalEntityId} />;
 }
 
-function VendorsPageBody() {
+function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined }) {
   const t = useTranslations('vendors');
   // ?q= from a link (a party found by the command palette, #673) starts the filter.
   const search: { q?: string } = useSearch({ strict: false });
@@ -251,7 +251,7 @@ function VendorsPageBody() {
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       {canEdit && <DuplicateHints canManage={canManage} />}
       {canManage && <SupplierPayablePanel slug={slug} />}
-      {canManage && <SupplierPaymentsPanel names={new Map(rows.map((v) => [v.id, v.name]))} />}
+      {canManage && <SupplierPaymentsPanel names={new Map(rows.map((v) => [v.id, v.name]))} legalEntityId={legalEntityId} />}
       <div className="mb-4 max-w-sm">
         <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
       </div>
