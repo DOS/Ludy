@@ -273,6 +273,9 @@ export function resolveRecordPrefillDraft(input: {
   title: string;
   agendaId: string | null;
 } {
+  if (!input || typeof input !== 'object') {
+    return { applied: false, title: '', agendaId: null };
+  }
   const currentTitle = typeof input.currentTitle === 'string' ? input.currentTitle : '';
   const currentAgendaId = typeof input.currentAgendaId === 'string' ? input.currentAgendaId : null;
   if (
@@ -656,11 +659,10 @@ export function selectRetryableFailedIds(items: readonly RetryableQueueItemLike[
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     if (item.status !== 'failed' || item.retryable !== true) continue;
-    if (typeof item.id !== 'string') continue;
-    const id = item.id.trim();
-    if (id.length === 0 || seen.has(id)) continue;
-    seen.add(id);
-    ids.push(id);
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) continue;
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    ids.push(item.id);
   }
   return ids;
 }
@@ -689,7 +691,7 @@ function cloneQueueLocks(
   locks: Readonly<Record<string, QueueItemBusyAction>> | null | undefined,
 ): Record<string, QueueItemBusyAction> {
   const copy: Record<string, QueueItemBusyAction> = {};
-  if (!locks || typeof locks !== 'object') return copy;
+  if (!locks || typeof locks !== 'object' || Array.isArray(locks)) return copy;
   for (const key of Object.keys(locks)) {
     const value = locks[key];
     if (isQueueItemBusyAction(value)) {
@@ -756,12 +758,10 @@ export function collectNewConsentRejectionIds(
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     if (item.status !== 'failed' || item.lastErrorCode !== 'CONSENT_METHOD_NOT_ALLOWED') continue;
-    if (typeof item.id !== 'string') continue;
-    const id = item.id.trim();
-    if (id.length === 0) continue;
-    if (hasSeen(id) || hasSeen(item.id) || added.has(id)) continue;
-    added.add(id);
-    newlyRejected.push(id);
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) continue;
+    if (hasSeen(item.id) || added.has(item.id)) continue;
+    added.add(item.id);
+    newlyRejected.push(item.id);
   }
   return newlyRejected;
 }

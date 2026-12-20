@@ -406,6 +406,7 @@ describe('Requirement 4: fractional 0-byte audio guard, Uint8Array check, durati
     // Non-Uint8Array bytes object is rejected as invalid_source.
     expect(
       validateRecordedAudioAsset({
+        uri: null,
         bytes: { byteLength: 2048 } as unknown as Uint8Array,
         filename: 'spoof.m4a',
         mimeType: 'audio/mp4',
@@ -418,6 +419,7 @@ describe('Requirement 4: fractional 0-byte audio guard, Uint8Array check, durati
     const validBytes = new Uint8Array([1, 2, 3, 4]);
     expect(
       validateRecordedAudioAsset({
+        uri: null,
         bytes: validBytes,
         filename: 'mem.m4a',
         mimeType: 'audio/mp4',
