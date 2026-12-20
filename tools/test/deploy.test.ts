@@ -4300,6 +4300,129 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(envFile()).toBe(BASE_BEFORE);
     });
   });
+
+  describe('post-deploy image pruning (#10568)', () => {
+    const imageLog = () => (existsSync(`${log}.images`) ? readFileSync(`${log}.images`, 'utf8').split('\n').filter(Boolean) : []);
+    const imgId = (tag: string) => `sha256:${tag.repeat(64)}`;
+
+    it('preserves active container and retained release images while pruning older unreferenced ludy/crove images', () => {
+      // Deploy v1.0.0 (a) and v1.1.0 (b), then v1.2.0 (c) with LUDY_KEEP_RELEASES=2 so v1.0.0 is pruned from releases/.
+      expect(deploy('v1.0.0', 'a', { LUDY_KEEP_RELEASES: '2' }).status).toBe(0);
+      expect(deploy('v1.1.0', 'b', { LUDY_KEEP_RELEASES: '2' }).status).toBe(0);
+      rmSync(`${log}.images`, { force: true });
+
+      const containerExtra = `ghcr.io/example/ludy@sha256:${digest('9')}`;
+      const oldCrove = `ghcr.io/example/crove@sha256:${digest('0')}`;
+      const oldCroveTagged = 'ghcr.io/example/crove:v0.1.0';
+      const imageIds = [
+        `${image('a')}=${imgId('1')}`,
+        `${extract('a')}=${imgId('2')}`,
+        `${media('a')}=${imgId('3')}`,
+        `${image('b')}=${imgId('4')}`,
+        `${extract('b')}=${imgId('5')}`,
+        `${media('b')}=${imgId('6')}`,
+        `${image('c')}=${imgId('7')}`,
+        `${extract('c')}=${imgId('8')}`,
+        `${media('c')}=${imgId('d')}`,
+        `${containerExtra}=${imgId('e')}`,
+        `${oldCrove}=${imgId('f')}`,
+        `${oldCroveTagged}=${imgId('0')}`,
+      ].join(' ');
+      const localImages = [
+        // Older unreferenced release (a) -> must be pruned
+        `${imgId('1')}|ghcr.io/example/ludy|<none>|sha256:${digest('a')}`,
+        `${imgId('2')}|ghcr.io/example/ludy-extract|<none>|sha256:${digest('a')}`,
+        `${imgId('3')}|ghcr.io/example/ludy-media|<none>|sha256:${digest('a')}`,
+        // Retained rollback release (b) -> must be preserved
+        `${imgId('4')}|ghcr.io/example/ludy|<none>|sha256:${digest('b')}`,
+        `${imgId('5')}|ghcr.io/example/ludy-extract|<none>|sha256:${digest('b')}`,
+        `${imgId('6')}|ghcr.io/example/ludy-media|<none>|sha256:${digest('b')}`,
+        // Current active release (c) -> must be preserved
+        `${imgId('7')}|ghcr.io/example/ludy|<none>|sha256:${digest('c')}`,
+        `${imgId('8')}|ghcr.io/example/ludy-extract|<none>|sha256:${digest('c')}`,
+        `${imgId('d')}|ghcr.io/example/ludy-media|<none>|sha256:${digest('c')}`,
+        // Image referenced only by an existing container -> must be preserved
+        `${imgId('e')}|ghcr.io/example/ludy|<none>|sha256:${digest('9')}`,
+        // Old unreferenced legacy crove images (digest + tag) -> must be pruned
+        `${imgId('f')}|ghcr.io/example/crove|<none>|sha256:${digest('0')}`,
+        `${imgId('0')}|ghcr.io/example/crove|v0.1.0|<none>`,
+        // Non-ludy image -> must never be touched
+        `${imgId('a')}|postgres|16|<none>`,
+      ].join(' ');
+
+      const res = deploy('v1.2.0', 'c', {
+        LUDY_KEEP_RELEASES: '2',
+        STUB_CONTAINER_IMAGES: containerExtra,
+        STUB_IMAGE_IDS: imageIds,
+        STUB_LOCAL_IMAGES: localImages,
+        STUB_IMAGE_PRUNE_OUT: 'Deleted Images:\ndeleted: sha256:deadbeef\n\nTotal reclaimed space: 128MB',
+      });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain('[deploy] pruned 5 old image(s) (dangling reclaimed: 128MB)');
+
+      const ops = imageLog();
+      expect(ops).toContain(`docker rmi ${image('a')}`);
+      expect(ops).toContain(`docker rmi ${extract('a')}`);
+      expect(ops).toContain(`docker rmi ${media('a')}`);
+      expect(ops).toContain(`docker rmi ${oldCrove}`);
+      expect(ops).toContain(`docker rmi ${oldCroveTagged}`);
+      expect(ops).toContain('docker image prune -f');
+
+      // Retained releases (b and c), active container image, and third-party images are preserved.
+      for (const kept of [image('b'), extract('b'), media('b'), image('c'), extract('c'), media('c'), containerExtra, 'postgres:16']) {
+        expect(ops.some((l) => l.includes(kept)), `${kept} must not be pruned`).toBe(false);
+      }
+      // Volumes and system prune are never touched.
+      const allCalls = calls();
+      expect(allCalls.some((l) => l.includes('volume prune') || l.includes('system prune'))).toBe(false);
+    });
+
+    it('does not prune images during rollback', () => {
+      expect(deploy('v1.0.0', 'a').status).toBe(0);
+      expect(deploy('v1.1.0', 'b').status).toBe(0);
+      rmSync(`${log}.images`, { force: true });
+
+      const oldLocal = `${imgId('f')}|ghcr.io/example/ludy|<none>|sha256:${digest('0')}`;
+      const rb = run(['rollback'], { STUB_LOCAL_IMAGES: oldLocal });
+      expect(rb.status, rb.out).toBe(0);
+      expect(imageLog()).toEqual([]);
+      expect(rb.out).not.toContain('pruned ');
+    });
+
+    it('treats container-list, image-list, rmi, and prune failures as non-fatal warnings', () => {
+      const oldLocal = `${imgId('f')}|ghcr.io/example/ludy|<none>|sha256:${digest('0')}`;
+      const oldRef = `ghcr.io/example/ludy@sha256:${digest('0')}`;
+
+      // Container listing failure skips pruning entirely without failing deploy.
+      const psFail = deploy('v1.0.0', 'a', { STUB_PS_IMAGES_FAIL: '1', STUB_LOCAL_IMAGES: oldLocal });
+      expect(psFail.status, psFail.out).toBe(0);
+      expect(psFail.out).toContain('WARNING: image prune skipped (could not list containers)');
+      expect(imageLog()).toEqual([]);
+
+      // Image listing failure skips pruning without failing deploy.
+      const listFail = deploy('v1.1.0', 'b', { STUB_IMAGES_LIST_FAIL: '1' });
+      expect(listFail.status, listFail.out).toBe(0);
+      expect(listFail.out).toContain('WARNING: image prune skipped (could not list local images)');
+
+      // In-use rmi error is silently ignored; hard rmi and dangling prune errors warn but do not fail deploy.
+      rmSync(`${log}.images`, { force: true });
+      const inUse = deploy('v1.2.0', 'c', { STUB_LOCAL_IMAGES: oldLocal, STUB_RMI_IN_USE: oldRef });
+      expect(inUse.status, inUse.out).toBe(0);
+      expect(inUse.out).toContain('[deploy] pruned 0 old image(s)');
+      expect(inUse.out).not.toContain('WARNING: could not remove old image');
+
+      rmSync(`${log}.images`, { force: true });
+      const rmiAndPruneFail = deploy('v1.3.0', 'd', {
+        STUB_LOCAL_IMAGES: oldLocal,
+        STUB_RMI_FAIL: '1',
+        STUB_IMAGE_PRUNE_FAIL: '1',
+      });
+      expect(rmiAndPruneFail.status, rmiAndPruneFail.out).toBe(0);
+      expect(rmiAndPruneFail.out).toContain(`WARNING: could not remove old image ${oldRef}`);
+      expect(rmiAndPruneFail.out).toContain('WARNING: dangling image prune failed');
+      expect(rmiAndPruneFail.out).toContain('[deploy] pruned 0 old image(s)');
+    });
+  });
 });
 
 describe('deploy shellcheck coverage (#3286)', () => {

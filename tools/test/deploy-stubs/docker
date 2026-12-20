@@ -33,6 +33,27 @@ if [ "${1:-}" = pull ]; then
 fi
 if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
   inspect_target="${*: -1}"
+  inspect_fmt=''
+  if [ "${3:-}" = '--format' ]; then inspect_fmt="${4:-}"; fi
+  if [ "$inspect_fmt" = '{{.Id}}' ]; then
+    for pair in ${STUB_IMAGE_INSPECT_FAIL:-}; do
+      if [ "$pair" = "$inspect_target" ]; then
+        echo "Error: No such image: $inspect_target" >&2
+        exit 1
+      fi
+    done
+    if [ -n "${STUB_IMAGE_IDS:-}" ]; then
+      for pair in ${STUB_IMAGE_IDS}; do
+        if [ "${pair%%=*}" = "$inspect_target" ]; then
+          printf '%s\n' "${pair#*=}"
+          exit 0
+        fi
+      done
+      echo "Error: No such image: $inspect_target" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   printf 'image inspect %s\n' "$inspect_target" >>"$STUB_LOG"
   inspect_fail=0
   for pair in ${STUB_IMAGE_INSPECT_FAIL:-}; do
@@ -58,13 +79,56 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
   done
   exit 0
 fi
+if [ "${1:-}" = image ] && [ "${2:-}" = prune ]; then
+  printf 'docker %s\n' "$*" >>"$STUB_LOG"
+  printf 'docker %s\n' "$*" >>"$STUB_LOG.images"
+  if [ -n "${STUB_IMAGE_PRUNE_FAIL:-}" ]; then
+    echo 'Error response from daemon: prune failed' >&2
+    exit 1
+  fi
+  if [ -n "${STUB_IMAGE_PRUNE_OUT:-}" ]; then
+    printf '%b\n' "$STUB_IMAGE_PRUNE_OUT"
+  else
+    printf 'Deleted Images:\n\nTotal reclaimed space: 0B\n'
+  fi
+  exit 0
+fi
+if [ "${1:-}" = images ]; then
+  if [ -n "${STUB_IMAGES_LIST_FAIL:-}" ]; then
+    echo 'Cannot connect to the Docker daemon' >&2
+    exit 1
+  fi
+  for item in ${STUB_LOCAL_IMAGES:-}; do
+    printf '%s\n' "$item"
+  done
+  exit 0
+fi
+if [ "${1:-}" = rmi ]; then
+  rmi_target="${*: -1}"
+  printf 'docker %s\n' "$*" >>"$STUB_LOG"
+  printf 'docker %s\n' "$*" >>"$STUB_LOG.images"
+  if [ -n "${STUB_RMI_IN_USE:-}" ]; then
+    for item in ${STUB_RMI_IN_USE}; do
+      if [ "$item" = "$rmi_target" ]; then
+        echo "Error response from daemon: conflict: unable to delete $rmi_target (cannot be forced) - image is being used by running container abc123" >&2
+        exit 1
+      fi
+    done
+  fi
+  if [ -n "${STUB_RMI_FAIL:-}" ]; then
+    echo "Error response from daemon: failed to remove $rmi_target" >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [ "${1:-}" = ps ]; then
   [ -z "${STUB_PS_FAIL:-}" ] || exit 1
-  proj='' svc='' quiet=0 status_running=0 status_paused=0 status_restarting=0 has_status_filter=0 wdir_filter='' id_filter=''
+  proj='' svc='' quiet=0 status_running=0 status_paused=0 status_restarting=0 has_status_filter=0 wdir_filter='' id_filter='' ps_format=''
   shift
   while (($# > 0)); do
     case "$1" in
       -q | -aq | -qa) quiet=1; shift ;;
+      --format) ps_format="${2:-}"; shift 2 ;;
       --filter)
         case "$2" in
           label=com.docker.compose.project=*) proj="${2#label=com.docker.compose.project=}" ;;
@@ -81,6 +145,13 @@ if [ "${1:-}" = ps ]; then
       *) shift ;;
     esac
   done
+  if [ "$ps_format" = '{{.Image}}' ]; then
+    [ -z "${STUB_PS_IMAGES_FAIL:-}" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+    for img in ${STUB_CONTAINER_IMAGES:-}; do
+      printf '%s\n' "$img"
+    done
+    exit 0
+  fi
   if [ -n "$wdir_filter" ]; then
     for item in ${STUB_WORKDIR_CONTAINERS:-}; do
       IFS='|' read -r iw isvc icid <<<"$item"
