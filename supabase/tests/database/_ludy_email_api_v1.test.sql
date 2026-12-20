@@ -3,7 +3,7 @@
 -- External Email API v1 (ludy_email.api_daily_usage, template.api_slug, and
 -- orgless SECURITY DEFINER procedures, issue #10368).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(26);
+SELECT plan(40);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -222,6 +222,197 @@ SELECT is(
   (ludy_email.api_v1_message_get(repeat('5', 64), (current_setting('test.send1')::jsonb -> 'response' ->> 'messageId')::uuid) ->> 'status'),
   'message_not_found',
   'api_v1_message_get isolates messages across organizations'
+);
+
+-- ---------------------------------------------------------------------------
+-- 4. External Email API v1.2 discovery definers (#10764)
+-- ---------------------------------------------------------------------------
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_v1_templates_list(text, text, text, integer, integer)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_v1_templates_list(text, text, text, integer, integer)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_v1_templates_list(text, text, text, integer, integer)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_v1_templates_list(text, text, text, integer, integer)', 'EXECUTE'),
+  'api_v1_templates_list is executable by ludy_app only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_v1_template_get(text, uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_v1_template_get(text, uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_v1_template_get(text, uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_v1_template_get(text, uuid)', 'EXECUTE'),
+  'api_v1_template_get is executable by ludy_app only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_v1_domains_list(text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_v1_domains_list(text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_v1_domains_list(text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_v1_domains_list(text)', 'EXECUTE'),
+  'api_v1_domains_list is executable by ludy_app only'
+);
+
+-- Publish org A's order-receipt template with version 1, then edit draft subject so we verify published snapshot isolation.
+SELECT set_config(
+  'test.tpl_pub_id',
+  (SELECT id::text FROM ludy_email.template WHERE org_id = current_setting('test.o_a')::uuid AND api_slug = 'order-receipt' LIMIT 1),
+  true
+);
+INSERT INTO ludy_email.template_version (org_id, template_id, version, subject, preheader, blocks, text_body, content_sha256, published_by)
+VALUES (
+  current_setting('test.o_a')::uuid,
+  current_setting('test.tpl_pub_id')::uuid,
+  1,
+  'Published Order {{order_id}}',
+  'For {{customer_name}}',
+  '[{"type":"text","text":"Hi {{customer_name}}, order {{order_id}} confirmed."}]'::jsonb,
+  'Hi {{customer_name}}, order {{order_id}} confirmed.',
+  repeat('f', 64),
+  current_setting('test.u_a')::uuid
+);
+UPDATE ludy_email.template
+   SET published_version = 1,
+       subject = 'Unpublished Draft Edit {{secret_draft}}'
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = current_setting('test.tpl_pub_id')::uuid;
+
+-- Seed excluded templates in org A: unpublished draft, campaign, built-in slot override, and archived published template.
+INSERT INTO ludy_email.template (org_id, id, kind, slot, api_slug, locale, name, subject, preheader, blocks, created_by)
+VALUES
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000201', 'transactional', NULL, 'draft-only', 'vi', 'Draft Only', 'Draft', '', '[{"type":"text","text":"Draft"}]'::jsonb, current_setting('test.u_a')::uuid),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000202', 'campaign', NULL, NULL, 'vi', 'Promo Campaign', 'Promo', '', '[{"type":"text","text":"Promo"}]'::jsonb, current_setting('test.u_a')::uuid),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000203', 'transactional', 'org.invite', NULL, 'vi', 'Built-in Invite', 'Invite', '', '[{"type":"text","text":"Invite"}]'::jsonb, current_setting('test.u_a')::uuid),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000204', 'transactional', NULL, 'archived-tpl', 'en', 'Archived Published', 'Old', '', '[{"type":"text","text":"Old"}]'::jsonb, current_setting('test.u_a')::uuid);
+
+INSERT INTO ludy_email.template_version (org_id, template_id, version, subject, preheader, blocks, text_body, content_sha256, published_by)
+VALUES
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000202', 1, 'Promo', '', '[{"type":"text","text":"Promo"}]'::jsonb, 'Promo', repeat('2', 64), current_setting('test.u_a')::uuid),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000203', 1, 'Invite', '', '[{"type":"text","text":"Invite"}]'::jsonb, 'Invite', repeat('3', 64), current_setting('test.u_a')::uuid),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000204', 1, 'Old', '', '[{"type":"text","text":"Old"}]'::jsonb, 'Old', repeat('4', 64), current_setting('test.u_a')::uuid);
+
+UPDATE ludy_email.template
+   SET published_version = 1
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id IN ('00000000-0000-7000-8000-000000000202', '00000000-0000-7000-8000-000000000203', '00000000-0000-7000-8000-000000000204');
+UPDATE ludy_email.template
+   SET archived_at = now()
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000204';
+
+SELECT ok(
+  (ludy_email.api_v1_templates_list(repeat('1', 64), NULL, NULL, 25, 0) ->> 'status') = 'ok'
+  AND (ludy_email.api_v1_templates_list(repeat('1', 64), NULL, NULL, 25, 0) ->> 'total')::integer = 1
+  AND (ludy_email.api_v1_templates_list(repeat('1', 64), NULL, NULL, 25, 0) -> 'templates' -> 0 ->> 'apiSlug') = 'order-receipt'
+  AND (ludy_email.api_v1_templates_list(repeat('1', 64), NULL, NULL, 25, 0) -> 'templates' -> 0 ->> 'subject') = 'Published Order {{order_id}}',
+  'api_v1_templates_list returns only active published custom api_slug templates using published_version snapshot'
+);
+
+SELECT ok(
+  (ludy_email.api_v1_templates_list(repeat('1', 64), 'order-receipt', 'en', 25, 0) ->> 'total')::integer = 1
+  AND (ludy_email.api_v1_templates_list(repeat('1', 64), 'order-receipt', 'vi', 25, 0) ->> 'total')::integer = 0,
+  'api_v1_templates_list filters by slug and locale'
+);
+
+SELECT is(
+  (ludy_email.api_v1_templates_list(repeat('2', 64), NULL, NULL, 25, 0) ->> 'status'),
+  'forbidden',
+  'api_v1_templates_list rejects email:send-only key with forbidden'
+);
+
+UPDATE ludy_kernel.tenant
+   SET apps_off = ARRAY['email']::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
+SELECT is(
+  (ludy_email.api_v1_templates_list(repeat('1', 64), NULL, NULL, 25, 0) ->> 'status'),
+  'not_found',
+  'api_v1_templates_list returns opaque not_found when email app is off'
+);
+UPDATE ludy_kernel.tenant
+   SET apps_off = '{}'::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
+
+SELECT ok(
+  (ludy_email.api_v1_template_get(repeat('1', 64), current_setting('test.tpl_pub_id')::uuid) ->> 'status') = 'ok'
+  AND (ludy_email.api_v1_template_get(repeat('1', 64), current_setting('test.tpl_pub_id')::uuid) -> 'template' ->> 'contentSha256') = repeat('f', 64)
+  AND (ludy_email.api_v1_template_get(repeat('1', 64), current_setting('test.tpl_pub_id')::uuid) -> 'template' ->> 'textBody') = 'Hi {{customer_name}}, order {{order_id}} confirmed.',
+  'api_v1_template_get returns published detail for owning org key with email:read'
+);
+
+SELECT is(
+  (ludy_email.api_v1_template_get(repeat('5', 64), current_setting('test.tpl_pub_id')::uuid) ->> 'status'),
+  'template_not_found',
+  'api_v1_template_get isolates templates across organizations'
+);
+
+SELECT ok(
+  (ludy_email.api_v1_template_get(repeat('1', 64), '00000000-0000-7000-8000-000000000201'::uuid) ->> 'status') = 'template_not_found'
+  AND (ludy_email.api_v1_template_get(repeat('1', 64), '00000000-0000-7000-8000-000000000202'::uuid) ->> 'status') = 'template_not_found'
+  AND (ludy_email.api_v1_template_get(repeat('1', 64), '00000000-0000-7000-8000-000000000203'::uuid) ->> 'status') = 'template_not_found'
+  AND (ludy_email.api_v1_template_get(repeat('1', 64), '00000000-0000-7000-8000-000000000204'::uuid) ->> 'status') = 'template_not_found',
+  'api_v1_template_get excludes draft, campaign, built-in slot, and archived templates'
+);
+
+-- Seed sender domains in org A (2 verified + 1 pending) with non-empty verify_token and dkim_public_key.
+INSERT INTO ludy_email.sender_domain (org_id, id, domain, status, verify_token, dkim_selector, dkim_public_key)
+VALUES
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000301', 'older.acme-v12.test', 'pending', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'ludy1', repeat('A', 120)),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000302', 'newest.acme-v12.test', 'pending', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'ludy2', repeat('B', 120)),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000303', 'pending.acme-v12.test', 'pending', 'cccccccccccccccccccccccccccccccc', 'ludy3', repeat('C', 120));
+
+ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard;
+UPDATE ludy_email.sender_domain
+   SET status = 'verified',
+       txt_ok = true,
+       spf_ok = true,
+       dkim_ok = true,
+       dmarc_present = true,
+       verified_at = now() - interval '2 days',
+       checked_at = now()
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000301';
+UPDATE ludy_email.sender_domain
+   SET status = 'verified',
+       txt_ok = true,
+       spf_ok = true,
+       dkim_ok = true,
+       dmarc_present = false,
+       verified_at = now() - interval '1 hour',
+       checked_at = now()
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000302';
+ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard;
+
+SELECT ok(
+  (ludy_email.api_v1_domains_list(repeat('1', 64)) ->> 'status') = 'ok'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) ->> 'verifiedCount')::integer = 2
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'domain') = 'newest.acme-v12.test'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'isDefault')::boolean = true
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 1 ->> 'isDefault')::boolean = false,
+  'api_v1_domains_list orders default verified domain first and counts verified domains'
+);
+
+SELECT ok(
+  ludy_email.api_v1_domains_list(repeat('1', 64))::text NOT LIKE '%aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%'
+  AND ludy_email.api_v1_domains_list(repeat('1', 64))::text NOT LIKE '%' || repeat('A', 120) || '%'
+  AND NOT (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ? 'verifyToken')
+  AND NOT (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ? 'verify_token')
+  AND NOT (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ? 'dkimPublicKey')
+  AND NOT (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ? 'dkim_public_key'),
+  'api_v1_domains_list strictly omits verify_token and dkim_public_key'
+);
+
+SELECT is(
+  (ludy_email.api_v1_domains_list(repeat('2', 64)) ->> 'status'),
+  'forbidden',
+  'api_v1_domains_list rejects email:send-only key with forbidden'
+);
+
+SELECT ok(
+  (ludy_email.api_v1_domains_list(repeat('5', 64)) ->> 'status') = 'ok'
+  AND (ludy_email.api_v1_domains_list(repeat('5', 64)) ->> 'verifiedCount')::integer = 0
+  AND pg_catalog.jsonb_array_length(ludy_email.api_v1_domains_list(repeat('5', 64)) -> 'domains') = 0,
+  'api_v1_domains_list isolates sender domains across organizations'
 );
 
 SELECT * FROM finish();

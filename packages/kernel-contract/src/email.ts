@@ -2407,6 +2407,158 @@ export interface EmailHookTargetRow {
   previous: { keyId: string; envelope: string } | null;
 }
 
+// External Email API v1.2 In-App Playground (#10764):
+// Read-only dry-run preview/lint (zero DB writes) and authenticated safe test-send to the signed-in caller's own email.
+export const EMAIL_API_PLAYGROUND_MODES = ['template', 'inline'] as const;
+export type EmailApiPlaygroundMode = (typeof EMAIL_API_PLAYGROUND_MODES)[number];
+export const EMAIL_API_PLAYGROUND_TEST_SEND_HOURLY_CAP = 10;
+
+const PLAYGROUND_FROM_LOCAL_PART_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const PLAYGROUND_VAR_KEY_RE = /^[a-zA-Z0-9_]{1,40}$/;
+
+export type EmailApiPlaygroundVariables = Record<string, string | number | boolean>;
+
+export const zEmailApiPlaygroundVariables: z.ZodType<
+  EmailApiPlaygroundVariables,
+  EmailApiPlaygroundVariables
+> = z
+  .record(
+    z.string().regex(PLAYGROUND_VAR_KEY_RE),
+    z.union([z.string().max(1000), z.number().finite(), z.boolean()]),
+  )
+  .refine((v) => Object.keys(v).length <= 50, { message: 'At most 50 template variables are allowed' });
+
+export type EmailApiPlaygroundPayload = {
+  mode: EmailApiPlaygroundMode;
+  templateId?: string | undefined;
+  templateSlug?: string | undefined;
+  variables?: EmailApiPlaygroundVariables | undefined;
+  subject?: string | undefined;
+  preheader?: string | undefined;
+  locale?: EmailTemplateLocale | undefined;
+  text?: string | undefined;
+  blocks?: EmailBlock[] | undefined;
+  fromLocalPart?: string | undefined;
+  fromName?: string | undefined;
+  replyTo?: string | undefined;
+};
+
+export const zEmailApiPlaygroundPreviewInput: z.ZodType<
+  EmailApiPlaygroundPayload,
+  EmailApiPlaygroundPayload
+> = z.strictObject({
+  mode: z.enum(EMAIL_API_PLAYGROUND_MODES),
+  templateId: zId.optional(),
+  templateSlug: zEmailTemplateApiSlug.optional(),
+  variables: zEmailApiPlaygroundVariables.optional(),
+  subject: z.string().trim().max(240).optional(),
+  preheader: z.string().trim().max(240).optional(),
+  locale: zEmailTemplateLocale.optional(),
+  text: z.string().max(20_000).optional(),
+  blocks: zEmailBlocks.optional(),
+  fromLocalPart: z.string().trim().toLowerCase().regex(PLAYGROUND_FROM_LOCAL_PART_RE).optional(),
+  fromName: z.string().trim().max(120).optional(),
+  replyTo: z.string().trim().pipe(z.email().max(254)).optional(),
+});
+export type EmailApiPlaygroundPreviewInput = EmailApiPlaygroundPayload;
+
+export type EmailApiPlaygroundTestSendCall = EmailApiPlaygroundPayload & {
+  idempotencyKey?: string | undefined;
+};
+
+export const zEmailApiPlaygroundTestSendCall: z.ZodType<
+  EmailApiPlaygroundTestSendCall,
+  EmailApiPlaygroundTestSendCall
+> = z.strictObject({
+  mode: z.enum(EMAIL_API_PLAYGROUND_MODES),
+  templateId: zId.optional(),
+  templateSlug: zEmailTemplateApiSlug.optional(),
+  variables: zEmailApiPlaygroundVariables.optional(),
+  subject: z.string().trim().max(240).optional(),
+  preheader: z.string().trim().max(240).optional(),
+  locale: zEmailTemplateLocale.optional(),
+  text: z.string().max(20_000).optional(),
+  blocks: zEmailBlocks.optional(),
+  fromLocalPart: z.string().trim().toLowerCase().regex(PLAYGROUND_FROM_LOCAL_PART_RE).optional(),
+  fromName: z.string().trim().max(120).optional(),
+  replyTo: z.string().trim().pipe(z.email().max(254)).optional(),
+  idempotencyKey: zId.optional(),
+});
+
+export type EmailApiPlaygroundPreviewResult = {
+  mode: EmailApiPlaygroundMode;
+  templateId: string | null;
+  templateSlug: string | null;
+  templateVersion: number | null;
+  locale: EmailTemplateLocale;
+  fromAddress: string;
+  fromName: string;
+  replyTo: string | null;
+  verifiedDomain: string | null;
+  requireVerifiedDomain: boolean;
+  callerEmail: string | null;
+  subject: string;
+  preheader: string;
+  html: string;
+  text: string;
+  renderedBlocks: EmailBlock[];
+  variables: string[];
+  lintIssues: EmailTemplateLintIssue[];
+  hasBlockingErrors: boolean;
+  aiDrafted: boolean;
+  blockRemoteImages: boolean;
+};
+
+export const zEmailApiPlaygroundPreviewResult: z.ZodType<
+  EmailApiPlaygroundPreviewResult,
+  EmailApiPlaygroundPreviewResult
+> = z.strictObject({
+  mode: z.enum(EMAIL_API_PLAYGROUND_MODES),
+  templateId: zId.nullable(),
+  templateSlug: z.string().nullable(),
+  templateVersion: z.number().int().min(1).nullable(),
+  locale: zEmailTemplateLocale,
+  fromAddress: z.string(),
+  fromName: z.string(),
+  replyTo: z.string().nullable(),
+  verifiedDomain: z.string().nullable(),
+  requireVerifiedDomain: z.boolean(),
+  callerEmail: z.string().nullable(),
+  subject: z.string(),
+  preheader: z.string(),
+  html: z.string(),
+  text: z.string(),
+  renderedBlocks: zEmailBlocks,
+  variables: z.array(z.string()),
+  lintIssues: z.array(zEmailTemplateLintIssue),
+  hasBlockingErrors: z.boolean(),
+  aiDrafted: z.boolean(),
+  blockRemoteImages: z.boolean(),
+});
+
+export type EmailApiPlaygroundTestSendResult = {
+  messageId: string;
+  status: 'queued' | 'suppressed';
+  suppressed: boolean;
+  toAddress: string;
+  fromAddress: string;
+  subject: string;
+  queuedAt: string;
+};
+
+export const zEmailApiPlaygroundTestSendResult: z.ZodType<
+  EmailApiPlaygroundTestSendResult,
+  EmailApiPlaygroundTestSendResult
+> = z.strictObject({
+  messageId: zId,
+  status: z.enum(['queued', 'suppressed']),
+  suppressed: z.boolean(),
+  toAddress: z.string(),
+  fromAddress: z.string(),
+  subject: z.string(),
+  queuedAt: z.string(),
+});
+
 // Sequence step-level funnel analytics and Uy optimization summary (#10762).
 export const EMAIL_SEQUENCE_FUNNEL_DATE_RANGES = ['7d', '30d', '90d', 'all'] as const;
 export type EmailSequenceFunnelDateRange = (typeof EMAIL_SEQUENCE_FUNNEL_DATE_RANGES)[number];

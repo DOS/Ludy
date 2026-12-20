@@ -217,6 +217,12 @@ const PUBLIC: Record<string, string> = {
     'external Email API v1 static audience member add/remove (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, static list-only validation and org-scoped contact ownership via ludy_email.api_v1_audience_members_mutate',
   '/api/v1/email/sequences/:id/enroll':
     'external Email API v1 sequence enrollment (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, requires approved active sequence and subscribed non-suppressed contact via ludy_email.api_v1_sequence_enroll',
+  '/api/v1/email/templates':
+    'external Email API v1.2 published transactional template discovery list (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and lists only active published custom transactional templates (kind = transactional, api_slug IS NOT NULL, published_version IS NOT NULL, archived_at IS NULL) via ludy_email.api_v1_templates_list',
+  '/api/v1/email/templates/:id':
+    'external Email API v1.2 published transactional template detail (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns one active published custom transactional template via ludy_email.api_v1_template_get',
+  '/api/v1/email/domains':
+    'external Email API v1.2 verified sender domain discovery (#10764, graduated from Step 0 #10766): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns org sender domain readiness strictly omitting verify_token and dkim_public_key via ludy_email.api_v1_domains_list',
   '/api/notes/wiki/view':
     'public read-only multi-page Wiki share link view (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token in x-ludy-wiki-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when require_otp is true, per-IP and per-token-hash rate limits, and serves up to 100 live shared org pages in the notebook via ludy_notes.notebook_share_link_view / notebook_share_link_open',
   '/api/notes/wiki/otp/request':
@@ -229,12 +235,6 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/v1/email/templates':
-    'external Email API v1.2 published transactional template discovery list (#10764, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and lists only active published custom transactional templates (kind = transactional, api_slug IS NOT NULL, published_version IS NOT NULL, archived_at IS NULL) via ludy_email.api_v1_templates_list',
-  '/api/v1/email/templates/:id':
-    'external Email API v1.2 published transactional template detail (#10764, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns one active published custom transactional template via ludy_email.api_v1_template_get',
-  '/api/v1/email/domains':
-    'external Email API v1.2 verified sender domain discovery (#10764, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns org sender domain readiness strictly omitting verify_token and dkim_public_key via ludy_email.api_v1_domains_list',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

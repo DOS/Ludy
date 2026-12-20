@@ -58,6 +58,63 @@ export function substituteFields(template: string, fields: Readonly<Record<strin
   });
 }
 
+const TEMPLATE_VARIABLE_RE = /\{\{([a-zA-Z0-9_]{1,40})\}\}/g;
+
+function collectTemplateVariables(value: string | null | undefined, seen: Set<string>, out: string[]): void {
+  if (!value) return;
+  for (const match of value.matchAll(TEMPLATE_VARIABLE_RE)) {
+    const key = match[1];
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      out.push(key);
+    }
+  }
+}
+
+export function extractEmailTemplateVariables(input: {
+  readonly subject?: string | null | undefined;
+  readonly preheader?: string | null | undefined;
+  readonly blocks?: readonly EmailBlock[] | null | undefined;
+}): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  collectTemplateVariables(input.subject, seen, out);
+  collectTemplateVariables(input.preheader, seen, out);
+  for (const block of input.blocks ?? []) {
+    switch (block.type) {
+      case 'heading':
+      case 'text':
+      case 'footer':
+        collectTemplateVariables(block.text, seen, out);
+        break;
+      case 'button':
+        collectTemplateVariables(block.label, seen, out);
+        collectTemplateVariables(block.url, seen, out);
+        break;
+      case 'image':
+        collectTemplateVariables(block.url, seen, out);
+        collectTemplateVariables(block.alt, seen, out);
+        break;
+      case 'columns':
+        for (const col of block.columns) {
+          collectTemplateVariables(col.heading, seen, out);
+          collectTemplateVariables(col.text, seen, out);
+        }
+        break;
+      case 'promo':
+        collectTemplateVariables(block.badge, seen, out);
+        collectTemplateVariables(block.title, seen, out);
+        collectTemplateVariables(block.body, seen, out);
+        collectTemplateVariables(block.buttonLabel, seen, out);
+        collectTemplateVariables(block.buttonUrl, seen, out);
+        break;
+      case 'divider':
+        break;
+    }
+  }
+  return out;
+}
+
 function resolveTemplateText(
   value: string,
   fields: Readonly<Record<string, string | null | undefined>>,

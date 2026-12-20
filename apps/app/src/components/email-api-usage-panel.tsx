@@ -18,6 +18,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { EmailApiPlaygroundCard } from './email-api-playground-card.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -410,6 +411,8 @@ export function EmailApiUsagePanel({ orgSlug }: EmailApiUsagePanelProps) {
           </Button>
         </div>
       </Card>
+
+      <EmailApiPlaygroundCard orgSlug={orgSlug} />
     </div>
   );
 }
