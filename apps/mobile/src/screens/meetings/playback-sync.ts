@@ -248,20 +248,30 @@ function makeIdleSnapshot(
   };
 }
 
-function findSegmentIndexByKey(
+interface SegmentMatch {
+  readonly index: number;
+  readonly id: string;
+}
+
+function findSegmentMatchByKey(
   items: readonly SegmentIdLike[] | null | undefined,
   targetKey: string,
-): number {
-  if (!Array.isArray(items)) return -1;
+): SegmentMatch | null {
+  if (!Array.isArray(items)) return null;
   for (let i = 0; i < items.length; i += 1) {
     const entry: unknown = items[i];
     if (!entry || typeof entry !== 'object') continue;
-    const candidateKey = normalizeSegmentMatchKey((entry as { id?: unknown }).id);
-    if (candidateKey !== null && candidateKey === targetKey) {
-      return i;
+    const rawId = (entry as { id?: unknown }).id;
+    const candidateKey = normalizeSegmentMatchKey(rawId);
+    if (candidateKey !== null && candidateKey === targetKey && typeof rawId === 'string') {
+      return { index: i, id: rawId };
     }
   }
-  return -1;
+  return null;
+}
+
+function normalizeMeetingMatchKey(cleaned: string): string {
+  return UUID_RE.test(cleaned) ? cleaned.toLowerCase() : cleaned;
 }
 
 /**
@@ -289,7 +299,8 @@ export function scopeAudioSnapshotForMeeting(
   const normalizedSnapshotMeetingId = normalizeNonEmptyId(snapshot.meetingId);
   if (
     normalizedSnapshotMeetingId === null ||
-    normalizedSnapshotMeetingId.toLowerCase() !== normalizedMeetingId.toLowerCase()
+    normalizeMeetingMatchKey(normalizedSnapshotMeetingId) !==
+      normalizeMeetingMatchKey(normalizedMeetingId)
   ) {
     return makeIdleSnapshot(normalizedMeetingId, safeRate);
   }
@@ -373,6 +384,7 @@ export function planAutoFollowScroll(input: PlanAutoFollowScrollInput): AutoFoll
   if (
     autoFollow !== true ||
     typeof isAnyTranscriptFilterActive !== 'boolean' ||
+    typeof activeSegmentId !== 'string' ||
     activeKey === null ||
     !Number.isSafeInteger(activeSegmentIndex) ||
     activeSegmentIndex < 0
@@ -400,37 +412,37 @@ export function planAutoFollowScroll(input: PlanAutoFollowScrollInput): AutoFoll
   }
 
   if (filtersActive) {
-    const filteredIndex = findSegmentIndexByKey(filteredSegments, activeKey);
-    if (filteredIndex < 0) {
+    const filteredMatch = findSegmentMatchByKey(filteredSegments, activeKey);
+    if (filteredMatch === null) {
       return {
         kind: 'shift-window',
-        segmentId: activeKey,
+        segmentId: activeSegmentId,
         targetIndex: safeActiveIndex,
         clearFilters: true,
         resetExtraWindow: true,
       };
     }
-    const inFilteredWindow = findSegmentIndexByKey(windowItems, activeKey) >= 0;
-    if (!inFilteredWindow) {
+    const filteredWindowMatch = findSegmentMatchByKey(windowItems, activeKey);
+    if (filteredWindowMatch === null) {
       return {
         kind: 'shift-window',
-        segmentId: activeKey,
-        targetIndex: filteredIndex,
+        segmentId: filteredMatch.id,
+        targetIndex: filteredMatch.index,
         clearFilters: false,
         resetExtraWindow: true,
       };
     }
     return {
       kind: 'scroll-in-window',
-      segmentId: activeKey,
+      segmentId: filteredWindowMatch.id,
     };
   }
 
-  const inWindow = findSegmentIndexByKey(windowItems, activeKey) >= 0;
-  if (!inWindow) {
+  const windowMatch = findSegmentMatchByKey(windowItems, activeKey);
+  if (windowMatch === null) {
     return {
       kind: 'shift-window',
-      segmentId: activeKey,
+      segmentId: activeSegmentId,
       targetIndex: safeActiveIndex,
       clearFilters: false,
       resetExtraWindow: true,
@@ -444,7 +456,7 @@ export function planAutoFollowScroll(input: PlanAutoFollowScrollInput): AutoFoll
 
   return {
     kind: 'scroll-in-window',
-    segmentId: activeKey,
+    segmentId: windowMatch.id,
   };
 }
 
@@ -478,15 +490,29 @@ export function resetSegmentYMapForJump(
   }
 
   let matchedKey: string | null = null;
-  if (Object.hasOwn(currentMap, cleanedId) && Object.is(currentMap[cleanedId], 0)) {
+  if (
+    typeof targetSegmentId === 'string' &&
+    !isDangerousPrototypeKey(targetSegmentId) &&
+    Object.hasOwn(currentMap, targetSegmentId) &&
+    Object.is(currentMap[targetSegmentId], 0)
+  ) {
+    matchedKey = targetSegmentId;
+  } else if (Object.hasOwn(currentMap, cleanedId) && Object.is(currentMap[cleanedId], 0)) {
     matchedKey = cleanedId;
-  } else if (UUID_RE.test(cleanedId)) {
-    const targetLower = cleanedId.toLowerCase();
-    for (const key of Object.keys(currentMap)) {
-      if (isDangerousPrototypeKey(key)) continue;
-      if (key.toLowerCase() === targetLower && Object.is(currentMap[key], 0)) {
-        matchedKey = targetLower;
-        break;
+  } else {
+    const targetMatchKey = normalizeSegmentMatchKey(cleanedId);
+    if (targetMatchKey !== null) {
+      for (const key of Object.keys(currentMap)) {
+        if (isDangerousPrototypeKey(key)) continue;
+        const candidateKey = normalizeSegmentMatchKey(key);
+        if (
+          candidateKey !== null &&
+          candidateKey === targetMatchKey &&
+          Object.is(currentMap[key], 0)
+        ) {
+          matchedKey = key;
+          break;
+        }
       }
     }
   }
@@ -537,7 +563,7 @@ export function willFocusedSegmentLayoutChange(input: {
   if (focusedKey === null || !Array.isArray(input.currentWindowItems)) {
     return true;
   }
-  return findSegmentIndexByKey(input.currentWindowItems, focusedKey) < 0;
+  return findSegmentMatchByKey(input.currentWindowItems, focusedKey) === null;
 }
 
 /**
@@ -650,16 +676,17 @@ export function resolveManualSeekScrollTarget(
     return { kind: 'noop' };
   }
 
-  const targetKey = normalizeSegmentMatchKey((targetSeg as { id?: unknown }).id);
-  if (targetKey === null) {
+  const rawTargetId = (targetSeg as { id?: unknown }).id;
+  const targetKey = normalizeSegmentMatchKey(rawTargetId);
+  if (targetKey === null || typeof rawTargetId !== 'string') {
     return { kind: 'noop' };
   }
 
-  const inWindow = findSegmentIndexByKey(windowItems, targetKey) >= 0;
-  if (!inWindow) {
+  const windowMatch = findSegmentMatchByKey(windowItems, targetKey);
+  if (windowMatch === null) {
     return {
       kind: 'shift-window',
-      segmentId: targetKey,
+      segmentId: rawTargetId,
       targetIndex,
       resetExtraWindow: true,
     };
@@ -667,7 +694,7 @@ export function resolveManualSeekScrollTarget(
 
   return {
     kind: 'scroll-in-window',
-    segmentId: targetKey,
+    segmentId: windowMatch.id,
     targetIndex,
   };
 }

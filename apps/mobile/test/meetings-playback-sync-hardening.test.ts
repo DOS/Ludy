@@ -169,6 +169,18 @@ describe('Requirement 1: scopeAudioSnapshotForMeeting hardening (#10797)', () =>
     expect(isolated.meetingId).toBe(MEETING_B_LOWER);
     expect(isolated.currentSeconds).toBe(0);
     expect(isolated.rate).toBe(1.5);
+
+    // Non-UUID meeting IDs stay case-sensitive so distinct non-UUID IDs never alias.
+    const customIdSnap = makeSnapshot({
+      meetingId: 'Meeting-Alpha',
+      status: 'playing',
+      currentSeconds: 30,
+      durationSeconds: 300,
+    });
+    const caseMismatchNonUuid = scopeAudioSnapshotForMeeting(customIdSnap, 'meeting-alpha');
+    expect(caseMismatchNonUuid.status).toBe('idle');
+    expect(caseMismatchNonUuid.meetingId).toBe('meeting-alpha');
+    expect(caseMismatchNonUuid.currentSeconds).toBe(0);
   });
 
   it('validates rate against MEETING_PLAYBACK_RATES and sanitizes corrupted timestamps, retryAfterSeconds, and status', () => {
@@ -393,13 +405,14 @@ describe('Requirement 2: planAutoFollowScroll hardening (#10797)', () => {
     const seg5Upper = seg5.id.toUpperCase();
     const seg10Upper = seg10.id.toUpperCase();
 
-    // Nullish filteredSegments / windowItems never throw.
+    // Nullish filteredSegments / windowItems never throw and preserve caller's raw activeSegmentId.
+    const paddedSeg5Upper = `  ${seg5Upper}  `;
     expect(
       planAutoFollowScroll({
         trigger: 'toggle-on',
         autoFollow: true,
         audioStatus: 'paused',
-        activeSegmentId: `  ${seg5Upper}  `,
+        activeSegmentId: paddedSeg5Upper,
         activeSegmentIndex: 5,
         isAnyTranscriptFilterActive: true,
         filteredSegments: null as unknown as readonly SegmentIdLike[],
@@ -408,20 +421,22 @@ describe('Requirement 2: planAutoFollowScroll hardening (#10797)', () => {
       }),
     ).toEqual({
       kind: 'shift-window',
-      segmentId: seg5.id,
+      segmentId: paddedSeg5Upper,
       targetIndex: 5,
       clearFilters: true,
       resetExtraWindow: true,
     });
 
-    // Malformed entries in windowItems / filteredSegments are skipped safely and mixed-case UUIDs match.
+    // Malformed entries in windowItems / filteredSegments are skipped safely, mixed-case UUIDs match,
+    // and the matched window entry's raw id is returned so segmentYMapRef lookups always hit.
+    const rawWindowSeg5Id = `  ${seg5Upper}\u200b`;
     const messyWindow = [
       null,
       undefined,
       'bad',
       { id: '' },
       { id: '\u200b' },
-      { id: `  ${seg5Upper}\u200b` },
+      { id: rawWindowSeg5Id },
     ] as unknown as readonly SegmentIdLike[];
 
     expect(
@@ -438,7 +453,7 @@ describe('Requirement 2: planAutoFollowScroll hardening (#10797)', () => {
       }),
     ).toEqual({
       kind: 'scroll-in-window',
-      segmentId: seg5.id,
+      segmentId: rawWindowSeg5Id,
     });
 
     // Mixed-case lastAutoScrolledSegmentId prevents duplicate playback scroll.
@@ -515,12 +530,20 @@ describe('Requirement 3: resetSegmentYMapForJump hardening (#10797)', () => {
       expect(resetSegmentYMapForJump(poisonedOwnMap, blankId, 0)).toEqual({});
     }
 
-    // Valid key inside null-prototype map is preserved cleanly as a guarded record.
+    // Valid key inside null-prototype map is preserved cleanly under its original map key.
     const preservedFromNullProto = resetSegmentYMapForJump(poisonedOwnMap, seg0Upper, 0);
     expect(preservedFromNullProto).toEqual({ [seg0Lower]: 0 });
     expect(Object.getPrototypeOf(preservedFromNullProto)).toBe(Object.prototype);
     expect(Object.hasOwn(preservedFromNullProto, seg0Lower)).toBe(true);
     expect(Object.is(preservedFromNullProto[seg0Lower], 0)).toBe(true);
+
+    // Uppercase or padded key stored by onLayout keeps its exact original key (never rewritten).
+    const upperStoredMap: Record<string, number> = { [seg0Upper]: 0 };
+    expect(resetSegmentYMapForJump(upperStoredMap, seg0Lower, 0)).toEqual({ [seg0Upper]: 0 });
+    const paddedKey = `  ${seg0Upper}  `;
+    const paddedStoredMap: Record<string, number> = { [paddedKey]: 0 };
+    expect(resetSegmentYMapForJump(paddedStoredMap, seg0Lower, 0)).toEqual({ [paddedKey]: 0 });
+    expect(resetSegmentYMapForJump(paddedStoredMap, paddedKey, 0)).toEqual({ [paddedKey]: 0 });
   });
 
   it('rejects -0 and non-zero/non-finite cached Y values at index 0', () => {
@@ -725,10 +748,11 @@ describe('Requirement 5: resolveSkipBaseSeconds & resolveManualSeekScrollTarget 
     ).toEqual({ kind: 'noop' });
 
     const seg2 = allSegments[2]!;
+    const rawPaddedSeg2Upper = `  ${seg2.id.toUpperCase()}  `;
     const messySegments = [
       null,
       undefined,
-      { id: `  ${seg2.id.toUpperCase()}  `, startSeconds: 20, endSeconds: 28 },
+      { id: rawPaddedSeg2Upper, startSeconds: 20, endSeconds: 28 },
       'corrupted',
     ] as unknown as typeof allSegments;
     const messyWindow = [null, { id: '' }, { id: seg2.id }] as unknown as readonly SegmentIdLike[];
@@ -748,7 +772,7 @@ describe('Requirement 5: resolveSkipBaseSeconds & resolveManualSeekScrollTarget 
       targetIndex: 2,
     });
 
-    // Non-array windowItems falls back safely to shift-window without throwing.
+    // Non-array windowItems falls back safely to shift-window preserving the raw segment id.
     expect(
       resolveManualSeekScrollTarget({
         autoFollow: true,
@@ -760,7 +784,7 @@ describe('Requirement 5: resolveSkipBaseSeconds & resolveManualSeekScrollTarget 
       }),
     ).toEqual({
       kind: 'shift-window',
-      segmentId: seg2.id,
+      segmentId: rawPaddedSeg2Upper,
       targetIndex: 2,
       resetExtraWindow: true,
     });
