@@ -48,7 +48,7 @@ export const zProjectEsignHandoffAiState = z.enum(PROJECT_ESIGN_HANDOFF_AI_STATE
 export const zProjectEsignHandoffFallbackReason = z.enum(PROJECT_ESIGN_HANDOFF_FALLBACK_REASONS);
 
 export const zProjectEsignHandoffVyDraftInput = z
-  .object({
+  .strictObject({
     projectId: zId,
     mode: zProjectEsignHandoffDraftMode,
     changeOrderId: zId.optional(),

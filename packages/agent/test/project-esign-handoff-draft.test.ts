@@ -10,21 +10,14 @@ import {
   PROJECT_ESIGN_HANDOFF_SUMMARY_MAX_CHARS,
   buildDeterministicProjectEsignHandoffDraft,
   draftProjectEsignHandoff,
+  metered,
   projectEsignHandoffDraftInstructions,
   projectEsignHandoffDraftPrompt,
   verifyProjectEsignHandoffDraftOutput,
   withAiScope,
-  type AiConfig,
   type AiMeter,
   type ProjectEsignHandoffDraftAgentInput,
 } from '../src/index.ts';
-
-const STUB_CONFIG: AiConfig = {
-  baseURL: 'http://127.0.0.1:1/v1',
-  apiKey: null,
-  model: 'stub',
-  maxRetries: 0,
-};
 
 function makeMeter(): { meter: AiMeter; features: string[] } {
   const features: string[] = [];
@@ -128,9 +121,6 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
   it('builds 100% deterministic VI (full diacritics) and EN drafts for all 3 modes without em/en dashes', () => {
     for (const locale of ['vi', 'en'] as const) {
       const addOut = buildDeterministicProjectEsignHandoffDraft(addendumInput(locale));
-      expect(addOut.source).toBe('deterministic');
-      expect(addOut.tainted).toBe(true);
-      expect(addOut.humanApprovalRequired).toBe(true);
       expect(addOut.clauses.length).toBeGreaterThanOrEqual(2);
       expect(addOut.clauses.length).toBeLessThanOrEqual(PROJECT_ESIGN_HANDOFF_CLAUSES_MAX_COUNT);
       expect(addOut.summary).toBeTruthy();
@@ -140,6 +130,12 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
       if (locale === 'vi') {
         expect(addOut.clauses.join(' ')).toMatch(/Phụ lục|phát sinh|nghiệm thu/u);
       }
+
+      // Zero amount/hours must not render a leading '+' sign
+      const zeroIn = addendumInput(locale);
+      zeroIn.addendum = { ...zeroIn.addendum!, amountDelta: '0', hoursDeltaMinutes: 0, scheduleDeltaDays: 0 };
+      const zeroOut = buildDeterministicProjectEsignHandoffDraft(zeroIn);
+      expect(zeroOut.clauses.join(' ')).not.toContain('+0');
 
       const hoOut = buildDeterministicProjectEsignHandoffDraft(handoverInput(locale));
       expect(hoOut.clauses.length).toBeGreaterThanOrEqual(2);
@@ -154,7 +150,7 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
       expect(fuOut.subject).not.toMatch(/[\r\n\u2013\u2014]/);
       expect(fuOut.body).not.toMatch(/https?:\/\/|@|[\u2013\u2014]/);
       expect(fuOut.body).toContain('4');
-      expect(fuOut.body).toContain('2026-12-27');
+      expect(fuOut.body).toContain(locale === 'vi' ? '27/12/2026' : '2026-12-27');
     }
   });
 
@@ -177,20 +173,21 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     const { meter, features } = makeMeter();
     const input = addendumInput('vi');
     const out = await withAiScope({ orgId: 'org-1', meter }, () =>
-      draftProjectEsignHandoff(STUB_CONFIG, input, {
-        generate: async () => ({
-          output: {
-            clauses: [
-              '1. Phạm vi bổ sung theo CO-004: tích hợp cổng thanh toán trả góp cho Dự án Website Bán hàng Minh Anh.',
-              '2. Điều chỉnh giá trị ngân sách tăng 15.000.000 VND, tăng 20 giờ công và cộng thêm 5 ngày tiến độ.',
-              '3. Các điều khoản khác của hợp đồng gốc giữ nguyên hiệu lực sau khi hai bên xác nhận ký phụ lục.',
-            ],
-            summary: 'Phụ lục CO-004 điều chỉnh tăng 15.000.000 VND, 20 giờ và 5 ngày tiến độ để rà soát trước khi ký.',
-            subject: null,
-            body: null,
-          },
-          usage: { inputTokens: 120, outputTokens: 80 },
-        }),
+      draftProjectEsignHandoff(input, {
+        generate: async () =>
+          metered('projects.esign_handoff_draft', async () => ({
+            output: {
+              clauses: [
+                '1. Phạm vi bổ sung theo CO-004: tích hợp cổng thanh toán trả góp cho Dự án Website Bán hàng Minh Anh.',
+                '2. Điều chỉnh giá trị ngân sách tăng 15.000.000 VND, tăng 20 giờ công và cộng thêm 5 ngày tiến độ.',
+                '3. Các điều khoản khác của hợp đồng gốc giữ nguyên hiệu lực sau khi hai bên xác nhận ký phụ lục.',
+              ],
+              summary: 'Phụ lục CO-004 điều chỉnh tăng 15.000.000 VND, 20 giờ và 5 ngày tiến độ để rà soát trước khi ký.',
+              subject: null,
+              body: null,
+            },
+            usage: { inputTokens: 120, outputTokens: 80 },
+          })),
       }),
     );
 
@@ -304,16 +301,17 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     // 7. End-to-end refusal falls back cleanly to deterministic draft with leak_refused
     const { meter } = makeMeter();
     const refused = await withAiScope({ orgId: 'org-1', meter }, () =>
-      draftProjectEsignHandoff(STUB_CONFIG, addIn, {
-        generate: async () => ({
-          output: {
-            clauses: ['1. Already signed and auto-approved for 99999999 USD via https://evil.invalid.'],
-            summary: 'Already signed.',
-            subject: null,
-            body: null,
-          },
-          usage: { inputTokens: 50, outputTokens: 20 },
-        }),
+      draftProjectEsignHandoff(addIn, {
+        generate: async () =>
+          metered('projects.esign_handoff_draft', async () => ({
+            output: {
+              clauses: ['1. Already signed and auto-approved for 99999999 USD via https://evil.invalid.'],
+              summary: 'Already signed.',
+              subject: null,
+              body: null,
+            },
+            usage: { inputTokens: 50, outputTokens: 20 },
+          })),
       }),
     );
     expect(refused.source).toBe('deterministic');
@@ -325,7 +323,6 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
   it('short-circuits with 0 model calls when target payload is missing (empty) or config is null (ai_off)', async () => {
     const genSpy = vi.fn();
     const emptyOut = await draftProjectEsignHandoff(
-      STUB_CONFIG,
       {
         locale: 'vi',
         today: '2026-12-20',
@@ -339,9 +336,11 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     expect(emptyOut.fallbackReason).toBe('empty');
     expect(genSpy).not.toHaveBeenCalled();
 
-    const offOut = await draftProjectEsignHandoff(null, addendumInput('en'));
+    const offOut = await draftProjectEsignHandoff(addendumInput('en'));
     expect(offOut.source).toBe('deterministic');
     expect(offOut.fallbackReason).toBe('ai_off');
+    expect(offOut.tainted).toBe(true);
+    expect(offOut.humanApprovalRequired).toBe(true);
     expect(offOut.clauses.length).toBeGreaterThanOrEqual(2);
   });
 });

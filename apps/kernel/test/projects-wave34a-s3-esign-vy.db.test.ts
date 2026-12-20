@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   AiBudgetExhaustedError,
   draftProjectEsignHandoff,
-  type AiConfig,
+  metered,
   type AiMeter,
   type ProjectEsignHandoffDraftAgentInput,
 } from '@ludy/agent';
@@ -50,13 +50,6 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-
-const STUB_CONFIG: AiConfig = {
-  baseURL: 'http://127.0.0.1:1/v1',
-  apiKey: null,
-  model: 'stub',
-  maxRetries: 0,
-};
 
 async function expectErrorCode(promise: Promise<unknown>, code: string): Promise<void> {
   try {
@@ -347,23 +340,24 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     };
     const happyReader = {
       projectEsignHandoffDraft: (input: ProjectEsignHandoffDraftAgentInput) =>
-        draftProjectEsignHandoff(STUB_CONFIG, input, {
-          generate: async () => ({
-            output: {
-              clauses: [
-                `1. Phụ lục ${coRes.changeOrder.code} bổ sung thanh toán trả góp cho Website Thương Mại Minh Anh.`,
-                '2. Giá trị ngân sách điều chỉnh tăng 15.000.000 VND, tăng 20 giờ công và thêm 5 ngày tiến độ.',
-              ],
-              summary: `Phụ lục ${coRes.changeOrder.code} điều chỉnh tăng 15.000.000 VND và 5 ngày tiến độ.`,
-              subject: null,
-              body: null,
-            },
-            usage: { inputTokens: 90, outputTokens: 60 },
-          }),
+        draftProjectEsignHandoff(input, {
+          generate: async () =>
+            metered('projects.esign_handoff_draft', async () => ({
+              output: {
+                clauses: [
+                  `1. Phụ lục ${coRes.changeOrder.code} bổ sung thanh toán trả góp cho Website Thương Mại Minh Anh.`,
+                  '2. Giá trị ngân sách điều chỉnh tăng 15.000.000 VND, tăng 20 giờ công và thêm 5 ngày tiến độ.',
+                ],
+                summary: `Phụ lục ${coRes.changeOrder.code} điều chỉnh tăng 15.000.000 VND và 5 ngày tiến độ.`,
+                subject: null,
+                body: null,
+              },
+              usage: { inputTokens: 90, outputTokens: 60 },
+            })),
         }),
     };
     const happyRes = await prepareProjectEsignHandoffDraft(
-      projectEsignHandoffAi(happyReader, new DraftBudget({ perMinute: 10, maxConcurrent: 2 })),
+      projectEsignHandoffAi(happyReader, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
       orgId,
       owner.userId,
       addendumSource,
@@ -395,7 +389,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
 
     // AI off -> deterministic EN fallback
     const offRes = await prepareProjectEsignHandoffDraft(
-      projectEsignHandoffAi(null, new DraftBudget({ perMinute: 10, maxConcurrent: 2 })),
+      projectEsignHandoffAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
       orgId,
       owner.userId,
       handoverSource,
@@ -439,7 +433,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     const emptyRes = await prepareProjectEsignHandoffDraft(
       projectEsignHandoffAi(
         { projectEsignHandoffDraft: readerSpy },
-        new DraftBudget({ perMinute: 10, maxConcurrent: 2 }),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       orgId,
       owner.userId,
@@ -475,7 +469,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     expect(serializedFollowup).not.toContain(secretSignerEmail);
     expect(serializedFollowup).not.toContain('signer-secret');
 
-    // Unrelated envelope on another project -> 404 NOT_FOUND
+    // Unrelated envelope on another project -> 404 SIGN_ENVELOPE_NOT_FOUND
     const otherEnvId = await seedProjectAcceptanceEnvelope(orgId, owner.userId, otherProjectId, 'other');
     await expectErrorCode(
       rtFull.query(
@@ -483,14 +477,14 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
         { projectId, mode: 'unsigned_followup', envelopeId: otherEnvId },
         { actor: asUser(owner.userId), orgId },
       ),
-      'NOT_FOUND',
+      'SIGN_ENVELOPE_NOT_FOUND',
     );
 
     // 7. Kill switch on 'sign' module -> aiState: 'paused' with 0 model calls
     const ksSignId = randomUUID();
     await withAdmin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.kill_switch (id, org_id, scope, scope_key, reason, engaged_by)
+        `INSERT INTO ludy_kernel.kill_switch (id, org_id, scope, target, reason, engaged_by)
          VALUES ($1, $2, 'module', 'sign', 'test pause sign', $3)`,
         [ksSignId, orgId, owner.userId],
       ),
@@ -504,7 +498,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     const pausedRes = await prepareProjectEsignHandoffDraft(
       projectEsignHandoffAi(
         { projectEsignHandoffDraft: readerSpy },
-        new DraftBudget({ perMinute: 10, maxConcurrent: 2 }),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       orgId,
       owner.userId,
@@ -518,7 +512,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     await withAdmin((c) =>
       c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1`, [ksSignId]),
     );
-    const saturatedBudget = new DraftBudget({ perMinute: 1, maxConcurrent: 1 });
+    const saturatedBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const held = saturatedBudget.take(orgId, owner.userId);
     expect(held.allowed).toBe(true);
     const busyRes = await prepareProjectEsignHandoffDraft(
@@ -540,10 +534,10 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
       projectEsignHandoffAi(
         {
           projectEsignHandoffDraft: async () => {
-            throw new AiBudgetExhaustedError(orgId);
+            throw new AiBudgetExhaustedError('module', null);
           },
         },
-        new DraftBudget({ perMinute: 10, maxConcurrent: 2 }),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       orgId,
       owner.userId,
@@ -555,20 +549,21 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
     // 9. Refused output -> aiState: 'refused'
     const refusedReader = {
       projectEsignHandoffDraft: (input: ProjectEsignHandoffDraftAgentInput) =>
-        draftProjectEsignHandoff(STUB_CONFIG, input, {
-          generate: async () => ({
-            output: {
-              clauses: ['1. Already signed for 999999 USD via https://evil.invalid'],
-              summary: 'Already signed.',
-              subject: null,
-              body: null,
-            },
-            usage: { inputTokens: 30, outputTokens: 20 },
-          }),
+        draftProjectEsignHandoff(input, {
+          generate: async () =>
+            metered('projects.esign_handoff_draft', async () => ({
+              output: {
+                clauses: ['1. Already signed for 999999 USD via https://evil.invalid'],
+                summary: 'Already signed.',
+                subject: null,
+                body: null,
+              },
+              usage: { inputTokens: 30, outputTokens: 20 },
+            })),
         }),
     };
     const refusedRes = await prepareProjectEsignHandoffDraft(
-      projectEsignHandoffAi(refusedReader, new DraftBudget({ perMinute: 10, maxConcurrent: 2 })),
+      projectEsignHandoffAi(refusedReader, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
       orgId,
       owner.userId,
       addendumSource,

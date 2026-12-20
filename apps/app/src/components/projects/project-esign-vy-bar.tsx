@@ -284,7 +284,18 @@ export function ProjectEsignVyBar({
 
   const handleInsert = () => {
     if (!result || result.clauses.length === 0 || !onInsertClauses || disabled) return;
-    onInsertClauses(result.clauses.join('\n'));
+    const maxLen = 2000;
+    const fitted: string[] = [];
+    let total = 0;
+    for (const clause of result.clauses) {
+      const next = fitted.length === 0 ? clause : `\n${clause}`;
+      if (total + next.length > maxLen) break;
+      fitted.push(clause);
+      total += next.length;
+    }
+    const clampedText =
+      fitted.length > 0 ? fitted.join('\n') : (result.clauses[0] ?? '').slice(0, maxLen);
+    onInsertClauses(clampedText);
     toast(t('insertedToast'), 'success');
   };
 
@@ -327,7 +338,7 @@ export function ProjectEsignVyBar({
     mode === 'unsigned_followup' &&
     result.aiState !== 'forbidden' &&
     result.aiState !== 'empty' &&
-    (subjectDraft.length > 0 || bodyDraft.length > 0);
+    (result.subject !== null || result.body !== null);
 
   return (
     <div
@@ -377,7 +388,7 @@ export function ProjectEsignVyBar({
               <CoworkerAttribution
                 coworker="gm"
                 title={proposalTitle}
-                titleAs="h4"
+                titleAs="h3"
                 badgeLabel={result.aiState === 'used' ? t('badgeAi') : t('badgeDeterministic')}
                 badgeVariant={result.aiState === 'used' ? 'proposal' : 'secondary'}
                 badgeTestId={`${prefix}-provenance-badge`}

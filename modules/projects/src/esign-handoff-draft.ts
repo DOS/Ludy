@@ -304,9 +304,9 @@ export const projectEsignHandoffVyDraftSource = defineQuery({
       addendum: null,
       handover: null,
       followup: null,
-      aiAllowed: vyAccess.allowed,
-      aiStopped: aiMeta.aiStopped,
-      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      aiAllowed: vyAccess.reason !== 'forbidden',
+      aiStopped: vyAccess.reason === 'paused' || aiMeta.aiStopped,
+      aiBudgetSpent: vyAccess.reason === 'budget' || aiMeta.aiBudgetSpent,
     };
 
     if (input.mode === 'addendum_clauses') {

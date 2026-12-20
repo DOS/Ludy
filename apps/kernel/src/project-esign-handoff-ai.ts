@@ -169,7 +169,21 @@ export async function prepareProjectEsignHandoffDraft(
   };
 
   if (source.aiAllowed === false) {
-    return fallback('forbidden', 'forbidden');
+    return {
+      projectId: source.projectId,
+      mode: source.mode,
+      locale: source.locale,
+      clauses: [],
+      summary: null,
+      subject: null,
+      body: null,
+      followupStats: null,
+      source: 'deterministic',
+      aiState: 'forbidden',
+      fallbackReason: 'forbidden',
+      tainted: true,
+      humanApprovalRequired: true,
+    };
   }
   if (!hasTargetPayload(source)) {
     return fallback('empty', 'empty');

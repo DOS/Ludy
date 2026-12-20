@@ -322,7 +322,7 @@ function formatMoneyAmount(
   } catch {
     dec = new Decimal(0);
   }
-  const sign = dec.isNegative() ? '-' : dec.isPositive() ? '+' : '';
+  const sign = dec.lt(0) ? '-' : dec.gt(0) ? '+' : '';
   const abs = dec.abs();
   const isVnd = currency === 'VND';
   const rounded = isVnd
@@ -339,7 +339,7 @@ function formatHoursFromMinutes(
   locale: ProjectEsignHandoffLocaleInput,
 ): string {
   const dec = new Decimal(minutes).div(60);
-  const sign = dec.isNegative() ? '-' : dec.isPositive() ? '+' : '';
+  const sign = dec.lt(0) ? '-' : dec.gt(0) ? '+' : '';
   const abs = dec.abs();
   const fixed = abs.isInteger()
     ? abs.toFixed(0)

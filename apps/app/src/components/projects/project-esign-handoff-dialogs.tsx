@@ -8,6 +8,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import { z } from 'zod';
 import {
+  PROJECT_ESIGN_HANDOFF_NOTES_MAX,
   isCalendarDate,
   vietnamToday,
   type ProjectBudgetCurrency,
@@ -237,6 +238,17 @@ function parseClausesText(raw: string): string[] | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   return lines.length > 0 ? lines : null;
+}
+
+function mergeInsertedClausesNote(currentNote: string, insertedClauses: string): string {
+  const maxLen = 2000;
+  const trimmedCurrent = currentNote.trim();
+  const trimmedInserted = insertedClauses.trim();
+  if (trimmedCurrent.length > PROJECT_ESIGN_HANDOFF_NOTES_MAX) {
+    const combined = `${trimmedCurrent}\n${trimmedInserted}`;
+    return combined.slice(0, maxLen);
+  }
+  return trimmedInserted.slice(0, maxLen);
 }
 
 function pdfLocaleOf(locale: string): ProjectEsignPdfLocale {
@@ -758,7 +770,7 @@ export function ProjectChangeOrderEsignDialog({
                   changeOrderId={changeOrder.id}
                   existingNotes={legalNote}
                   disabled={submitting || pdfLocked}
-                  onInsertClauses={(text) => setLegalNote(text)}
+                  onInsertClauses={(text) => setLegalNote((prev) => mergeInsertedClausesNote(prev, text))}
                   testIdPrefix="co-esign-vy"
                 />
               )}
@@ -1337,7 +1349,7 @@ export function ProjectHandoverEsignDialog({
                   packId={pack.id}
                   existingNotes={warrantyNote}
                   disabled={submitting || pdfLocked}
-                  onInsertClauses={(text) => setWarrantyNote(text)}
+                  onInsertClauses={(text) => setWarrantyNote((prev) => mergeInsertedClausesNote(prev, text))}
                   testIdPrefix="handover-esign-vy"
                 />
               )}
