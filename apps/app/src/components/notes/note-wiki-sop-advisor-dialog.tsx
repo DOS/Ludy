@@ -141,7 +141,7 @@ function severityLabelKey(severity: NoteWikiSopAuditSeverity): 'severityHigh' | 
 }
 
 function draftKey(draft: NoteWikiSopAuditDraft): string {
-  return `${draft.kind}:${draft.sourceNoteId ?? ''}:${draft.title}`;
+  return `${draft.kind}:${draft.sourceNoteId ?? ''}:${draft.title}:${draft.markdown}`;
 }
 
 interface AuditRequestContext {
@@ -285,13 +285,13 @@ function NoteWikiSopAdvisorDialogContent({
       setCreatingDraftKey(null);
       if (
         !isSameOrgContext(ctx.originOrg, activeSlugRef) ||
-        getCacheEpoch(queryClient) !== ctx.originEpoch ||
-        requestSeqRef.current !== ctx.auditSeq ||
-        activeScopeKeyRef.current !== ctx.scopeKey
+        getCacheEpoch(queryClient) !== ctx.originEpoch
       ) {
         return;
       }
-      setCreatedDraftIds((prev) => ({ ...prev, [ctx.draftKey]: created.noteId }));
+      if (activeScopeKeyRef.current === ctx.scopeKey) {
+        setCreatedDraftIds((prev) => ({ ...prev, [ctx.draftKey]: created.noteId }));
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.notes.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.notebooks.list.key() });
       onDraftCreated?.(created.noteId, ctx.docKind);
@@ -660,7 +660,7 @@ export function NoteWikiSopAdvisorDialog(props: NoteWikiSopAdvisorDialogProps) {
   if (!props.open) return null;
   return (
     <NoteWikiSopAdvisorDialogContent
-      key={`${props.slug}:${props.notebookId ?? '__all__'}`}
+      key={props.notebookId ?? '__all__'}
       {...props}
     />
   );
@@ -677,6 +677,13 @@ export function NoteWikiSopAdvisorTrigger({
 }: NoteWikiSopAdvisorTriggerProps) {
   const t = useTranslations('notes.wikiSopAdvisor');
   const [open, setOpen] = useState(false);
+  const prevSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevSlugRef.current !== slug) {
+      prevSlugRef.current = slug;
+      setOpen(false);
+    }
+  }, [slug]);
   const ai = useAiAvailability('notes', { enabled: !disabled });
 
   return (
