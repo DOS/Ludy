@@ -36,6 +36,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { EmailApiUsagePanel } from '../components/email-api-usage-panel.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
@@ -1526,6 +1527,11 @@ export function EmailPage() {
           title: tNav('engageSidebar.emailMessages'),
           subtitle: t('messages.subtitle'),
         };
+      case 'api':
+        return {
+          title: tNav('engageSidebar.emailApi'),
+          subtitle: t('apiUsage.subtitle'),
+        };
     }
   })();
 
@@ -1611,6 +1617,14 @@ export function EmailPage() {
           </p>
         ) : (
           <EmailMessagesPanel />
+        )
+      ) : tab === 'api' ? (
+        !canManage ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {t('managersOnly')}
+          </p>
+        ) : (
+          <EmailApiUsagePanel orgSlug={slug} />
         )
       ) : !canManage ? (
         <p className="text-sm text-muted-foreground" role="status">
