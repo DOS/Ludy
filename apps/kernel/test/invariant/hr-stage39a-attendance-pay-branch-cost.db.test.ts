@@ -1591,7 +1591,7 @@ suite(
           allowanceId: erasedAllowance.allowanceId,
           prorateCapDays: '18',
         }),
-      ).rejects.toMatchObject({ code: 'HR_EMPLOYEE_ENDED', status: 409 });
+      ).rejects.toMatchObject({ code: 'HR_EMPLOYEE_ERASED', status: 409 });
     }, 180_000);
 
     it('5. enforces formula-safe XLSX neutralization (=, +, -, @), Ly 3 deterministic checks (llmCost: 0), E1..En/B1..Bn PII guard, PayrollPromptLeakError, and zero autonomous payroll mutations', async () => {
