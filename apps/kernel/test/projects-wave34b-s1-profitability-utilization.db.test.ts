@@ -152,7 +152,7 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
       await exec<{ partyId: string }>(orgId, owner, 'kernel.party.create', {
         kind: 'organization',
         name: 'Cong ty Alpha',
-        taxCode: '0311111111',
+        taxCode: '0311111110',
         email: `alpha-${tag}@example.com`,
       })
     ).partyId;
@@ -160,7 +160,7 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
       await exec<{ partyId: string }>(orgId, owner, 'kernel.party.create', {
         kind: 'organization',
         name: 'Cong ty Beta',
-        taxCode: '0322222222',
+        taxCode: '0322222220',
         email: `beta-${tag}@example.com`,
       })
     ).partyId;
@@ -345,6 +345,17 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
       invoiceRef: 'INV-RET-001',
       billedAmount: '30000000',
     });
+    // Mark collected and archive the milestone: archived billed/collected milestones must still count in revenue.
+    await exec(orgId, owner, 'projects.milestone.update_billing', {
+      projectId: retainerProjId,
+      milestoneId: retMs,
+      billingStatus: 'collected',
+    });
+    await exec(orgId, owner, 'projects.milestone.update', {
+      projectId: retainerProjId,
+      milestoneId: retMs,
+      status: 'archived',
+    });
     await exec(orgId, owner, 'projects.time.log', {
       projectId: retainerProjId,
       startedAt: '2026-05-10T02:00:00.000Z',
@@ -354,7 +365,7 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
     });
 
     // 4) USD Retainer project whose budget_currency stayed at default 'VND' while retainer_fee_currency is 'USD'
-    //    (verifies canonical retainer currency resolution and prevents VND/USD mixing).
+    //    (verifies canonical retainer currency resolution and ensures VND time costRate is never mixed into USD!).
     const usdRetainerProjId = (
       await exec<{ projectId: string }>(orgId, owner, 'projects.project.create', {
         name: 'Global Retainer USD',
@@ -381,6 +392,16 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
       projectId: usdRetainerProjId,
       milestoneId: usdRetMs,
       status: 'completed',
+    });
+    // Log 60m time with VND costRate 300,000 (because project.budget_currency is 'VND'):
+    // MUST count logged minutes (60) without contaminating USD laborCostAmount (stays 0.0000).
+    await exec(orgId, owner, 'projects.time.log', {
+      projectId: usdRetainerProjId,
+      startedAt: '2026-05-12T02:00:00.000Z',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '500000',
+      costRate: '300000',
     });
 
     // Owner view: sees all 4 projects, strict VND + USD totals, 4 client-currency rollups.
@@ -477,6 +498,8 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
       contractBudgetAmount: '2000.0000',
       unbilledWipAmount: '2000.0000',
       recognizedRevenueAmount: '2000.0000',
+      laborCostAmount: '0.0000',
+      totalLoggedMinutes: 60,
       marginHealth: 'healthy',
     });
 
@@ -660,7 +683,7 @@ suite('Projects Wave 34B Slice 1: Cross-Project Profitability, Client Margin & T
         orgA,
         ownerA,
         'kernel.legal_entity.create',
-        { name: 'Branch B', kind: 'company', taxCode: '0399999999', parentId: null },
+        { name: 'Branch B', kind: 'company', taxCode: '0399999990', parentId: null },
         asMfa(ownerA),
       )
     ).id;

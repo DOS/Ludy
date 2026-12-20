@@ -450,4 +450,37 @@ describe('project-profitability (Wave 34B Slice 1)', () => {
     });
     expect(exact90.workingDaysInRange).toBeGreaterThan(60);
   });
+
+  it('prorates a leave straddling VN statutory holidays outside the report window without under-deducting', () => {
+    // Leave spans 2026-04-29..2026-05-05 (3 VN working days: Apr 29, May 4, May 5; Apr 30 & May 1 are VN holidays).
+    // When viewing only 2026-05-04..2026-05-05 (2 working days, no holidays inside window),
+    // the full 2.00 overlapping days must be deducted rather than prorated over 5 raw weekdays.
+    const result = computePortfolioUtilization({
+      fromOn: '2026-05-04',
+      toOn: '2026-05-05',
+      holidays: [],
+      members: [
+        {
+          userId: '00000000-0000-4000-8000-000000000399',
+          role: 'member',
+          displayName: 'Straddle Member',
+          email: 'straddle@example.com',
+          weeklyMinutes: 2400,
+          hasCapacityOverride: false,
+          leaves: [{ startOn: '2026-04-29', endOn: '2026-05-05', days: '3' }],
+          totalLoggedMinutes: 0,
+          billableLoggedMinutes: 0,
+          nonBillableLoggedMinutes: 0,
+          projectBreakdown: [],
+        },
+      ],
+    });
+    expect(result.workingDaysInRange).toBe(2);
+    expect(result.members[0]).toMatchObject({
+      leaveDays: '2.00',
+      availableWorkingDays: '0.00',
+      availableCapacityMinutes: 0,
+      status: 'no_capacity',
+    });
+  });
 });

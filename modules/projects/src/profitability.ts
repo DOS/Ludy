@@ -241,7 +241,10 @@ export async function loadPortfolioProfitabilityData(
         COALESCE(
           pg_catalog.sum(
             CASE
-              WHEN te.billable AND te.hourly_rate IS NOT NULL AND te.billed_at IS NOT NULL
+              WHEN te.billable
+               AND te.hourly_rate IS NOT NULL
+               AND te.billed_at IS NOT NULL
+               AND p.budget_currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
               THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 4)
               ELSE 0
             END
@@ -251,7 +254,10 @@ export async function loadPortfolioProfitabilityData(
         COALESCE(
           pg_catalog.sum(
             CASE
-              WHEN te.billable AND te.hourly_rate IS NOT NULL AND te.billed_at IS NULL
+              WHEN te.billable
+               AND te.hourly_rate IS NOT NULL
+               AND te.billed_at IS NULL
+               AND p.budget_currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
               THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 4)
               ELSE 0
             END
@@ -260,10 +266,14 @@ export async function loadPortfolioProfitabilityData(
         )::text AS unbilled_time_amount,
         COALESCE(
           pg_catalog.sum(
-            pg_catalog.round(
-              (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
-              4
-            )
+            CASE
+              WHEN p.budget_currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
+              THEN pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+              ELSE 0
+            END
           ),
           0
         )::text AS labor_cost_amount
@@ -310,10 +320,17 @@ export async function loadPortfolioProfitabilityData(
         AND ${expenseWindowFilter}
       GROUP BY pe.project_id`.execute(ctx.trx),
     // Query 4: batched billable milestones matching canonical project currency.
+    // Retain already-billed/collected milestones even after archival so historical revenue is never lost.
     sql<RawProfitabilityMilestoneAggRow>`
       SELECT
         pm.project_id,
-        (pg_catalog.count(*) > 0) AS has_billable_milestones,
+        COALESCE(
+          pg_catalog.bool_or(
+            pm.status <> 'archived'
+            OR pm.billing_status IN ('invoiced', 'partially_collected', 'collected')
+          ),
+          false
+        ) AS has_billable_milestones,
         COALESCE(
           pg_catalog.sum(
             CASE
@@ -328,7 +345,8 @@ export async function loadPortfolioProfitabilityData(
         COALESCE(
           pg_catalog.sum(
             CASE
-              WHEN pm.billing_status IN ('ready_for_acceptance', 'acceptance_sent', 'accepted', 'invoice_proposed')
+              WHEN pm.status <> 'archived'
+               AND pm.billing_status IN ('ready_for_acceptance', 'acceptance_sent', 'accepted', 'invoice_proposed')
                AND ${milestoneUnbilledWindowFilter}
               THEN pm.billable_amount
               ELSE 0
@@ -343,7 +361,6 @@ export async function loadPortfolioProfitabilityData(
        AND pm.billing_currency = ${CANONICAL_PROJECT_CURRENCY_SQL}
       WHERE pm.org_id = ${ctx.orgId}::uuid
         AND pm.project_id = ANY(${projectIds}::uuid[])
-        AND pm.status <> 'archived'
         AND pm.billable_amount IS NOT NULL
         AND pm.billable_amount > 0
       GROUP BY pm.project_id`.execute(ctx.trx),

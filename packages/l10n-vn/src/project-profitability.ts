@@ -9,6 +9,7 @@ import {
   type ProjectBudgetCurrencyCode,
   type ProjectMarginHealthStatus,
 } from './project-budget.ts';
+import { isVietnamPublicHoliday } from './working-days.ts';
 
 const PROJECT_PROFITABILITY_CURRENCY_ORDER: readonly ProjectBudgetCurrencyCode[] = [
   'VND',
@@ -776,18 +777,26 @@ function isWorkingNonHolidayUtcDate(
   isoDate: string,
   utcMs: number,
   holidayByDate: ReadonlyMap<string, ProjectUtilizationHolidayInput>,
+  fromOn: string,
+  toOn: string,
 ): boolean {
   const entry = holidayByDate.get(isoDate);
   if (entry?.kind === 'holiday') return false;
   if (entry?.kind === 'compensatory_workday') return true;
   const dow = new Date(utcMs).getUTCDay();
-  return dow >= 1 && dow <= 5;
+  if (dow < 1 || dow > 5) return false;
+  if (isoDate < fromOn || isoDate > toOn) {
+    return !isVietnamPublicHoliday(isoDate);
+  }
+  return true;
 }
 
 function countLeaveWorkingDays(
   startOn: string,
   endOn: string,
   holidayByDate: ReadonlyMap<string, ProjectUtilizationHolidayInput>,
+  fromOn: string,
+  toOn: string,
 ): number {
   const startMs = parseIsoCalendarDateUtcMs(startOn);
   const endMs = parseIsoCalendarDateUtcMs(endOn);
@@ -796,7 +805,7 @@ function countLeaveWorkingDays(
   let cursorMs = startMs;
   let guard = 0;
   while (cursorMs <= endMs && guard < 366) {
-    if (isWorkingNonHolidayUtcDate(formatUtcMsIso(cursorMs), cursorMs, holidayByDate)) {
+    if (isWorkingNonHolidayUtcDate(formatUtcMsIso(cursorMs), cursorMs, holidayByDate, fromOn, toOn)) {
       count += 1;
     }
     cursorMs += MS_PER_DAY;
@@ -966,7 +975,13 @@ export function computePortfolioUtilization(
         rawLeaveDaysDec = rawLeaveDaysDec.plus(overlapDec);
         continue;
       }
-      const totalLeaveWorkDates = countLeaveWorkingDays(leave.startOn, leave.endOn, holidayByDate);
+      const totalLeaveWorkDates = countLeaveWorkingDays(
+        leave.startOn,
+        leave.endOn,
+        holidayByDate,
+        input.fromOn,
+        input.toOn,
+      );
       if (totalLeaveWorkDates <= 0) continue;
       const totalDec = new Decimal(totalLeaveWorkDates);
       if (parsedDays.greaterThanOrEqualTo(totalDec)) {
