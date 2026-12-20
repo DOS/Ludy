@@ -508,6 +508,29 @@ import {
   zNoteShareLinkRevokeInput,
   zNoteShareLinkRevoked,
 } from './notes-share.ts';
+import {
+  zNotebookShareLinkCreate,
+  zNotebookShareLinkCreated,
+  zNotebookShareLinkItem,
+  zNotebookShareLinkListInput,
+  zNotebookShareLinkRevokeInput,
+  zNotebookShareLinkRevoked,
+} from './notes-wiki.ts';
+import {
+  zSopOnboardingMyPendingResult,
+  zSopOnboardingPackAssign,
+  zSopOnboardingPackAssigned,
+  zSopOnboardingPackCreate,
+  zSopOnboardingPackDeleted,
+  zSopOnboardingPackListInput,
+  zSopOnboardingPackProgress,
+  zSopOnboardingPackRef,
+  zSopOnboardingPackSummary,
+  zSopOnboardingPackUnassign,
+  zSopOnboardingPackUnassigned,
+  zSopOnboardingPackUpdate,
+  zSopOnboardingPackWritten,
+} from './notes-onboarding-packs.ts';
 
   // Members' notes (#1671, ADR-0037), when the deployment runs the notes module: private to their author or shared with
   // the org; the database's row policies decide what each caller reads. Viewers read none.
@@ -544,6 +567,23 @@ export const notesContract = {
     list: oc.input(zNoteShareLinkListInput).output(z.array(zNoteShareLinkItem)),
     create: oc.input(zNoteShareLinkCreate).output(zNoteShareLinkCreated),
     revoke: oc.input(zNoteShareLinkRevokeInput).output(zNoteShareLinkRevoked),
+  },
+  // Public read-only multi-page Wiki capability links for shared org notebooks (#10619, Wave 34D Slice 1).
+  wikiLinks: {
+    list: oc.input(zNotebookShareLinkListInput).output(z.array(zNotebookShareLinkItem)),
+    create: oc.input(zNotebookShareLinkCreate).output(zNotebookShareLinkCreated),
+    revoke: oc.input(zNotebookShareLinkRevokeInput).output(zNotebookShareLinkRevoked),
+  },
+  // Role-based Onboarding SOP Packs with live read-receipt progress (#10619, Wave 34D Slice 1).
+  onboardingPacks: {
+    list: oc.input(zSopOnboardingPackListInput).output(z.array(zSopOnboardingPackSummary)),
+    progress: oc.input(zSopOnboardingPackRef).output(zSopOnboardingPackProgress),
+    myPending: oc.input(z.strictObject({})).output(zSopOnboardingMyPendingResult),
+    create: oc.input(zSopOnboardingPackCreate).output(zSopOnboardingPackWritten),
+    update: oc.input(zSopOnboardingPackUpdate).output(zSopOnboardingPackWritten),
+    delete: oc.input(zSopOnboardingPackRef).output(zSopOnboardingPackDeleted),
+    assign: oc.input(zSopOnboardingPackAssign).output(zSopOnboardingPackAssigned),
+    unassign: oc.input(zSopOnboardingPackUnassign).output(zSopOnboardingPackUnassigned),
   },
   // Document review comments with @mentions on shared org notes (#8778, Wave 19B Slice 2).
   comments: {

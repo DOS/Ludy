@@ -46,7 +46,7 @@ import {
 } from './attachment-helpers.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { PROJECT_ATTACHMENT_CSP } from './project-attachments.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 
 export const PORTAL_PUBLIC_VIEWS_PER_MINUTE = 60;
@@ -241,7 +241,8 @@ export async function portalView(
 ): Promise<ProjectPortalPublicView | null> {
   const input = zPortalViewInput.safeParse(body);
   if (!input.success) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
+  if (!orgId) {
     return null;
   }
   const tokenHash = sha256Hex(input.data.token);
@@ -255,7 +256,11 @@ export async function portalView(
   });
   if (page === null) return null;
   const parsed = zProjectPortalPublicView.safeParse(page);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  if (!parsed.data.requiresEmailOtp && parsed.data.wikiGuide && !(await runtime.appEntitled(orgId, 'notes'))) {
+    return { ...parsed.data, wikiGuide: null };
+  }
+  return parsed.data;
 }
 
 export async function portalViewLegacyV1(

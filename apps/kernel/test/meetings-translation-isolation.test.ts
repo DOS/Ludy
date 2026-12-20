@@ -429,6 +429,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_scope_change_orders.sql',
       // #10370 (External Email API v1.1 Slice 3 outbound webhooks): org_purge restates the full table list adding ludy_email.webhook_delivery and ludy_email.webhook_endpoint, preserving the meetings translation policy intact.
       'ludy_email_api_webhooks.sql',
+      // #10619 (Wave 34D Slice 1 Notes multi-page Wiki share links & onboarding SOP packs): org_purge restates the full table list adding the five ludy_notes wiki/onboarding tables ahead of ludy_notes.note and ludy_notes.notebook, preserving the meetings translation policy intact.
+      'ludy_notes_wiki_and_onboarding_packs.sql',
     ]);
   });
 });

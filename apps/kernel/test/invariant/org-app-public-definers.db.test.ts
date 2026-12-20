@@ -55,13 +55,8 @@ interface PendingEntry {
 // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_v1_{resolve_send_context,send,message_get} graduated to CHECKED below.
 // #10401 (Projects Wave 33B Slice 1, graduated from Step 0 #10407): ludy_projects.portal_change_order_decide graduated to CHECKED below.
 // #10369 (External Email API v1 Slice 2, graduated from Step 0 #10459): ludy_email.api_v1_{contact_upsert,subscription_record,audience_members_mutate,sequence_enroll} graduated to CHECKED and ludy_email.mcp_api_v1_messages graduated to EXEMPT below.
-const WIKI_SHARE_PENDING: PendingEntry = { reason: '#10619 (Wave 34D Slice 1 multi-page Wiki share links, Main S1 PR pending)', expires: '2027-02-28' };
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  { fn: 'ludy_notes.notebook_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
-  { fn: 'ludy_notes.notebook_share_link_open(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
-  { fn: 'ludy_notes.notebook_share_otp_request(text,text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
-  { fn: 'ludy_notes.notebook_share_otp_verify(text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
-];
+// #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): ludy_notes.notebook_share_{link_view,link_open,otp_request,otp_verify} graduated to CHECKED and ludy_notes.personal_erase_notebook_share_machinery graduated to EXEMPT below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -125,11 +120,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_notes.personal_erase_notebook_share_machinery(text)',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
-    WIKI_SHARE_PENDING,
   ],
 ];
 
@@ -279,6 +269,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_notes.note_share_link_open(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_otp_request(text,text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_otp_verify(text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.notebook_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.notebook_share_link_open(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.notebook_share_otp_request(text,text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.notebook_share_otp_verify(text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
@@ -676,6 +670,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.personal_erase_note_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_notes.personal_erase_notebook_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.private_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.private_failed_attachment_count()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

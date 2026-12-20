@@ -45852,6 +45852,22 @@ export const vi = {
         otp_mail_data: 'Cấp mã OTP email 6 số cho liên kết chia sẻ ghi chú (hệ thống)',
         revoke: 'Thu hồi liên kết chia sẻ ghi chú',
       },
+      notebook_share_link: {
+        create: 'Tạo liên kết Wiki công khai nhiều trang cho sổ tay dùng chung',
+        list: 'Xem danh sách liên kết Wiki công khai của sổ tay',
+        otp_mail_data: 'Cấp mã OTP email 6 số cho liên kết Wiki công khai (hệ thống)',
+        revoke: 'Thu hồi liên kết Wiki công khai của sổ tay',
+      },
+      onboarding_pack: {
+        assign: 'Giao gói SOP hội nhập cho thành viên',
+        create: 'Tạo gói SOP hội nhập cho nhân sự mới',
+        delete: 'Xóa gói SOP hội nhập',
+        list: 'Xem danh sách gói SOP hội nhập',
+        my_pending: 'Xem danh sách SOP hội nhập bạn cần xác nhận đọc',
+        progress: 'Xem tiến độ hoàn thành gói SOP hội nhập',
+        unassign: 'Gỡ giao gói SOP hội nhập khỏi thành viên',
+        update: 'Cập nhật gói SOP hội nhập',
+      },
       comment: {
         create: 'Thêm bình luận trên ghi chú dùng chung',
         delete: 'Xóa bình luận trên ghi chú dùng chung',

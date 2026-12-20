@@ -169,6 +169,7 @@ interface PortalLinkRow {
   brand_accent: string | null;
   brand_logo: string | null;
   hide_brand_footer: boolean;
+  wiki_notebook_id: string | null;
   allowed_emails: string[] | null;
   allow_client_feedback: boolean;
   show_due_date: boolean;
@@ -187,6 +188,7 @@ const PORTAL_LINK_SELECT = [
   'brand_accent',
   'brand_logo',
   'hide_brand_footer',
+  'wiki_notebook_id',
   'allowed_emails',
   'allow_client_feedback',
   'show_due_date',
@@ -196,6 +198,30 @@ const PORTAL_LINK_SELECT = [
   'created_at',
   'updated_at',
 ] as const;
+
+async function assertPortalWikiNotebookValid(
+  ctx: Pick<CommandContext, 'query'>,
+  notebookId: string,
+): Promise<void> {
+  const res = await ctx.query('notes.notebook.list', {});
+  if (res.status === 'not_installed') {
+    throw new DomainError(
+      'PORTAL_WIKI_NOTES_UNAVAILABLE',
+      422,
+      'Ứng dụng Ghi chú chưa được bật cho tổ chức này',
+    );
+  }
+  const notebooks =
+    (res.value as { notebooks?: ReadonlyArray<{ id?: string; visibility?: string }> } | null)?.notebooks ?? [];
+  const matched = notebooks.find((nb) => nb.id === notebookId && nb.visibility === 'org');
+  if (!matched) {
+    throw new DomainError(
+      'PORTAL_WIKI_NOTEBOOK_INVALID',
+      422,
+      'Chỉ có thể đính kèm sổ tay dùng chung với tổ chức làm tài liệu hướng dẫn trên cổng khách hàng',
+    );
+  }
+}
 
 function projectPortalBrand(
   row: Pick<PortalLinkRow, 'brand_name' | 'brand_accent' | 'brand_logo' | 'hide_brand_footer'>,
@@ -599,6 +625,7 @@ function mapPortalLink(
     projectId: row.project_id,
     label: row.label,
     brand: projectPortalBrand(row),
+    wikiNotebookId: row.wiki_notebook_id,
     allowedEmails: row.allowed_emails,
     allowClientFeedback: row.allow_client_feedback,
     showDueDate: row.show_due_date,
@@ -779,6 +806,7 @@ export const projectPortalLinkCreate = defineCommand({
       'brand_accent',
       'brand_logo',
       'hide_brand_footer',
+      'wiki_notebook_id',
     ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
@@ -809,6 +837,10 @@ export const projectPortalLinkCreate = defineCommand({
     const brandAccent = input.brandAccent ? input.brandAccent.trim() : null;
     const brandLogo = input.brandLogo ?? null;
     const hideBrandFooter = Boolean(input.hideBrandFooter);
+    const wikiNotebookId = input.wikiNotebookId ?? null;
+    if (wikiNotebookId !== null) {
+      await assertPortalWikiNotebookValid(ctx, wikiNotebookId);
+    }
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.portal_link')
@@ -828,6 +860,7 @@ export const projectPortalLinkCreate = defineCommand({
         brand_accent: brandAccent,
         brand_logo: brandLogo,
         hide_brand_footer: hideBrandFooter,
+        wiki_notebook_id: wikiNotebookId,
       })
       .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
@@ -844,6 +877,7 @@ export const projectPortalLinkCreate = defineCommand({
       brandAccent: inserted.brand_accent,
       hasBrandLogo: inserted.brand_logo !== null,
       hideBrandFooter: inserted.hide_brand_footer,
+      hasWikiGuide: inserted.wiki_notebook_id !== null,
       showDueDate: inserted.show_due_date,
       allowClientFeedback: inserted.allow_client_feedback,
       allowedEmailsCount: allowedEmails?.length ?? 0,
@@ -901,6 +935,7 @@ export const projectPortalLinkUpdate = defineCommand({
       'brand_accent',
       'brand_logo',
       'hide_brand_footer',
+      'wiki_notebook_id',
     ]),
   ],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
@@ -939,6 +974,11 @@ export const projectPortalLinkUpdate = defineCommand({
     const nextBrandLogo = input.brandLogo === undefined ? existing.brand_logo : input.brandLogo;
     const nextHideBrandFooter =
       input.hideBrandFooter !== undefined ? input.hideBrandFooter : existing.hide_brand_footer;
+    const nextWikiNotebookId =
+      input.wikiNotebookId === undefined ? existing.wiki_notebook_id : input.wikiNotebookId;
+    if (input.wikiNotebookId !== undefined && nextWikiNotebookId !== null) {
+      await assertPortalWikiNotebookValid(ctx, nextWikiNotebookId);
+    }
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_link')
@@ -952,6 +992,7 @@ export const projectPortalLinkUpdate = defineCommand({
         brand_accent: nextBrandAccent,
         brand_logo: nextBrandLogo,
         hide_brand_footer: nextHideBrandFooter,
+        wiki_notebook_id: nextWikiNotebookId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -967,6 +1008,7 @@ export const projectPortalLinkUpdate = defineCommand({
       brandAccent: updated.brand_accent,
       hasBrandLogo: updated.brand_logo !== null,
       hideBrandFooter: updated.hide_brand_footer,
+      hasWikiGuide: updated.wiki_notebook_id !== null,
       showDueDate: updated.show_due_date,
       allowClientFeedback: updated.allow_client_feedback,
       allowedEmailsCount: updated.allowed_emails?.length ?? 0,

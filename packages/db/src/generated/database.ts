@@ -444,6 +444,10 @@ export interface LudyNotesSchema {
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
+  'ludy_notes.notebook_share_link': NotesNotebookShareLinkTable;
+  'ludy_notes.sop_onboarding_assignment': NotesSopOnboardingAssignmentTable;
+  'ludy_notes.sop_onboarding_pack': NotesSopOnboardingPackTable;
+  'ludy_notes.sop_onboarding_pack_item': NotesSopOnboardingPackItemTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_notes.todo_filter': NotesTodoFilterTable;
@@ -7870,6 +7874,59 @@ export interface NotesNoteShareLinkTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_notes.notebook_share_link */
+export interface NotesNotebookShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  notebook_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_assignment */
+export interface NotesSopOnboardingAssignmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  assignee_user_id: ColumnType<string, string, NotGranted>;
+  assigned_by: ColumnType<string, string, NotGranted>;
+  due_on: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack */
+export interface NotesSopOnboardingPackTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  title: string;
+  description: string | null;
+  role_label: string | null;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack_item */
+export interface NotesSopOnboardingPackItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  position: Generated<number>;
+  required: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.note */
 export interface NotesNoteTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8194,6 +8251,7 @@ export interface ProjectsPortalLinkTable {
   brand_accent: string | null;
   brand_logo: string | null;
   hide_brand_footer: Generated<boolean>;
+  wiki_notebook_id: string | null;
 }
 
 /** ludy_projects.portal_task */

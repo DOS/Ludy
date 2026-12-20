@@ -84,6 +84,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.shred.replay',
       'meetings.translation.transcript_stop',
       'notes.member_items.purge',
+      'notes.notebook_share_link.revoke',
       'notes.share_link.revoke',
       'notes.todo_feed.revoke',
       'notes.todo_feed.revoke_for_member',
@@ -96,12 +97,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), and email.hook.record (#10370) graduated.
-    // Step 0 of 2 (Refs #10619, Wave 34D Slice 1): notes.notebook_share_link.revoke revokes an active public multi-page Wiki share link while Notes is off (mirroring notes.share_link.revoke).
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), and email.hook.record (#10370) graduated.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
-      'notes.notebook_share_link.revoke',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

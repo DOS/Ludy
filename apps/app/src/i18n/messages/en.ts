@@ -45828,6 +45828,22 @@ export const en = {
         otp_mail_data: 'Issue a 6-digit email OTP code for a public note share link (system)',
         revoke: 'Revoke a public read-only note share link',
       },
+      notebook_share_link: {
+        create: 'Create a public multi-page wiki link for a shared notebook',
+        list: 'List public multi-page wiki links of a notebook',
+        otp_mail_data: 'Issue a 6-digit email OTP code for a public wiki link (system)',
+        revoke: 'Revoke a public multi-page wiki link',
+      },
+      onboarding_pack: {
+        assign: 'Assign an onboarding SOP pack to members',
+        create: 'Create an onboarding SOP pack',
+        delete: 'Delete an onboarding SOP pack',
+        list: 'List onboarding SOP packs',
+        my_pending: 'List your pending onboarding SOP items',
+        progress: 'Read member completion progress for an onboarding SOP pack',
+        unassign: 'Unassign an onboarding SOP pack from a member',
+        update: 'Update an onboarding SOP pack',
+      },
       comment: {
         create: 'Add a review comment on a shared note',
         delete: 'Delete a review comment on a shared note',
