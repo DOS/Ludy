@@ -606,7 +606,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '331', '15000000', 0, $3, $4), ($1, $2, 2, '6422', 0, '15000000', NULL, $4)`,
+         VALUES ($1, $2, 1, '6422', 0, '15000000', NULL, $4), ($1, $2, 2, '331', '15000000', 0, $3, $4)`,
         [o.orgId, voidRevEntryId, landlord, o.entity],
       );
       await syncPeriodBalanceDelta(c, o.orgId, voidRevEntryId);
