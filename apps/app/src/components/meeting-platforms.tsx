@@ -131,10 +131,10 @@ function ConnectionRow({
   const refresh = useMutation({
     mutationFn: (_vars: OrgScopedMutationVars) => orpc.meetingPlatform.refresh.call({ connectionId: connection.id }),
     onSuccess: async (_data, vars) => {
-      if (!mountedRef.current || vars.seq !== refreshActiveSeqRef.current || getCurrentOrg() !== vars.orgSlug) {
-        return;
+      if (getCurrentOrg() !== vars.orgSlug) return;
+      if (mountedRef.current && vars.seq === refreshActiveSeqRef.current) {
+        toast(t('refreshed'), 'success');
       }
-      toast(t('refreshed'), 'success');
       await refreshAll();
     },
     onSettled: (_data, _error, vars) => {
@@ -152,11 +152,11 @@ function ConnectionRow({
       return orpc.meetingPlatform.disconnect.call({ connectionId: connection.id });
     },
     onSuccess: async (_data, vars) => {
-      if (!mountedRef.current || vars.seq !== disconnectActiveSeqRef.current || getCurrentOrg() !== vars.orgSlug) {
-        return;
+      if (getCurrentOrg() !== vars.orgSlug) return;
+      if (mountedRef.current && vars.seq === disconnectActiveSeqRef.current) {
+        restoreFocusOnCloseRef.current = false;
+        setConfirm(false);
       }
-      restoreFocusOnCloseRef.current = false;
-      setConfirm(false);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
       await refreshAll();
     },
@@ -385,10 +385,10 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
   const connectSandbox = useMutation({
     mutationFn: (_vars: OrgScopedMutationVars) => orpc.meetingPlatform.connectSandbox.call({}),
     onSuccess: async (_data, vars) => {
-      if (!mountedRef.current || vars.seq !== connectSandboxActiveSeqRef.current || getCurrentOrg() !== vars.orgSlug) {
-        return;
+      if (getCurrentOrg() !== vars.orgSlug) return;
+      if (mountedRef.current && vars.seq === connectSandboxActiveSeqRef.current) {
+        toast(t('connectedToast'), 'success');
       }
-      toast(t('connectedToast'), 'success');
       await refreshAll();
     },
     onSettled: (_data, _error, vars) => {
