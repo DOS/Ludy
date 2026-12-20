@@ -82,9 +82,6 @@ function MeetingTitleSuggestInner({ meetingId, isRecorder, hasTranscript }: { me
       renameLockRef.current = null;
     };
   }, []);
-  useEffect(() => {
-    if (copy.state === 'idle') setCopiedIndex(null);
-  }, [copy.state]);
 
   const suggest = useMutation({
     mutationFn: ({ targetMeetingId }: SuggestVars) =>
@@ -127,6 +124,8 @@ function MeetingTitleSuggestInner({ meetingId, isRecorder, hasTranscript }: { me
     onSuccess: (_done, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.targetMeetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.search.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.ownerList.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.title.status.key({ input: { meetingId: vars.targetMeetingId } }) });
       if (!isCurrentRenameScope(vars)) return;
       setSettledAnswer(undefined);

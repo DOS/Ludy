@@ -413,6 +413,8 @@ describe('MeetingTitleSuggest mounted hardening (#10553)', () => {
     const renameKeys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
     expect(renameKeys).toContainEqual(['meetings', 'get', { meetingId: M1 }]);
     expect(renameKeys).toContainEqual(['meetings', 'list']);
+    expect(renameKeys).toContainEqual(['meetings', 'search']);
+    expect(renameKeys).toContainEqual(['meetings', 'ownerList']);
     expect(renameKeys).toContainEqual(['meetings', 'title', 'status', { meetingId: M1 }]);
     expect(renameKeys).not.toContainEqual(['meetings']);
   });
@@ -428,7 +430,10 @@ describe('MeetingTitleSuggest mounted hardening (#10553)', () => {
     const { container, render, unmount } = mount(<MeetingTitleSuggest meetingId={M1} isRecorder hasTranscript />);
     await render();
 
-    // Start suggest, flip isRecorder false -> true, then settle stale suggest: stale answer is ignored.
+    // Start suggest (epoch 1), flip isRecorder false -> true, start a new suggest (epoch 2), then settle stale epoch 1:
+    // stale answer is ignored AND stale onSettled cannot unlock the in-flight epoch-2 run.
+    const liveSuggest = createDeferred<TitleAnswer>();
+    rpcState.titleSuggest.mockImplementationOnce(() => liveSuggest.promise);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="title-suggest-run"]'));
     });
@@ -437,22 +442,28 @@ describe('MeetingTitleSuggest mounted hardening (#10553)', () => {
 
     await render(<MeetingTitleSuggest meetingId={M1} isRecorder hasTranscript />);
     await act(async () => {
+      clickNode(container.querySelector('[data-testid="title-suggest-run"]'));
+    });
+    expect(rpcState.titleSuggest).toHaveBeenCalledTimes(2);
+    await act(async () => {
       staleSuggest.resolve({ state: 'suggested', errorCode: null, titles: ['Stale title'], dropped: 0 });
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="title-candidates"]')).toBeNull();
 
-    // Load fresh titles, copy one, start rename, flip hasTranscript false -> true, then settle old rename.
-    rpcState.titleSuggest.mockResolvedValueOnce({
-      state: 'suggested',
-      errorCode: null,
-      titles: ['Tiêu đề mới'],
-      dropped: 0,
-    });
+    // Clicking run again while epoch-2 is still pending must stay locked (no 3rd RPC).
     await act(async () => {
       clickNode(container.querySelector('[data-testid="title-suggest-run"]'));
+    });
+    expect(rpcState.titleSuggest).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      liveSuggest.resolve({ state: 'suggested', errorCode: null, titles: ['Tiêu đề mới'], dropped: 0 });
       await flushMicrotasks();
     });
+    expect(container.querySelector('[data-testid="title-candidates"]')?.textContent).toContain('Tiêu đề mới');
+
+    // Copy a title, start rename, flip hasTranscript false -> true, then settle old rename.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="title-copy"]'));
       await flushMicrotasks();
@@ -536,7 +547,7 @@ describe('MeetingTitleSuggest mounted hardening (#10553)', () => {
       await flushMicrotasks();
     });
 
-    // Duplicate candidates: copy index 1 marks only button 1 as copied.
+    // Duplicate candidates: copy index 1 marks only button 1 as copied; switching to index 0 moves copied state to button 0.
     const copyButtons = container.querySelectorAll('[data-testid="title-copy"]');
     expect(copyButtons).toHaveLength(3);
     await act(async () => {
@@ -549,12 +560,20 @@ describe('MeetingTitleSuggest mounted hardening (#10553)', () => {
     expect(container.querySelectorAll('[data-testid="title-copy"]')[1]?.textContent).toBe(viMessages.meetings.titleSuggest.workbench.copied);
     expect(container.querySelector('[data-testid="title-copy-status"]')).not.toBeNull();
 
+    await act(async () => {
+      clickNode(container.querySelectorAll('[data-testid="title-copy"]')[0]);
+      await flushMicrotasks();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll('[data-testid="title-copy"]')[0]?.textContent).toBe(viMessages.meetings.titleSuggest.workbench.copied);
+    expect(container.querySelectorAll('[data-testid="title-copy"]')[1]?.textContent).toBe(viMessages.meetings.titleSuggest.workbench.copy);
+
     // Pure-UUID candidate scrubs to empty string: never calls clipboard or flashes copied feedback.
     await act(async () => {
       clickNode(container.querySelectorAll('[data-testid="title-copy"]')[2]);
       await flushMicrotasks();
     });
-    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="title-copy-status"]')).toBeNull();
     expect(container.querySelectorAll('[data-testid="title-copy"]')[2]?.textContent).toBe(viMessages.meetings.titleSuggest.workbench.copy);
 
