@@ -5180,20 +5180,24 @@ prune_releases() {
   done < <(for d in "$DEPLOY_DIR"/releases/*/; do if [ -f "$d/release.env" ]; then printf '%s %s\n' "$(sed -n 's/^STAGED_AT=//p' "$d/release.env")" "${d%/}"; fi; done | sort -r | cut -d' ' -f2-)
 }
 
-# Prunes dangling images and unreferenced Ludy/Crove images after a healthy deploy (#10568).
+# Prunes truly dangling images (<none>:<none>@<none>) and unreferenced images from the repositories
+# deployed in this $DEPLOY_DIR after a healthy deploy (#10568).
 # Strictly preserves every image referenced by any existing container or any retained release.env
-# so active containers and offline/credential-free rollbacks keep working. Never touches Docker
-# volumes, networks, or containers, and never fails an already-healthy release.
+# so active containers and offline/credential-free rollbacks keep working. Never calls
+# `docker image prune` (which treats unused digest-pinned images without RepoTags as dangling),
+# never touches Docker volumes, networks, or containers, and never fails an already-healthy release.
 prune_images() {
   local -A protected_ids=()
   local -A protected_refs=()
   local -A seen_refs=()
+  local -A managed_repos=()
   local -A removed_targets=()
-  local rel_env line ref img_id ps_out images_out
+  local rel_env line ref repo_part last_seg digest_part img_id inspect_out ps_out images_out
   local id repo tag digest target
-  local pruned=0 err_out='' prune_out='' reclaimed=''
+  local pruned=0 err_out=''
 
-  # (a) Collect all image references from retained release.env files (IMAGE=, EXTRACT_IMAGE=, MEDIA_IMAGE=, *_IMAGE=).
+  # (a) Collect all image references and managed repositories from retained release.env files
+  # (IMAGE=, EXTRACT_IMAGE=, MEDIA_IMAGE=, and any other *_IMAGE= fields).
   for rel_env in "$DEPLOY_DIR"/releases/*/release.env; do
     [ -f "$rel_env" ] || continue
     while IFS= read -r line || [ -n "$line" ]; do
@@ -5203,6 +5207,18 @@ prune_images() {
         [ -n "$ref" ] || continue
         seen_refs["$ref"]=1
         protected_refs["$ref"]=1
+        repo_part="${ref%%@*}"
+        last_seg="${repo_part##*/}"
+        if [[ "$last_seg" == *:* ]]; then
+          repo_part="${repo_part%:*}"
+        fi
+        if [ -n "$repo_part" ]; then
+          managed_repos["$repo_part"]=1
+          if [[ "$ref" == *@* ]]; then
+            digest_part="${ref#*@}"
+            protected_refs["${repo_part}@${digest_part}"]=1
+          fi
+        fi
       fi
     done <"$rel_env"
   done
@@ -5220,21 +5236,43 @@ prune_images() {
     protected_refs["$ref"]=1
     if [[ "$ref" == sha256:* ]]; then
       protected_ids["$ref"]=1
+    elif [[ "$ref" == *@* ]]; then
+      repo_part="${ref%%@*}"
+      last_seg="${repo_part##*/}"
+      if [[ "$last_seg" == *:* ]]; then
+        repo_part="${repo_part%:*}"
+      fi
+      if [ -n "$repo_part" ]; then
+        protected_refs["${repo_part}@${ref#*@}"]=1
+      fi
     fi
   done <<<"$ps_out"
 
   # Resolve every protected reference to its canonical image ID so active and rollback digests are never removed.
+  # A daemon error (anything other than "No such image" / "No such object") aborts pruning safely.
   if ((${#seen_refs[@]} > 0)); then
     for ref in "${!seen_refs[@]}"; do
-      img_id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)"
-      img_id="${img_id%$'\r'}"
-      if [ -n "$img_id" ]; then
-        protected_ids["$img_id"]=1
+      if inspect_out="$(docker image inspect --format '{{.Id}}' -- "$ref" 2>&1)"; then
+        img_id="${inspect_out%%$'\n'*}"
+        img_id="${img_id%$'\r'}"
+        if [ -n "$img_id" ]; then
+          protected_ids["$img_id"]=1
+        fi
+      else
+        case "$inspect_out" in
+          *'No such image'* | *'No such object'*) ;;
+          *)
+            log "WARNING: image prune skipped (could not inspect protected image $ref: ${inspect_out%%$'\n'*})"
+            return 0
+            ;;
+        esac
       fi
     done
   fi
 
-  # List local images and remove only unreferenced ludy/crove repository images not in the protected set.
+  # List local images and remove only:
+  # 1. Unreferenced images belonging to repositories deployed by this $DEPLOY_DIR, and
+  # 2. Truly dangling images (<none> repository, <none> tag, <none> digest) not in protected_ids.
   if ! images_out="$(docker images --no-trunc --digests --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Digest}}' 2>/dev/null)"; then
     log 'WARNING: image prune skipped (could not list local images)'
     return 0
@@ -5243,30 +5281,32 @@ prune_images() {
   while IFS='|' read -r id repo tag digest; do
     digest="${digest%$'\r'}"
     [ -n "$id" ] || continue
-    case "$repo" in
-      ghcr.io/*/ludy | ghcr.io/*/ludy-* | ghcr.io/*/crove | ghcr.io/*/crove-*) ;;
-      *) continue ;;
-    esac
 
-    if [ -n "${protected_ids[$id]+x}" ]; then continue; fi
-    if [ -n "$digest" ] && [ "$digest" != '<none>' ] && [ -n "${protected_refs[${repo}@${digest}]+x}" ]; then
-      continue
-    fi
-    if [ -n "$tag" ] && [ "$tag" != '<none>' ] && [ -n "${protected_refs[${repo}:${tag}]+x}" ]; then
-      continue
-    fi
+    if [ -n "${protected_ids["$id"]+x}" ]; then continue; fi
 
-    if [ -n "$tag" ] && [ "$tag" != '<none>' ]; then
-      target="${repo}:${tag}"
-    elif [ -n "$digest" ] && [ "$digest" != '<none>' ]; then
-      target="${repo}@${digest}"
-    else
+    if [ "$repo" = '<none>' ] && [ "$tag" = '<none>' ] && [ "$digest" = '<none>' ]; then
       target="$id"
+    else
+      if [ -z "${managed_repos["$repo"]+x}" ]; then continue; fi
+      if [ -n "$digest" ] && [ "$digest" != '<none>' ] && [ -n "${protected_refs["${repo}@${digest}"]+x}" ]; then
+        continue
+      fi
+      if [ -n "$tag" ] && [ "$tag" != '<none>' ] && [ -n "${protected_refs["${repo}:${tag}"]+x}" ]; then
+        continue
+      fi
+      if [ -n "$tag" ] && [ "$tag" != '<none>' ]; then
+        target="${repo}:${tag}"
+      elif [ -n "$digest" ] && [ "$digest" != '<none>' ]; then
+        target="${repo}@${digest}"
+      else
+        target="$id"
+      fi
     fi
-    if [ -n "${removed_targets[$target]+x}" ]; then continue; fi
+
+    if [ -n "${removed_targets["$target"]+x}" ]; then continue; fi
     removed_targets["$target"]=1
 
-    if err_out="$(docker rmi "$target" 2>&1)"; then
+    if err_out="$(docker rmi -- "$target" 2>&1)"; then
       pruned=$((pruned + 1))
     else
       case "$err_out" in
@@ -5276,19 +5316,7 @@ prune_images() {
     fi
   done <<<"$images_out"
 
-  # Prune dangling (<none>:<none>) images only; never touches volumes, networks, or tagged/digest-pinned images.
-  if prune_out="$(docker image prune -f 2>&1)"; then
-    reclaimed="$(printf '%s\n' "$prune_out" | sed -n 's/^Total reclaimed space:[[:space:]]*//p' | tail -n 1)"
-    reclaimed="${reclaimed%$'\r'}"
-  else
-    log "WARNING: dangling image prune failed: ${prune_out%%$'\n'*}"
-  fi
-
-  if [ -n "$reclaimed" ] && [ "$reclaimed" != '0B' ]; then
-    log "pruned $pruned old image(s) (dangling reclaimed: $reclaimed)"
-  else
-    log "pruned $pruned old image(s)"
-  fi
+  log "pruned $pruned old image(s)"
   return 0
 }
 
