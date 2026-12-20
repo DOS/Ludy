@@ -198,6 +198,13 @@ import {
   runSignHookSweep,
   type SignHookJob,
 } from './sign-hook.ts';
+import {
+  EMAIL_HOOK_SWEEP_CRON,
+  EMAIL_HOOK_SWEEP_EXPIRE_SECONDS,
+  runEmailHookDelivery,
+  runEmailHookSweep,
+  type EmailHookJob,
+} from './email-hook.ts';
 import { runSignSmsDelivery, type SignMessagingDeliverJob } from './sign-messaging.ts';
 import type { SignMessagingDeliveryReadResult } from '@ludy/mod-sign';
 import {
@@ -3003,6 +3010,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.signHookSweep, SIGN_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: SIGN_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
     await dropCron(QUEUES.signHookSweep);
+  }
+  // Outbound External Email API v1.1 delivery webhooks (#10370): a sweep every minute hands queued deliveries to email-hook-deliver, and one job per delivery posts signed PII-minimal metadata
+  // to the endpoint an owner or admin configured through email.webhook.create (email-hook.ts, using postSigned of mcp-wake.ts). Without a credential key no secret can be opened, so neither runs.
+  if (deps.runtime.installed('email') && wakeBroker && wakeBroker.id !== 'none') {
+    await boss.work<EmailHookJob>(QUEUES.emailHookDeliver, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runEmailHookDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data, { retryCount: job.retryCount, retryLimit: WAKE_RETRY_LIMIT });
+    });
+    await boss.work(QUEUES.emailHookSweep, { batchSize: 1 }, async () => {
+      const done = await runEmailHookSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: EmailHookJob) =>
+          boss.send(QUEUES.emailHookDeliver, job, { singletonKey: jobKey(job.orgId, QUEUES.emailHookDeliver, job.id), retryLimit: WAKE_RETRY_LIMIT, retryDelay: WAKE_RETRY_DELAY_SECONDS, retryBackoff: true, expireInSeconds: WAKE_JOB_EXPIRE_SECONDS }),
+      });
+      if (done.handedOver + done.expired + done.failures > 0) console.log(`[email-hook-sweep] handed over ${done.handedOver}, expired ${done.expired}, failures ${done.failures}`);
+    });
+    await boss.schedule(QUEUES.emailHookSweep, EMAIL_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: EMAIL_HOOK_SWEEP_EXPIRE_SECONDS });
+  } else {
+    await dropCron(QUEUES.emailHookSweep);
   }
 
   // Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery (eSign Wave 35B Slice 102, #10247, Gap A10):

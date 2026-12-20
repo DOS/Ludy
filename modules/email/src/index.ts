@@ -12,6 +12,7 @@ import { sendTimeQueries } from './send-time.ts';
 import { senderCommands, senderQueries } from './senders.ts';
 import { sequenceCommands, sequenceQueries } from './sequences.ts';
 import { templateCommands, templateQueries } from './templates.ts';
+import { emailWebhookCommands, emailWebhookQueries } from './webhooks.ts';
 
 export * from './api-usage.ts';
 export * from './audiences.ts';
@@ -32,7 +33,8 @@ export * from './senders.ts';
 export * from './sequences.ts';
 export * from './settings.ts';
 export * from './templates.ts';
+export * from './webhooks.ts';
 
-export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands];
-export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...emailMcpQueries];
+export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands];
+export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...emailMcpQueries, ...emailWebhookQueries];
 export { emailManifest } from './manifest.ts';

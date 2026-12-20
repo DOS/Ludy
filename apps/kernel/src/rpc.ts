@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -60,6 +60,7 @@ import { adLaunchCapable } from './ads-launch-capable.ts';
 import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
+import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
@@ -11646,6 +11647,111 @@ export function createRpcHandler(
           };
         }),
       ),
+      webhooks: {
+        list: os.email.webhooks.list.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được webhook email');
+            const listed = await runtime.query<EmailWebhookListResult>('email.webhook.list', input, { actor, orgId });
+            return {
+              ...listed,
+              brokerAvailable: Boolean(channels?.broker) && channels?.broker.id !== 'none',
+            };
+          }),
+        ),
+        deliveries: os.email.webhooks.deliveries.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được lịch sử gửi webhook email');
+            return runtime.query<EmailWebhookDeliveriesResult>('email.webhook.deliveries', input, { actor, orgId });
+          }),
+        ),
+        create: os.email.webhooks.create.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được webhook email');
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+            }
+            await assertWakeHostPublic(input.url, channels?.wakeResolve);
+            const endpointId = randomUUID();
+            const made = makeEmailWebhookSecret(broker, orgId, endpointId);
+            const webhook = await runtime.execute<EmailWebhookRecord>(
+              'email.webhook.create',
+              {
+                id: endpointId,
+                url: input.url,
+                events: input.events,
+                enabled: input.enabled,
+                keyId: made.credential.keyId,
+                secretEnvelope: made.credential.secretEnvelope,
+                secretHint: made.credential.secretHint,
+              },
+              { actor, orgId },
+            );
+            return {
+              webhook,
+              secret: webhook.secretHint === made.credential.secretHint ? made.secret : null,
+            };
+          }),
+        ),
+        update: os.email.webhooks.update.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới cập nhật được webhook email');
+            await assertWakeHostPublic(input.url, channels?.wakeResolve);
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<EmailWebhookRecord>(
+              'email.webhook.update',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        rotateSecret: os.email.webhooks.rotateSecret.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được khóa bí mật webhook email');
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+            }
+            const made = makeEmailWebhookSecret(broker, orgId, input.endpointId);
+            const webhook = await runtime.execute<EmailWebhookRecord>(
+              'email.webhook.rotate_secret',
+              {
+                endpointId: input.endpointId,
+                keyId: made.credential.keyId,
+                secretEnvelope: made.credential.secretEnvelope,
+                secretHint: made.credential.secretHint,
+              },
+              { actor, orgId },
+            );
+            return {
+              webhook,
+              secret: webhook.secretHint === made.credential.secretHint ? made.secret : null,
+            };
+          }),
+        ),
+        delete: os.email.webhooks.delete.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được webhook email');
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<EmailWebhookDeleteResult>(
+              'email.webhook.delete',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        ping: os.email.webhooks.ping.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới gửi thử được webhook email');
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<EmailWebhookPingResult>(
+              'email.webhook.ping',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+      },
     },
     // Ads (ADR-0040, #2217). The sandbox's secret is made and sealed here, and the account linked at once; the API never
     // opens a credential, and the first sync (the worker's) reads the platform. The commands check the role again.

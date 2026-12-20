@@ -1,6 +1,6 @@
 # External Email API v1 and Unified Organization API Keys
 
-> Specification for issues [#10368](https://github.com/DOS/Ludy/issues/10368) (Slice 1) and [#10369](https://github.com/DOS/Ludy/issues/10369) (Slice 2) (2026-12-19). Extends the Email module plan ([email.md](email.md)) and [ADR-0034](../adr/0034-outbound-email.md) with unified organization API keys (`ludy_kernel.api_key`), an external Email REST API (`/api/v1/email/*`), and zero-PII Email MCP read tools suitable for one-person companies, SMEs, and self-hosted deployments.
+> Specification for issues [#10368](https://github.com/DOS/Ludy/issues/10368) (Slice 1), [#10369](https://github.com/DOS/Ludy/issues/10369) (Slice 2), and [#10370](https://github.com/DOS/Ludy/issues/10370) (Slice 3) (2026-12-19 to 2026-12-20). Extends the Email module plan ([email.md](email.md)) and [ADR-0034](../adr/0034-outbound-email.md) with unified organization API keys (`ludy_kernel.api_key`), an external Email REST API (`/api/v1/email/*`), zero-PII Email MCP read tools, and signed outbound delivery webhooks suitable for one-person companies, SMEs, and self-hosted deployments.
 
 ## 1. Product decisions (owner decisions 2026-12-19)
 
@@ -17,7 +17,7 @@
 6. **Three-slice delivery:**
    - **Slice 1 (#10368):** Unified `ludy_kernel.api_key` + Org Settings API Keys UI (with MFA step-up), custom transactional `api_slug` templates, `POST /api/v1/email/send`, `GET /api/v1/email/messages/:id`, atomic daily cap, pgTAP and invariant tests.
    - **Slice 2 (#10369):** Contacts/consent/audience/sequence REST endpoints (`email:contacts` scope), Settings API Keys `email:contacts` scope selector, and two zero-PII Email MCP read tools (`ludy_email_sequences`, `ludy_email_api_messages`).
-   - **Slice 3 (V1.1 follow-up):** Signed outbound delivery webhooks for external Email API events.
+   - **Slice 3 (#10370):** Signed outbound delivery webhooks for external Email API events (`email.delivered`, `email.bounced`, `email.complained`, `email.unsubscribed`) with HMAC-SHA256 dual-secret rotation, 7-day circuit breaker, and Settings UI.
 
 ## 2. Security and tenancy invariants
 
@@ -94,3 +94,16 @@ Both tools require an active `email` module and an `owner` or `admin` company MC
 
 - **`ludy_email_sequences` (`email.mcp.sequences`):** Lists org email drip sequences (`id`, `name`, `status`, `triggerKind`, `topicId`, `stepCount`, `activeEnrollmentCount`, `updatedAt`, plus `total` and `truncated`; optional `status` filter and `limit` 1..50, default 25). Never returns contact addresses or step bodies.
 - **`ludy_email_api_messages` (`email.mcp.api_messages`):** Returns aggregated 30-day delivery status counts (`total`, `queued`, `sending`, `sent`, `delivered`, `bounced`, `complained`, `failed`, `suppressed`, `ambiguous`) and recent status rows (`id`, `status`, `templateKey`, `errorCode`, `createdAt`, `sentAt`, `updatedAt`; optional `status` filter and `limit` 1..50, default 20) strictly for `source = 'email.api_v1'` messages in the sealed company grant's org via `ludy_email.mcp_api_v1_messages`. Strictly excludes HR payslips, eSign OTPs, Finance invoices, campaigns, and cross-org mail, and never exposes recipient addresses, subjects, or payloads.
+
+## 6. Signed outbound delivery webhooks (Slice 3, #10370)
+
+Workspace owners and admins can register up to 10 HTTPS webhook endpoints per organization under **Settings > Connections > Email delivery webhooks** (`#email-webhooks`, collapsed by default; requires `email` module and `CREDENTIAL_KEY`):
+
+- **Machinery tables & secrets:** `ludy_email.webhook_endpoint` and `ludy_email.webhook_delivery` are definer-only `MACHINERY` tables (RLS enabled, zero policies, `REVOKE ALL` from `PUBLIC` and runtime roles, `agent_write_guard_install`). Secrets (`whsec_<32B base64url>`, public hint `whk_<8 hex>`) are generated at the RPC edge and sealed via `CredentialBroker` (`provider = 'email-webhook'`, `text` base64 `secret_envelope`) before `Runtime.execute()`. Plaintext secrets are displayed once and never persisted in Postgres, audit events, outbox events, or idempotency keys.
+- **RBAC & MFA step-up:** All management RPCs (`email.webhooks.{list,deliveries,create,update,rotateSecret,delete,ping}`) require an authenticated `owner` or `admin` (never MCP/agent). State-changing mutations (`create`, `update`, `rotateSecret`) require fresh MFA step-up (`<= 5 min` when `aal2`). Receiver URLs are validated at registration (`assertWakeHostPublic`: HTTPS port 443, public domain, no credentials or private IP literals) and re-checked on every delivery via `postSigned` (`egressFetch`).
+- **Two-stage worker delivery:** `email-hook-sweep` (`egress: 'none'`, 1-minute cron) hands queued deliveries to `email-hook-deliver` (`egress: ['tenant_url']`, policy `stately`, singleton key per delivery) and expires rows older than 8 hours. `email-hook-deliver` posts canonical JSON with `Ludy-Event-Id`, `Ludy-Timestamp`, and `Ludy-Signature` (comma-separated `v1=<hex>` signatures covering both active and 24-hour previous secret during rotation).
+- **Strict event isolation and PII-minimal payloads:**
+  - `email.delivered`, `email.bounced` (with `bounceType: 'hard' | 'soft'`), and `email.complained` are enqueued from `processMailEvent` and inbound DSN bounces **strictly** when `ludy_kernel.mail_message.source = 'email.api_v1'`, and re-checked by `runEmailHookDelivery` before opening secrets. HR, eSign, Finance, auth, campaign, and double opt-in (`email.api_v1.doi`) emails are excluded.
+  - `email.unsubscribed` is enqueued only on actual transitions to `'unsubscribed'` for API-managed contacts (`ludy_email.contact_is_api_managed`: exists `consent_event.source = 'api'` or `mail_message.source = 'email.api_v1'`).
+  - Database `CHECK` (`ludy_email.webhook_payload_ok`) and `emailWebhookBody` strictly allow only `eventId`, `eventType`, `occurredAt`, `orgId`, `status`, and opaque `messageId`/`bounceType` or `contactId`/`topicId` (or `ping` with `status: 'ok'`). Zero email addresses, subjects, or bodies ever enter payloads.
+- **Lifecycle controls:** Test pings are rate-limited to `1/minute` and `10/hour` per endpoint. Disabling an endpoint immediately drops its queued deliveries (`webhook_drop_on_disable` trigger). Endpoints failing consecutively for 7 days are automatically paused (`enabled = false, paused_reason = 'failing'`) until an admin fixes and re-enables them. `ludy_kernel.org_purge` removes `webhook_delivery` and `webhook_endpoint` in child-before-parent order.
