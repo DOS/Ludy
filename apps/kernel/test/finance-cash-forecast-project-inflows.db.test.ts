@@ -110,15 +110,15 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
       name: null,
     });
     const { orgId } = await createOrg(rt, asUser(owner), 'Finance Projects Bridge Co');
-    const inv = await rt.execute<{ token: string }>(
-      'kernel.invite.create',
+    const inv = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
       { email: viewerEmail, role: 'viewer' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
-      'kernel.invite.accept',
-      { token: inv.token },
-      { actor: asUser(viewer), orgId, idempotencyKey: randomUUID() },
+    await rt.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: inv.acceptPath.split('#')[1] },
+      { actor: asUser(viewer) },
     );
     const entity = (
       await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))
