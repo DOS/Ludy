@@ -8,7 +8,7 @@
 // navigate directly to dedicated 2-column detail pages (/$slug/contacts/$contactId and /$slug/companies/$companyId).
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PARTY_LIFECYCLE_STAGES,
@@ -16,6 +16,7 @@ import {
   type Contact,
   type CrmHygieneBatchItem,
   type FilterAst,
+  type FilterCondition,
   type PartyLifecycleStage,
   type SavedViewSort,
   type TargetAccountTier,
@@ -38,9 +39,17 @@ import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DataTable, Empty, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
-import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
+import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  isPartyViewVisibleForKind,
+  readCrmViewParam,
+  resolveInitialCrmView,
+  syncCrmViewUrl,
+  writeStoredCrmView,
+  type CrmViewScreen,
+} from '../lib/crm-view-prefs.ts';
 import {
   CONTACT_SORT_OPTIONS,
   EMPTY_CONTACT_FILTER,
@@ -81,7 +90,7 @@ function readPartyTarget(search: string, mode: 'people' | 'companies'): string |
 export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies' }) {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const routeSearch = useSearch({ strict: false }) as { c?: string; contact?: string; company?: string } | undefined;
+  const routeSearch = useSearch({ strict: false }) as { c?: string; contact?: string; company?: string; view?: string } | undefined;
   const fallbackPartyId = (() => {
     try {
       return readPartyTarget(window.location.search, mode);
@@ -115,6 +124,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   }, [mode, deepPartyId, navigate, slug]);
 
   const kind = mode === 'companies' ? ('organization' as const) : ('person' as const);
+  const screen: CrmViewScreen = mode === 'companies' ? 'companies' : 'contacts';
   const t = useTranslations('contacts');
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
@@ -122,6 +132,80 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   // The screen's filter and sort: what the bar shows, and what a picked view sets. The server answers for the filter below.
   const [bar, setBar] = useState<ContactFilterState>(EMPTY_CONTACT_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
+  const [viewClear, setViewClear] = useState(0);
+  const scopeKey = `${slug}:${screen}`;
+  const readInitialView = () => {
+    if (routeSearch?.view) return routeSearch.view;
+    try {
+      return resolveInitialCrmView(typeof window !== 'undefined' ? window.location.search : '', slug, screen);
+    } catch {
+      return null;
+    }
+  };
+  const [viewSelection, setViewSelection] = useState<{ key: string; id: string | null }>(() => ({
+    key: scopeKey,
+    id: readInitialView(),
+  }));
+  const activeViewId = viewSelection.key === scopeKey ? viewSelection.id : readInitialView();
+  const prevScopeKeyRef = useRef(scopeKey);
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    setBar(EMPTY_CONTACT_FILTER);
+    setSort(null);
+    setViewSelection({ key: scopeKey, id: readInitialView() });
+    // Re-initialize view selection when switching org or Contacts <-> Companies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, slug, screen, routeSearch?.view]);
+  const prevRouteViewRef = useRef(routeSearch?.view);
+  useEffect(() => {
+    if (prevRouteViewRef.current === routeSearch?.view) return;
+    prevRouteViewRef.current = routeSearch?.view;
+    if (routeSearch?.view) {
+      setViewSelection({ key: scopeKey, id: routeSearch.view });
+    }
+  }, [scopeKey, routeSearch?.view]);
+  useEffect(() => {
+    if (!activeViewId) return;
+    writeStoredCrmView(slug, screen, activeViewId);
+    try {
+      if (readCrmViewParam(window.location.search) !== activeViewId) {
+        syncCrmViewUrl(activeViewId);
+      }
+    } catch {
+      // No writable address bar in SSR or test environments.
+    }
+  }, [slug, screen, activeViewId]);
+  const handleActiveViewChange = (nextId: string | null) => {
+    setViewSelection({ key: scopeKey, id: nextId });
+    writeStoredCrmView(slug, screen, nextId);
+    syncCrmViewUrl(nextId);
+  };
+  const implicitKindCondition = useMemo<FilterCondition>(
+    () => ({ field: 'kind', op: 'is', value: kind }),
+    [kind],
+  );
+  const filterPartyViews = useMemo(
+    () => (view: SavedView) => isPartyViewVisibleForKind({ filters: view.filters as FilterAst }, kind),
+    [kind],
+  );
+  const partyPresets = useMemo<readonly ViewPreset[]>(() => {
+    const base: ViewPreset[] = [
+      {
+        id: 'preset:has-open-deal',
+        label: t('presets.hasOpenDeal'),
+        filters: { v: 1, all: [{ field: 'has_open_deal', op: 'is', value: true }] },
+      },
+    ];
+    if (mode === 'companies') {
+      base.push({
+        id: 'preset:no-tax-code',
+        label: t('presets.noTaxCode'),
+        filters: { v: 1, all: [{ field: 'has_tax_code', op: 'is', value: false }] },
+      });
+    }
+    return base;
+  }, [mode, t]);
   const [adding, setAdding] = useState(false);
   const [section, setSection] = useState<'list' | 'enrichment'>('list');
   const [enrichmentMounted, setEnrichmentMounted] = useState(false);
@@ -262,12 +346,28 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             role="search"
             aria-label={t('filters.label')}
             hasActiveFilters={filtered}
-            onClearAll={() => setBar(EMPTY_CONTACT_FILTER)}
+            onClearAll={() => {
+              setBar(EMPTY_CONTACT_FILTER);
+              setSort(null);
+              setViewClear((n) => n + 1);
+            }}
             clearLabel={t('filters.clear')}
             search={
               <>
-                <div className="[&>div]:mb-0">
-                  <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
+                <div className="min-w-0 max-w-full [&>div]:mb-0">
+                  <ViewTabs
+                    key={scopeKey}
+                    scope={SCOPE}
+                    filters={filters}
+                    sort={sort}
+                    onApply={apply}
+                    clearKey={viewClear}
+                    presets={partyPresets}
+                    implicitCondition={implicitKindCondition}
+                    filterViews={filterPartyViews}
+                    activeViewId={activeViewId}
+                    onActiveViewChange={handleActiveViewChange}
+                  />
                 </div>
                 <div className="min-w-44 flex-1 sm:max-w-xs">
                   <Input id="contact-search" type="search" aria-label={t('filters.search')} placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />

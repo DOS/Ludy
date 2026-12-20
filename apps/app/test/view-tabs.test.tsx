@@ -83,7 +83,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), client: node(['client']), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { ViewTabs, completeSavedViewCreate } = await import('../src/components/view-tabs.tsx');
+const { ViewTabs, applyImplicitCondition, completeSavedViewCreate, stripConditionField } = await import('../src/components/view-tabs.tsx');
 
 const ME = '00000000-0000-7000-8000-000000000001';
 const OTHER = '00000000-0000-7000-8000-000000000002';
@@ -303,8 +303,7 @@ describe('ViewTabs', () => {
     expect(taskFilterToAst(bar)).toEqual({ v: 1, all: [{ field: 'status', op: 'is', value: 'done' }] });
     const untouchedHtml = renderProbe();
     const singletonUpdateLabel = tSavedViews('update', { name: singletonView.name });
-    expect(untouchedHtml).toContain(`>${viMessages.savedViews.rename}<`);
-    expect(untouchedHtml).toContain(`>${viMessages.savedViews.delete}<`);
+    expect(untouchedHtml).toContain('data-testid="view-tabs-actions"');
     expect(untouchedHtml).not.toContain(singletonUpdateLabel);
     expect(untouchedHtml).not.toContain(`>${viMessages.savedViews.save}<`);
 
@@ -333,7 +332,7 @@ describe('ViewTabs', () => {
     (tabsForMulti.props.onValueChange as (value: string) => void)(multiView.id);
     const multiUpdateLabel = tSavedViews('update', { name: multiView.name });
     const untouchedMultiHtml = renderProbe();
-    expect(untouchedMultiHtml).toContain(`>${viMessages.savedViews.rename}<`);
+    expect(untouchedMultiHtml).toContain('data-testid="view-tabs-actions"');
     expect(untouchedMultiHtml).not.toContain(multiUpdateLabel);
 
     bar = selectTaskStatus(bar, 'done');
@@ -402,23 +401,23 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     const tabsOf = () => container.querySelectorAll('[role="tab"]');
     expect(tabsOf().map((t) => t.textContent)).toHaveLength(3);
 
-    // 1. Click "Công ty có email" (editable private view) -> updates filters/sort and surfaces Rename/Delete actions.
+    // 1. Click "Công ty có email" (editable private view) -> updates filters/sort and surfaces compact ... actions trigger.
     const firstSavedTab = tabsOf().find((t) => t.textContent.includes('Công ty có email'))!;
     await act(async () => {
       firstSavedTab.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(appliedStates.at(-1)).toEqual({ filters: views[0]!.filters, sort: views[0]!.sort });
     expect(tabsOf().find((t) => t.textContent.includes('Công ty có email'))?.getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelectorAll('button').some((b) => b.textContent === viMessages.savedViews.rename)).toBe(true);
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(1);
 
-    // 2. Switch to "Của nhóm" (shared read-only view) -> applies sort and hides Rename.
+    // 2. Switch to "Của nhóm" (shared read-only view) -> applies sort and hides ... actions trigger.
     const sharedTab = tabsOf().find((t) => t.textContent.includes('Của nhóm'))!;
     await act(async () => {
       sharedTab.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(appliedStates.at(-1)).toEqual({ filters: views[1]!.filters, sort: views[1]!.sort });
     expect(tabsOf().find((t) => t.textContent.includes('Của nhóm'))?.getAttribute('aria-selected')).toBe('true');
-    expect(container.querySelectorAll('button').some((b) => b.textContent === viMessages.savedViews.rename)).toBe(false);
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(0);
 
     // 3. Disappearance of the picked view (`gone === true`) triggers real useEffect -> clears active tab back to "Tất cả" & resets filters.
     await act(async () => {
@@ -507,7 +506,7 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
 
     await pickView();
     expect(selected(views[0]!.name)).toBe('true');
-    expect(buttons()).toContain(viMessages.savedViews.rename);
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(1);
 
     // The screen sets its own filter: "Tất cả" is selected again, and nothing offers to overwrite the view with that filter.
     const appliedBefore = appliedStates.length;
@@ -517,7 +516,7 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     expect(selected(viMessages.savedViews.all)).toBe('true');
     expect(selected(views[0]!.name)).not.toBe('true');
     expect(buttons()).not.toContain(updateLabel);
-    expect(buttons()).not.toContain(viMessages.savedViews.rename);
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(0);
     // Clearing the tab leaves the screen's filter alone: no onApply call resets it.
     expect(appliedStates).toHaveLength(appliedBefore);
     // The new filter may still be saved as a view of its own.
@@ -528,5 +527,118 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     expect(selected(views[0]!.name)).toBe('true');
     expect(appliedStates.at(-1)).toEqual({ filters: views[0]!.filters, sort: views[0]!.sort });
     expect(buttons()).not.toContain(updateLabel);
+  });
+
+  it('renders 1-click presets with 0 saved views, isolates Contacts/Companies views without false dirty state, and restores activeViewId (#10660)', async () => {
+    // Pure implicit-condition helpers: strip and inject respecting FILTER_MAX_CONDITIONS (8).
+    const kindCond = { field: 'kind', op: 'is', value: 'person' } as const;
+    const withKind = applyImplicitCondition({ v: 1, all: [{ field: 'has_email', op: 'is', value: true }] }, kindCond);
+    expect(withKind.all).toEqual([{ field: 'has_email', op: 'is', value: true }, kindCond]);
+    expect(stripConditionField(withKind, 'kind').all).toEqual([{ field: 'has_email', op: 'is', value: true }]);
+    const eightConds: FilterAst = {
+      v: 1,
+      all: Array.from({ length: 8 }, (_, idx) => ({ field: `f${idx}`, op: 'is', value: true })),
+    };
+    expect(applyImplicitCondition(eightConds, kindCond).all).toHaveLength(8);
+
+    // Render presets with 0 custom saved views.
+    hookDriver.active = false;
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    prevClient = client.current;
+    hasPrevClient = true;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } });
+    client.current = qc;
+    qc.setQueryData(['org', 'get', null], { role: 'member' });
+    const personView = {
+      id: '00000000-0000-7000-8000-0000000000c1',
+      scope: 'crm.party',
+      name: 'Liên hệ có email',
+      filters: { v: 1 as const, all: [{ field: 'has_email', op: 'is', value: true }, kindCond] },
+      sort: null,
+      shared: false,
+      ownerId: ME,
+      mine: true,
+      canChange: true,
+      updatedAt: at,
+    };
+    const orgView = {
+      id: '00000000-0000-7000-8000-0000000000c2',
+      scope: 'crm.party',
+      name: 'Công ty chưa MST',
+      filters: { v: 1 as const, all: [{ field: 'has_tax_code', op: 'is', value: false }, { field: 'kind', op: 'is', value: 'organization' }] },
+      sort: null,
+      shared: false,
+      ownerId: ME,
+      mine: true,
+      canChange: true,
+      updatedAt: at,
+    };
+    qc.setQueryData(['savedViews', 'list', { scope: 'crm.party' }], [personView, orgView]);
+
+    const presets = [
+      { id: 'preset:has-open-deal', label: 'Có cơ hội đang mở', filters: { v: 1 as const, all: [{ field: 'has_open_deal', op: 'is', value: true }] } },
+    ];
+    const activeChanges: Array<string | null> = [];
+    function ContactsHost() {
+      const [filters, setFilters] = useState<FilterAst>(none);
+      const [sort, setSort] = useState<SavedViewSort | null>(null);
+      const [activeViewId, setActiveViewId] = useState<string | null>(personView.id);
+      return (
+        <ViewTabs
+          scope="crm.party"
+          filters={filters}
+          sort={sort}
+          presets={presets}
+          implicitCondition={kindCond}
+          filterViews={(v) => {
+            const ks = (v.filters as FilterAst).all.filter((c) => c.field === 'kind' && c.op === 'is');
+            return ks.length === 0 || ks.every((c) => c.value === 'person');
+          }}
+          activeViewId={activeViewId}
+          onActiveViewChange={(id) => {
+            activeChanges.push(id);
+            setActiveViewId(id);
+          }}
+          onApply={(next) => {
+            // Contacts screen strips `kind` from `bar` on apply.
+            setFilters(stripConditionField(next.filters, 'kind'));
+            setSort(next.sort);
+          }}
+        />
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <ContactsHost />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const tabTexts = container.querySelectorAll('[role="tab"]').map((el) => el.textContent);
+    // Shows "Tất cả", preset "Có cơ hội đang mở", and "Liên hệ có email"; hides "Công ty chưa MST".
+    expect(tabTexts).toEqual([viMessages.savedViews.all, 'Có cơ hội đang mở', 'Liên hệ có email']);
+    // Persisted personView restored cleanly without false dirty state (no Update/Save button despite `kind` stripped).
+    const tSavedViews = createTranslator({ locale: 'vi', messages: catalog('vi'), namespace: 'savedViews' });
+    const btnTexts = container.querySelectorAll('button').map((b) => b.textContent);
+    expect(btnTexts).not.toContain(tSavedViews('update', { name: personView.name }));
+    expect(btnTexts).not.toContain(viMessages.savedViews.save);
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(1);
+
+    // Clicking the preset switches activeViewId and hides the ... actions menu.
+    const presetTab = container.querySelectorAll('[role="tab"]').find((el) => el.textContent === 'Có cơ hội đang mở')!;
+    await act(async () => {
+      presetTab.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(activeChanges.at(-1)).toBe('preset:has-open-deal');
+    expect(container.querySelectorAll('[data-testid="view-tabs-actions"]')).toHaveLength(0);
   });
 });

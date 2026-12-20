@@ -4,13 +4,13 @@
 // moves and deletes deals; owners and admins edit the stages; a viewer reads. The board is the default on a wide screen,
 // the list on a phone. Amounts are decimal strings and are shown as the reader's language groups them.
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
@@ -25,13 +25,14 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
 import { SalesWeekCard } from '../components/sales-week-card.tsx';
-import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
 import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
-import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
+import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
+import { readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
+import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { isDealOverdue, isEmptyBoard, readDealTarget, readDealView, showAllClosed, withDealView, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -194,9 +195,10 @@ export function DealsPage() {
   const canManage = role === 'owner' || role === 'admin';
   const [createDialog, setCreateDialog] = useState<{ open: boolean; initialStageId?: string | null }>({ open: false });
   const [importOpen, setImportOpen] = useState(false);
+  const [stagesOpen, setStagesOpen] = useState(false);
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View } | undefined;
+  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View; view?: string } | undefined;
   const fallbackTarget = (() => {
     try {
       return readDealTarget(window.location.search);
@@ -257,6 +259,66 @@ export function DealsPage() {
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   // Bumped when the screen sets the filter itself ("Xem tất cả" of a closed column): the saved-view tabs drop the picked view (#3489).
   const [viewClear, setViewClear] = useState(0);
+  const scopeKey = `deals:${slug}`;
+  const readInitialView = () => {
+    if (routeSearch?.view) return routeSearch.view;
+    try {
+      return resolveInitialCrmView(typeof window !== 'undefined' ? window.location.search : '', slug, 'deals');
+    } catch {
+      return null;
+    }
+  };
+  const [viewSelection, setViewSelection] = useState<{ key: string; id: string | null }>(() => ({
+    key: scopeKey,
+    id: readInitialView(),
+  }));
+  const activeViewId = viewSelection.key === scopeKey ? viewSelection.id : readInitialView();
+  const prevSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevSlugRef.current === slug) return;
+    prevSlugRef.current = slug;
+    setBar(EMPTY_DEAL_FILTER);
+    setSort(null);
+    setViewSelection({ key: scopeKey, id: readInitialView() });
+    // Re-initialize view selection when switching org.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey, slug, routeSearch?.view]);
+  const prevRouteViewRef = useRef(routeSearch?.view);
+  useEffect(() => {
+    if (prevRouteViewRef.current === routeSearch?.view) return;
+    prevRouteViewRef.current = routeSearch?.view;
+    if (routeSearch?.view) {
+      setViewSelection({ key: scopeKey, id: routeSearch.view });
+    }
+  }, [scopeKey, routeSearch?.view]);
+  useEffect(() => {
+    if (!activeViewId) return;
+    writeStoredCrmView(slug, 'deals', activeViewId);
+    try {
+      if (readCrmViewParam(window.location.search) !== activeViewId) {
+        syncCrmViewUrl(activeViewId);
+      }
+    } catch {
+      // No writable address bar in SSR or test environments.
+    }
+  }, [slug, activeViewId]);
+  const handleActiveViewChange = (nextId: string | null) => {
+    setViewSelection({ key: scopeKey, id: nextId });
+    writeStoredCrmView(slug, 'deals', nextId);
+    syncCrmViewUrl(nextId);
+  };
+  const dealPresets = useMemo<readonly ViewPreset[]>(
+    () => [
+      { id: 'preset:mine', label: t('presets.mine'), filters: { v: 1, all: [{ field: 'owner', op: 'is_me' }] } },
+      { id: 'preset:overdue', label: t('presets.overdue'), filters: { v: 1, all: [{ field: 'expected_close', op: 'overdue' }] } },
+      {
+        id: 'preset:closing-soon',
+        label: t('presets.closingSoon'),
+        filters: { v: 1, all: [{ field: 'expected_close', op: 'within_next_days', value: DEAL_SOON_DAYS }] },
+      },
+    ],
+    [t],
+  );
   const filters: FilterAst = dealFilterToAst(bar);
   const filtered = filters.all.length > 0;
   // The search waits for a pause in typing; the rest of the bar applies at once.
@@ -287,7 +349,15 @@ export function DealsPage() {
   });
   const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' || view === 'reports' });
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' || view === 'reports' || stagesOpen });
+  const dealCountsByStage = useMemo(() => {
+    if (!plainBoard.data) return undefined;
+    const counts = new Map<string, number>();
+    for (const col of plainBoard.data.columns) {
+      counts.set(col.stage.id, col.count);
+    }
+    return counts;
+  }, [plainBoard.data]);
   const noDeals =
     view === 'board'
       ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data)
@@ -392,9 +462,16 @@ export function DealsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {canManage && !noDeals && (view === 'board' || view === 'list') && (
-            <Link to="/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="deals-edit-stages-btn"
+              className={`shrink-0 ${PHONE_TARGET}`}
+              onClick={() => setStagesOpen(true)}
+            >
               {t('editStages')}
-            </Link>
+            </Button>
           )}
           {canEdit && !noDeals && (view === 'board' || view === 'list') && (
             <Button
@@ -471,8 +548,18 @@ export function DealsPage() {
               members={members}
               view={view === 'board' ? 'board' : 'list'}
               leading={
-                <div className="[&>div]:mb-0">
-                  <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />
+                <div className="min-w-0 max-w-full [&>div]:mb-0">
+                  <ViewTabs
+                    key={`deals:${slug}`}
+                    scope={SCOPE}
+                    filters={filters}
+                    sort={sort}
+                    onApply={applyView}
+                    clearKey={viewClear}
+                    presets={dealPresets}
+                    activeViewId={activeViewId}
+                    onActiveViewChange={handleActiveViewChange}
+                  />
                 </div>
               }
             />
@@ -524,6 +611,14 @@ export function DealsPage() {
         initialStageId={createDialog.initialStageId ?? null}
       />
       <DealImportDialog open={importOpen} onOpenChange={setImportOpen} stages={stageList} />
+      {canManage && (
+        <PipelineStagesDialog
+          open={stagesOpen}
+          onOpenChange={setStagesOpen}
+          slug={slug}
+          dealCountsByStage={dealCountsByStage}
+        />
+      )}
     </div>
   );
 }

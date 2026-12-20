@@ -97,9 +97,12 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   });
 
   await test.step('the owner sets the days, within 7 to 60', async () => {
-    // The setting sits in Settings, "Quy trình bán hàng" (#3647), a link from the Deals screen.
+    // "Sửa giai đoạn" opens the in-place PipelineStagesDialog, which links to full Sales Settings (#10660).
     await page.getByRole('tab', { name: 'Bảng' }).click();
-    await page.getByRole('link', { name: 'Sửa giai đoạn' }).click();
+    await page.getByRole('button', { name: 'Sửa giai đoạn' }).click();
+    const stagesDialog = page.getByTestId('pipeline-stages-dialog');
+    await expect(stagesDialog).toBeVisible();
+    await stagesDialog.getByTestId('pipeline-stages-settings-link').click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#sales-process$`));
     const setting = page.getByTestId('stale-setting');
     await expect(setting.getByLabel('Số ngày')).toHaveValue('14');
