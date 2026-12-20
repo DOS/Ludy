@@ -366,11 +366,12 @@ function ProjectRetainerMonthEndBriefDialogContent({
       return;
     }
     if (pendingAction.kind === 'rollover_cycle') {
-      const matched = brief.collectionBottlenecks.find(
-        (b) => b.projectId === pendingAction.projectId,
+      const hasUnmaterializedCurrent = brief.collectionBottlenecks.some(
+        (b) => b.projectId === pendingAction.projectId && !b.milestoneMaterialized,
       );
-      const target: ProjectRetainerBatchRolloverTarget =
-        matched && !matched.milestoneMaterialized ? 'current_month' : 'next_month';
+      const target: ProjectRetainerBatchRolloverTarget = hasUnmaterializedCurrent
+        ? 'current_month'
+        : 'next_month';
       rolloverMutation.mutate({
         billingMonth: brief.billingMonth,
         projectIds: [pendingAction.projectId],

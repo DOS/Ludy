@@ -290,7 +290,7 @@ const SAMPLE_BRIEF: ProjectRetainerMonthEndBriefResult = {
       currency: 'VND',
       amount: '15000000',
       dueOn: '2026-12-25',
-      billingStatus: 'ready_to_bill',
+      billingStatus: 'accepted',
       billingProposalId: null,
       billingReadyToPropose: true,
       milestoneMaterialized: true,

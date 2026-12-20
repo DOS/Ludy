@@ -90,7 +90,7 @@ function makeSource(
         currency: 'VND',
         amount: '15000000',
         dueOn: '2026-12-25',
-        billingStatus: 'ready_to_bill',
+        billingStatus: 'accepted',
         billingProposalId: null,
         billingReadyToPropose: true,
         milestoneMaterialized: true,
@@ -215,8 +215,8 @@ describe('project-retainer-month-end-brief-ai (Wave 35D Slice 3)', () => {
     let calls = 0;
     const meteredFeatures: string[] = [];
     const meter: AiMeter = {
-      admit: async (_orgId, feature) => {
-        meteredFeatures.push(feature);
+      admit: async (call) => {
+        meteredFeatures.push(call.feature);
       },
       record: async () => {},
     };

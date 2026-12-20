@@ -1082,9 +1082,17 @@ const BRIEF_BOTTLENECK_PRIORITY: Record<ProjectRetainerMonthEndBriefBottleneckKi
   high_30d_unbilled: 3,
 };
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    out += code < 0x20 || code === 0x7f ? ' ' : raw[i];
+  }
+  return out;
+}
+
 function sanitizeBriefLabel(raw: string, fallback: string, maxLen = 80): string {
-  const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+  const cleaned = stripControlChars(raw)
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[`<>]/g, '')
     .replace(/\s+/g, ' ')
@@ -1196,9 +1204,10 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       return makeEmpty(false);
     }
 
-    const consoleData = await loadRetainerMonthEndConsole(ctx, {
-      ...(input.billingMonth !== undefined ? { billingMonth: input.billingMonth } : {}),
-    });
+    const consoleData = await loadRetainerMonthEndConsole(
+      ctx,
+      input.billingMonth !== undefined ? { billingMonth: input.billingMonth } : {},
+    );
 
     const isOrgManager = ctx.role === 'owner' || ctx.role === 'admin';
     const managedRows = consoleData.rows.filter((r) => r.canManage);
@@ -1351,19 +1360,26 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
     const bottleneckByKey = new Map<string, ProjectRetainerBriefCollectionBottleneckItem>();
     for (const row of managedRows) {
       const feeDec = row.feeAmount !== null ? money(row.feeAmount) : ZERO;
-      if (!feeDec.gt(ZERO)) continue;
       const currency: ProjectBudgetCurrency = row.feeCurrency ?? 'VND';
       const sopPending = row.pendingPlaybookCount + row.pendingTemplateCount;
+      const hasOpsWork =
+        !row.milestoneMaterialized || !row.nextMilestoneMaterialized || sopPending > 0;
+      if (!feeDec.gt(ZERO) && !hasOpsWork) continue;
 
       let kind: ProjectRetainerMonthEndBriefBottleneckKind | null = null;
       if (row.billingPending && row.billingDueOn !== null && row.billingDueOn < asOfDate) {
         kind = 'billing_overdue';
-      } else if (row.billingStatus === 'ready_to_bill' && row.billingPending) {
+      } else if (
+        (row.billingStatus === 'accepted' || row.billingStatus === 'ready_for_acceptance') &&
+        row.billingPending
+      ) {
         kind = 'accepted_unbilled';
       } else if (!row.milestoneMaterialized) {
         kind = 'unmaterialized_cycle';
       } else if (row.billingPending) {
         kind = 'accepted_unbilled';
+      } else if (!row.nextMilestoneMaterialized || sopPending > 0) {
+        kind = 'unmaterialized_cycle';
       }
 
       if (kind === null) continue;
@@ -1377,7 +1393,7 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
           : null,
         kind,
         currency,
-        amount: row.feeAmount!,
+        amount: row.feeAmount ?? '0',
         dueOn: row.billingDueOn ?? row.endOn,
         billingStatus: row.billingStatus,
         billingProposalId: row.billingProposalId,

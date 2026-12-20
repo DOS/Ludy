@@ -161,7 +161,6 @@ suite('Projects Wave 35D Slice 3: Metered @Vy Month-End Retainer Brief on PG17 (
       await exec<{ partyId: string }>(owner, 'kernel.party.create', {
         kind: 'organization',
         name: 'SecretClient Corp',
-        taxCode: '0319000999',
         email: `secret-client-${tag}@example.com`,
       })
     ).partyId;
@@ -333,8 +332,8 @@ suite('Projects Wave 35D Slice 3: Metered @Vy Month-End Retainer Brief on PG17 (
     // Metered @Vy AI call through InboxReader + withAiScope records feature 'projects.retainer_month_end_brief'.
     const meteredFeatures: string[] = [];
     const meter: AiMeter = {
-      admit: async (_oid, feature) => {
-        meteredFeatures.push(feature);
+      admit: async (call) => {
+        meteredFeatures.push(call.feature);
       },
       record: async () => {},
     };
