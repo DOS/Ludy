@@ -15,6 +15,7 @@ import {
   zEmailBlocks,
   zEmailSequenceCreateCall,
   zEmailSequenceDecideCall,
+  zEmailSequenceFunnelInput,
   zEmailSequenceGetInput,
   zEmailSequenceListInput,
   zEmailSequenceRefCall,
@@ -26,6 +27,7 @@ import {
   type EmailSequenceEnrollmentCounts,
   type EmailSequenceEnrollmentStatus,
   type EmailSequenceEnrollmentView,
+  type EmailSequenceFunnel,
   type EmailSequenceList,
   type EmailSequenceStatus,
   type EmailSequenceStepInput,
@@ -47,6 +49,7 @@ import {
   type CampaignRenderContextResult,
 } from './campaigns.ts';
 import {
+  computeSequenceFunnel,
   normalizeAndValidateUtmConfig,
   normalizeCampaignSubject,
   renderEmailTemplate,
@@ -55,6 +58,7 @@ import {
   slugifyUtmParam,
   utmHashSegment,
   type MarketingFooterContext,
+  type SequenceFunnelStepDeliveryMetrics,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
 
@@ -63,6 +67,13 @@ const MEMBERS = ['owner', 'admin', 'member'] as const;
 const ADMINS = ['owner', 'admin'] as const;
 
 const ENROLLMENT_LIST_LIMIT = 100;
+const SEQUENCE_FUNNEL_MAX_ENROLLMENTS = 5000;
+const STOPPED_ENROLLMENT_STATUSES: readonly EmailSequenceEnrollmentStatus[] = [
+  'stopped_unsubscribed',
+  'stopped_replied',
+  'stopped_suppressed',
+  'stopped_manual',
+];
 const DEFER_DOMAIN_MS = 15 * 60_000;
 const DEFER_CAP_MS = 60 * 60_000;
 
@@ -1834,6 +1845,190 @@ export const emailSequenceRenderContext = defineQuery({
   },
 });
 
+export const emailSequenceFunnel = defineQuery({
+  name: 'email.sequence.funnel',
+  input: zEmailSequenceFunnelInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<EmailSequenceFunnel> => {
+    // Query 1: sequence header, topic name, and ordered steps (max 10 steps).
+    const { rows: headerRows } = await sql<{
+      seq_id: string;
+      seq_name: string;
+      seq_status: string;
+      topic_name: string;
+      stop_on_reply: boolean;
+      stop_on_unsubscribe: boolean;
+      step_id: string | null;
+      step_order: number | null;
+      delay_hours: number | null;
+      subject: string | null;
+    }>`
+      SELECT
+        s.id AS seq_id,
+        s.name AS seq_name,
+        s.status AS seq_status,
+        t.name AS topic_name,
+        s.stop_on_reply,
+        s.stop_on_unsubscribe,
+        st.id AS step_id,
+        st.step_order,
+        st.delay_hours,
+        st.subject
+      FROM ludy_email.sequence s
+      JOIN ludy_email.topic t
+        ON t.org_id = s.org_id
+       AND t.id = s.topic_id
+      LEFT JOIN ludy_email.sequence_step st
+        ON st.org_id = s.org_id
+       AND st.sequence_id = s.id
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.id = ${input.sequenceId}::uuid
+      ORDER BY st.step_order ASC NULLS LAST`.execute(ctx.trx);
+
+    const first = headerRows[0];
+    if (!first) {
+      throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    }
+
+    const stepsMeta = headerRows
+      .filter((r) => r.step_id !== null && r.step_order !== null)
+      .map((r) => ({
+        stepId: r.step_id!,
+        stepOrder: Number(r.step_order),
+        delayHours: Number(r.delay_hours ?? 0),
+        subject: r.subject ?? '',
+      }));
+
+    // Query 2: bounded enrollments (LIMIT 5001 to detect truncation) using sequence_enrollment_sequence_status_idx.
+    const nowMs = Date.now();
+    const cutoff =
+      input.dateRange === '7d'
+        ? new Date(nowMs - 7 * 86_400_000)
+        : input.dateRange === '30d'
+          ? new Date(nowMs - 30 * 86_400_000)
+          : input.dateRange === '90d'
+            ? new Date(nowMs - 90 * 86_400_000)
+            : null;
+
+    let enrQuery = ctx.trx
+      .selectFrom('ludy_email.sequence_enrollment')
+      .select(['id', 'status', 'current_step'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', '=', first.seq_id);
+
+    if (cutoff) {
+      enrQuery = enrQuery.where('enrolled_at', '>=', cutoff);
+    }
+    if (input.statusFilter === 'stopped') {
+      enrQuery = enrQuery.where('status', 'in', [...STOPPED_ENROLLMENT_STATUSES]);
+    } else if (input.statusFilter !== 'all') {
+      enrQuery = enrQuery.where('status', '=', input.statusFilter);
+    }
+
+    const rawEnrollments = await enrQuery
+      .orderBy('enrolled_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(SEQUENCE_FUNNEL_MAX_ENROLLMENTS + 1)
+      .execute();
+
+    const truncated = rawEnrollments.length > SEQUENCE_FUNNEL_MAX_ENROLLMENTS;
+    const boundedEnrollments = truncated ? rawEnrollments.slice(0, SEQUENCE_FUNNEL_MAX_ENROLLMENTS) : rawEnrollments;
+
+    // Query 3: step-attributed delivery and mail_event aggregates (using mail_message_source_idx & mail_event_message_idx).
+    // Handles post-30d mail_retention_purge payload strip via ROW_NUMBER() fallback per enrollment.
+    let deliveryByStep: SequenceFunnelStepDeliveryMetrics[] = [];
+    if (boundedEnrollments.length > 0) {
+      const enrollmentIds = boundedEnrollments.map((e) => e.id);
+      const { rows: deliveryRows } = await sql<{
+        step_order: number;
+        sent_cnt: string;
+        delivered_cnt: string;
+        bounced_cnt: string;
+        hard_bounced_cnt: string;
+        soft_bounced_cnt: string;
+        complained_cnt: string;
+        queued_cnt: string;
+        failed_cnt: string;
+      }>`
+        WITH msg_steps AS (
+          SELECT
+            m.id,
+            m.status,
+            COALESCE(
+              CASE WHEN (m.payload->>'stepOrder') ~ '^[0-9]+$' THEN (m.payload->>'stepOrder')::int END,
+              ROW_NUMBER() OVER (PARTITION BY m.source_id ORDER BY m.created_at ASC, m.id ASC)::int
+            ) AS step_order
+          FROM ludy_kernel.mail_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.source = 'email.sequence'
+            AND m.source_id = ANY(${enrollmentIds}::uuid[])
+        ),
+        msg_events AS (
+          SELECT
+            e.message_id,
+            BOOL_OR(e.kind = 'delivered') AS has_delivered,
+            BOOL_OR(e.kind = 'bounce_hard') AS has_hard_bounce,
+            BOOL_OR(e.kind = 'bounce_soft') AS has_soft_bounce,
+            BOOL_OR(e.kind = 'complaint') AS has_complaint
+          FROM ludy_kernel.mail_event e
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.message_id IN (SELECT id FROM msg_steps)
+          GROUP BY e.message_id
+        )
+        SELECT
+          ms.step_order,
+          pg_catalog.count(CASE WHEN ms.status IN ('sent', 'delivered', 'bounced', 'complained') THEN 1 END)::text AS sent_cnt,
+          pg_catalog.count(CASE WHEN COALESCE(me.has_delivered, false) OR ms.status = 'delivered' THEN 1 END)::text AS delivered_cnt,
+          pg_catalog.count(CASE WHEN COALESCE(me.has_hard_bounce, false) OR COALESCE(me.has_soft_bounce, false) OR ms.status = 'bounced' THEN 1 END)::text AS bounced_cnt,
+          pg_catalog.count(CASE WHEN COALESCE(me.has_hard_bounce, false) THEN 1 END)::text AS hard_bounced_cnt,
+          pg_catalog.count(CASE WHEN COALESCE(me.has_soft_bounce, false) THEN 1 END)::text AS soft_bounced_cnt,
+          pg_catalog.count(CASE WHEN COALESCE(me.has_complaint, false) OR ms.status = 'complained' THEN 1 END)::text AS complained_cnt,
+          pg_catalog.count(CASE WHEN ms.status IN ('queued', 'sending') THEN 1 END)::text AS queued_cnt,
+          pg_catalog.count(CASE WHEN ms.status IN ('failed', 'ambiguous') THEN 1 END)::text AS failed_cnt
+        FROM msg_steps ms
+        LEFT JOIN msg_events me ON me.message_id = ms.id
+        GROUP BY ms.step_order
+        ORDER BY ms.step_order ASC`.execute(ctx.trx);
+
+      deliveryByStep = deliveryRows.map((row) => ({
+        stepOrder: Number(row.step_order),
+        sent: Number(row.sent_cnt ?? '0'),
+        delivered: Number(row.delivered_cnt ?? '0'),
+        bounced: Number(row.bounced_cnt ?? '0'),
+        hardBounced: Number(row.hard_bounced_cnt ?? '0'),
+        softBounced: Number(row.soft_bounced_cnt ?? '0'),
+        complained: Number(row.complained_cnt ?? '0'),
+        queued: Number(row.queued_cnt ?? '0'),
+        failed: Number(row.failed_cnt ?? '0'),
+      }));
+    }
+
+    return computeSequenceFunnel({
+      sequence: {
+        id: first.seq_id,
+        name: first.seq_name,
+        status: first.seq_status as EmailSequenceStatus,
+        topicName: first.topic_name,
+        stepCount: stepsMeta.length,
+        stopOnReply: Boolean(first.stop_on_reply),
+        stopOnUnsubscribe: Boolean(first.stop_on_unsubscribe),
+      },
+      filters: {
+        dateRange: input.dateRange,
+        statusFilter: input.statusFilter,
+        language: input.language,
+      },
+      truncated,
+      steps: stepsMeta,
+      enrollments: boundedEnrollments.map((e) => ({
+        status: e.status as EmailSequenceEnrollmentStatus,
+        currentStep: Number(e.current_step),
+      })),
+      deliveryByStep,
+    });
+  },
+});
+
 export const sequenceCommands = [
   emailSequenceCreate,
   emailSequenceUpdate,
@@ -1845,4 +2040,4 @@ export const sequenceCommands = [
   emailSequenceDispatchEnrollment,
 ];
 
-export const sequenceQueries = [emailSequenceList, emailSequenceGet, emailSequenceRenderContext];
+export const sequenceQueries = [emailSequenceList, emailSequenceGet, emailSequenceRenderContext, emailSequenceFunnel];

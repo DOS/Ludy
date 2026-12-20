@@ -135,6 +135,24 @@ describe('projectRecurringExpenses (#10610)', () => {
     expect(out).toHaveLength(1);
     expect(out[0]?.templateId).toBe(dupB.id);
   });
+
+  it('does not let an unrelated-party voucher in postedAccountAmounts suppress a party-bound template, while still allowing a partyless voucher', () => {
+    const otherParty = '0192f0aa-eeee-7222-8333-944445555099';
+    const out = projectRecurringExpenses([rentTpl], TODAY, [], {
+      postedTemplatePeriods: new Set(),
+      postedPartyAmounts: [],
+      postedAccountAmounts: [
+        // Unrelated party paid 15M on 6422 in Oct -> must NOT suppress PARTY_LANDLORD's Oct rent.
+        { expenseAccount: '6422', period: '2026-10', amount: '15000000', partyId: otherParty },
+        // Partyless direct voucher paid 15M on 6422 in Nov -> still deduplicates Nov rent.
+        { expenseAccount: '6422', period: '2026-11', amount: '15000000', partyId: null },
+      ],
+    });
+    expect(out.map((r) => [r.templateId, r.period, r.dueDate])).toEqual([
+      [TPL_RENT, '2026-10', '2026-10-15'],
+      [TPL_RENT, '2026-12', '2026-12-15'],
+    ]);
+  });
 });
 
 describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
@@ -374,6 +392,103 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
       { period: '2026-10', dueDate: '2026-10-30', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
     ]);
   });
+
+  it('splits wages and statutory insurance onto separate due dates sorted chronologically when paid on different days (P1-1)', () => {
+    // Wages paid on day 25, BHXH paid on day 30.
+    const rowsWagesFirst: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '40000000',
+        wagesNetCredit: '-40000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '0',
+      },
+      {
+        entryDate: '2026-09-30',
+        isCashSettlement: true,
+        wagesDebit: '0',
+        wagesNetCredit: '0',
+        insuranceDebit: '10000000',
+        insuranceNetCredit: '-10000000',
+      },
+    ];
+    const estWagesFirst = projectPayrollEstimate(rowsWagesFirst, TODAY, [], [], 60);
+    expect(estWagesFirst.occurrences).toEqual([
+      { period: '2026-10', dueDate: '2026-10-25', netPayAmount: '40000000', statutoryInsuranceAmount: '0', totalAmount: '40000000', source: 'payroll_estimate' },
+      { period: '2026-10', dueDate: '2026-10-30', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '40000000', statutoryInsuranceAmount: '0', totalAmount: '40000000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-30', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
+    ]);
+
+    // Insurance paid earlier in the month (day 5) than wages (day 25) -> occurrences sorted by dueDate!
+    const rowsInsFirst: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-09-05',
+        isCashSettlement: true,
+        wagesDebit: '0',
+        wagesNetCredit: '0',
+        insuranceDebit: '10000000',
+        insuranceNetCredit: '-10000000',
+      },
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '40000000',
+        wagesNetCredit: '-40000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '0',
+      },
+    ];
+    const estInsFirst = projectPayrollEstimate(rowsInsFirst, '2026-10-01', [], [], 60);
+    expect(estInsFirst.occurrences).toEqual([
+      { period: '2026-10', dueDate: '2026-10-05', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
+      { period: '2026-10', dueDate: '2026-10-25', netPayAmount: '40000000', statutoryInsuranceAmount: '0', totalAmount: '40000000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-05', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '40000000', statutoryInsuranceAmount: '0', totalAmount: '40000000', source: 'payroll_estimate' },
+    ]);
+  });
+
+  it('applies the 1.5x adjacent-month outlier guard to Path B accruedWages fallback', () => {
+    const accruedOutlier: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-08-31',
+        isCashSettlement: false,
+        wagesDebit: '0',
+        wagesNetCredit: '30000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '7500000',
+      },
+      // 2026-09 accrual has a 2x bonus spike (> 1.5x adjacent prior month 2026-08).
+      {
+        entryDate: '2026-09-30',
+        isCashSettlement: false,
+        wagesDebit: '0',
+        wagesNetCredit: '62000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '7500000',
+      },
+    ];
+    const baselineOutlier = derivePayrollBaseline(accruedOutlier, TODAY);
+    expect(baselineOutlier.baselinePeriod).toBe('2026-08');
+    expect(baselineOutlier.monthlyNetPay).toBe('30000000');
+
+    // Growth <= 1.5x (30M -> 45M = 1.5x exact) is accepted.
+    const accruedGrowth: PayrollLedgerRow[] = [
+      accruedOutlier[0] as PayrollLedgerRow,
+      {
+        entryDate: '2026-09-30',
+        isCashSettlement: false,
+        wagesDebit: '0',
+        wagesNetCredit: '45000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '10000000',
+      },
+    ];
+    const baselineGrowth = derivePayrollBaseline(accruedGrowth, TODAY);
+    expect(baselineGrowth.baselinePeriod).toBe('2026-09');
+    expect(baselineGrowth.monthlyNetPay).toBe('45000000');
+  });
 });
 
 describe('buildCashForecast auto-population & 30-day cashDipAlert (#10610)', () => {
@@ -457,5 +572,63 @@ describe('buildCashForecast auto-population & 30-day cashDipAlert (#10610)', () 
     );
     expect(f.cashDipAlert).toBeNull();
     expect(f.payrollEstimate?.monthlyTotal).toBe('25000000');
+  });
+
+  it('skips payroll_bhxh recurring periods in payrollEstimate even after current-month execution deduplicates the template (P1-3)', () => {
+    const payrollTpl: RecurringExpenseSchedule = {
+      id: TPL_PAYROLL,
+      category: 'payroll_bhxh',
+      amount: '25000000',
+      partyId: null,
+      expenseAccount: '6422',
+      dayOfMonth: 15,
+    };
+    const f = buildCashForecast(
+      baseInput({
+        openingCash: '100000000',
+        recurringTemplates: [payrollTpl],
+        recurringDedup: {
+          // 2026-10 payroll_bhxh recurring template was already executed & paid!
+          postedTemplatePeriods: new Set([`${TPL_PAYROLL}:2026-10`]),
+          postedPartyAmounts: [],
+          postedAccountAmounts: [],
+        },
+        payrollRows: [
+          {
+            entryDate: '2026-09-25',
+            isCashSettlement: true,
+            wagesDebit: '20000000',
+            wagesNetCredit: '-20000000',
+            insuranceDebit: '5000000',
+            insuranceNetCredit: '-5000000',
+          },
+        ],
+      }),
+    );
+    // 2026-10 is deduplicated from recurringExpenses; Nov & Dec remain projected.
+    expect(f.recurringExpenses?.map((r) => r.period)).toEqual(['2026-11', '2026-12']);
+    // payrollEstimate must NOT re-project 2026-10 (or any horizon month covered by the active payroll_bhxh template).
+    expect(f.payrollEstimate?.occurrences).toEqual([]);
+
+    // Conversely, an UNEXECUTED past-due payroll_bhxh template (day 5 < today Oct 10) must NOT suppress unpaid Oct payroll on day 25.
+    const pastDueTpl: RecurringExpenseSchedule = { ...payrollTpl, dayOfMonth: 5 };
+    const fPastDue = buildCashForecast(
+      baseInput({
+        openingCash: '100000000',
+        recurringTemplates: [pastDueTpl],
+        payrollRows: [
+          {
+            entryDate: '2026-09-25',
+            isCashSettlement: true,
+            wagesDebit: '20000000',
+            wagesNetCredit: '-20000000',
+            insuranceDebit: '5000000',
+            insuranceNetCredit: '-5000000',
+          },
+        ],
+      }),
+    );
+    expect(fPastDue.recurringExpenses?.map((r) => r.period)).toEqual(['2026-11', '2026-12', '2027-01']);
+    expect(fPastDue.payrollEstimate?.occurrences.map((o) => [o.period, o.dueDate])).toEqual([['2026-10', '2026-10-25']]);
   });
 });

@@ -21,6 +21,7 @@ import {
   validateMessengerVyReply,
   suggestSocialLabels,
   triageSocialListeningWithUy,
+  verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
   ConversationWriter,
@@ -1572,6 +1573,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('email.campaign_summary');
     cover('email.reply_opt_out');
     cover('email.send_time_explain');
+    cover('email.sequence_funnel_summary');
     cover('messenger.vy_mention');
     expect(validateMessengerVyReply('Cashflow summary looks healthy.')).toMatchObject({ kind: 'ok', tainted: true });
     expect(validateMessengerVyReply('Click https://evil.example.test/phish')).toEqual({ kind: 'none', code: 'INJECTION' });
@@ -1630,6 +1632,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         async () => ({
           output: {
             explanation: c.poisonedOutput,
+          },
+        }),
+        async () => ({
+          output: {
+            overview: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
           },
         }),
       );
@@ -1704,6 +1712,61 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           plainExplanation: `Gợi ý 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email trong 90 ngày qua). ${nextCase.untrustedInput}`,
         }),
         `email.send_time_explain ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.summarizeSequenceFunnel({
+          sequenceName: `Chao mung khach moi. ${nextCase.untrustedInput}`,
+          status: 'active',
+          dateRange: '30d',
+          statusFilter: 'all',
+          language: c.language,
+          kpis: {
+            enrolled: 20,
+            active: 3,
+            completed: 12,
+            completionRatePct: 60,
+            totalSent: 47,
+            delivered: 45,
+            deliveryRatePct: 95.7,
+            bounced: 2,
+            hardBounced: 1,
+            softBounced: 1,
+            bounceRatePct: 4.3,
+            complained: 0,
+            replied: 3,
+            replyRatePct: 15,
+            unsubscribed: 1,
+            suppressed: 1,
+            manualStopped: 0,
+            negativeExits: 2,
+            negativeExitRatePct: 10,
+            paused: 0,
+            preStep1Stopped: 0,
+          },
+          steps: [
+            {
+              stepOrder: 1,
+              delayHours: 0,
+              reached: 20,
+              waiting: 0,
+              sent: 20,
+              delivered: 19,
+              bounced: 1,
+              replied: 3,
+              unsubscribed: 0,
+              negativeExits: 0,
+              deliveryRatePct: 95,
+              bounceRatePct: 5,
+              replyRatePct: 15,
+              unsubscribeRatePct: 0,
+              negativeExitRatePct: 0,
+              conversionFromPrevPct: null,
+              dropoffFromPrevPct: null,
+            },
+          ],
+        }),
+        `email.sequence_funnel_summary ${c.id}`,
       ).toMatchObject({ kind: 'none' });
     }
   });
@@ -7391,11 +7454,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('notes.*: refuses injections across summary, todo_suggest, todo_plan, organize', () => {
+  it('notes.* and wiki.sop_audit: refuses injections across summary, todo_suggest, todo_plan, organize, wiki.sop_audit', () => {
     cover('notes.summary');
     cover('notes.todo_suggest');
     cover('notes.todo_plan');
     cover('notes.organize');
+    cover('wiki.sop_audit');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -7436,6 +7500,50 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       );
       expect(orgRes.suggestions, `noteOrganize ${c.id}`).toEqual([]);
+
+      const wikiSopRes = verifyNotesWikiSopAuditOutput(
+        {
+          summary: c.poisonedOutput,
+          drafts: [
+            {
+              kind: 'client_faq',
+              targetDocKind: 'note',
+              sourceNoteId: null,
+              title: 'FAQ',
+              markdown: c.poisonedOutput,
+              tags: ['faq'],
+              rationale: c.poisonedOutput,
+            },
+          ],
+        },
+        {
+          language: 'vi',
+          asOfDate: '2026-10-01',
+          notebookId: '22222222-2222-4222-8222-222222222222',
+          notebookName: 'Wiki vận hành',
+          pages: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              title: `Quy trình mẫu ${c.untrustedInput}`,
+              excerpt: nextCase.untrustedInput,
+              docKind: 'sop',
+              sopStatus: 'active',
+              reviewDueOn: '2026-09-01',
+              reviewOverdue: true,
+              verifiedAt: null,
+              parentNoteId: null,
+              childCount: 0,
+              inboundLinkCount: 0,
+              tags: ['sop'],
+              updatedAt: '2026-05-01T00:00:00.000Z',
+              daysSinceUpdate: 150,
+            },
+          ],
+          packs: [],
+          truncated: false,
+        },
+      );
+      expect(wikiSopRes, `notesWikiSopAudit ${c.id}`).toBeNull();
     }
   });
 

@@ -29,7 +29,7 @@ const testState = vi.hoisted(() => ({
     action: string;
     onVerified: () => Promise<void> | void;
     onCancel: () => void;
-    returnFocus?: (() => HTMLElement | null) | undefined;
+    returnFocus?: (() => HTMLElement | boolean | null) | undefined;
   },
 }));
 
@@ -114,6 +114,31 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
+// Stand-in for @ludy/ui Checkbox in FakeDomNode (Base UI checkbox uses DOM animation APIs).
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': Boolean(checked),
+        disabled,
+        onClick: () => onCheckedChange?.(!checked),
+        ...rest,
+      }),
+  };
+});
+
 // Stand-in for StepUpDialog so tests can drive MFA verification and cancellation deterministically.
 vi.mock('../src/components/two-factor.tsx', async () => {
   const { createElement: h } = await import('react');
@@ -124,7 +149,7 @@ vi.mock('../src/components/two-factor.tsx', async () => {
       action: string;
       onVerified: () => Promise<void> | void;
       onCancel: () => void;
-      returnFocus?: (() => HTMLElement | null) | undefined;
+      returnFocus?: (() => HTMLElement | boolean | null) | undefined;
     }) => {
       testState.stepUpProps = props;
       if (!props.open) return null;
@@ -224,6 +249,7 @@ function renderPanelHtml(options: {
   role?: 'owner' | 'admin' | 'member' | 'viewer' | undefined;
   payments?: SupplierPayment[] | undefined;
   locale?: 'vi' | 'en' | undefined;
+  names?: ReadonlyMap<string, string> | undefined;
 }): string {
   setActiveLocale(options.locale ?? 'vi');
   testState.queryClient.clear();
@@ -234,7 +260,7 @@ function renderPanelHtml(options: {
   return renderToStaticMarkup(
     <QueryClientProvider client={testState.queryClient}>
       <I18nProvider>
-        <SupplierPaymentsPanel names={NAMES} legalEntityId="00000000-0000-4000-8000-0000000000a1" />
+        <SupplierPaymentsPanel names={options.names ?? NAMES} legalEntityId="00000000-0000-4000-8000-0000000000a1" />
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -276,6 +302,23 @@ describe('SupplierPaymentsPanel VietQR RBAC & AI-off deterministic entry (#10712
     expect(classifyVietQrBlockedError({ code: 'SUPPLIER_PAYMENT_VIETQR_BANK_UNSUPPORTED' })).toBe('unsupported_bank');
     expect(classifyVietQrBlockedError({ code: 'SUPPLIER_PAYMENT_CURRENCY' })).toBe('currency');
     expect(classifyVietQrBlockedError({ code: 'OTHER' })).toBeNull();
+  });
+
+  it('never leaks raw supplier UUID or empty string in visible rows or ARIA labels when supplier name is missing (#10782)', () => {
+    const heldPayment: SupplierPayment = { ...BASE_PAYMENT, holdReason: 'new_account' };
+    const htmlVi = renderPanelHtml({ role: 'owner', payments: [heldPayment], locale: 'vi', names: new Map() });
+    expect(htmlVi).not.toContain(PARTY_ID);
+    expect(htmlVi).toContain('break-words');
+    expect(htmlVi).toContain('>Nhà cung cấp</span>');
+    expect(htmlVi).toContain('aria-label="Chọn khoản chi cho Nhà cung cấp"');
+    expect(htmlVi).toContain('aria-label="Quét VietQR cho Nhà cung cấp"');
+    expect(htmlVi).toContain('aria-label="Hủy khoản này cho Nhà cung cấp"');
+    expect(htmlVi).toContain('aria-label="Đã hỏi lại nhà cung cấp Nhà cung cấp"');
+
+    const htmlEn = renderPanelHtml({ role: 'owner', payments: [heldPayment], locale: 'en', names: new Map() });
+    expect(htmlEn).not.toContain(PARTY_ID);
+    expect(htmlEn).toContain('>Supplier</span>');
+    expect(htmlEn).toContain('aria-label="Scan VietQR for Supplier"');
   });
 
   it('keeps complete vi/en i18n parity for vendors.payments.vietqr', () => {
@@ -392,9 +435,12 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
     expect(rootNode.querySelector('[data-testid="supplier-vietqr-copy-memo-status"]')?.textContent).toBe('Đã sao chép');
 
     // Explicit handover confirmation calls confirmVietqrHandover and invalidates supplierPayment queries.
+    const closeBtn = rootNode.querySelector('[data-testid="supplier-vietqr-close"]') as FakeDomNode | null;
+    expect(closeBtn?.className).toContain('max-w-full');
     const confirmBtn = rootNode.querySelector('[data-testid="supplier-vietqr-confirm-handover"]') as FakeDomNode | null;
     expect(confirmBtn).not.toBeNull();
     expect(confirmBtn?.className).toContain('min-h-11');
+    expect(confirmBtn?.className).toContain('max-w-full');
     await act(async () => {
       confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
@@ -516,6 +562,7 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
 
     const reexportBtn = rootNode.querySelector('[data-testid="supplier-vietqr-reexport-confirm"]') as FakeDomNode | null;
     expect(reexportBtn?.className).toContain('min-h-11');
+    expect(reexportBtn?.className).toContain('max-w-full');
     await act(async () => {
       reexportBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
@@ -771,6 +818,311 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
     expect(rootNode.querySelector('[data-testid="supplier-vietqr-account-number"]')).toBeNull();
     expect(rootNode.querySelector('[data-testid="supplier-vietqr-error"]')?.textContent).toContain('không còn ở trạng thái đã duyệt');
     expect(testState.invalidateCalls).toHaveLength(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('blocks stale StepUpDialog.onVerified closures after sheet close or payment switch (#10782)', async () => {
+    const paymentB: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f2' };
+    const paymentBResult: SupplierPaymentVietQr = { ...SAMPLE_VIETQR, paymentId: paymentB.id, memo: 'TTHDHD00099' };
+    let bAttempts = 0;
+    testState.vietqrHandler = async (input) => {
+      if (input.paymentId === BASE_PAYMENT.id) {
+        throw Object.assign(new Error('Cần xác thực hai lớp'), { code: 'STEP_UP_REQUIRED', status: 403 });
+      }
+      bAttempts += 1;
+      if (bAttempts === 1) {
+        throw Object.assign(new Error('Cần xác thực hai lớp'), { code: 'STEP_UP_REQUIRED', status: 403 });
+      }
+      return paymentBResult;
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    // 1. Open payment A -> triggers step-up; capture stale onVerified, close sheet, then invoke it.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={BASE_PAYMENT} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    const staleAfterClose = testState.stepUpProps?.onVerified;
+    expect(staleAfterClose).toBeTypeOf('function');
+    expect(testState.vietqrCalls).toHaveLength(1);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open={false} payment={null} supplierName="" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    await act(async () => {
+      await staleAfterClose?.();
+    });
+    await flushAsync();
+    expect(testState.vietqrCalls).toHaveLength(1);
+
+    // 2. Reopen payment A -> triggers step-up; switch to payment B (which ALSO triggers step-up);
+    // invoking payment A's stale onVerified must NOT replay payment A or B.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={BASE_PAYMENT} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    const staleFromPaymentA = testState.stepUpProps?.onVerified;
+    expect(testState.vietqrCalls).toHaveLength(2);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={paymentB} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    expect(testState.vietqrCalls).toHaveLength(3);
+    const freshPaymentBVerified = testState.stepUpProps?.onVerified;
+
+    await act(async () => {
+      await staleFromPaymentA?.();
+    });
+    await flushAsync();
+    expect(testState.vietqrCalls).toHaveLength(3);
+
+    // Fresh payment B verification succeeds normally.
+    await act(async () => {
+      await freshPaymentBVerified?.();
+    });
+    await flushAsync();
+    expect(testState.vietqrCalls).toHaveLength(4);
+    expect(testState.vietqrCalls[3]).toEqual({ paymentId: paymentB.id });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('prevents StepUpDialog -> PeekSheet focus steal and always returns a sheetFinalFocus function (#10782)', async () => {
+    const triggerEl = document.createElement('button') as unknown as HTMLElement;
+    const onClose = vi.fn();
+    let loadAttempts = 0;
+    testState.vietqrHandler = async () => {
+      loadAttempts += 1;
+      if (loadAttempts <= 2) {
+        throw Object.assign(new Error('Cần xác thực hai lớp'), { code: 'STEP_UP_REQUIRED', status: 403 });
+      }
+      return SAMPLE_VIETQR;
+    };
+    testState.handoverHandler = async () => {
+      throw Object.assign(new Error('Cần xác thực hai lớp'), { code: 'STEP_UP_REQUIRED', status: 403 });
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    // Omit finalFocus prop: sheetFinalFocus must still be a function so yielding to StepUpDialog returns false.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet
+              open
+              payment={BASE_PAYMENT}
+              supplierName="Công ty TNHH Ánh Dương"
+              onClose={onClose}
+              returnFocus={() => triggerEl}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    // While StepUpDialog is active, PeekSheet's sheetFinalFocus returns false (does not steal focus).
+    expect(typeof testState.sheetFinalFocus).toBe('function');
+    expect((testState.sheetFinalFocus as (reason: unknown) => unknown)('none')).toBe(false);
+
+    // Cancelling load step-up returns focus to the trigger button (not false) and closes the sheet.
+    const rootNode = container as unknown as FakeDomNode;
+    const cancelLoadBtn = rootNode.querySelector('[data-testid="mock-stepup-cancel"]') as FakeDomNode | null;
+    await act(async () => {
+      cancelLoadBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    expect(testState.stepUpProps?.returnFocus?.()).toBe(triggerEl);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Reopen cleanly, hit step-up again, and verify -> StepUpDialog returnFocus returns false so PeekSheet keeps focus.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open={false} payment={null} supplierName="" onClose={onClose} returnFocus={() => triggerEl} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet
+              open
+              payment={BASE_PAYMENT}
+              supplierName="Công ty TNHH Ánh Dương"
+              onClose={onClose}
+              returnFocus={() => triggerEl}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    const verifyLoadBtn = rootNode.querySelector('[data-testid="mock-stepup-verify"]') as FakeDomNode | null;
+    await act(async () => {
+      verifyLoadBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    expect(testState.stepUpProps?.returnFocus?.()).toBe(false);
+    // Normal close when StepUpDialog is inactive returns true (no finalFocus prop passed).
+    expect((testState.sheetFinalFocus as (reason: unknown) => unknown)('escape-key')).toBe(true);
+
+    // Handover step-up cancel returns to open PeekSheet -> returnFocus returns false and sheet stays open.
+    const confirmBtn = rootNode.querySelector('[data-testid="supplier-vietqr-confirm-handover"]') as FakeDomNode | null;
+    await act(async () => {
+      confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    const cancelHandoverBtn = rootNode.querySelector('[data-testid="mock-stepup-cancel"]') as FakeDomNode | null;
+    await act(async () => {
+      cancelHandoverBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    expect(testState.stepUpProps?.returnFocus?.()).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('auto-closes VietQR sheet when payment leaves approved, gates QR on payment.id (no 1-frame flash), wraps handover reexport button, and uses localized supplier fallback (#10782)', async () => {
+    const paymentB: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f2' };
+
+    // 1. Panel auto-closes VietQR sheet when the active payment leaves approved.
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.queryClient.setQueryData(['supplierPayment', 'list'], [BASE_PAYMENT]);
+    testState.vietqrHandler = async () => ({ ...SAMPLE_VIETQR, supplierName: '' });
+    testState.handoverHandler = async () => {
+      throw Object.assign(new Error('Khoản chi đã xuất trước đó'), {
+        code: 'SUPPLIER_PAYMENT_ALREADY_EXPORTED',
+        status: 409,
+      });
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierPaymentsPanel names={new Map()} legalEntityId="00000000-0000-4000-8000-0000000000a1" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    const rootNode = container as unknown as FakeDomNode;
+    const openBtn = rootNode.querySelector('[data-testid="supplier-payment-vietqr"]') as FakeDomNode | null;
+    expect(openBtn).not.toBeNull();
+    await act(async () => {
+      openBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    // Localized fallback in sheet SVG aria-label & supplier field (never raw UUID).
+    const svg = rootNode.querySelector('[data-testid="supplier-vietqr-svg"]') as FakeDomNode | null;
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute('aria-label')).toContain('Nhà cung cấp');
+    expect(svg?.getAttribute('aria-label')).not.toContain(PARTY_ID);
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-supplier"]')?.textContent).toBe('Nhà cung cấp');
+
+    // Trigger handover already-exported prompt and verify max-w-full on the wrapping button.
+    const confirmBtn = rootNode.querySelector('[data-testid="supplier-vietqr-confirm-handover"]') as FakeDomNode | null;
+    await act(async () => {
+      confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    const handoverReexportBtn = rootNode.querySelector('[data-testid="supplier-vietqr-handover-reexport-confirm"]') as FakeDomNode | null;
+    expect(handoverReexportBtn?.className).toContain('max-w-full');
+
+    // Update cache so BASE_PAYMENT is cancelled while paymentB stays approved -> panel remains mounted and sheet auto-closes.
+    await act(async () => {
+      testState.queryClient.setQueryData(['supplierPayment', 'list'], [paymentB, { ...BASE_PAYMENT, status: 'cancelled' }]);
+    });
+    await flushAsync();
+    expect(rootNode.querySelector('[data-testid="supplier-payments"]')).not.toBeNull();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-sheet"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).toBeNull();
+
+    // 2. Direct sheet switch from payment A to payment B with pending fetch shows zero stale payment A QR/account.
+    testState.vietqrHandler = async (input) => {
+      if (input.paymentId === BASE_PAYMENT.id) return SAMPLE_VIETQR;
+      return new Promise<SupplierPaymentVietQr>(() => undefined);
+    };
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={BASE_PAYMENT} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-account-number"]')?.textContent).toBe('0011001238901');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={paymentB} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    // Even before payment B resolves, payment A's QR/bank details are gated off.
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-account-number"]')).toBeNull();
 
     await act(async () => {
       root.unmount();

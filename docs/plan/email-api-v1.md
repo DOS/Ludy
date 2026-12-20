@@ -1,6 +1,6 @@
 # External Email API v1 and Unified Organization API Keys
 
-> Specification for issues [#10368](https://github.com/DOS/Ludy/issues/10368) (Slice 1), [#10369](https://github.com/DOS/Ludy/issues/10369) (Slice 2), and [#10370](https://github.com/DOS/Ludy/issues/10370) (Slice 3) (2026-12-19 to 2026-12-20). Extends the Email module plan ([email.md](email.md)) and [ADR-0034](../adr/0034-outbound-email.md) with unified organization API keys (`ludy_kernel.api_key`), an external Email REST API (`/api/v1/email/*`), zero-PII Email MCP read tools, and signed outbound delivery webhooks suitable for one-person companies, SMEs, and self-hosted deployments.
+> Specification for issues [#10368](https://github.com/DOS/Ludy/issues/10368) (Slice 1), [#10369](https://github.com/DOS/Ludy/issues/10369) (Slice 2), [#10370](https://github.com/DOS/Ludy/issues/10370) (Slice 3), and [#10764](https://github.com/DOS/Ludy/issues/10764) (v1.2 discovery endpoints and in-app Playground) (2026-12-19 to 2026-12-20). Extends the Email module plan ([email.md](email.md)) and [ADR-0034](../adr/0034-outbound-email.md) with unified organization API keys (`ludy_kernel.api_key`), an external Email REST API (`/api/v1/email/*`), zero-PII Email MCP read tools, signed outbound delivery webhooks, read-only discovery endpoints, and an in-app API Playground suitable for one-person companies, SMEs, and self-hosted deployments.
 
 ## 1. Product decisions (owner decisions 2026-12-19)
 
@@ -107,3 +107,29 @@ Workspace owners and admins can register up to 10 HTTPS webhook endpoints per or
   - `email.unsubscribed` is enqueued only on actual transitions to `'unsubscribed'` for API-managed contacts (`ludy_email.contact_is_api_managed`: exists `consent_event.source = 'api'` or `mail_message.source = 'email.api_v1'`).
   - Database `CHECK` (`ludy_email.webhook_payload_ok`) and `emailWebhookBody` strictly allow only `eventId`, `eventType`, `occurredAt`, `orgId`, `status`, and opaque `messageId`/`bounceType` or `contactId`/`topicId` (or `ping` with `status: 'ok'`). Zero email addresses, subjects, or bodies ever enter payloads.
 - **Lifecycle controls:** Test pings are rate-limited to `1/minute` and `10/hour` per endpoint. Disabling an endpoint immediately drops its queued deliveries (`webhook_drop_on_disable` trigger). Endpoints failing consecutively for 7 days are automatically paused (`enabled = false, paused_reason = 'failing'`) until an admin fixes and re-enables them. `ludy_kernel.org_purge` removes `webhook_delivery` and `webhook_endpoint` in child-before-parent order.
+
+## 7. Discovery endpoints and In-App Playground (v1.2, #10764)
+
+External Email API v1.2 adds three read-only discovery endpoints under scope `email:read` and an owner/admin in-app Playground mounted at `/$slug/email?tab=api`.
+
+### 7.1 Read-only discovery endpoints (`email:read` scope)
+
+All three endpoints inherit every Slice 1 security invariant (`emailApiV1Guard`, query-token rejection `400`, per-IP `120/min` + peek-then-take per-key `60/min` rate limits, active tenant + `org_app_on('email')` + `entitledTo(entitlements, 'email')` -> identical opaque `404`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`) and read through `STABLE SECURITY DEFINER` functions granted exclusively to `ludy_app`:
+
+- **`GET /api/v1/email/templates`** (`ludy_email.api_v1_templates_list`):
+  - Query parameters: optional `slug`, optional `locale` (`vi` | `en`), `limit` (1..50, default 25), `offset` (0..500, default 0).
+  - Returns only active, published, custom transactional templates (`kind = 'transactional' AND api_slug IS NOT NULL AND published_version IS NOT NULL AND archived_at IS NULL`) joined strictly to the published snapshot (`template_version.version = template.published_version`), never unpublished draft edits, campaigns, system slots, or archived templates.
+  - Response `200 OK`: `{ templates: [{ id, apiSlug, name, locale, publishedVersion, subject, preheader, variables, publishedAt, updatedAt }], total, limit, offset }`, where `variables` is extracted deterministically (`{{([a-zA-Z0-9_]{1,40})}}`) from the published snapshot.
+- **`GET /api/v1/email/templates/:id`** (`ludy_email.api_v1_template_get`):
+  - Returns one published custom transactional API template by UUID (invalid UUIDs, cross-org IDs, drafts, campaigns, slots, and archived templates return `404`).
+  - Response `200 OK`: `{ template: { id, apiSlug, name, locale, publishedVersion, subject, preheader, blocks, textBody, variables, contentSha256, publishedAt, updatedAt } }`.
+- **`GET /api/v1/email/domains`** (`ludy_email.api_v1_domains_list`):
+  - Lists the org's sender domains ordered with the default verified sender first (`verified_at DESC NULLS LAST, created_at ASC, domain ASC`, matching `api_v1_resolve_send_context`).
+  - Strictly omits `verify_token` and `dkim_public_key` (never exposes DNS proof tokens or raw DKIM key material).
+  - Response `200 OK`: `{ domains: [{ id, domain, status, isDefault, dkimSelector, spfOk, dkimOk, dmarcPresent, marketingReady, verifiedAt, checkedAt }], verifiedCount, requireVerifiedDomain }`.
+
+### 7.2 In-App API Playground & Webhook Test (`/$slug/email?tab=api`)
+
+- **Dry-run preview (`email.apiPlaygroundPreview`, read-only query, `owner`/`admin`):** Renders a published custom transactional template or inline payload with the same deterministic renderer and `lintEmailContent` checks used by `POST /api/v1/email/send`, performs zero DB writes, and displays the substituted blocks through a pure-React Trusted-Types-safe preview alongside plain-text and escaped HTML source tabs (blocking remote images when `aiDrafted` / `blockRemoteImages` is true, with zero `srcDoc` or raw HTML DOM sinks).
+- **Safe test-send (`email.apiPlaygroundTestSend`, `R2` command, human `owner`/`admin` only):** Sends strictly to the signed-in caller's own `ludy_kernel.member_profiles` email (never accepts an arbitrary `to` address, never callable by MCP/agent/system), enforces verified domain policy in production, deterministic lint, suppression checks, and a `10/hour` per-org cap under a transaction advisory lock. Test sends are recorded with `source = 'email.api_v1.playground_test'` so they stay strictly isolated from `ludy_email.api_daily_usage`, `apiUsageOverview`, and outbound delivery webhooks.
+- **Dynamic snippets and Webhook Test:** Generates `curl`, `TypeScript (fetch)`, and discovery `GET` snippets from runtime `serverOrigin()` using `$LUDY_API_KEY` / `process.env.LUDY_API_KEY` placeholders only (zero raw keys, zero hardcoded deployment domains). Integrates outbound webhook testing (`email.webhooks.{list,ping,deliveries}` with MFA `StepUpPrompt` on `aal2`) and a copyable HMAC-SHA256 verification snippet supporting 24-hour dual-secret rotation. Works completely with AI off and introduces zero coworker chat surfaces.

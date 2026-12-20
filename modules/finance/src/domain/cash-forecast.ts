@@ -191,7 +191,7 @@ export interface RecurringExpenseSchedule {
 export interface RecurringExpenseDedupSignals {
   postedTemplatePeriods: ReadonlySet<string>;
   postedPartyAmounts: readonly { partyId: string; period: string; amount: string }[];
-  postedAccountAmounts: readonly { expenseAccount: string; period: string; amount: string }[];
+  postedAccountAmounts: readonly { expenseAccount: string; period: string; amount: string; partyId?: string | null | undefined }[];
 }
 
 const EMPTY_DEDUP: RecurringExpenseDedupSignals = {
@@ -255,7 +255,14 @@ export function projectRecurringExpenses(
         }
       }
 
-      const accountHit = accountPool.find((a) => !a.used && a.expenseAccount === tpl.expenseAccount && a.period === period && a.amount.equals(amount));
+      const accountHit = accountPool.find(
+        (a) =>
+          !a.used &&
+          a.expenseAccount === tpl.expenseAccount &&
+          a.period === period &&
+          a.amount.equals(amount) &&
+          (tpl.partyId === null || a.partyId === null || a.partyId === undefined || a.partyId === tpl.partyId),
+      );
       if (accountHit) {
         accountHit.used = true;
         continue;
@@ -432,23 +439,37 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
   }
 
   // Path B: fallback to latest month (completed first) with positive net accrual on TK 334 (Cr 334 - Dr 334 = net pay).
-  for (const p of candidateOrder) {
+  // Apply the same 1.5x adjacent-month outlier guard as Path A so a one-off bonus/catch-up accrual does not inflate future months.
+  const accruedCandidates = candidateOrder.filter((p) => {
     const b = byMonth.get(p);
-    if (b && b.accruedWages.greaterThan(0)) {
-      const insPool = currentPeriod && p < currentPeriod ? completedPeriodsDesc : candidateOrder;
-      const insurance = b.accruedInsurance.greaterThan(0) ? b.accruedInsurance : latestSettledInsurance(insPool);
-      const total = b.accruedWages.plus(insurance);
-      return {
-        baselinePeriod: p,
-        payDayOfMonth: 31,
-        insurancePayDayOfMonth: 31,
-        monthlyNetPay: canonical(b.accruedWages),
-        monthlyStatutoryInsurance: canonical(insurance),
-        monthlyTotal: canonical(total),
-        settledWagesByPeriod,
-        settledInsuranceByPeriod,
-      };
+    return b !== undefined && b.accruedWages.greaterThan(0);
+  });
+  if (accruedCandidates.length > 0) {
+    let chosen = accruedCandidates[0] as string;
+    if (accruedCandidates.length >= 2) {
+      const latestBucket = byMonth.get(chosen);
+      const priorPeriod = accruedCandidates[1] as string;
+      const priorBucket = byMonth.get(priorPeriod);
+      const isAdjacentMonth = priorPeriod === prevMonthYm(chosen);
+      const bothCompleted = !currentPeriod || (chosen < currentPeriod && priorPeriod < currentPeriod);
+      if (isAdjacentMonth && bothCompleted && latestBucket && priorBucket && latestBucket.accruedWages.greaterThan(priorBucket.accruedWages.times(new Decimal('1.5')))) {
+        chosen = priorPeriod;
+      }
     }
+    const b = byMonth.get(chosen) as MonthBucket;
+    const insPool = currentPeriod && chosen < currentPeriod ? completedPeriodsDesc : candidateOrder;
+    const insurance = b.accruedInsurance.greaterThan(0) ? b.accruedInsurance : latestSettledInsurance(insPool);
+    const total = b.accruedWages.plus(insurance);
+    return {
+      baselinePeriod: chosen,
+      payDayOfMonth: 31,
+      insurancePayDayOfMonth: 31,
+      monthlyNetPay: canonical(b.accruedWages),
+      monthlyStatutoryInsurance: canonical(insurance),
+      monthlyTotal: canonical(total),
+      settledWagesByPeriod,
+      settledInsuranceByPeriod,
+    };
   }
 
   return {
@@ -474,6 +495,7 @@ export function projectPayrollEstimate(
   entered: readonly EnteredForecastItem[],
   recurringExpenses: readonly CashForecastRecurringExpense[],
   days: number = CASH_FORECAST_DAYS,
+  coveredPayrollPeriods?: ReadonlySet<string>,
 ): CashForecastPayrollEstimate {
   const baseline = derivePayrollBaseline(rows, today);
   if (baseline.baselinePeriod === null || new Decimal(baseline.monthlyTotal).lessThanOrEqualTo(0)) {
@@ -507,7 +529,7 @@ export function projectPayrollEstimate(
     }
   }
 
-  const recurringPayrollPeriods = new Set<string>();
+  const recurringPayrollPeriods = new Set<string>(coveredPayrollPeriods);
   for (const r of recurringExpenses) {
     if (r.category === 'payroll_bhxh') recurringPayrollPeriods.add(r.period);
   }
@@ -534,16 +556,39 @@ export function projectPayrollEstimate(
     const total = netPay.plus(insurance);
     if (total.lessThanOrEqualTo(0)) continue;
 
-    const dueDate = wagesInWindow && netPay.greaterThan(0) ? wagesDueDate : insuranceInWindow ? insuranceDueDate : wagesDueDate;
-    occurrences.push({
-      period,
-      dueDate,
-      netPayAmount: canonical(netPay),
-      statutoryInsuranceAmount: canonical(insurance),
-      totalAmount: canonical(total),
-      source: 'payroll_estimate',
-    });
+    if (wagesDueDate !== insuranceDueDate && netPay.greaterThan(0) && insurance.greaterThan(0)) {
+      occurrences.push(
+        {
+          period,
+          dueDate: wagesDueDate,
+          netPayAmount: canonical(netPay),
+          statutoryInsuranceAmount: '0',
+          totalAmount: canonical(netPay),
+          source: 'payroll_estimate',
+        },
+        {
+          period,
+          dueDate: insuranceDueDate,
+          netPayAmount: '0',
+          statutoryInsuranceAmount: canonical(insurance),
+          totalAmount: canonical(insurance),
+          source: 'payroll_estimate',
+        },
+      );
+    } else {
+      const dueDate = wagesInWindow && netPay.greaterThan(0) ? wagesDueDate : insuranceInWindow ? insuranceDueDate : wagesDueDate;
+      occurrences.push({
+        period,
+        dueDate,
+        netPayAmount: canonical(netPay),
+        statutoryInsuranceAmount: canonical(insurance),
+        totalAmount: canonical(total),
+        source: 'payroll_estimate',
+      });
+    }
   }
+
+  occurrences.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.period.localeCompare(b.period));
 
   return {
     baselinePeriod: baseline.baselinePeriod,
@@ -755,15 +800,32 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     }
   }
 
+  const recurringTemplates = input.recurringTemplates ?? [];
+  const recurringDedup = input.recurringDedup ?? EMPTY_DEDUP;
   const recurringExpenses = projectRecurringExpenses(
-    input.recurringTemplates ?? [],
+    recurringTemplates,
     today,
     input.entered,
-    input.recurringDedup ?? EMPTY_DEDUP,
+    recurringDedup,
     CASH_FORECAST_DAYS,
   );
   for (const rec of recurringExpenses) {
     items.push({ kind: 'recurring_expense', date: rec.dueDate, amount: rec.amount, estimated: true });
+  }
+
+  // Periods covered by an active payroll_bhxh template (projected in window, deduplicated as paid in window, or executed via recurring generation).
+  // A past-due template (dueDate < today) with no execution record does NOT suppress an unpaid payroll estimate later in the same month.
+  const coveredPayrollPeriods = new Set<string>();
+  const last = addDays(today, CASH_FORECAST_DAYS);
+  const months = horizonMonths(today, CASH_FORECAST_DAYS);
+  for (const tpl of recurringTemplates) {
+    if (tpl.category !== 'payroll_bhxh' || new Decimal(tpl.amount).lessThanOrEqualTo(0)) continue;
+    for (const period of months) {
+      const dueDate = clampDayToMonth(period, tpl.dayOfMonth);
+      if ((dueDate >= today && dueDate <= last) || recurringDedup.postedTemplatePeriods.has(`${tpl.id}:${period}`)) {
+        coveredPayrollPeriods.add(period);
+      }
+    }
   }
 
   const payrollEstimate = projectPayrollEstimate(
@@ -772,6 +834,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     input.entered,
     recurringExpenses,
     CASH_FORECAST_DAYS,
+    coveredPayrollPeriods,
   );
   for (const occ of payrollEstimate.occurrences) {
     items.push({ kind: 'payroll_estimate', date: occ.dueDate, amount: occ.totalAmount, estimated: true });

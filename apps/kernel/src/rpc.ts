@@ -36,7 +36,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -423,6 +423,8 @@ import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
 import { prepareProjectMarginAudit, projectMarginAuditAi } from './project-margin-audit-ai.ts';
+import type { NotesWikiSopAuditInputs } from '@ludy/mod-notes';
+import { notesWikiSopAuditAi, prepareNotesWikiSopAudit } from './notes-wiki-sop-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
@@ -974,7 +976,7 @@ export interface RpcChannels {
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
-    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation'>>;
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -2079,6 +2081,15 @@ export function createRpcHandler(
       ? {
           projectMarginAudit:
             conversationReader.projectMarginAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const notesWikiSopAuditCoworker = notesWikiSopAuditAi(
+    conversationReader?.notesWikiSopAudit
+      ? {
+          notesWikiSopAudit:
+            conversationReader.notesWikiSopAudit.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -4948,6 +4959,23 @@ export function createRpcHandler(
         inNotes(context, (orgId, actor) =>
           runNotesAuditWiki({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
+      ),
+      wikiSopAudit: os.notes.wikiSopAudit.handler(({ context, input }) =>
+        inNotes(context, async (orgId, actor) => {
+          const source = await runtime.query<NotesWikiSopAuditInputs>(
+            'notes.vy.wiki_sop_audit_inputs',
+            input.notebookId !== undefined ? { notebookId: input.notebookId } : {},
+            { actor, orgId },
+          );
+          return prepareNotesWikiSopAudit(
+            notesWikiSopAuditCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+            { meter: aiMeter ? aiMeter(actor) : null },
+          );
+        }),
       ),
       dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
@@ -9290,9 +9318,10 @@ export function createRpcHandler(
         context.resHeaders?.set('cache-control', 'private, no-store');
         return inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.vietqr.get', input, { actor, orgId }));
       }),
-      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId })),
-      ),
+      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId }));
+      }),
     },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
@@ -11187,6 +11216,23 @@ export function createRpcHandler(
       apiUsageOverview: os.email.apiUsageOverview.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => runtime.query('email.api_usage.overview', input, { actor, orgId })),
       ),
+      apiPlaygroundPreview: os.email.apiPlaygroundPreview.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được Email API Playground');
+          return runtime.query<EmailApiPlaygroundPreviewResult>('email.api_playground.preview', input, { actor, orgId });
+        }),
+      ),
+      apiPlaygroundTestSend: os.email.apiPlaygroundTestSend.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới gửi thử được Email API');
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<EmailApiPlaygroundTestSendResult>('email.api_playground.test_send', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
       audiences: os.email.audiences.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.list', input, { actor, orgId }))),
       audience: os.email.audience.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.get', input, { actor, orgId }))),
       previewAudienceCount: os.email.previewAudienceCount.handler(({ context, input }) =>
@@ -11785,6 +11831,114 @@ export function createRpcHandler(
             }),
             aiDrafted: true as const,
           };
+        }),
+      ),
+      sequenceFunnel: os.email.sequenceFunnel.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.sequence.funnel', input, { actor, orgId })),
+      ),
+      summarizeSequenceFunnelWithAi: os.email.summarizeSequenceFunnelWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tóm tắt được phễu chuỗi email');
+          }
+          // Fetch aggregate sequence funnel only; zero contact emails, names, or email bodies are sent to AI.
+          const funnel = await runtime.query<EmailSequenceFunnel>(
+            'email.sequence.funnel',
+            {
+              sequenceId: input.sequenceId,
+              dateRange: input.dateRange,
+              statusFilter: input.statusFilter,
+              language: input.language,
+            },
+            { actor, orgId },
+          );
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.summarizeSequenceFunnel) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          if (funnel.kpis.enrolled === 0 && funnel.kpis.totalSent === 0) {
+            throw new DomainError(
+              'SEQUENCE_FUNNEL_NO_DATA',
+              422,
+              'Chuỗi email chưa có người tham gia hoặc lượt gửi nào trong bộ lọc này để tóm tắt',
+            );
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI tóm tắt phễu chuỗi email, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let summaryResult: Awaited<
+            ReturnType<NonNullable<Pick<EmailWriter, 'summarizeSequenceFunnel'>['summarizeSequenceFunnel']>>
+          >;
+          try {
+            summaryResult = await emailWriter.summarizeSequenceFunnel({
+              sequenceName: funnel.sequence.name,
+              status: funnel.sequence.status,
+              dateRange: funnel.filters.dateRange,
+              statusFilter: funnel.filters.statusFilter,
+              language: input.language,
+              kpis: funnel.kpis,
+              steps: funnel.steps.map((s) => ({
+                stepOrder: s.stepOrder,
+                delayHours: s.delayHours,
+                reached: s.reached,
+                waiting: s.waiting,
+                sent: s.sent,
+                delivered: s.delivered,
+                bounced: s.bounced,
+                replied: s.replied,
+                unsubscribed: s.unsubscribed,
+                negativeExits: s.negativeExits,
+                deliveryRatePct: s.deliveryRatePct,
+                bounceRatePct: s.bounceRatePct,
+                replyRatePct: s.replyRatePct,
+                unsubscribeRatePct: s.unsubscribeRatePct,
+                negativeExitRatePct: s.negativeExitRatePct,
+                conversionFromPrevPct: s.conversionFromPrevPct,
+                dropoffFromPrevPct: s.dropoffFromPrevPct,
+              })),
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] sequence funnel summary failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              503,
+              `${COWORKERS.marketing} chưa tóm tắt được phễu chuỗi email lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (summaryResult.kind === 'none') {
+            if (summaryResult.code === 'FIGURES') {
+              throw new DomainError(
+                'AI_SUMMARY_FIGURE_INVENTED',
+                422,
+                `${COWORKERS.marketing} đã viết một con số không có trong số liệu của chuỗi email nên bản tóm tắt bị bỏ; hãy thử lại`,
+              );
+            }
+            if (summaryResult.code === 'EMPTY') {
+              throw new DomainError(
+                'AI_SUMMARY_EMPTY',
+                422,
+                `${COWORKERS.marketing} chưa viết được tóm tắt phù hợp cho phễu chuỗi email này, hãy thử lại`,
+              );
+            }
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              422,
+              `${COWORKERS.marketing} không tạo được tóm tắt hợp lệ cho phễu chuỗi email lúc này, hãy thử lại`,
+            );
+          }
+          return summaryResult.summary;
         }),
       ),
       webhooks: {
