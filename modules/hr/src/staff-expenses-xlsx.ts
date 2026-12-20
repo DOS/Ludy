@@ -533,7 +533,7 @@ export const staffExpenseExportXlsx = defineCommand({
     const rawClaims = (await query.execute()) as unknown as RawClaimRow[];
     if (rawClaims.length > 2000) {
       throw new DomainError(
-        'VALIDATION_ERROR',
+        'VALIDATION',
         422,
         'Số lượng khoản chi vượt giới hạn xuất 2.000 dòng; vui lòng thu hẹp bộ lọc theo tháng, chi nhánh hoặc trạng thái',
       );

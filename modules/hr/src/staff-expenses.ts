@@ -2334,7 +2334,7 @@ export const staffExpenseSettlePayroll = defineCommand({
     const targetMonth = input.settlementMonth ?? expenseMonth;
     if (targetMonth < expenseMonth) {
       throw new DomainError(
-        'VALIDATION_ERROR',
+        'VALIDATION',
         422,
         'Tháng thanh toán qua lương không được trước tháng phát sinh chi phí',
       );

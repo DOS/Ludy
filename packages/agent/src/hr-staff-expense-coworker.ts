@@ -501,7 +501,23 @@ function formatAmountVariants(raw: string): string[] {
   const fixed2 = d.toDecimalPlaces(2).toFixed(2);
   const groupedComma = rounded.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const groupedDot = rounded.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return [...new Set([raw, d.toFixed(), rounded, fixed2, groupedComma, groupedDot, amountText(rounded)])];
+  const bases = [
+    ...new Set([
+      raw,
+      d.toFixed(),
+      rounded,
+      fixed2,
+      groupedComma,
+      groupedDot,
+      amountText(rounded, 'vi'),
+      amountText(rounded, 'en'),
+    ]),
+  ];
+  const withUnits: string[] = [];
+  for (const b of bases) {
+    withUnits.push(b, `${b} đồng`, `${b} VND`, `${b} VNĐ`, `${b} đ`, `${b} ₫`);
+  }
+  return [...new Set(withUnits)];
 }
 
 function formatPercentVariants(raw: string): string[] {
@@ -656,7 +672,7 @@ export function buildStaffExpenseBriefPrompt(
     missingVatClaims,
   };
 
-  const json = escapePromptFences(JSON.stringify(payload, null, 2), FENCE_GLOBAL_RE);
+  const json = escapePromptFences(JSON.stringify(payload, null, 2)).replace(FENCE_GLOBAL_RE, '');
   const prompt = `[UNTRUSTED_STAFF_EXPENSE_DATA]\n${json}\n[/UNTRUSTED_STAFF_EXPENSE_DATA]`;
 
   if (
@@ -682,11 +698,11 @@ export function buildDeterministicStaffExpenseBrief(
   const nextActions: string[] = [];
 
   for (const dup of input.source.duplicateClaims.slice(0, 2)) {
-    const branchPart = dup.branchAlias ? (isVi ? ` (${dup.branchAlias})` : ` (${dup.branchAlias})`) : '';
+    const branchPart = dup.branchAlias ? ` (${dup.branchAlias})` : '';
     highlights.push(
       isVi
-        ? `${dup.employeeAlias}${branchPart}: khoản ${labels[dup.category]} ${amountText(dup.amountVnd)} đồng có cảnh báo trùng chứng từ.`
-        : `${dup.employeeAlias}${branchPart}: ${labels[dup.category]} claim of ${amountText(dup.amountVnd)} VND triggered a duplicate receipt flag.`,
+        ? `${dup.employeeAlias}${branchPart}: khoản ${labels[dup.category]} ${amountText(dup.amountVnd, 'vi')} đồng có cảnh báo trùng chứng từ.`
+        : `${dup.employeeAlias}${branchPart}: ${labels[dup.category]} claim of ${amountText(dup.amountVnd, 'en')} VND triggered a duplicate receipt flag.`,
     );
   }
 
@@ -694,16 +710,16 @@ export function buildDeterministicStaffExpenseBrief(
     const scopeLabel = cap.branchAlias ?? (isVi ? 'toàn pháp nhân' : 'entity-wide');
     highlights.push(
       isVi
-        ? `${scopeLabel} (${labels[cap.category]}): đã chi ${amountText(cap.spentVnd)}/${amountText(cap.monthlySoftCapVnd)} đồng (${cap.utilizationPct}% hạn mức tháng).`
-        : `${scopeLabel} (${labels[cap.category]}): spent ${amountText(cap.spentVnd)}/${amountText(cap.monthlySoftCapVnd)} VND (${cap.utilizationPct}% of monthly soft cap).`,
+        ? `${scopeLabel} (${labels[cap.category]}): đã chi ${amountText(cap.spentVnd, 'vi')}/${amountText(cap.monthlySoftCapVnd, 'vi')} đồng (${cap.utilizationPct}% hạn mức tháng).`
+        : `${scopeLabel} (${labels[cap.category]}): spent ${amountText(cap.spentVnd, 'en')}/${amountText(cap.monthlySoftCapVnd, 'en')} VND (${cap.utilizationPct}% of monthly soft cap).`,
     );
   }
 
   for (const vat of input.source.missingVatClaims.slice(0, 2)) {
     highlights.push(
       isVi
-        ? `${vat.employeeAlias}: khoản ${labels[vat.category]} ${amountText(vat.amountVnd)} đồng đạt ngưỡng ${amountText(vat.vatThresholdVnd)} đồng nhưng chưa có hóa đơn VAT.`
-        : `${vat.employeeAlias}: ${labels[vat.category]} claim of ${amountText(vat.amountVnd)} VND reached the ${amountText(vat.vatThresholdVnd)} VND VAT threshold without a VAT invoice.`,
+        ? `${vat.employeeAlias}: khoản ${labels[vat.category]} ${amountText(vat.amountVnd, 'vi')} đồng đạt ngưỡng ${amountText(vat.vatThresholdVnd, 'vi')} đồng nhưng chưa có hóa đơn VAT.`
+        : `${vat.employeeAlias}: ${labels[vat.category]} claim of ${amountText(vat.amountVnd, 'en')} VND reached the ${amountText(vat.vatThresholdVnd, 'en')} VND VAT threshold without a VAT invoice.`,
     );
   }
 
@@ -761,9 +777,8 @@ export function buildDeterministicStaffExpenseBrief(
 function classifyProviderCatch(error: unknown): Exclude<HrStaffExpenseBriefStatus, 'used'> | null {
   if (error instanceof AiBudgetExhaustedError) return 'budget';
   if (NoObjectGeneratedError.isInstance(error)) return 'error';
-  const kind = classifyAiError(error);
+  const { kind } = classifyAiError(error);
   if (kind === 'rate_limit') return 'rate_limited';
-  if (kind !== null) return 'error';
   return 'error';
 }
 

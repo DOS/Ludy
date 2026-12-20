@@ -50,7 +50,7 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
-import { PAYROLL_RULES, money, toMoney } from '@ludy/l10n-vn';
+import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
   hrCommands,
@@ -431,7 +431,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     expect(lineAfter1.figures!.employeeInsurance).toBe(baseIns);
     expect(lineAfter1.figures!.taxableIncome).toBe(baseTaxable);
     expect(lineAfter1.figures!.pit).toBe(basePit);
-    expect(lineAfter1.figures!.net).toBe(toMoney(money(baseNet).plus('350000')));
+    expect(money(lineAfter1.figures!.net).equals(money(baseNet).plus('350000'))).toBe(true);
 
     // Settle claim2 into same draft 2026-10 run -> combines via decimal.js (350,000 + 450,000 = 800,000).
     const settled2 = await o.exec<HrStaffExpenseSettlePayrollResult>(
@@ -450,7 +450,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     const lineAfter2 = sheetAfter2.lines.find((l) => l.employeeId === o.empAId)!;
     expect(lineAfter2.inputs.expenseReimbursement).toBe('800000');
     expect(lineAfter2.figures!.pit).toBe(basePit);
-    expect(lineAfter2.figures!.net).toBe(toMoney(money(baseNet).plus('800000')));
+    expect(money(lineAfter2.figures!.net).equals(money(baseNet).plus('800000'))).toBe(true);
 
     // Mutual exclusion & single-shot lock: re-settling claim1 via payroll or voucher fails with 409.
     await expect(
@@ -521,7 +521,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       },
     );
     expect(voucherFallback.settlementMode).toBe('finance_voucher');
-    expect(voucherFallback.proposalId).toBeTruthy();
+    expect(voucherFallback.financeProposalId).toBeTruthy();
 
     // Employee absent from an already-open draft run MUST also roll back settle_payroll
     // with 409 HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED and leave the claim unsettled.
@@ -649,13 +649,19 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     expect(settled.expenseAccount).toBe('6422');
 
     // Verify proposal in ludy_kernel.proposal and approve it as human (four-eyes: admin approves owner's request).
-    const proposal = await o.query<{ id: string; revision: number; command: string; status: string }>(
+    const proposal = await o.query<{ id: string; revision: number; status: string }>(
       o.admin,
       'kernel.inbox.get',
       { id: settled.financeProposalId },
     );
-    expect(proposal.command).toBe('finance.voucher.record');
     expect(proposal.status).toBe('pending');
+    const { rows: propRows } = await adminPool.query<{ command: string; status: string }>(
+      `SELECT command, status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+      [o.orgId, settled.financeProposalId],
+    );
+    expect(propRows).toHaveLength(1);
+    expect(propRows[0]!.command).toBe('finance.voucher.record');
+    expect(propRows[0]!.status).toBe('pending');
 
     const approvedVoucher = await o.exec<{ voucherId: string; journalEntryId: string }>(
       o.admin,
@@ -733,8 +739,8 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     }
 
     // Check WORM audit_event has zero raw VND amounts, merchant names, invoice numbers, or employee names.
-    const { rows: auditRows } = await adminPool.query<{ facts: unknown }>(
-      `SELECT facts
+    const { rows: auditRows } = await adminPool.query<{ detail: unknown }>(
+      `SELECT detail
        FROM ludy_kernel.audit_event
        WHERE org_id = $1
          AND command = 'hr.staff_expense.export_xlsx'
@@ -870,15 +876,17 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
                 expect(prompt).not.toContain('Nha cung cap Bi Mat A1');
                 expect(prompt).not.toContain('INV-SECRET-A1');
                 expect(prompt).not.toContain('Chi nhanh Quan 1 Bi Mat');
-                expect(prompt).toContain('E1');
-                expect(prompt).toContain('B1');
+                const dupRow = briefInput.source.duplicateClaims[0]!;
+                const capRow = briefInput.source.softCapAlerts[0]!;
+                expect(prompt).toContain(dupRow.employeeAlias);
+                expect(prompt).toContain(capRow.branchAlias!);
                 const res = await metered('hr.staff_expense_brief', async () => ({
                   output: {
                     summary:
                       'Tháng 2026-10: có 3 khoản chi chờ duyệt, phát hiện trùng biên lai, 1 nhóm chi nhánh vượt hạn mức tháng và các khoản thiếu hóa đơn GTGT.',
                     highlights: [
-                      'E1 tại B1 có khoản chi 600.000 đồng cảnh báo trùng biên lai.',
-                      'B1 đã chi 1.150.000 đồng vượt hạn mức 1.000.000 đồng (115,0%).',
+                      `${dupRow.employeeAlias} tại ${dupRow.branchAlias!} có khoản chi 600.000 đồng cảnh báo trùng biên lai.`,
+                      `${capRow.branchAlias!} đã chi 1.150.000 đồng vượt hạn mức 1.000.000 đồng (115,0%).`,
                     ],
                     nextActions: [
                       'Quản lý kiểm tra biên lai gốc và yêu cầu bổ sung hóa đơn GTGT trước khi duyệt.',
@@ -1079,7 +1087,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     // Stage 37 content-free `hr.approval.waiting` event emitted on submit and dispatched cleanly via workerRt.
     const { rows: outboxRows } = await adminPool.query<{ id: string; payload: Record<string, unknown> }>(
       `SELECT id, payload
-       FROM ludy_kernel.outbox
+       FROM ludy_kernel.outbox_event
        WHERE org_id = $1
          AND type = 'hr.approval.waiting'
          AND payload->>'requestKind' = 'staff_expense'
