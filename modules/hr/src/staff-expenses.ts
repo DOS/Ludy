@@ -2597,6 +2597,10 @@ export const staffExpenseSettleVoucher = defineCommand({
       throw error;
     }
 
+    // Stage 39B-2 (#10651) intentionally ships with zero SQL migrations on top of S39B-1 (#10650),
+    // whose `staff_expense_claim_write_guard` trigger enforces single-shot immutability once
+    // `settlement_mode = 'finance_voucher'` (matching `business-trip-expenses.ts:1225-1245`).
+    // Any future rejected-proposal release flow requires a separate forward migration.
     const updated = await ctx.trx
       .updateTable('ludy_hr.staff_expense_claim')
       .set({
@@ -3130,7 +3134,29 @@ export const staffExpenseBriefRead = defineQuery({
       }));
     }
 
-    const [policyRows, locationLabels, dupMap, gates] = await Promise.all([
+    let capSpendQuery = ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim as c')
+      .select([
+        'c.legal_entity_id',
+        'c.work_location_id',
+        'c.category',
+        'c.status',
+        sql<string>`pg_catalog.sum(c.amount)::text`.as('amount'),
+      ])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.legal_entity_id', '=', legalEntityId)
+      .where('c.expense_on', '>=', range.start)
+      .where('c.expense_on', '<', range.nextStart)
+      .where('c.status', 'in', ['submitted', 'approved'])
+      .groupBy(['c.legal_entity_id', 'c.work_location_id', 'c.category', 'c.status']);
+    if (!isOwnerOrAdmin) {
+      capSpendQuery = capSpendQuery.where('c.work_location_id', 'in', managedLocationIds);
+    }
+    if (input.workLocationId !== undefined) {
+      capSpendQuery = capSpendQuery.where('c.work_location_id', '=', input.workLocationId);
+    }
+
+    const [policyRows, locationLabels, dupMap, gates, capSpendRows] = await Promise.all([
       loadActivePolicyRows(ctx.trx, ctx.orgId, [legalEntityId]),
       loadWorkLocationLabels(ctx.trx, ctx.orgId, [
         ...rawClaims.map((r) => r.work_location_id),
@@ -3150,6 +3176,7 @@ export const staffExpenseBriefRead = defineQuery({
         })),
       ),
       readHrReceiptAiGates(ctx),
+      capSpendQuery.execute(),
     ]);
 
     const sortedEmpIds = [...new Set(rawClaims.map((r) => r.employee_id))].sort();
@@ -3158,11 +3185,14 @@ export const staffExpenseBriefRead = defineQuery({
       empAliasById.set(sortedEmpIds[i]!, `E${i + 1}`);
     }
 
+    const scope: 'org' | 'branch' = isOwnerOrAdmin ? 'org' : 'branch';
+    // In branch scope, never include other branches' policy work_location_ids in B1..Bn numbering
+    // so a branch manager cannot infer the count or order of branches outside their scope.
     const allLocIds = [
       ...new Set(
         [
           ...rawClaims.map((r) => r.work_location_id),
-          ...policyRows.map((p) => p.work_location_id),
+          ...(scope === 'org' ? policyRows.map((p) => p.work_location_id) : []),
           ...managedLocationIds,
         ].filter((id): id is string => id !== null),
       ),
@@ -3172,9 +3202,14 @@ export const staffExpenseBriefRead = defineQuery({
       branchAliasById.set(allLocIds[i]!, `B${i + 1}`);
     }
 
-    const scope: 'org' | 'branch' = isOwnerOrAdmin ? 'org' : 'branch';
     const softCapBuckets = computeMonthlySoftCapBuckets({
-      claims: rawClaims,
+      claims: capSpendRows.map((r) => ({
+        legal_entity_id: r.legal_entity_id,
+        work_location_id: r.work_location_id,
+        category: r.category,
+        status: r.status,
+        amount: r.amount ?? '0',
+      })),
       policies: policyRows,
       scope,
       managedLocationIds: managedSet,
