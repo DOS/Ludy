@@ -11,6 +11,7 @@ import type {
   OpenPointsAnswer,
   SalesInsightAnswer,
 } from '@ludy/kernel-contract';
+import { focusedSegment } from '../src/lib/transcript-focus.ts';
 import {
   copyAnalysisText,
   filterAdherenceItems,
@@ -95,11 +96,12 @@ describe('meeting-analysis-workbench Unicode/NFC sanitization & copyAnalysisText
     expect(sanitizeInlineText('\u200B\u200C\u200D\uFEFF\u202E\u{E0001}\uDC00\uD800\uD800\u200B\uDC00')).toBe('');
   });
 
-  it('copyAnalysisText guards non-string/blank input and never rejects when clipboard/fallback fails', async () => {
+  it('copyAnalysisText guards non-string/blank/invisible input and never rejects when clipboard/fallback or navigator getter fails', async () => {
     expect(await copyAnalysisText(null as unknown as string)).toBe(false);
     expect(await copyAnalysisText(undefined as unknown as string)).toBe(false);
     expect(await copyAnalysisText(42 as unknown as string)).toBe(false);
     expect(await copyAnalysisText('   \t\n  ')).toBe(false);
+    expect(await copyAnalysisText('\u200B\u202E\uFEFF')).toBe(false);
 
     const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -114,6 +116,14 @@ describe('meeting-analysis-workbench Unicode/NFC sanitization & copyAnalysisText
           createElement: () => {
             throw new Error('dom unavailable');
           },
+        },
+      });
+      expect(await copyAnalysisText('Valid summary')).toBe(false);
+
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        get() {
+          throw new Error('restricted navigator');
         },
       });
       expect(await copyAnalysisText('Valid summary')).toBe(false);
@@ -159,20 +169,31 @@ describe('meeting-analysis-workbench Commitments NFC dedup, filter safety, and f
     });
 
     const byNfc = filterCommitments(speakers, 'all', nfcName);
-    expect(byNfc).toHaveLength(1);
-    expect(byNfc[0]?.label).toBe(nfcName);
-    expect(byNfc[0]?.lines).toHaveLength(2);
+    expect(byNfc).toHaveLength(2);
+    expect(byNfc.flatMap((group) => group.lines)).toHaveLength(2);
 
     const byNfd = filterCommitments(speakers, 'all', nfdName);
     expect(byNfd).toEqual(byNfc);
 
-    const actionOnly = filterCommitments(speakers, 'action', nfdName);
+    const actionOnly = filterCommitments(speakers, 'action', nfcName);
     expect(actionOnly).toEqual([
       {
-        label: nfcName,
+        label: ` ${nfdName}\u200B `,
         lines: [{ kind: 'commitment', text: 'Gửi hợp đồng bản mềm.', seconds: 30 }],
       },
     ]);
+
+    // Preserving the raw transcript label keeps jump-to-transcript speaker disambiguation intact (#3954).
+    const sameSecondSegments = [
+      { id: 'seg-other', startSeconds: 30, speakerLabel: 'Trần Bình' },
+      { id: 'seg-nfd', startSeconds: 30, speakerLabel: `${nfdName}\u200B` },
+    ];
+    const landed = focusedSegment(sameSecondSegments, {
+      second: 30,
+      speaker: actionOnly[0]?.label,
+      token: 1,
+    });
+    expect(landed?.id).toBe('seg-nfd');
   });
 
   it('defaults unknown runtime kindFilter to all instead of decision and guards malformed speaker/line inputs', () => {
@@ -282,6 +303,17 @@ describe('meeting-analysis-workbench Open Points NFC dedup, invalid max, and for
     expect(plan.skippedKeys).toEqual([]);
     expect(plan.nextBody).toContain('- Chưa rõ: Bao giờ bàn giao tài khoản? (1:35)');
     expect(plan.nextBody).toContain('- Chưa chốt: Có hỗ trợ trả góp 3 đợt hay không. (3:00)');
+
+    // Second pass with nested empty parentheses stays idempotent without re-adding.
+    const nestedEntry: IndexedOpenPoint[] = [
+      { kind: 'question', index: 0, key: 'question:0', point: { text: 'Mục ((()))', seconds: 20 } },
+    ];
+    const firstNested = planCarryAllOpenPoints('', nestedEntry, formatNoteTitle, simpleClock);
+    expect(firstNested.addedKeys).toEqual(['question:0']);
+    const secondNested = planCarryAllOpenPoints(firstNested.nextBody, nestedEntry, formatNoteTitle, simpleClock);
+    expect(secondNested.addedKeys).toEqual([]);
+    expect(secondNested.alreadyPresentKeys).toEqual(['question:0']);
+    expect(secondNested.nextBody).toBe(firstNested.nextBody);
   });
 
   it('rejects non-finite, zero, and negative max safely by returning skipped keys without modifying body', () => {

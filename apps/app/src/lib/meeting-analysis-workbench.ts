@@ -84,8 +84,8 @@ function safeArray<T>(value: readonly T[] | null | undefined): readonly T[] {
 }
 
 /**
- * Strips ASCII/C1 control chars, Unicode format/bidi/tag chars, line/paragraph separators, and lone UTF-16 surrogates
- * (preserving valid emoji surrogate pairs), then normalizes Vietnamese text to NFC.
+ * Strips ASCII/C1 control chars, Unicode format/bidi/ZWJ/tag chars, line/paragraph separators, and lone UTF-16 surrogates
+ * (preserving valid surrogate-pair code points such as single emoji), then normalizes Vietnamese text to NFC.
  */
 export function stripUnsafeChars(value: string | null | undefined): string {
   if (typeof value !== 'string' || value === '') return '';
@@ -133,7 +133,7 @@ function clampPercent(value: unknown): number | null {
 
 /** Copies non-empty plain text via navigator.clipboard with execCommand textarea fallback. */
 export async function copyAnalysisText(text: string): Promise<boolean> {
-  if (typeof text !== 'string' || text.trim() === '') return false;
+  if (typeof text !== 'string' || stripUnsafeChars(text).trim() === '') return false;
   try {
     return Boolean(await copyTextWithFallback(text));
   } catch {
@@ -171,7 +171,7 @@ export function summarizeCommitments(speakers: readonly CommitmentSpeaker[]): Co
   };
 }
 
-/** Filters commitment groups by kind (`all | action | decision`) and optional NFC-normalized speaker label. */
+/** Filters commitment groups by kind (`all | action | decision`) and optional NFC-normalized speaker label while preserving each group's transcript label for jump matching. */
 export function filterCommitments(
   speakers: readonly CommitmentSpeaker[],
   kindFilter: CommitmentKindFilter,
@@ -182,7 +182,7 @@ export function filterCommitments(
   const normalizedSpeakerFilter = typeof speakerFilter === 'string' ? sanitizeInlineText(speakerFilter) : '';
   const filterBySpeaker = normalizedSpeakerFilter !== '';
 
-  const grouped = new Map<string, CommitmentLine[]>();
+  const out: CommitmentSpeaker[] = [];
   for (const speaker of safeArray(speakers)) {
     if (!speaker || typeof speaker !== 'object') continue;
     const normalizedLabel = sanitizeInlineText(speaker.label);
@@ -193,14 +193,10 @@ export function filterCommitments(
         ? validLines
         : validLines.filter((line) => (effectiveKind === 'action' ? line.kind === 'commitment' : line.kind === 'decision'));
     if (lines.length === 0) continue;
-    const existing = grouped.get(normalizedLabel);
-    if (existing) {
-      existing.push(...lines);
-    } else {
-      grouped.set(normalizedLabel, [...lines]);
-    }
+    const rawLabel = typeof speaker.label === 'string' ? speaker.label : '';
+    out.push({ label: rawLabel, lines: [...lines] });
   }
-  return [...grouped.entries()].map(([label, lines]) => ({ label, lines }));
+  return out;
 }
 
 /** Formats visible commitments grouped by speaker as plain text / Markdown with `[mm:ss]` timestamps. */
@@ -354,8 +350,9 @@ export function planCarryAllOpenPoints(
     if (title === '') continue;
     const time = safeFormatTime(formatTime, entry.point.seconds);
     const line = noteLineFor(title, time);
+    const dedupKey = sanitizeInlineText(line);
     const entryKey = typeof entry.key === 'string' ? entry.key : '';
-    if (presentLines.has(line)) {
+    if (presentLines.has(dedupKey)) {
       alreadyPresentKeys.push(entryKey);
       continue;
     }
@@ -370,8 +367,13 @@ export function planCarryAllOpenPoints(
       skippedKeys.push(entryKey);
       continue;
     }
+    if (next === body) {
+      presentLines.add(dedupKey);
+      alreadyPresentKeys.push(entryKey);
+      continue;
+    }
     body = next;
-    presentLines.add(line);
+    presentLines.add(dedupKey);
     addedLines.push(line);
     addedKeys.push(entryKey);
   }
