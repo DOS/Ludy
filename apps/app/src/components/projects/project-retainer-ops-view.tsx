@@ -53,6 +53,7 @@ import { formatPercentDisplay, formatProfitabilityMoney } from '../../lib/projec
 import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectCashInflowsPanel } from './project-cash-inflows-panel.tsx';
 
 interface ProjectRetainerOpsViewProps {
   slug: string;
@@ -1318,6 +1319,8 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       ) : null}
 
       {/* Lazy-Mounted Dry-Run Confirmation Dialog */}
+      <ProjectCashInflowsPanel slug={slug} />
+
       {dialogState && dialogDryRun && (
         <Dialog
           open={true}

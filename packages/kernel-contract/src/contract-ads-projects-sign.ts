@@ -321,6 +321,8 @@ import {
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zProjectCashForecastUpcomingInflowsInput,
+  zProjectCashForecastUpcomingInflowsResult,
   zProjectRetainerMonthEndConsoleInput,
   zProjectRetainerMonthEndConsoleResult,
   zProjectRetainerBatchMonthEndRolloverInput,
@@ -1621,6 +1623,11 @@ export const projectsContract = {
     batchRequestBillingProposals: oc
       .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerBatchRequestBillingProposalsResult),
+  },
+  cashForecast: {
+    upcomingInflows: oc
+      .input(zProjectCashForecastUpcomingInflowsInput)
+      .output(zProjectCashForecastUpcomingInflowsResult),
   },
   sopPlaybooks: {
     previewFromNote: oc

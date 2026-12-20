@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The 30/60/90-day cash-flow forecast (#4391): every figure is decided by pure functions, so each rule is a test here (the reads and the database are in apps/kernel/test/finance-cash-forecast.db.test.ts).
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { allocatePayable, buildCashForecast, notIncludedAfter, type ApprovedPayment, type CashForecastInput, type EnteredForecastItem } from '../src/domain/cash-forecast.ts';
 import { addDays, type SaleInvoice } from '../src/domain/payment-reminder.ts';
+import { projectCashForecast } from '../src/mcp-cash-forecast.ts';
 
 const TODAY = '2026-12-01';
 const ENTITY = '0192f0aa-1111-7222-8333-944445555777';
@@ -321,5 +325,104 @@ describe('notIncludedAfter', () => {
     expect(notIncludedAfter([{ category: 'other', recurrence: 'once' }])).toEqual(ALL);
     expect(notIncludedAfter([{ category: 'other', recurrence: 'monthly' }])).toEqual(['payroll', 'insurance', 'tax', 'rent', 'loans']);
     expect(notIncludedAfter([{ category: 'other', recurrence: 'quarterly' }])).toEqual(['payroll', 'insurance', 'tax', 'rent', 'loans']);
+  });
+});
+
+describe('buildCashForecast with opt-in project inflows (#10863)', () => {
+  it('leaves default forecast untouched when includeProjectInflows is false or omitted', () => {
+    const base = buildCashForecast(input({ openingCash: '1000', receivables: [receipt(10, '200')] }));
+    expect(base.includeProjectInflows).toBeUndefined();
+    expect(base.projectInflows).toBeUndefined();
+    expect(base.checkpoints[0]?.receipts).toBe('200');
+  });
+
+  it('adds project inflows to daily receipts via decimal.js without altering openingCash or overdue/unlinked receivables, and excludes project_inflow from MCP projection', () => {
+    const f = buildCashForecast(
+      input({
+        openingCash: '1000.1',
+        receivables: [receipt(-5, '400'), receipt(10, '200.2')],
+        unlinkedReceivables: '75',
+        payables: [{ dueDate: day(20), amountDue: '500' }],
+        includeProjectInflows: true,
+        projectInflows: {
+          available: true,
+          excludedAlreadyInvoicedCount: 2,
+          otherCurrenciesCount: 1,
+          truncated: false,
+          items: [
+            { expectedDate: day(5), amount: '300.3', confidence: 'high', sourceKind: 'accepted_unbilled', periodKey: null },
+            { expectedDate: day(45), amount: '500', confidence: 'medium', sourceKind: 'scheduled_milestone', periodKey: null },
+            { expectedDate: day(75), amount: '700', confidence: 'projected', sourceKind: 'projected_retainer', periodKey: '2027-02' },
+            // Past horizon ignored
+            { expectedDate: day(95), amount: '9999', confidence: 'projected', sourceKind: 'projected_retainer', periodKey: '2027-03' },
+          ],
+        },
+      }),
+    );
+
+    expect(f.openingCash).toBe('1000.1');
+    expect(f.overdueReceiptsNotCounted).toBe('400');
+    expect(f.unlinkedReceivablesNotCounted).toBe('75');
+    expect(f.includeProjectInflows).toBe(true);
+    expect(f.projectInflows).toEqual({
+      available: true,
+      total30: '300.3',
+      total60: '800.3',
+      total90: '1500.3',
+      byConfidence: { high: '300.3', medium: '500', projected: '700' },
+      itemCount: 3,
+      excludedAlreadyInvoicedCount: 2,
+      otherCurrenciesCount: 1,
+      orgScopedNote: true,
+      truncated: false,
+      items: [
+        { expectedDate: day(5), amount: '300.3', confidence: 'high', sourceKind: 'accepted_unbilled', periodKey: null },
+        { expectedDate: day(45), amount: '500', confidence: 'medium', sourceKind: 'scheduled_milestone', periodKey: null },
+        { expectedDate: day(75), amount: '700', confidence: 'projected', sourceKind: 'projected_retainer', periodKey: '2027-02' },
+      ],
+    });
+    // Checkpoints reflect exact decimal inflow sums (AR 200.2 + project inflows)
+    expect(f.checkpoints[0]).toMatchObject({ receipts: '500.5', payments: '500', balance: '1000.6' });
+    expect(f.checkpoints[1]).toMatchObject({ receipts: '1000.5', payments: '500', balance: '1500.6' });
+    expect(f.checkpoints[2]).toMatchObject({ receipts: '1700.5', payments: '500', balance: '2200.6' });
+
+    // MCP projection strictly filters out project_inflow items
+    const mcp = projectCashForecast(
+      { ...f, topItems: [{ kind: 'project_inflow', date: day(5), amount: '300.3', estimated: true }, { kind: 'payable', date: day(20), amount: '500', estimated: true }] },
+      0,
+    );
+    expect(mcp.topItems).toEqual([{ kind: 'payable', date: day(20), amount: '500', estimated: true }]);
+  });
+
+  it('returns available: false gracefully when project inflows are unavailable', () => {
+    const f = buildCashForecast(
+      input({
+        openingCash: '5000',
+        includeProjectInflows: true,
+        projectInflows: { available: false, items: [], excludedAlreadyInvoicedCount: 0, otherCurrenciesCount: 0, truncated: false },
+      }),
+    );
+    expect(f.includeProjectInflows).toBe(true);
+    expect(f.projectInflows).toMatchObject({ available: false, total30: '0', total60: '0', total90: '0', itemCount: 0, orgScopedNote: true });
+    expect(f.series[90]?.balance).toBe('5000');
+  });
+
+  it('enforces strict module isolation: zero modules/projects imports and zero ludy_projects SQL in modules/finance/src', () => {
+    const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+    const walk = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) files.push(...walk(full));
+        else if (entry.isFile() && entry.name.endsWith('.ts')) files.push(full);
+      }
+      return files;
+    };
+    for (const file of walk(srcDir)) {
+      const raw = readFileSync(file, 'utf8');
+      const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      expect(codeOnly, file).not.toMatch(/\bludy_projects\b/);
+      expect(codeOnly, file).not.toMatch(/modules\/projects|@ludy\/mod-projects/);
+    }
   });
 });

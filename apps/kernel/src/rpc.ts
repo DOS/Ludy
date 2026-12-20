@@ -13173,6 +13173,12 @@ export function createRpcHandler(
           projectsCommand('projects.retainer.batch_request_billing_proposals'),
         ),
       },
+      // Wave 35D S2: Read-only Milestone & Retainer Cash Inflow Bridge
+      cashForecast: {
+        upcomingInflows: os.projects.cashForecast.upcomingInflows.handler(
+          projectsQuery('projects.cash_forecast.upcoming_inflows'),
+        ),
+      },
       sopPlaybooks: {
         previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(
           projectsQuery('projects.sop_playbook.preview_from_note'),
