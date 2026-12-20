@@ -409,9 +409,9 @@ test('Wave 29B E2E: Client Portal deliverable approval lifecycle, resolution aud
     await page.getByTestId('view-toggle-triage').click();
     await expect(page.getByTestId('project-triage-panel')).toBeVisible({ timeout: 15_000 });
 
-    await expect(page.getByTestId('triage-source-filter-pills')).toBeVisible();
-    await page.getByTestId('triage-source-filter-intake').click();
-    await expect(page.getByTestId('triage-source-intake-count')).toContainText('1');
+    await expect(page.getByTestId('triage-channel-filter-chips')).toBeVisible();
+    await page.getByTestId('triage-channel-filter-portal').click();
+    await expect(page.getByTestId('triage-channel-filter-portal')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('triage-list')).toContainText('Bổ sung trang giới thiệu đội ngũ W29B');
   });
 

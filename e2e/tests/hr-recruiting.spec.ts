@@ -406,7 +406,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
 
     await page.reload();
     const memberRow = page.getByRole('listitem').filter({ hasText: memberEmail }).first();

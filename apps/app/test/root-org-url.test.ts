@@ -114,9 +114,14 @@ describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
     expect(r.state.location.hash).toBe('y');
   });
 
-  it('redirects /o/<slug>?tab=x#y to /<slug>/overview?tab=x#y', async () => {
+  it('redirects /<slug> to /<slug>/vy (#10889)', async () => {
+    const r = await navigateTo('/acme');
+    expect(r.state.location.pathname).toBe('/acme/vy');
+  });
+
+  it('redirects /o/<slug>?tab=x#y to /<slug>/vy?tab=x#y (#10889)', async () => {
     const r = await navigateTo('/o/acme?tab=x#y');
-    expect(r.state.location.pathname).toBe('/acme/overview');
+    expect(r.state.location.pathname).toBe('/acme/vy');
     expect(r.state.location.searchStr).toBe('?tab=x');
     expect(r.state.location.hash).toBe('y');
   });

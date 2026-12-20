@@ -37,7 +37,7 @@ test('a vendor group of clean invoices is approved in one action, and a rule sho
     await signInNewUser(page, newEmail('groups'));
     const created = await createOrg(page, 'Công ty nhóm hóa đơn');
     // A new org opens on the overview (#3225); the uploads are on the Inbox.
-    await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+    await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
     await goToInbox(page);
     await page.locator('input[type=file]').setInputFiles(invoice(4201, '9/2026'));
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });

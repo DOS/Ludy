@@ -127,8 +127,9 @@ describe('AppRail', () => {
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>5<\/span>/);
   });
 
-  it('does not render Vy when canUseVy is false', () => {
+  it('renders Vy unconditionally at position #1 even when canUseVy is false and omits Overview (#10889)', () => {
     mockCollapsed = false;
+    mockPathname = '/acme/tasks';
     const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
@@ -142,7 +143,10 @@ describe('AppRail', () => {
         gmName="Vy"
       />
     );
-    expect(html).not.toContain('Vy');
+    expect(html).toContain('data-testid="rail-vy-link"');
+    expect(html).toContain('href="/acme/vy"');
+    expect(html).not.toContain('href="/acme/overview"');
+    expect(html).not.toContain('aria-label="overview"');
   });
 
   it('renders collapsed desktop state at 48px (md:w-12) with 40px icon buttons', () => {
@@ -191,26 +195,27 @@ describe('AppRail', () => {
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
   
-  it('Overview is exclusively active when currentAppId is null on home', () => {
+  it('Vy is exclusively active when currentAppId is null on /$slug and /$slug/overview (#10889)', () => {
     mockCollapsed = false;
-    mockPathname = '/acme';
-    const html = renderToStaticMarkup(
-      <AppRail
-        slug="acme"
-        apps={mockApps}
-        currentAppId={null}
-        badges={{}}
-        appDots={{}}
-        vyOpen={false}
-        onOpenVy={vi.fn()}
-        canUseVy={true}
-        gmName="Vy"
-      />
-    );
-    
-    const activeCount = (html.match(/aria-current="page"/g) || []).length;
-    expect(activeCount).toBe(1);
-    expect(html).toContain('aria-current="page" aria-label="overview"');
+    for (const path of ['/acme', '/acme/overview', '/acme/vy']) {
+      mockPathname = path;
+      const html = renderToStaticMarkup(
+        <AppRail
+          slug="acme"
+          apps={mockApps}
+          currentAppId={null}
+          badges={{}}
+          appDots={{}}
+          vyOpen={false}
+          onOpenVy={vi.fn()}
+          canUseVy={true}
+          gmName="Vy"
+        />
+      );
+      const activeCount = (html.match(/aria-current="page"/g) || []).length;
+      expect(activeCount, path).toBe(1);
+      expect(html, path).toMatch(/<a[^>]*href="\/acme\/vy"[^>]*aria-current="page"[^>]*data-testid="rail-vy-link"/);
+    }
   });
 
   it('Overview is not active when currentAppId is null but on Settings', () => {
