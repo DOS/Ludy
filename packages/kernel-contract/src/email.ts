@@ -2321,6 +2321,7 @@ export type EmailWebhookDeliveryRecord = {
   payload: EmailWebhookPayload | null;
   replayedFromId: string | null;
   isReplay: boolean;
+  hasActiveReplay: boolean;
 };
 export const zEmailWebhookDeliveryRecord: z.ZodType<
   EmailWebhookDeliveryRecord,
@@ -2340,6 +2341,7 @@ export const zEmailWebhookDeliveryRecord: z.ZodType<
   payload: zEmailWebhookPayload.nullable(),
   replayedFromId: zId.nullable(),
   isReplay: z.boolean(),
+  hasActiveReplay: z.boolean(),
 });
 
 export type EmailWebhookDeliveriesResult = {

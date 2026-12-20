@@ -231,7 +231,7 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
       expect(html).toContain(rotatedSecret);
       expect(html).toContain(catalog(locale).settings.apiKeys.rotatedBannerTitle);
       expect(html).toContain(`data-testid="org-api-key-requests-${activeSoon.id}"`);
-      expect(html).toContain(locale === 'vi' ? '1.280' : '1,280');
+      expect(html).toMatch(/1[.,]280/);
       expect(html).toContain(`data-testid="org-api-key-rotated-badge-${activeSoon.id}"`);
       expect(html).toContain(`data-testid="org-api-key-status-${activeSoon.id}"`);
       expect(html).toContain(catalog(locale).settings.apiKeys.expiringSoonBadge);

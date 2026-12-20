@@ -22896,7 +22896,7 @@ export const vi = {
       limitsPolicyBodyLabel: 'Dung lượng tối đa',
       limitsPolicyBodyValue: '64 KB',
       limitsPolicyIdempotencyLabel: 'Idempotency-Key',
-      limitsPolicyIdempotencyValue: 'Lưu chống trùng 24 giờ',
+      limitsPolicyIdempotencyValue: 'Lưu chống trùng 7 ngày',
       limitsPolicyHeadersHint: 'Phản hồi trả về X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset (kèm Retry-After khi 429 và Idempotency-Replayed: true).',
     },
     apiPlayground: {

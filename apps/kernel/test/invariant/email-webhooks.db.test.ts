@@ -549,6 +549,7 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
     expect(failedOnly.body.items[0]!.id).toBe(failedDeliveryId);
     expect(failedOnly.body.items[0]!.status).toBe('failed');
     expect(failedOnly.body.items[0]!.replayedFromId).toBeNull();
+    expect(failedOnly.body.items[0]!.hasActiveReplay).toBe(false);
     expect(failedOnly.body.items[0]!.payload?.eventType).toBe('email.delivered');
     expect(JSON.stringify(failedOnly.body.items[0]!.payload)).not.toContain('buyer-wh@example.test');
 
@@ -663,6 +664,16 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
     );
     expect(duplicateReplay.status).toBe(409);
 
+    // Failed-only list reports hasActiveReplay=true even though the queued replay row is filtered out
+    const failedWithActiveReplay = await rpc<EmailWebhookDeliveriesResult>('email/webhooks/deliveries', ownerA, {
+      endpointId,
+      limit: 20,
+      status: 'failed',
+    });
+    expect(failedWithActiveReplay.status).toBe(200);
+    expect(failedWithActiveReplay.body.items[0]!.id).toBe(failedDeliveryId);
+    expect(failedWithActiveReplay.body.items[0]!.hasActiveReplay).toBe(true);
+
     // Original failed row stays untouched; replaying the new queued row returns 409
     await withAdmin(async (c) => {
       const orig = await c.query<{ status: string; replayed_from_id: string | null }>(
@@ -681,10 +692,38 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
     );
     expect(nonFailedReplay.status).toBe(409);
 
+    // Chained replay: mark replay 1 (B) failed and replay B -> C normalizes replayedFromId to root A
+    // and blocks replaying A with 409 EMAIL_WEBHOOK_REPLAY_PENDING while C is queued.
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_email.webhook_delivery SET status = 'failed' WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, replayed.body.delivery.id],
+      ),
+    );
+    const chainedReplay = await rpc<EmailWebhookReplayResult>(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: replayed.body.delivery.id },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(chainedReplay.status).toBe(200);
+    expect(chainedReplay.body.delivery.replayedFromId).toBe(failedDeliveryId);
+    expect(chainedReplay.body.delivery.isReplay).toBe(true);
+
+    const blockedRootReplay = await rpc(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: failedDeliveryId },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(blockedRootReplay.status).toBe(409);
+
     // 10 replays per minute cap -> mark each preceding replay failed so retry is permitted;
-    // 9 more succeed, 11th returns 429 EMAIL_WEBHOOK_REPLAY_RATE_LIMITED
-    let prevReplayId = replayed.body.delivery.id;
-    for (let i = 2; i <= 10; i++) {
+    // 8 more succeed (10 total), 11th returns 429 EMAIL_WEBHOOK_REPLAY_RATE_LIMITED
+    let prevReplayId = chainedReplay.body.delivery.id;
+    for (let i = 3; i <= 10; i++) {
       await withAdmin((c) =>
         c.query(
           `UPDATE ludy_email.webhook_delivery SET status = 'failed' WHERE org_id = $1 AND id = $2`,

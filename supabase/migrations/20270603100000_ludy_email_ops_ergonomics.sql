@@ -682,7 +682,14 @@ BEGIN
         'createdAt', pg_catalog.to_char(q.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'payload', q.payload_json,
         'replayedFromId', q.replayed_from_id,
-        'isReplay', q.is_replay
+        'isReplay', q.is_replay,
+        'hasActiveReplay', EXISTS (
+          SELECT 1
+          FROM ludy_email.webhook_delivery r
+          WHERE r.org_id = v_org
+            AND r.replayed_from_id = COALESCE(q.replayed_from_id, q.id)
+            AND r.status IN ('queued', 'sent')
+        )
       )
       ORDER BY q.created_at DESC, q.id DESC
     ),
@@ -742,7 +749,14 @@ BEGIN
         'createdAt', pg_catalog.to_char(q.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'payload', q.payload_json,
         'replayedFromId', q.replayed_from_id,
-        'isReplay', q.is_replay
+        'isReplay', q.is_replay,
+        'hasActiveReplay', EXISTS (
+          SELECT 1
+          FROM ludy_email.webhook_delivery r
+          WHERE r.org_id = v_org
+            AND r.replayed_from_id = COALESCE(q.replayed_from_id, q.id)
+            AND r.status IN ('queued', 'sent')
+        )
       )
       ORDER BY q.created_at DESC, q.id DESC
     ),
@@ -775,6 +789,7 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
   v_orig ludy_email.webhook_delivery%ROWTYPE;
+  v_root_id uuid;
   v_endpoint_id uuid;
   v_endpoint_events text[];
   v_min_count integer := 0;
@@ -842,11 +857,15 @@ BEGIN
     RAISE EXCEPTION 'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD' USING ERRCODE = '22023';
   END IF;
 
+  -- Normalize chained replays (A -> failed B -> C) to the root original delivery so any active
+  -- queued/sent replay in the lineage blocks duplicate POSTs from either A or B.
+  v_root_id := COALESCE(v_orig.replayed_from_id, v_orig.id);
+
   IF EXISTS (
     SELECT 1
     FROM ludy_email.webhook_delivery r
     WHERE r.org_id = v_org
-      AND r.replayed_from_id = v_orig.id
+      AND r.replayed_from_id = v_root_id
       AND r.status IN ('queued', 'sent')
   ) THEN
     RAISE EXCEPTION 'EMAIL_WEBHOOK_REPLAY_PENDING' USING ERRCODE = '22023';
@@ -895,7 +914,7 @@ BEGIN
     v_orig.event_type,
     'queued',
     v_new_payload,
-    v_orig.id,
+    v_root_id,
     true,
     v_now
   )
@@ -915,7 +934,8 @@ BEGIN
     'createdAt', pg_catalog.to_char(v_new_row.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'payload', v_new_row.payload_json,
     'replayedFromId', v_new_row.replayed_from_id,
-    'isReplay', v_new_row.is_replay
+    'isReplay', v_new_row.is_replay,
+    'hasActiveReplay', true
   );
 END $$;
 

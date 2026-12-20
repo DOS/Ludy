@@ -620,6 +620,12 @@ export function EmailWebhooksView({
                     const isExpanded = expandedDeliveryId === d.id;
                     const parentWebhook = webhooksById.get(d.endpointId);
                     const endpointDisabled = parentWebhook ? !parentWebhook.enabled : false;
+                    const eventUnsubscribed =
+                      d.eventType !== 'ping' && parentWebhook
+                        ? !parentWebhook.events.includes(d.eventType)
+                        : false;
+                    const replayBlockedByEndpoint = endpointDisabled || eventUnsubscribed;
+                    const hasActiveReplay = d.hasActiveReplay || pendingReplaySourceIds.has(d.id);
                     const payloadText = d.payload ? JSON.stringify(d.payload, null, 2) : null;
                     return (
                       <Fragment key={d.id}>
@@ -679,10 +685,10 @@ export function EmailWebhooksView({
                                   variant="outline"
                                   className="min-h-11"
                                   disabled={
-                                    endpointDisabled ||
+                                    replayBlockedByEndpoint ||
                                     !brokerAvailable ||
                                     d.payload === null ||
-                                    pendingReplaySourceIds.has(d.id)
+                                    hasActiveReplay
                                   }
                                   loading={busyAction === `replay:${d.id}`}
                                   onClick={() => onReplay?.(d)}
@@ -692,7 +698,7 @@ export function EmailWebhooksView({
                                 </Button>
                               ) : null}
                             </div>
-                            {d.status === 'failed' && endpointDisabled ? (
+                            {d.status === 'failed' && replayBlockedByEndpoint ? (
                               <p
                                 className="mt-1 text-right text-xs text-muted-foreground"
                                 data-testid={`email-webhook-delivery-replay-hint-${d.id}`}

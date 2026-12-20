@@ -22875,7 +22875,7 @@ export const en = {
       limitsPolicyBodyLabel: 'Max request body',
       limitsPolicyBodyValue: '64 KB',
       limitsPolicyIdempotencyLabel: 'Idempotency-Key',
-      limitsPolicyIdempotencyValue: '24h replay window',
+      limitsPolicyIdempotencyValue: '7-day replay retention',
       limitsPolicyHeadersHint: 'Responses include X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset (plus Retry-After on 429 and Idempotency-Replayed: true).',
     },
     apiPlayground: {

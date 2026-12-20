@@ -173,6 +173,7 @@ function makeDelivery(overrides: Partial<EmailWebhookDeliveryRecord> = {}): Emai
     payload: null,
     replayedFromId: null,
     isReplay: false,
+    hasActiveReplay: false,
     ...overrides,
   };
 }

@@ -103,6 +103,7 @@ export function OrgApiKeysView({
   onRevoke,
 }: OrgApiKeysViewProps) {
   const t = useTranslations('settings.apiKeys');
+  const common = useTranslations('common');
   const f = useFormat();
   const canManage = role === 'owner' || role === 'admin';
 
@@ -473,7 +474,7 @@ export function OrgApiKeysView({
           if (!open) setRotatingKey(null);
         }}
       >
-        <DialogContent data-testid="org-api-key-rotate-dialog">
+        <DialogContent closeLabel={common('close')} data-testid="org-api-key-rotate-dialog">
           <DialogHeader>
             <DialogTitle>{t('rotateDialogTitle')}</DialogTitle>
             <DialogDescription>

@@ -85,6 +85,7 @@ function makeDelivery(overrides: Partial<EmailWebhookDeliveryRecord> = {}): Emai
     },
     replayedFromId: null,
     isReplay: false,
+    hasActiveReplay: false,
     ...overrides,
   };
 }
@@ -194,7 +195,9 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
   });
 
   it('renders dead-letter status filter chips, inspect toggle, replayed badge, and endpoint-aware Replay actions (#10876)', () => {
-    const activeEp = makeEndpoint();
+    const activeEp = makeEndpoint({
+      events: ['email.delivered', 'email.bounced', 'email.complained'],
+    });
     const pausedEp = makeEndpoint({
       id: '01950000-0000-7000-8000-000000000211',
       url: 'https://hooks.paused.example/email',
@@ -211,6 +214,15 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
     const failedAlreadyReplayed = makeDelivery({
       id: '01950000-0000-7000-8000-000000000224',
       endpointId: activeEp.id,
+      status: 'failed',
+      attempts: 5,
+      lastCode: 502,
+      hasActiveReplay: true,
+    });
+    const failedUnsubscribed = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000226',
+      endpointId: activeEp.id,
+      eventType: 'email.unsubscribed',
       status: 'failed',
       attempts: 5,
       lastCode: 502,
@@ -244,7 +256,7 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
     for (const locale of ['vi', 'en'] as const) {
       const html = renderWebhooks(locale, 'owner', [activeEp, pausedEp], {
         selectedStatus: 'failed',
-        deliveries: [failedActive, failedAlreadyReplayed, failedPaused, replayedQueued, replayedPrunedOrigin],
+        deliveries: [failedActive, failedAlreadyReplayed, failedUnsubscribed, failedPaused, replayedQueued, replayedPrunedOrigin],
       });
       expect(html).toContain('data-testid="email-webhook-delivery-status-filters"');
       for (const chip of ['all', 'failed', 'queued', 'sent', 'dropped']) {
@@ -270,6 +282,13 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
         )?.[0] ?? '';
       expect(alreadyReplayedTag).not.toBe('');
       expect(alreadyReplayedTag).toContain('disabled=""');
+
+      const unsubscribedReplayTag =
+        html.match(
+          new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedUnsubscribed.id}"[^>]*>`),
+        )?.[0] ?? '';
+      expect(unsubscribedReplayTag).not.toBe('');
+      expect(unsubscribedReplayTag).toContain('disabled=""');
 
       const pausedReplayTag =
         html.match(new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedPaused.id}"[^>]*>`))?.[0] ?? '';
