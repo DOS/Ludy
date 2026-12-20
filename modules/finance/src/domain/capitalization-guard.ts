@@ -207,7 +207,7 @@ function normalizeInvoiceRef(value: string | null): string | null {
 }
 
 const ANY_RECLASS_TAG_RE = /\[cap-reclass:[0-9a-f-]+:\d+\]/i;
-const INVOICE_CONTEXT_MARKER_RE = /(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv)\b/i;
+const INVOICE_CONTEXT_MARKER_RE = /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv)(?![\p{L}\p{N}])/iu;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

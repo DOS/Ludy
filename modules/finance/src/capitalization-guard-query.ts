@@ -426,7 +426,7 @@ export async function financeCapitalizationGuard(
         OR re.description ILIKE ${reclassTagLike}
         OR COALESCE(rc.memo, '') ILIKE ${reclassTagLike}
       )
-    ORDER BY re.entry_date DESC, re.id, rc.line_no
+    ORDER BY re.entry_date ASC, re.id, rc.line_no
     LIMIT ${RECLASS_SCAN_CAP}
   `.execute(ctx.trx);
 
