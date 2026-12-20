@@ -235,6 +235,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/csat':
+    'public Projects client portal handover/milestone CSAT submission (#10803, Wave 35A Slice 1 Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + pre-body per-token-hash (10/min) rate limits before portalBodyLimit(4096), and writes exclusively via ludy_projects.portal_csat_submit with tainted = true and advisory-locked 50-row cap',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
