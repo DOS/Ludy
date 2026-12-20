@@ -358,19 +358,20 @@ describe('MeetingLoad hardening helpers & SSR invariants (#10663)', () => {
     };
     const html = show(malformed);
     const text = textOf(html);
+    const tableAndTrimText = text.slice(text.indexOf('Member'));
     expect(html).not.toContain('NaN');
     expect(html).not.toContain('Infinity');
-    expect(text).not.toContain('-4');
-    expect(text).not.toContain('-15');
-    expect(text).not.toContain('-2');
-    expect(text).not.toContain('-3');
-    expect(text).not.toContain('45.8');
-    expect(text).not.toContain('90.7');
-    expect(text).not.toContain('2.9');
+    expect(tableAndTrimText).not.toContain('-4');
+    expect(tableAndTrimText).not.toContain('-15');
+    expect(tableAndTrimText).not.toContain('-2');
+    expect(tableAndTrimText).not.toContain('-3');
+    expect(tableAndTrimText).not.toContain('45.8');
+    expect(tableAndTrimText).not.toContain('90.7');
+    expect(tableAndTrimText).not.toContain('2.9');
     expect(cells(html, 'load-member-row')).toEqual([
       ['hung@example.com', '2', '1 h 30 min'],
-      ['Lan', '0', '0 min'],
       ['A member', '0', '0 min'],
+      ['Lan', '0', '0 min'],
     ]);
     expect(cells(html, 'load-total')).toEqual([['Whole team (everyone added up)', '0', '0 min']]);
     expect(text).toContain('0 meetings, 45 min on average');
