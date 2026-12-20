@@ -13159,6 +13159,19 @@ export function createRpcHandler(
             );
           }),
         ),
+        // Wave 35D S1: Org-wide retainer month-end ops console & batch actions
+        monthEndConsole: os.projects.retainer.monthEndConsole.handler(
+          projectsQuery('projects.retainer.month_end_console'),
+        ),
+        batchMonthEndRollover: os.projects.retainer.batchMonthEndRollover.handler(
+          projectsCommand('projects.retainer.batch_month_end_rollover'),
+        ),
+        batchSpawnNextMonthTasks: os.projects.retainer.batchSpawnNextMonthTasks.handler(
+          projectsCommand('projects.retainer.batch_spawn_next_month_tasks'),
+        ),
+        batchRequestBillingProposals: os.projects.retainer.batchRequestBillingProposals.handler(
+          projectsCommand('projects.retainer.batch_request_billing_proposals'),
+        ),
       },
       sopPlaybooks: {
         previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(

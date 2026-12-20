@@ -197,7 +197,7 @@ function normalizeStepInput(step: SopPlaybookStep): SopPlaybookStepView {
   };
 }
 
-function parseStoredSteps(raw: unknown): SopPlaybookStepView[] {
+export function parseStoredSteps(raw: unknown): SopPlaybookStepView[] {
   if (!Array.isArray(raw)) return [];
   const out: SopPlaybookStepView[] = [];
   for (const item of raw) {
@@ -1179,14 +1179,11 @@ async function createKernelTaskForPlaybookStep(
   return inserted.id;
 }
 
-export const sopPlaybookRunNow = defineCommand({
-  name: 'projects.sop_playbook.run_now',
-  input: zSopPlaybookRunNowInput,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: WRITERS,
-  // Calls kernel.task.create and best-effort notes.link.add via ctx.run / ctx.tryRun, so omits `writes`.
-  handler: async (ctx, input): Promise<SopPlaybookRunNowResult> => {
+export async function executeSopPlaybookRun(
+  ctx: CommandContext,
+  input: (typeof zSopPlaybookRunNowInput)['_output'],
+  options: { skipAdvisoryLock?: boolean; skipAudit?: boolean } = {},
+): Promise<SopPlaybookRunNowResult> {
     let userId: string | null = null;
     let isSystem = false;
     if (ctx.actor.type === 'system') {
@@ -1203,9 +1200,11 @@ export const sopPlaybookRunNow = defineCommand({
     const runKey = (input.runKey?.trim() || `manual:${baseDateOn}`).slice(0, SOP_PLAYBOOK_RUN_KEY_MAX);
 
     // Serialize concurrent runs for the same (org, playbook, run_key) before row locking.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.sop_playbook.run:${ctx.orgId}:${input.playbookId}:${runKey}`}, 0))`.execute(
-      ctx.trx,
-    );
+    if (!options.skipAdvisoryLock) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.sop_playbook.run:${ctx.orgId}:${input.playbookId}:${runKey}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
 
     const playbook = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, true);
     if (!playbook.active) {
@@ -1268,6 +1267,12 @@ export const sopPlaybookRunNow = defineCommand({
     }
 
     // Idempotent duplicate run_key check: return existing run without creating duplicate milestones or tasks.
+    // When the recurring scheduler triggers `sched:<id>:<periodKey>`, also treat an existing month-end
+    // retainer ops run (`retainer-ops:<periodKey>`) as already completed for that period so a `month_end`
+    // or mid-month scheduled playbook never double-spawns next-month tasks.
+    const scheduledPeriodKey = isSystem ? extractScheduledPeriodLabel(runKey) : null;
+    const candidateRunKeys =
+      scheduledPeriodKey !== null ? [runKey, `retainer-ops:${scheduledPeriodKey}`] : [runKey];
     const existingRun = await ctx.trx
       .selectFrom('ludy_projects.sop_playbook_run')
       .select([
@@ -1285,7 +1290,9 @@ export const sopPlaybookRunNow = defineCommand({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('playbook_id', '=', playbook.id)
-      .where('run_key', '=', runKey)
+      .where('run_key', 'in', candidateRunKeys)
+      .orderBy('started_at', 'desc')
+      .limit(1)
       .executeTakeFirst();
 
     if (existingRun) {
@@ -1624,21 +1631,23 @@ export const sopPlaybookRunNow = defineCommand({
       }
     }
 
-    ctx.audit({
-      playbookId: playbook.id,
-      runId: insertedRun.id,
-      runKey: auditValue(PLAYBOOK_RUN_TABLE, 'run_key', runKey),
-      targetProjectId: targetProject.id,
-      milestoneId: createdMilestone.id,
-      spawnedProject,
-      taskCount: createdTaskIds.length,
-      linkedSourceNote,
-      ...(sourceNoteVisibility === null
-        ? {}
-        : sourceNoteVisibility === 'org'
-          ? { sourceNoteId: playbook.source_note_id }
-          : { sourceNote: 'private' as const }),
-    });
+    if (!options.skipAudit) {
+      ctx.audit({
+        playbookId: playbook.id,
+        runId: insertedRun.id,
+        runKey: auditValue(PLAYBOOK_RUN_TABLE, 'run_key', runKey),
+        targetProjectId: targetProject.id,
+        milestoneId: createdMilestone.id,
+        spawnedProject,
+        taskCount: createdTaskIds.length,
+        linkedSourceNote,
+        ...(sourceNoteVisibility === null
+          ? {}
+          : sourceNoteVisibility === 'org'
+            ? { sourceNoteId: playbook.source_note_id }
+            : { sourceNote: 'private' as const }),
+      });
+    }
 
     await ctx.emit('projects.sop_playbook.run_started', {
       playbookId: playbook.id,
@@ -1671,7 +1680,16 @@ export const sopPlaybookRunNow = defineCommand({
       taskIds: createdTaskIds,
       linkedSourceNote,
     };
-  },
+}
+
+export const sopPlaybookRunNow = defineCommand({
+  name: 'projects.sop_playbook.run_now',
+  input: zSopPlaybookRunNowInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Calls kernel.task.create and best-effort notes.link.add via ctx.run / ctx.tryRun, so omits `writes`.
+  handler: async (ctx, input): Promise<SopPlaybookRunNowResult> => executeSopPlaybookRun(ctx, input),
 });
 
 export interface SopPlaybookAdvisorInputs {
