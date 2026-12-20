@@ -40,10 +40,8 @@ export function isValidIsoDay(value: string | null | undefined): value is string
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(0, 0, 0, 0);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
@@ -124,6 +122,15 @@ export function MeetingOpenFocus({ slug, ask }: { slug: string; ask: OpenFocusAs
   const locked = inFlight || mutatingCount > 0;
   const activeError = outcome !== null && outcome.kind === 'error' && outcome.scopeKey === scopeKey ? outcome.error : null;
   const activeData = outcome !== null && outcome.kind === 'data' && outcome.scopeKey === scopeKey ? outcome.answer : undefined;
+  const liveAnnouncement = locked
+    ? t('running')
+    : activeData !== undefined
+      ? activeData.picks.length === 0
+        ? t('none')
+        : activeData.by === 'vy'
+          ? t('byVy')
+          : t('byRules')
+      : '';
 
   const handleRun = () => {
     if (inFlightRef.current || queryClient.isMutating({ mutationKey: OPEN_FOCUS_MUTATION_KEY }) > 0) return;
@@ -170,7 +177,7 @@ export function MeetingOpenFocus({ slug, ask }: { slug: string; ask: OpenFocusAs
         className={locked ? 'text-xs text-muted-foreground' : 'sr-only'}
         data-testid="open-focus-live"
       >
-        {locked ? t('running') : ''}
+        {liveAnnouncement}
       </div>
       {activeError !== null && <ErrorText>{errorMessage(activeError)}</ErrorText>}
       <div id={panelId} className="space-y-2" data-testid="open-focus-region">

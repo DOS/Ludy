@@ -203,6 +203,7 @@ describe('OpenFocus hardening helpers (#10639)', () => {
     expect(isValidIsoDay('2026-00-10')).toBe(false);
     expect(isValidIsoDay('2026-01-00')).toBe(false);
     expect(isValidIsoDay('0000-01-01')).toBe(false);
+    expect(isValidIsoDay('0026-05-01')).toBe(false);
     expect(isValidIsoDay('2026-12-10T00:00:00Z')).toBe(false);
     expect(isValidIsoDay('not-a-date')).toBe(false);
     expect(isValidIsoDay('')).toBe(false);
@@ -432,6 +433,7 @@ describe('MeetingOpenFocus & OpenFocusResult mounted DOM regressions (#10639)', 
     expect(runBtn().disabled).toBe(false);
     expect(runBtn().getAttribute('aria-expanded')).toBe('true');
     expect(view.container.querySelector('[data-testid="open-focus-panel"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="open-focus-live"]')?.textContent).toBe(catalog('en').meetings.openFocus.byVy);
     expect(hasNestedLiveRegion(view.container)).toBe(false);
   });
 
