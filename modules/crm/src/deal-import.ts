@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Batch Deals CSV import (#10560): imports up to 200 deals in a single transaction with zero N+1 queries.
+// Batch Deals CSV import (#10560): imports up to 200 deals in a single transaction with bounded bulk preloads
+// (zero N+1 read queries) and batched party/deal/history inserts (activity entries recorded via ctx.activity).
 // Human browser users (owner, admin, member) only; viewers, MCP, extension, bot, agent, and system actors are refused.
 // Audit payload holds counts only (zero PII: never deal titles, amounts, customer names, emails, or phones).
 import { randomUUID } from 'node:crypto';
@@ -39,6 +40,12 @@ export function foldDealText(raw: string): string {
   return mapped.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+// Mirrors SQL `COALESCE(NULLIF(ludy_kernel.search_fold(text), ''), pg_catalog.lower(text))`:
+// Latin/Vietnamese text uses diacritic-folded ASCII; non-Latin text (e.g. CJK) falls back to lowercase so matching and dedup still work.
+function matchKey(raw: string): string {
+  return foldDealText(raw) || raw.toLowerCase();
+}
+
 function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
@@ -68,6 +75,10 @@ interface StageResolver {
   resolve(raw: string | null | undefined): { stage: PipelineStage; stageFallback: boolean };
 }
 
+// Per #10560 migration spec (unlike interactive crm.deal.create which requires an open stage),
+// CSV pipeline imports intentionally accept existing won/lost stages and aliases ('won', 'closed won',
+// 'lost', 'closed lost'), recording closed_at = ctx.now so SMEs migrating from Excel/HubSpot/Clarify/Apollo
+// preserve historical deal outcomes. Unknown non-blank stage names fall back to the first open stage.
 function buildStageResolver(stages: readonly PipelineStage[]): StageResolver {
   const defaultOpen = stages.find((s) => s.kind === 'open') ?? stages[0];
   if (!defaultOpen) throw new DomainError('STAGE_NOT_FOUND', 404, 'Chưa có giai đoạn bán hàng nào');
@@ -164,7 +175,7 @@ function precheckRow(index: number, raw: DealImportRowInput, stages: StageResolv
     const check = checkPartyFields({ name: rawCompany });
     if (!check.ok) return { ok: false, rowNo: raw.rowNo, errorCode: 'INVALID_COMPANY' };
     companyName = check.fields.name;
-    companyFolded = foldDealText(companyName) || null;
+    companyFolded = matchKey(companyName);
   }
 
   let contactName: string | null = null;
@@ -180,7 +191,7 @@ function precheckRow(index: number, raw: DealImportRowInput, stages: StageResolv
     const check = checkPartyFields({ name: fallbackName, email: rawContactEmail, phone: rawContactPhone });
     if (!check.ok) return { ok: false, rowNo: raw.rowNo, errorCode: 'INVALID_CONTACT' };
     contactName = rawContactName !== null ? check.fields.name : null;
-    contactFolded = contactName !== null ? foldDealText(contactName) || null : null;
+    contactFolded = contactName !== null ? matchKey(contactName) : null;
     contactEmail = check.fields.email;
     contactEmailLower = contactEmail !== null ? contactEmail.toLowerCase() : null;
     contactPhone = check.fields.phone;
@@ -196,7 +207,7 @@ function precheckRow(index: number, raw: DealImportRowInput, stages: StageResolv
       index,
       rowNo: raw.rowNo,
       title,
-      foldedTitle: foldDealText(title),
+      foldedTitle: matchKey(title),
       stage,
       stageFallback,
       amount,
@@ -252,6 +263,9 @@ function resolveExistingPerson(
   }
   if (emailMatch.kind === 'matched') return emailMatch;
   if (phoneMatch.kind === 'matched') return phoneMatch;
+  // Only fall back to name matching when the row carries neither email nor phone,
+  // avoiding attaching a distinct person who shares a common name to an existing contact.
+  if (row.contactEmailLower !== null || row.contactPhoneKey !== null) return { kind: 'none' };
   return matchSingle(byName, row.contactFolded);
 }
 
@@ -394,14 +408,14 @@ export const dealImportCsv = defineCommand({
     // Preload 1: org members (only if any row specifies an owner).
     const ownerResolver = await loadOwnerResolver(ctx, validRows);
 
-    // Preload 2: existing org companies matching folded names in this batch (canonical, non-erased).
+    // Preload 2: existing org companies matching folded/lowered names in this batch (canonical, non-erased).
     const companyFoldedKeys = [...new Set(validRows.flatMap((r) => (r.companyFolded ? [r.companyFolded] : [])))];
     const existingCompanyByFolded = new Map<string, Set<string>>();
     if (companyFoldedKeys.length > 0) {
       const { rows } = await sql<{ canonical_id: string; folded_name: string }>`
         SELECT
           COALESCE(k.id, p.id) AS canonical_id,
-          ludy_kernel.search_fold(p.name) AS folded_name
+          COALESCE(NULLIF(ludy_kernel.search_fold(p.name), ''), pg_catalog.lower(p.name)) AS folded_name
         FROM ludy_kernel.party p
         LEFT JOIN ludy_kernel.party k
           ON k.org_id = p.org_id AND k.id = p.duplicate_of
@@ -410,15 +424,19 @@ export const dealImportCsv = defineCommand({
           AND (k.id IS NULL OR k.erased_at IS NULL)
           AND p.kind = 'organization'
           AND COALESCE(k.kind, p.kind) = 'organization'
-          AND ludy_kernel.search_fold(p.name) = ANY(${sql.val(companyFoldedKeys)}::text[])
+          AND COALESCE(NULLIF(ludy_kernel.search_fold(p.name), ''), pg_catalog.lower(p.name)) = ANY(${sql.val(companyFoldedKeys)}::text[])
       `.execute(ctx.trx);
       for (const r of rows) addToIndex(existingCompanyByFolded, r.folded_name, r.canonical_id);
     }
 
-    // Preload 3: existing org persons matching email, phoneKey, or folded name in this batch (canonical, non-erased).
+    // Preload 3: existing org persons matching email, phoneKey, or folded/lowered name (name-only rows) in this batch.
     const contactEmails = [...new Set(validRows.flatMap((r) => (r.contactEmailLower ? [r.contactEmailLower] : [])))];
     const contactPhones = [...new Set(validRows.flatMap((r) => (r.contactPhoneKey ? [r.contactPhoneKey] : [])))];
-    const contactNames = [...new Set(validRows.flatMap((r) => (r.contactFolded ? [r.contactFolded] : [])))];
+    const contactNames = [
+      ...new Set(
+        validRows.flatMap((r) => (r.contactEmailLower === null && r.contactPhoneKey === null && r.contactFolded ? [r.contactFolded] : [])),
+      ),
+    ];
     const existingPersonByEmail = new Map<string, Set<string>>();
     const existingPersonByPhone = new Map<string, Set<string>>();
     const existingPersonByName = new Map<string, Set<string>>();
@@ -428,7 +446,7 @@ export const dealImportCsv = defineCommand({
           COALESCE(k.id, p.id) AS canonical_id,
           CASE WHEN p.email IS NOT NULL THEN pg_catalog.lower(pg_catalog.btrim(p.email)) ELSE NULL END AS email_lower,
           CASE WHEN p.phone IS NOT NULL THEN ludy_kernel.phone_key(p.phone) ELSE NULL END AS phone_key,
-          ludy_kernel.search_fold(p.name) AS folded_name
+          COALESCE(NULLIF(ludy_kernel.search_fold(p.name), ''), pg_catalog.lower(p.name)) AS folded_name
         FROM ludy_kernel.party p
         LEFT JOIN ludy_kernel.party k
           ON k.org_id = p.org_id AND k.id = p.duplicate_of
@@ -440,7 +458,7 @@ export const dealImportCsv = defineCommand({
           AND (
             (pg_catalog.cardinality(${sql.val(contactEmails)}::text[]) > 0 AND p.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(p.email)) = ANY(${sql.val(contactEmails)}::text[]))
             OR (pg_catalog.cardinality(${sql.val(contactPhones)}::text[]) > 0 AND p.phone IS NOT NULL AND ludy_kernel.phone_key(p.phone) = ANY(${sql.val(contactPhones)}::text[]))
-            OR (pg_catalog.cardinality(${sql.val(contactNames)}::text[]) > 0 AND ludy_kernel.search_fold(p.name) = ANY(${sql.val(contactNames)}::text[]))
+            OR (pg_catalog.cardinality(${sql.val(contactNames)}::text[]) > 0 AND COALESCE(NULLIF(ludy_kernel.search_fold(p.name), ''), pg_catalog.lower(p.name)) = ANY(${sql.val(contactNames)}::text[]))
           )
       `.execute(ctx.trx);
       for (const r of rows) {
@@ -470,11 +488,11 @@ export const dealImportCsv = defineCommand({
       const foldedTitles = [...new Set(validRows.map((r) => r.foldedTitle).filter((t) => t !== ''))];
       if (partyIdList.length > 0 && foldedTitles.length > 0) {
         const { rows } = await sql<{ party_id: string; folded_title: string }>`
-          SELECT d.party_id, ludy_kernel.search_fold(d.title) AS folded_title
+          SELECT d.party_id, COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) AS folded_title
           FROM ludy_crm.deal d
           WHERE d.org_id = ${ctx.orgId}::uuid
             AND d.party_id = ANY(${sql.val(partyIdList)}::uuid[])
-            AND ludy_kernel.search_fold(d.title) = ANY(${sql.val(foldedTitles)}::text[])
+            AND COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) = ANY(${sql.val(foldedTitles)}::text[])
         `.execute(ctx.trx);
         for (const r of rows) existingDealKeys.add(`${r.party_id}\u0001${r.folded_title}`);
       }
@@ -534,10 +552,11 @@ export const dealImportCsv = defineCommand({
         if (existingHit.kind === 'matched') {
           contactId = existingHit.id;
         } else {
+          const hasContactIdentifier = row.contactEmailLower !== null || row.contactPhoneKey !== null;
           const plannedHit =
             (row.contactEmailLower ? plannedPersonByEmail.get(row.contactEmailLower) : undefined) ??
             (row.contactPhoneKey ? plannedPersonByPhone.get(row.contactPhoneKey) : undefined) ??
-            (row.contactFolded ? plannedPersonByName.get(row.contactFolded) : undefined);
+            (!hasContactIdentifier && row.contactFolded ? plannedPersonByName.get(row.contactFolded) : undefined);
           if (plannedHit) {
             contactId = plannedHit;
           } else if (input.createMissingParties) {
@@ -760,6 +779,7 @@ export const dealImportCsv = defineCommand({
             sort_key: sortKeyByDealId.get(d.id) as string,
             expected_close: d.expectedClose,
             owner_user_id: d.ownerUserId,
+            // Historical CSV migration (#10560) allows won/lost stages and records closed_at when closed.
             closed_at: d.stage.kind === 'open' ? null : ctx.now,
             created_by: userId,
             created_at: ctx.now,

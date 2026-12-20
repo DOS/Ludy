@@ -113,6 +113,11 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
       name: 'Đặng Bảo Ngọc',
       phone: '0988777666',
     });
+    const sameNamePerson = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Nguyễn Văn An',
+      email: 'an.existing@minhkhang.example',
+    });
 
     const result = await exec<DealImportCsvResult>(o, 'crm.deal.import_csv', {
       createMissingParties: true,
@@ -178,13 +183,25 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           contactPhone: '+84 988 777 666',
           ownerName: null,
         },
+        {
+          rowNo: 6,
+          title: 'Tư vấn khách cùng tên khác email',
+          stageName: 'Mới',
+          amount: '5000000',
+          expectedClose: null,
+          companyName: null,
+          contactName: 'Nguyễn Văn An',
+          contactEmail: 'an.new@other.example',
+          contactPhone: null,
+          ownerName: null,
+        },
       ],
     });
 
-    expect(result.totalRows).toBe(5);
-    expect(result.createdDeals).toBe(5);
+    expect(result.totalRows).toBe(6);
+    expect(result.createdDeals).toBe(6);
     expect(result.createdCompanies).toBe(1); // Tân Phát Mới reused between row 2 & row 4
-    expect(result.createdContacts).toBe(3); // Nam (linked to existingCo), Ha (linked to Tan Phat Moi), Quan (no company); row 5 matched existingPerson by phoneKey
+    expect(result.createdContacts).toBe(4); // Nam, Ha, Quan, and distinct Nguyễn Văn An (row 6); row 5 matched existingPerson by phoneKey
     expect(result.linkedContacts).toBe(2);
     expect(result.skippedRows).toBe(0);
     expect(result.duplicateRows).toBe(0);
@@ -196,6 +213,8 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     expect(result.rows[2]!.stageFallback).toBe(true);
     expect(result.rows[4]!.status).toBe('created');
     expect(result.rows[4]!.partyId).toBe(existingPerson.partyId);
+    expect(result.rows[5]!.status).toBe('created');
+    expect(result.rows[5]!.partyId).not.toBe(sameNamePerson.partyId);
 
     const stages = await rt.query<PipelineStage[]>('crm.stage.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
     const stageById = new Map(stages.map((s) => [s.id, s]));
@@ -218,7 +237,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
         WHERE org_id = $1`,
       [o.orgId],
     );
-    expect(dealRows.rows).toHaveLength(5);
+    expect(dealRows.rows).toHaveLength(6);
     const byId = new Map(dealRows.rows.map((r) => [r.id, r]));
 
     const d1 = byId.get(result.rows[0]!.dealId!)!;
@@ -245,12 +264,12 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     expect(d4.closed_at).not.toBeNull();
     expect(d4.party_id).toBe(d2.party_id);
 
-    // Verify stage history rows created for all 5 deals.
+    // Verify stage history rows created for all 6 deals.
     const hist = await adminPool.query<{ deal_id: string }>(
       'SELECT deal_id FROM ludy_crm.deal_stage_history WHERE org_id = $1',
       [o.orgId],
     );
-    expect(hist.rows).toHaveLength(5);
+    expect(hist.rows).toHaveLength(6);
 
     // Verify new contacts were linked to their companies with source_trust = 'external'.
     const contacts = await adminPool.query<{ name: string; company_id: string | null; source_trust: string }>(
@@ -273,10 +292,10 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     expect(audit.rows).toHaveLength(1);
     const detail = audit.rows[0]!.detail;
     expect(detail).toMatchObject({
-      totalRows: 5,
-      createdDeals: 5,
+      totalRows: 6,
+      createdDeals: 6,
       createdCompanies: 1,
-      createdContacts: 3,
+      createdContacts: 4,
       linkedContacts: 2,
       skippedRows: 0,
       duplicateRows: 0,

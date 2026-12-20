@@ -4,7 +4,7 @@
 // Step 2: Column mapping overrides, createMissingParties & skipDuplicates toggles, live Decimal pipeline totals & preview table.
 // Step 3: Summary stat tiles, per-row skipped/error reasons, formula-safe rejects CSV download, and close-and-refresh CTA.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   DEAL_IMPORT_MAX_BYTES,
@@ -191,9 +191,11 @@ function combineSummary(
 
 function DealImportDialogBody({
   stages,
+  onPendingChange,
   onClose,
 }: {
   stages: readonly PipelineStage[];
+  onPendingChange: (pending: boolean) => void;
   onClose: () => void;
 }) {
   const t = useTranslations('deals');
@@ -294,12 +296,17 @@ function DealImportDialogBody({
       if (!preview) throw new Error('missing preview');
       const snapshotItems = preview.items;
       const validPayloads = snapshotItems.filter((it) => it.errorCode === null).map((it) => it.payload);
-      const result = await client.crm.deals.importCsv({
-        rows: validPayloads,
-        createMissingParties,
-        skipDuplicates,
-      });
-      return { result, snapshotItems };
+      onPendingChange(true);
+      try {
+        const result = await client.crm.deals.importCsv({
+          rows: validPayloads,
+          createMissingParties,
+          skipDuplicates,
+        });
+        return { result, snapshotItems };
+      } finally {
+        onPendingChange(false);
+      }
     },
     onSuccess: ({ result, snapshotItems }) => {
       setSummary(combineSummary(snapshotItems, result));
@@ -307,6 +314,11 @@ function DealImportDialogBody({
       refreshDeals();
     },
   });
+
+  useEffect(() => {
+    onPendingChange(importMutation.isPending);
+    return () => onPendingChange(false);
+  }, [importMutation.isPending, onPendingChange]);
 
   const handleDownloadSample = () => {
     triggerDownload(DEAL_SAMPLE_FILENAME, buildDealSampleCsv());
@@ -756,9 +768,26 @@ function DealImportDialogBody({
 }
 
 export function DealImportDialog({ open, onOpenChange, stages }: DealImportDialogProps) {
+  const pendingRef = useRef(false);
+  const handlePendingChange = useCallback((pending: boolean) => {
+    pendingRef.current = pending;
+  }, []);
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next && pendingRef.current) return;
+      onOpenChange(next);
+    },
+    [onOpenChange],
+  );
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      {open ? <DealImportDialogBody stages={stages} onClose={() => onOpenChange(false)} /> : null}
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      {open ? (
+        <DealImportDialogBody
+          stages={stages}
+          onPendingChange={handlePendingChange}
+          onClose={() => handleOpenChange(false)}
+        />
+      ) : null}
     </Dialog>
   );
 }
