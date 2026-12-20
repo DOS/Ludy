@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AskStatus, DecisionAskAnswer, DecisionAskInput, DecisionRegister, DecisionRegisterInput } from '@ludy/kernel-contract';
+import { DECISIONS_PAGE_DEFAULT, type AskStatus, type DecisionAskAnswer, type DecisionAskInput, type DecisionRegister, type DecisionRegisterInput } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -252,7 +252,7 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     expect(container.querySelector('[data-testid="decision-card"]')?.textContent).toContain('Chuỗi cũ hơn ba mươi chuỗi');
     expect(container.querySelector('[data-testid="decisions-capped"]')?.textContent).toBe(viMessages.meetings.decisions.capped);
     // Eight different words: no hint; a ninth: the hint.
-    const input = container.querySelector('#decisions-q');
+    const input = container.querySelector('[data-testid="decisions-q"]');
     expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
     await act(async () => {
       if (input) typeTextarea(input, 'a b c d e f g h');
@@ -286,18 +286,18 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
 
       await waitUntil(
         () =>
-          container.querySelector('#decisions-deal') !== null &&
-          container.querySelector('#decisions-project') !== null,
+          container.querySelector('[data-testid="decisions-deal"]') !== null &&
+          container.querySelector('[data-testid="decisions-project"]') !== null,
         `deal and project selects (${locale})`,
       );
-      for (const id of ['decisions-series', 'decisions-deal', 'decisions-project']) {
-        const select = container.querySelector(`#${id}`);
+      for (const testId of ['decisions-series', 'decisions-deal', 'decisions-project']) {
+        const select = container.querySelector(`[data-testid="${testId}"]`);
         expect(select).not.toBeNull();
         const wrapper = select?.parentNode;
         expect(wrapper?.className).toContain('w-full');
       }
-      expect(container.querySelector('#decisions-deal')?.textContent).toContain('Gói triển khai Q4 (Công ty Hoa Sen)');
-      expect(container.querySelector('#decisions-project')?.textContent).toContain('Dự án Chuyển đổi số');
+      expect(container.querySelector('[data-testid="decisions-deal"]')?.textContent).toContain('Gói triển khai Q4 (Công ty Hoa Sen)');
+      expect(container.querySelector('[data-testid="decisions-project"]')?.textContent).toContain('Dự án Chuyển đổi số');
       // Zero per-row useQueries waterfall: deal and project titles come directly from decisions.list.
       expect(state.dealGetCalls).toBe(0);
       expect(state.projectGetCalls).toBe(0);
@@ -309,9 +309,9 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     state.listHandler = async () => ({ ...SAMPLE_REGISTER, dealOptions: [], projectOptions: [] });
     const container = await mountDecisions('vi');
     await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'cards with empty options');
-    expect(container.querySelector('#decisions-series')).not.toBeNull();
-    expect(container.querySelector('#decisions-deal')).toBeNull();
-    expect(container.querySelector('#decisions-project')).toBeNull();
+    expect(container.querySelector('[data-testid="decisions-series"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="decisions-deal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="decisions-project"]')).toBeNull();
     expect(state.dealGetCalls).toBe(0);
     expect(state.projectGetCalls).toBe(0);
   });
@@ -357,7 +357,7 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'initial cards');
 
     failFiltered = true;
-    const seriesSelect = container.querySelector('#decisions-series');
+    const seriesSelect = container.querySelector('[data-testid="decisions-series"]');
     expect(seriesSelect).not.toBeNull();
     await act(async () => {
       if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
@@ -460,9 +460,9 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     expect(searchIdx).toBeGreaterThan(askIdx);
 
     // Select active scope filters in the register before asking.
-    await waitUntil(() => container.querySelector('#decisions-deal') !== null, 'deal select');
-    const seriesSelect = container.querySelector('#decisions-series');
-    const dealSelect = container.querySelector('#decisions-deal');
+    await waitUntil(() => container.querySelector('[data-testid="decisions-deal"]') !== null, 'deal select');
+    const seriesSelect = container.querySelector('[data-testid="decisions-series"]');
+    const dealSelect = container.querySelector('[data-testid="decisions-deal"]');
     expect(seriesSelect).not.toBeNull();
     expect(dealSelect).not.toBeNull();
     await act(async () => {
@@ -551,8 +551,8 @@ describe('the answer follows the scope filters, and a long series title wraps (#
 
   it('drops the answer when a scope filter changes, and keeps it while the filters stay the same', async () => {
     const container = await mount();
-    await waitUntil(() => container.querySelector('#decisions-series') !== null && container.querySelector('[data-testid="meeting-decisions-ask"]') !== null, 'filters and ask box');
-    const seriesSelect = container.querySelector('#decisions-series');
+    await waitUntil(() => container.querySelector('[data-testid="decisions-series"]') !== null && container.querySelector('[data-testid="meeting-decisions-ask"]') !== null, 'filters and ask box');
+    const seriesSelect = container.querySelector('[data-testid="decisions-series"]');
     await act(async () => {
       if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
       await flushAsync();
@@ -682,5 +682,528 @@ describe('MeetingDecisionsAsk SSR, escaping, fallbacks, and i18n parity (#6257 s
     expect(Object.keys(en.commands.meetings.decisions).sort()).toEqual(Object.keys(viMessages.commands.meetings.decisions).sort());
     expect(en.commands.meetings.decisions.ask_lines.trim()).not.toBe('');
     expect(viMessages.commands.meetings.decisions.ask_lines.trim()).not.toBe('');
+  });
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function installMockClipboard(writeText: (text: string) => Promise<void>): () => void {
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      ...(typeof globalThis.navigator === 'object' && globalThis.navigator !== null ? globalThis.navigator : {}),
+      clipboard: { writeText },
+    },
+  });
+  return () => {
+    if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+  };
+}
+
+describe('MeetingDecisions hardening (#10542)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.queryClient.clear();
+    state.listCalls = [];
+    state.listHandler = async () => SAMPLE_REGISTER;
+    state.askStatus = null;
+    state.aiMeter = null;
+    state.askCalls = [];
+    state.askHandler = null;
+    state.dealGetCalls = 0;
+    state.projectGetCalls = 0;
+    state.toasts = [];
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountWithRoot(slug = 'org-a', locale: 'en' | 'vi' = 'vi') {
+    const body = domHarness.installScopedDom();
+    setActiveLocale(locale);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const renderOrg = async (nextSlug: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.queryClient}>
+            <I18nProvider>
+              <MeetingDecisions slug={nextSlug} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await flushAsync();
+      });
+    };
+    await renderOrg(slug);
+    return { container, renderOrg };
+  }
+
+  it('resets filters, typed search, page, preset, copy state, and placeholder rows immediately on org (slug) switch', async () => {
+    let activeOrg: 'org-a' | 'org-b' = 'org-a';
+    const orgBDeferred = createDeferred<DecisionRegister>();
+    const orgBCalls: DecisionRegisterInput[] = [];
+    const orgARegister: DecisionRegister = {
+      ...SAMPLE_REGISTER,
+      hasMore: true,
+    };
+    const orgBRegister: DecisionRegister = {
+      rows: [
+        {
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp tổ chức B',
+          heldAt: '2026-12-10T02:00:00.000Z',
+          heldOn: '2026-12-10',
+          seriesId: null,
+          position: 1,
+          text: 'Quyết định riêng của tổ chức B.',
+        },
+      ],
+      hasMore: false,
+      series: [],
+      deals: [],
+      projects: [],
+      dealOptions: [],
+      projectOptions: [],
+    };
+    state.listHandler = async (input) => {
+      if (activeOrg === 'org-b') {
+        orgBCalls.push(input);
+        return orgBDeferred.promise;
+      }
+      return orgARegister;
+    };
+
+    const copyDeferred = createDeferred<void>();
+    const restoreClipboard = installMockClipboard(() => copyDeferred.promise);
+    try {
+      const { container, renderOrg } = await mountWithRoot('org-a');
+      await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'org-a card');
+
+      const searchInput = container.querySelector('[data-testid="decisions-q"]');
+      const searchForm = container.querySelector('form[role="search"]');
+      const seriesSelect = container.querySelector('[data-testid="decisions-series"]');
+      const dealSelect = container.querySelector('[data-testid="decisions-deal"]');
+      const projectSelect = container.querySelector('[data-testid="decisions-project"]');
+      const preset7d = container.querySelector('[data-testid="decisions-preset-7d"]');
+
+      await act(async () => {
+        if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
+        if (dealSelect) setSelectValue(dealSelect, DEAL_ID);
+        if (projectSelect) setSelectValue(projectSelect, PROJECT_ID);
+        if (preset7d) clickNode(preset7d);
+        if (searchInput) typeTextarea(searchInput, 'chiết khấu');
+        await flushAsync();
+      });
+      await act(async () => {
+        if (searchForm) submitForm(searchForm);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelector('[data-testid="decisions-next"]') !== null, 'next page btn');
+      const nextBtn = container.querySelector('[data-testid="decisions-next"]');
+      await act(async () => {
+        if (nextBtn) clickNode(nextBtn);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelector('[data-testid="decisions-page"]')?.textContent?.includes('2') ?? false, 'page 2');
+
+      const copyBtn = container.querySelector('[data-testid="decisions-copy-list"]');
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+      });
+      expect(copyBtn?.disabled).toBe(true);
+
+      // Switch to org-b WITHOUT clearing queryClient, while org-b's query is still pending.
+      activeOrg = 'org-b';
+      await renderOrg('org-b');
+
+      expect(container.querySelector('[data-testid="decisions-q"]')?.value).toBe('');
+      expect(container.querySelector('[data-testid="decisions-series"]')?.value).toBe('');
+      expect(container.querySelector('[data-testid="decisions-deal"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decisions-project"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decisions-from"]')?.value).toBe('');
+      expect(container.querySelector('[data-testid="decisions-to"]')?.value).toBe('');
+      expect(container.querySelector('[data-testid="decisions-preset-7d"]')?.getAttribute('aria-pressed')).toBe('false');
+      expect(container.querySelector('[data-testid="decision-list"]')).toBeNull();
+      expect(container.textContent).not.toContain('Chốt chiết khấu 5% cho hợp đồng năm.');
+      expect(container.querySelector('[data-testid="decisions-copy-list"]')?.disabled).toBe(true);
+      expect(container.querySelector('[data-testid="decisions-copy-status"]')?.textContent).toBe('');
+
+      // Org B's query must carry clean default filters (no Org A UUIDs, search query, dates, or page offset).
+      expect(orgBCalls).toHaveLength(1);
+      expect(orgBCalls[0]).toEqual({ limit: DECISIONS_PAGE_DEFAULT, offset: 0 });
+
+      // Settling Org A's in-flight clipboard write after switching orgs must not mutate Org B copy feedback.
+      await act(async () => {
+        copyDeferred.resolve();
+        await flushAsync();
+      });
+      expect(container.querySelector('[data-testid="decisions-copy-status"]')?.textContent).toBe('');
+      expect(container.querySelector('[data-testid="decisions-copy-list"]')?.textContent).toBe(viMessages.meetings.decisions.copyList);
+
+      // Resolve Org B's rows and verify Org B renders cleanly.
+      await act(async () => {
+        orgBDeferred.resolve(orgBRegister);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'org-b card');
+      expect(container.textContent).toContain('Quyết định riêng của tổ chức B.');
+      expect(container.textContent).not.toContain('Chốt chiết khấu 5% cho hợp đồng năm.');
+      expect(container.querySelector('[data-testid="decision-meeting-link"]')?.getAttribute('href')).toBe(`/org-b/meetings/${MEETING_ID_2}`);
+    } finally {
+      restoreClipboard();
+    }
+  });
+
+  it('hides stale rows, capped banner, and pagination on dateOrder and links both date inputs via aria-invalid and aria-describedby', async () => {
+    state.listHandler = async () => ({ ...SAMPLE_REGISTER, hasMore: true, capped: true });
+    const copied: string[] = [];
+    const restoreClipboard = installMockClipboard(async (text) => {
+      copied.push(text);
+    });
+    try {
+      const { container } = await mountWithRoot('acme');
+      await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'initial card');
+      expect(container.querySelector('[data-testid="decisions-capped"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="decisions-next"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="decisions-copy-list"]')?.disabled).toBe(false);
+
+      const fromInput = container.querySelector('[data-testid="decisions-from"]');
+      const toInput = container.querySelector('[data-testid="decisions-to"]');
+      await act(async () => {
+        if (fromInput) typeTextarea(fromInput, '2026-12-20');
+        if (toInput) typeTextarea(toInput, '2026-12-01');
+        await flushAsync();
+      });
+
+      // Stale rows, capped notice, and pagination are all hidden while dateOrder is invalid.
+      expect(container.querySelector('[data-testid="decision-list"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decision-card"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decisions-capped"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decisions-prev"]')).toBeNull();
+      expect(container.querySelector('[data-testid="decisions-next"]')).toBeNull();
+
+      // Copy is disabled and clicking does not write stale rows.
+      const copyBtn = container.querySelector('[data-testid="decisions-copy-list"]');
+      expect(copyBtn?.disabled).toBe(true);
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(copied).toEqual([]);
+
+      // Both date inputs carry aria-invalid="true" and aria-describedby pointing to the same date-order error node.
+      expect(fromInput?.getAttribute('aria-invalid')).toBe('true');
+      expect(toInput?.getAttribute('aria-invalid')).toBe('true');
+      const fromDescribedBy = fromInput?.getAttribute('aria-describedby');
+      const toDescribedBy = toInput?.getAttribute('aria-describedby');
+      expect(fromDescribedBy).toBeTruthy();
+      expect(toDescribedBy).toBe(fromDescribedBy);
+      const errNode = container.querySelector(`[id="${fromDescribedBy}"]`);
+      expect(errNode?.textContent).toBe(viMessages.meetings.decisions.dateOrder);
+
+      // Fixing the date order restores results and clears aria-invalid / aria-describedby on both inputs.
+      await act(async () => {
+        if (toInput) typeTextarea(toInput, '2026-12-25');
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelector('[data-testid="decision-list"]') !== null, 'restored list');
+      expect(fromInput?.getAttribute('aria-invalid')).toBe('false');
+      expect(toInput?.getAttribute('aria-invalid')).toBe('false');
+      expect(fromInput?.getAttribute('aria-describedby')).toBeNull();
+      expect(toInput?.getAttribute('aria-describedby')).toBeNull();
+    } finally {
+      restoreClipboard();
+    }
+  });
+
+  it('blocks stale copy and pagination overshoot during isPlaceholderData/isFetching and synchronous double-clicks', async () => {
+    const page1Deferred = createDeferred<DecisionRegister>();
+    const page0Register: DecisionRegister = {
+      ...SAMPLE_REGISTER,
+      hasMore: true,
+      capped: true,
+    };
+    const page1Register: DecisionRegister = {
+      ...SAMPLE_REGISTER,
+      rows: [
+        {
+          ...SAMPLE_REGISTER.rows[0]!,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp trang hai',
+          text: 'Quyết định trang hai.',
+        },
+      ],
+      hasMore: false,
+    };
+    state.listHandler = async (input) => {
+      if ((input.offset ?? 0) === 0) return page0Register;
+      return page1Deferred.promise;
+    };
+
+    const copied: string[] = [];
+    const restoreClipboard = installMockClipboard(async (text) => {
+      copied.push(text);
+    });
+    try {
+      const { container } = await mountWithRoot('acme');
+      await waitUntil(() => container.querySelector('[data-testid="decisions-next"]') !== null, 'page 0 next button');
+
+      const nextBtn = container.querySelector('[data-testid="decisions-next"]');
+      // Double-click Next synchronously within the same tick before React re-renders.
+      await act(async () => {
+        if (nextBtn) {
+          clickNode(nextBtn);
+          clickNode(nextBtn);
+        }
+        await flushAsync();
+      });
+
+      // Only one page-1 fetch fired; page never overshot to page 2 (offset 60).
+      const offsets = state.listCalls.map((c) => c.offset ?? 0);
+      expect(offsets).toEqual([0, DECISIONS_PAGE_DEFAULT]);
+      expect(container.querySelector('[data-testid="decisions-page"]')?.textContent).toBe(viMessages.meetings.decisions.page.replace('{page}', '2'));
+
+      // While page 1 is loading (isPlaceholderData & isFetching), Copy and pagination buttons are disabled and capped banner is hidden.
+      const copyBtn = container.querySelector('[data-testid="decisions-copy-list"]');
+      const prevBtn = container.querySelector('[data-testid="decisions-prev"]');
+      expect(copyBtn?.disabled).toBe(true);
+      expect(prevBtn?.disabled).toBe(true);
+      expect(nextBtn?.disabled).toBe(true);
+      expect(container.querySelector('[data-testid="decisions-capped"]')).toBeNull();
+
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(copied).toEqual([]);
+
+      // Resolve page 1: Previous and Copy re-enable, Next stays disabled (hasMore: false), and Copy copies page 1's row.
+      await act(async () => {
+        page1Deferred.resolve(page1Register);
+        await flushAsync();
+      });
+      await waitUntil(() => container.textContent.includes('Quyết định trang hai.'), 'page 1 row');
+      expect(prevBtn?.disabled).toBe(false);
+      expect(nextBtn?.disabled).toBe(true);
+      expect(copyBtn?.disabled).toBe(false);
+
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('Quyết định trang hai.');
+      expect(copied[0]).not.toContain('Chốt chiết khấu 5% cho hợp đồng năm.');
+    } finally {
+      restoreClipboard();
+    }
+  });
+
+  it('prevents overlapping clipboard writes on rapid double-click, handles rejection cleanly, and guards unmount', async () => {
+    let mode: 'defer' | 'reject' | 'resolve' = 'defer';
+    let currentDeferred = createDeferred<void>();
+    let writeCalls = 0;
+    const restoreClipboard = installMockClipboard(() => {
+      writeCalls += 1;
+      if (mode === 'reject') return Promise.reject(new Error('clipboard denied'));
+      if (mode === 'resolve') return Promise.resolve();
+      return currentDeferred.promise;
+    });
+
+    try {
+      const { container } = await mountWithRoot('acme');
+      await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'card');
+
+      const copyBtn = container.querySelector('[data-testid="decisions-copy-list"]');
+      const statusEl = container.querySelector('[data-testid="decisions-copy-status"]');
+
+      // Rapid double-click in one tick launches at most one clipboard write.
+      await act(async () => {
+        if (copyBtn) {
+          clickNode(copyBtn);
+          clickNode(copyBtn);
+        }
+      });
+      expect(writeCalls).toBe(1);
+      expect(copyBtn?.disabled).toBe(true);
+
+      await act(async () => {
+        currentDeferred.resolve();
+        await flushAsync();
+      });
+      expect(copyBtn?.disabled).toBe(false);
+      expect(copyBtn?.textContent).toBe(viMessages.meetings.decisions.copiedList);
+      expect(statusEl?.textContent).toContain('1 quyết định');
+
+      // Rejected clipboard write sets copyFailed state cleanly and unlocks for retry.
+      mode = 'reject';
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(writeCalls).toBe(2);
+      expect(copyBtn?.disabled).toBe(false);
+      expect(statusEl?.textContent).toBe(viMessages.meetings.decisions.copyListFailed);
+      expect(statusEl?.className).toContain('text-destructive');
+
+      // Subsequent click after failure recovers cleanly.
+      mode = 'resolve';
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(writeCalls).toBe(3);
+      expect(copyBtn?.textContent).toBe(viMessages.meetings.decisions.copiedList);
+
+      // Unmount while a clipboard write is still pending must not throw or leak state updates when settled later.
+      mode = 'defer';
+      currentDeferred = createDeferred<void>();
+      await act(async () => {
+        if (copyBtn) clickNode(copyBtn);
+      });
+      expect(writeCalls).toBe(4);
+      await domHarness.teardownScopedDom();
+      currentDeferred.resolve();
+      await flushAsync();
+    } finally {
+      restoreClipboard();
+    }
+  });
+
+  it('preserves active seriesId, dealId, and projectId selects and labels when server options omit them or query fails', async () => {
+    let phase: 'initial' | 'narrowed' | 'error' = 'initial';
+    state.listHandler = async () => {
+      if (phase === 'error') throw new Error('temporary filter error');
+      if (phase === 'narrowed') {
+        return {
+          ...SAMPLE_REGISTER,
+          rows: [],
+          series: [],
+          deals: [],
+          projects: [],
+          dealOptions: [],
+          projectOptions: [],
+        };
+      }
+      return SAMPLE_REGISTER;
+    };
+
+    const { container } = await mountWithRoot('acme');
+    await waitUntil(() => container.querySelector('[data-testid="decisions-project"]') !== null, 'initial selects');
+
+    const seriesSelect = container.querySelector('[data-testid="decisions-series"]');
+    const dealSelect = container.querySelector('[data-testid="decisions-deal"]');
+    const projectSelect = container.querySelector('[data-testid="decisions-project"]');
+
+    phase = 'narrowed';
+    await act(async () => {
+      if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
+      if (dealSelect) setSelectValue(dealSelect, DEAL_ID);
+      if (projectSelect) setSelectValue(projectSelect, PROJECT_ID);
+      await flushAsync();
+    });
+
+    await waitUntil(() => container.textContent.includes(viMessages.meetings.decisions.noneFiltered), 'empty filtered state');
+
+    // All three selects stay rendered with their active values and remembered labels despite empty server options.
+    const nextSeries = container.querySelector('[data-testid="decisions-series"]');
+    const nextDeal = container.querySelector('[data-testid="decisions-deal"]');
+    const nextProject = container.querySelector('[data-testid="decisions-project"]');
+    expect(nextSeries?.value).toBe(SERIES_ID);
+    expect(nextSeries?.textContent).toContain('Giao ban tuần');
+    expect(nextDeal?.value).toBe(DEAL_ID);
+    expect(nextDeal?.textContent).toContain('Gói triển khai Q4 (Công ty Hoa Sen)');
+    expect(nextProject?.value).toBe(PROJECT_ID);
+    expect(nextProject?.textContent).toContain('Dự án Chuyển đổi số');
+
+    // Clearing dealId hides the deal select because server dealOptions is empty, while projectId stays visible.
+    await act(async () => {
+      if (nextDeal) setSelectValue(nextDeal, '');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-deal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="decisions-project"]')?.value).toBe(PROJECT_ID);
+
+    // Even when a query fails, active projectId and seriesId selects remain rendered and clearable.
+    phase = 'error';
+    const searchInput = container.querySelector('[data-testid="decisions-q"]');
+    const searchForm = container.querySelector('form[role="search"]');
+    await act(async () => {
+      if (searchInput) typeTextarea(searchInput, 'trigger-error');
+    });
+    await act(async () => {
+      if (searchForm) submitForm(searchForm);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="load-error"]') !== null, 'load error');
+    expect(container.querySelector('[data-testid="decisions-series"]')?.value).toBe(SERIES_ID);
+    expect(container.querySelector('[data-testid="decisions-project"]')?.value).toBe(PROJECT_ID);
+  });
+
+  it('scopes ARIA IDs per instance without collisions, links words-max via aria-describedby, and normalizes Unicode wordsTyped', async () => {
+    // SSR multi-instance uniqueness check (with AI off: MeetingDecisionsAsk absent).
+    setActiveLocale('en');
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.queryClient}>
+        <I18nProvider>
+          <div>
+            <MeetingDecisions slug="acme" />
+            <MeetingDecisions slug="acme" />
+          </div>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).not.toContain('data-testid="meeting-decisions-ask"');
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]!);
+    expect(ids.length).toBeGreaterThanOrEqual(10);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // Mounted DOM check: Unicode whitespace/control/bidi normalization and words-max aria-describedby linkage.
+    const { container } = await mountWithRoot('acme', 'vi');
+    await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'mounted card');
+
+    const section = container.querySelector('[data-testid="meeting-decisions"]');
+    const heading = section?.querySelector('h2');
+    expect(heading?.id).toBeTruthy();
+    expect(section?.getAttribute('aria-labelledby')).toBe(heading?.id);
+
+    const searchInput = container.querySelector('[data-testid="decisions-q"]');
+    expect(searchInput?.id).toBeTruthy();
+    const searchLabel = container.querySelector(`label[for="${searchInput?.id}"]`);
+    expect(searchLabel?.textContent).toBe(viMessages.meetings.decisions.search.label);
+
+    // Eight words plus zero-width/bidi/control characters must count as 8 words (no words-max notice).
+    await act(async () => {
+      if (searchInput) typeTextarea(searchInput, 'a b c d e f g h \u200B \u202E \u2066 \uFEFF \u0007');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+    expect(searchInput?.getAttribute('aria-describedby')).toBeNull();
+
+    // Nine distinct words separated by Unicode whitespace, separators, control, and bidi chars trigger words-max + aria-describedby.
+    await act(async () => {
+      if (searchInput) typeTextarea(searchInput, 'a\u00A0b\u3000c\u2028d\u2029e\u200Bf\u202Eg\u0007h\ti');
+      await flushAsync();
+    });
+    const wordsNotice = container.querySelector('[data-testid="decisions-words-max"]');
+    expect(wordsNotice).not.toBeNull();
+    expect(wordsNotice?.id).toBeTruthy();
+    expect(searchInput?.getAttribute('aria-describedby')).toBe(wordsNotice?.id);
   });
 });
