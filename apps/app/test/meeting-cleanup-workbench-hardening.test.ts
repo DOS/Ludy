@@ -218,9 +218,10 @@ describe('meeting-cleanup-workbench hardening (#10734)', () => {
     expect(splitWordFixPreview('Anh nói Crôp', null as unknown as string)).toEqual([
       { kind: 'text', text: 'Anh nói Crôp' },
     ]);
-    expect(splitWordFixPreview('Anh nói Crôp', '\u200B\uFEFF\u0000\n')).toEqual([
+    expect(splitWordFixPreview('Anh nói Crôp', '')).toEqual([
       { kind: 'text', text: 'Anh nói Crôp' },
     ]);
+    expect(splitWordFixPreview('\u200B\uFEFF\u0000\uD800', 'Crôp')).toEqual([]);
 
     // Astral letter U+20000 (surrogate pair \uD840\uDC00): failed boundary matches advance by +2, never mid-surrogate
     const astralWord = '\u{20000}';
@@ -236,6 +237,11 @@ describe('meeting-cleanup-workbench hardening (#10734)', () => {
       { kind: 'match', text: '\u{1F600}' },
     ]);
 
+    // Lone high-surrogate needle never splits a valid astral surrogate pair (\u{1F680} = \uD83D\uDE80)
+    expect(splitWordFixPreview('\u{1F680} Crôp', '\uD83D')).toEqual([
+      { kind: 'text', text: '\u{1F680} Crôp' },
+    ]);
+
     // Valid astral emoji adjacent to Vietnamese target word are preserved intact
     expect(splitWordFixPreview('\u{1F680}Crôp\u{1F680}', 'Crôp')).toEqual([
       { kind: 'text', text: '\u{1F680}' },
@@ -243,10 +249,20 @@ describe('meeting-cleanup-workbench hardening (#10734)', () => {
       { kind: 'text', text: '\u{1F680}' },
     ]);
 
-    // Strips lone surrogates, bidi overrides, ZWSP/BOM, control chars, and Unicode tag chars before NFC matching
+    // Server parity: ZWSP is a non-word boundary on the server (`wordOccurrences`), so Crôp\u200Bx matches
+    // while Cr\u200Bôp does not, and displayed text strips invisible/bidi/control/tag/lone-surrogate chars
+    expect(splitWordFixPreview('Crôp\u200Bx', 'Crôp')).toEqual([
+      { kind: 'match', text: 'Crôp' },
+      { kind: 'text', text: 'x' },
+    ]);
+    expect(splitWordFixPreview('Cr\u200Bôp', 'Crôp')).toEqual([
+      { kind: 'text', text: 'Crôp' },
+    ]);
+
+    // Strips lone surrogates, bidi overrides, non-whitespace control chars, and Unicode tag chars from displayed parts
     const dirtyText =
-      'Anh \u202ECro\u0302\u200Bp\u202C\u0007 v\u00E0 \uD800Cr\u00F4p\uDC00\u{E0041} \uDC00\uD800h\u00F4m nay';
-    const parts = splitWordFixPreview(dirtyText, '\uFEFFCr\u200B\u00F4p\uD83D');
+      'Anh \u202ECro\u0302p\u202C\u0007 v\u00E0 \uD800Cr\u00F4p\uDC00\u{E0041} \uDC00\uD800h\u00F4m nay';
+    const parts = splitWordFixPreview(dirtyText, 'Crôp');
     expect(parts).toEqual([
       { kind: 'text', text: 'Anh ' },
       { kind: 'match', text: 'Crôp' },
@@ -255,20 +271,27 @@ describe('meeting-cleanup-workbench hardening (#10734)', () => {
       { kind: 'text', text: ' hôm nay' },
     ]);
     const joined = parts.map((p) => p.text).join('');
-    expect(joined).not.toMatch(/[\p{Cc}\p{Cf}\p{Cs}\u{E0000}-\u{E007F}]/u);
+    expect(joined).not.toMatch(/(?:(?![\t\n\r])\p{Cc}|[\p{Cf}\p{Cs}\u{E0000}-\u{E007F}])/u);
 
-    // Line breaks in transcript text become spaces so adjacent words do not merge
+    // Line breaks and tabs act as word boundaries and stay faithful to the stored transcript text
     expect(splitWordFixPreview('Dòng 1\nCrôp\tDòng 2', 'Crôp')).toEqual([
-      { kind: 'text', text: 'Dòng 1 ' },
+      { kind: 'text', text: 'Dòng 1\n' },
       { kind: 'match', text: 'Crôp' },
-      { kind: 'text', text: ' Dòng 2' },
+      { kind: 'text', text: '\tDòng 2' },
     ]);
 
-    // Redaction-mark skipping still holds even when invisible chars were injected inside the mark
+    // Exact redaction marks are skipped, while a ZWSP-altered string is NOT a redaction mark on the server
     const mark = REDACTION_MARK_BY_KIND.email;
-    const tamperedMark = `${mark.slice(0, 3)}\u200B${mark.slice(3)}`;
-    expect(splitWordFixPreview(`Gửi ${tamperedMark} về email nhé`, 'email')).toEqual([
+    expect(splitWordFixPreview(`Gửi ${mark} về email nhé`, 'email')).toEqual([
       { kind: 'text', text: `Gửi ${mark} về ` },
+      { kind: 'match', text: 'email' },
+      { kind: 'text', text: ' nhé' },
+    ]);
+    const brokenMark = `${mark.slice(0, 3)}\u200B${mark.slice(3)}`;
+    expect(splitWordFixPreview(`Gửi ${brokenMark} về email nhé`, 'email')).toEqual([
+      { kind: 'text', text: `Gửi ${mark.slice(0, mark.indexOf('email'))}` },
+      { kind: 'match', text: 'email' },
+      { kind: 'text', text: `${mark.slice(mark.indexOf('email') + 'email'.length)} về ` },
       { kind: 'match', text: 'email' },
       { kind: 'text', text: ' nhé' },
     ]);

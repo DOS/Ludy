@@ -68,6 +68,8 @@ interface FilteredSelectionResult {
 
 const LINE_BREAK_PATTERN = /(?:\r\n|[\t\n\r\v\f\u0085\u2028\u2029])/g;
 const INVISIBLE_OR_LONE_SURROGATE_PATTERN = /[\p{Cc}\p{Cf}\p{Cs}\u{E0000}-\u{E007F}]/gu;
+const DISPLAY_UNSAFE_UNICODE_PATTERN = /(?:(?![\t\n\r])\p{Cc}|[\p{Cf}\p{Cs}\u{E0000}-\u{E007F}])/gu;
+const REDACTION_KIND_SET: ReadonlySet<string> = new Set(REDACTION_KINDS);
 
 function safeArray<T>(value: readonly T[] | null | undefined): readonly T[] {
   return Array.isArray(value) ? (value as readonly T[]) : [];
@@ -89,14 +91,14 @@ function safeString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function stripUnsafeUnicode(value: unknown, replaceLineBreaks: boolean): string {
-  if (typeof value !== 'string' || value === '') return '';
-  const normalizedBreaks = replaceLineBreaks ? value.replace(LINE_BREAK_PATTERN, ' ') : value;
-  return normalizedBreaks.replace(INVISIBLE_OR_LONE_SURROGATE_PATTERN, '');
+function sanitizeDisplayText(value: string): string {
+  return value.replace(DISPLAY_UNSAFE_UNICODE_PATTERN, '');
 }
 
 function foldSafeSearchText(value: unknown): string {
-  return foldSearchText(stripUnsafeUnicode(value, true));
+  if (typeof value !== 'string' || value === '') return '';
+  const cleaned = value.replace(LINE_BREAK_PATTERN, ' ').replace(INVISIBLE_OR_LONE_SURROGATE_PATTERN, '');
+  return foldSearchText(cleaned);
 }
 
 function lookupSurfaceBucket(surface: unknown): RedactionSurfaceBucket | undefined {
@@ -122,7 +124,7 @@ export function countRedactionKinds(candidates: readonly Pick<RedactionCandidate
   for (const candidate of safeArray(candidates)) {
     if (candidate == null || typeof candidate !== 'object') continue;
     const kind = (candidate as { kind?: unknown }).kind;
-    if (typeof kind !== 'string') continue;
+    if (typeof kind !== 'string' || !REDACTION_KIND_SET.has(kind)) continue;
     totals.set(kind as RedactionKind, (totals.get(kind as RedactionKind) ?? 0) + 1);
   }
   const result: RedactionKindCount[] = [];
@@ -295,15 +297,36 @@ function codePointAt(text: string, start: number): string {
   return code === undefined ? '' : String.fromCodePoint(code);
 }
 
+function isInsideSurrogatePair(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const curr = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff;
+}
+
+function pushPreviewPart(parts: WordFixTextPart[], kind: WordFixTextPart['kind'], text: string): void {
+  if (text === '') return;
+  const last = parts[parts.length - 1];
+  if (kind === 'text' && last !== undefined && last.kind === 'text') {
+    last.text += text;
+    return;
+  }
+  parts.push({ kind, text });
+}
+
 /**
  * Splits a transcript line into safe text and exact whole-word match parts for inline `from -> to` preview.
- * Mirrors server-side NFC exact whole-word matching and skips exact redaction marks. Never builds a RegExp.
+ * Mirrors server-side NFC exact whole-word matching (`wordOccurrences` in `transcript-replace.ts`) and skips
+ * exact redaction marks, sanitizing displayed part text after splitting so preview matches stay aligned with
+ * server rewrites. Never builds a RegExp.
  */
 export function splitWordFixPreview(text: string, from: string): WordFixTextPart[] {
-  const haystack = stripUnsafeUnicode(text, true).normalize('NFC');
-  const needle = stripUnsafeUnicode(from, false).normalize('NFC');
-  if (haystack === '' || needle === '') {
-    return haystack === '' ? [] : [{ kind: 'text', text: haystack }];
+  if (typeof text !== 'string' || text === '') return [];
+  const haystack = text.normalize('NFC');
+  const needle = typeof from === 'string' ? from.normalize('NFC') : '';
+  if (needle === '') {
+    const clean = sanitizeDisplayText(haystack);
+    return clean === '' ? [] : [{ kind: 'text', text: clean }];
   }
 
   const blocked = redactionMarkSpans(haystack);
@@ -314,15 +337,17 @@ export function splitWordFixPreview(text: string, from: string): WordFixTextPart
   for (;;) {
     const at = haystack.indexOf(needle, searchFrom);
     if (at < 0) break;
+    const end = at + needle.length;
+    const splitsPair = isInsideSurrogatePair(haystack, at) || isInsideSurrogatePair(haystack, end);
     const before = codePointBefore(haystack, at);
-    const after = codePointAt(haystack, at + needle.length);
-    const overlapsRedaction = blocked.some((span) => at < span.end && at + needle.length > span.start);
-    if (!overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
+    const after = codePointAt(haystack, end);
+    const overlapsRedaction = blocked.some((span) => at < span.end && end > span.start);
+    if (!splitsPair && !overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
       if (at > cursor) {
-        parts.push({ kind: 'text', text: haystack.slice(cursor, at) });
+        pushPreviewPart(parts, 'text', sanitizeDisplayText(haystack.slice(cursor, at)));
       }
-      parts.push({ kind: 'match', text: haystack.slice(at, at + needle.length) });
-      cursor = at + needle.length;
+      pushPreviewPart(parts, 'match', sanitizeDisplayText(haystack.slice(at, end)));
+      cursor = end;
       searchFrom = cursor;
     } else {
       const code = haystack.codePointAt(at);
@@ -331,9 +356,11 @@ export function splitWordFixPreview(text: string, from: string): WordFixTextPart
   }
 
   if (cursor < haystack.length) {
-    parts.push({ kind: 'text', text: haystack.slice(cursor) });
+    pushPreviewPart(parts, 'text', sanitizeDisplayText(haystack.slice(cursor)));
   }
-  return parts.length > 0 ? parts : [{ kind: 'text', text: haystack }];
+  if (parts.length > 0) return parts;
+  const fallback = sanitizeDisplayText(haystack);
+  return fallback === '' ? [] : [{ kind: 'text', text: fallback }];
 }
 
 /** Filters offered word-fix lines by Vietnamese diacritic-insensitive speaker and transcript text search. */
@@ -372,8 +399,9 @@ export function summarizeWordFixSelection(
   visibleMatches: readonly { segmentId: string; occurrences: number }[],
   unticked: ReadonlySet<string>,
 ): WordFixSelectionStats {
-  const hasUnticked = (id: string): boolean =>
-    unticked != null && typeof unticked === 'object' && typeof unticked.has === 'function' ? unticked.has(id) : false;
+  const canCheckUnticked =
+    unticked != null && typeof unticked === 'object' && typeof unticked.has === 'function';
+  const hasUnticked = (id: string): boolean => (canCheckUnticked ? unticked.has(id) : false);
 
   const seenAll = new Set<string>();
   let totalLines = 0;
