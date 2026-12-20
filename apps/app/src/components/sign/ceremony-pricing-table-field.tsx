@@ -62,6 +62,24 @@ function resolveSelectedPackageIds(
   return singleId ? new Set([singleId]) : new Set();
 }
 
+export function seedInitialAddons(
+  config: SignPricingTableConfig,
+  selection: SignPricingTableSelection | null,
+): Record<string, number> {
+  const addons: Record<string, number> = { ...selection?.addons };
+  if (!selection) {
+    for (const addon of config.addons) {
+      const minQty = addon.minQty ?? 0;
+      const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+      const qty = Math.min(maxQty, Math.max(addon.defaultQty ?? 0, minQty));
+      if (qty > 0) {
+        addons[addon.id] = qty;
+      }
+    }
+  }
+  return addons;
+}
+
 export function CeremonyPricingTableField({
   fieldId,
   label,
@@ -118,24 +136,14 @@ export function CeremonyPricingTableField({
     onChangeValueText(JSON.stringify(next));
   };
 
-  const buildCurrentAddons = (): Record<string, number> => {
-    const currentAddons: Record<string, number> = { ...effectiveSelection?.addons };
-    if (!effectiveSelection) {
-      for (const addon of config.addons) {
-        const minQty = addon.minQty ?? 0;
-        const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
-        const qty = Math.min(maxQty, Math.max(addon.defaultQty ?? 0, minQty));
-        if (qty > 0) {
-          currentAddons[addon.id] = qty;
-        }
-      }
-    }
-    return currentAddons;
-  };
+  const seededAddons = useMemo(
+    () => seedInitialAddons(config, effectiveSelection),
+    [config, effectiveSelection],
+  );
 
   const selectSinglePackage = (packageId: string) => {
     onFocus?.();
-    emitSelection({ packageId, addons: buildCurrentAddons() });
+    emitSelection({ packageId, addons: seedInitialAddons(config, effectiveSelection) });
   };
 
   const toggleMultiPackage = (packageId: string) => {
@@ -157,13 +165,13 @@ export function CeremonyPricingTableField({
     emitSelection({
       ...(orderedIds[0] ? { packageId: orderedIds[0] } : {}),
       packageIds: orderedIds,
-      addons: buildCurrentAddons(),
+      addons: seedInitialAddons(config, effectiveSelection),
     });
   };
 
   const setAddonQty = (addonId: string, nextQty: number) => {
     onFocus?.();
-    const nextAddons: Record<string, number> = buildCurrentAddons();
+    const nextAddons: Record<string, number> = seedInitialAddons(config, effectiveSelection);
     if (nextQty <= 0) {
       delete nextAddons[addonId];
     } else {
@@ -333,7 +341,7 @@ export function CeremonyPricingTableField({
           <p className="text-xs font-medium text-muted-foreground">{t('optionalAddonsHeading')}</p>
           <div className="space-y-1.5">
             {config.addons.map((addon) => {
-              const qty = effectiveSelection?.addons[addon.id] ?? 0;
+              const qty = seededAddons[addon.id] ?? 0;
               const minQty = addon.minQty ?? 0;
               const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
               return (

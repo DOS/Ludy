@@ -80,14 +80,15 @@ const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
   let out = '';
-  for (const ch of value) {
+  for (const ch of value.toWellFormed()) {
     const code = ch.codePointAt(0) ?? 0;
-    if (preserveNewline && ch === '\n') {
+    const isUnicodeLineSep = code === 0x0085 || code === 0x2028 || code === 0x2029;
+    if (preserveNewline && (ch === '\n' || isUnicodeLineSep)) {
       out += '\n';
       continue;
     }
     // Convert tabs (and line breaks in single-line mode) to spaces so adjacent words never concatenate.
-    if (ch === '\t' || (!preserveNewline && (ch === '\n' || ch === '\r'))) {
+    if (ch === '\t' || (!preserveNewline && (ch === '\n' || ch === '\r' || isUnicodeLineSep))) {
       out += ' ';
       continue;
     }
@@ -113,7 +114,7 @@ function sanitizeInline(value: string | null | undefined): string {
 
 function sanitizeMultiline(value: string | null | undefined): string {
   if (!value) return '';
-  const normalized = value.replace(/\r\n?/g, '\n');
+  const normalized = value.replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
   const cleaned = stripUnsafeChars(normalized, true);
   return cleaned
     .split('\n')
@@ -132,24 +133,54 @@ function safePersonName(value: string | null | undefined): string | null {
   return clean;
 }
 
+function parseValidIsoDay(value: string): readonly [string, string, string] | null {
+  const match = ISO_DAY_RE.exec(value);
+  if (!match) return null;
+  const [, yearStr, monthStr, dayStr] = match;
+  if (!yearStr || !monthStr || !dayStr) return null;
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (year < 100) probe.setUTCFullYear(year, month - 1, day);
+  if (
+    Number.isNaN(probe.getTime()) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return [yearStr, monthStr, dayStr];
+}
+
 function formatDueDate(item: Pick<MinutesCopyItem, 'whenDate' | 'when'>, lang: MeetingLanguage): string | null {
   const iso = sanitizeInline(item.whenDate);
-  const match = ISO_DAY_RE.exec(iso);
-  if (match) {
-    return lang === 'vi' ? `${match[3]}/${match[2]}/${match[1]}` : iso;
+  const parsed = parseValidIsoDay(iso);
+  if (parsed) {
+    const [year, month, day] = parsed;
+    return lang === 'vi' ? `${day}/${month}/${year}` : `${year}-${month}-${day}`;
   }
   const spoken = sanitizeInline(item.when);
   return spoken !== '' ? spoken : null;
 }
 
-function cutCodePoints(value: string, max: number): string {
-  const chars = Array.from(value);
-  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+/** Truncates `value` to at most `max` Unicode code points, normalizing unpaired surrogates first. */
+export function cutCodePoints(value: string, max: number): string {
+  if (!Number.isFinite(max) || max <= 0) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const wellFormed = value.toWellFormed();
+  const chars = Array.from(wellFormed);
+  if (chars.length <= limit) return wellFormed;
+  if (limit === 1) return '…';
+  return `${chars.slice(0, limit - 1).join('').trimEnd()}…`;
 }
 
 /** Counts lines and Unicode code points for editable recap/copy previews. */
 export function countLinesAndChars(text: string): TextStats {
-  const normalized = text.replace(/\r\n?/g, '\n');
+  const normalized = text.toWellFormed().replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
   const chars = Array.from(normalized).length;
   const lines = normalized.trim() === '' ? 0 : normalized.split('\n').length;
   return { lines, chars };
@@ -159,16 +190,19 @@ export function countLinesAndChars(text: string): TextStats {
  * True when the caller may 1-click copy formal minutes:
  * - Both readers and recorders when published results exist.
  * - Recorders only when a reviewed/manual unpublished draft exists.
- * - Blocked whenever an unpublished draft has unreviewed AI-tainted content or unread transcript lines.
+ * - Blocked whenever an unpublished draft has unreviewed AI-tainted content or unread/invalid transcript counts.
  */
 export function canCopyFormalMinutes(input: CopyMinutesAvailability): boolean {
   const hasPublished = input.published != null || input.items.some((i) => i.stage === 'published');
   if (hasPublished) return true;
   if (!input.isRecorder) return false;
+  const hasUnreadOrInvalidTranscript =
+    input.transcriptUnread !== undefined &&
+    (!Number.isFinite(input.transcriptUnread) || input.transcriptUnread !== 0);
   const hasUnreviewedAiDraft =
     Boolean(input.draft?.tainted) ||
     input.items.some((i) => i.stage === 'draft' && i.tainted) ||
-    (input.transcriptUnread ?? 0) > 0;
+    hasUnreadOrInvalidTranscript;
   if (hasUnreviewedAiDraft) return false;
   return input.draft != null || input.items.some((i) => i.stage === 'draft');
 }
@@ -212,6 +246,29 @@ const MINUTES_LABELS = {
   },
 } as const;
 
+function formatMinutesSections(
+  sections: readonly MinutesModel['sections'][number][],
+  sectionTitleOf?: ((key: string) => string) | undefined,
+): string[] {
+  const lines: string[] = [];
+  let sectionNum = 0;
+  for (const section of sections) {
+    const body = sanitizeMultiline(section.text);
+    if (body === '') continue;
+    if (section.key !== null) {
+      const explicitTitle = sanitizeInline(section.title);
+      const heading = explicitTitle !== '' ? explicitTitle : sanitizeInline(sectionTitleOf?.(section.key));
+      if (heading !== '') {
+        sectionNum += 1;
+        lines.push(`${sectionNum}. ${heading}\n${body}`);
+        continue;
+      }
+    }
+    lines.push(body);
+  }
+  return lines;
+}
+
 /**
  * Formats formal meeting minutes as clean plain text respecting the active display mode
  * (`original`, `translated`, or `bilingual`), edited `place`, and resolved member names
@@ -242,9 +299,15 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   const cleanTitle = sanitizeInline(input.title);
   if (cleanTitle !== '') headerLines.push(`${labels.subject}: ${cleanTitle}`);
 
-  const clock = model.to
-    ? labels.timeRange(model.from.time, model.to.time, model.from.day, model.from.month, model.from.year)
-    : labels.timeStart(model.from.time, model.from.day, model.from.month, model.from.year);
+  const fromTime = sanitizeInline(model.from.time);
+  const fromDay = sanitizeInline(model.from.day);
+  const fromMonth = sanitizeInline(model.from.month);
+  const fromYear = sanitizeInline(model.from.year);
+  const toTime = model.to ? sanitizeInline(model.to.time) : '';
+  const clock =
+    model.to && toTime !== ''
+      ? labels.timeRange(fromTime, toTime, fromDay, fromMonth, fromYear)
+      : labels.timeStart(fromTime, fromDay, fromMonth, fromYear);
   headerLines.push(`${labels.time}: ${clock}`);
 
   const cleanPlace = sanitizeInline(input.place);
@@ -299,27 +362,11 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   const translated = translatedVersion ? applyMinutesVersion(model, translatedVersion) : null;
   const activeModel = effectiveMode === 'translated' && translated ? translated : model;
 
-  const contentLines: string[] = [];
-  let sectionNum = 0;
-  activeModel.sections.forEach((section) => {
-    const body = sanitizeMultiline(section.text);
-    if (body === '') return;
-    if (section.key !== null) {
-      const heading = sanitizeInline(section.title ?? input.sectionTitleOf?.(section.key) ?? '');
-      if (heading !== '') {
-        sectionNum += 1;
-        contentLines.push(`${sectionNum}. ${heading}\n${body}`);
-        return;
-      }
-    }
-    contentLines.push(body);
-  });
+  const contentLines = formatMinutesSections(activeModel.sections, input.sectionTitleOf);
   if (effectiveMode === 'bilingual' && translated) {
-    const translatedBodies = translated.sections
-      .map((section) => sanitizeMultiline(section.text))
-      .filter((body) => body !== '');
-    if (translatedBodies.length > 0) {
-      contentLines.push(`[${labels.translationHeading}]\n${translatedBodies.join('\n\n')}`);
+    const translatedLines = formatMinutesSections(translated.sections, input.sectionTitleOf);
+    if (translatedLines.length > 0) {
+      contentLines.push(`[${labels.translationHeading}]\n${translatedLines.join('\n\n')}`);
     }
   }
   if (contentLines.length > 0) {
@@ -366,6 +413,10 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   });
   if (actionLines.length > 0) {
     blocks.push(`${labels.actions}\n${actionLines.join('\n')}`);
+  }
+
+  if (contentLines.length === 0 && conclusionLines.length === 0 && actionLines.length === 0) {
+    return '';
   }
 
   return blocks.join('\n\n');

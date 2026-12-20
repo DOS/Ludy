@@ -1925,5 +1925,59 @@ export const zEmailCampaignSendTimeSuggestion = z.strictObject({
 });
 export type EmailCampaignSendTimeSuggestion = z.infer<typeof zEmailCampaignSendTimeSuggestion>;
 
+// External Email API v1 observability dashboard and daily usage monitor (#10559):
+// read-only owner/admin overview of today's UTC send counter against api_daily_send_cap,
+// 30-day delivery health counts, and paginated PII-masked message log strictly for source = 'email.api_v1'.
+export const EMAIL_API_USAGE_WINDOW_DAYS = 30 as const;
+export const EMAIL_API_USAGE_DEFAULT_CAP = 1000 as const;
+export const EMAIL_API_USAGE_DEFAULT_LIMIT = 20 as const;
+export const EMAIL_API_USAGE_MAX_LIMIT = 50 as const;
+export const EMAIL_API_USAGE_MAX_OFFSET = 1000 as const;
+
+export const zEmailApiUsageOverviewInput = z.strictObject({
+  status: z.enum(EMAIL_MESSAGE_STATUSES).optional(),
+  limit: z.number().int().min(1).max(EMAIL_API_USAGE_MAX_LIMIT).default(EMAIL_API_USAGE_DEFAULT_LIMIT),
+  offset: z.number().int().min(0).max(EMAIL_API_USAGE_MAX_OFFSET).default(0),
+});
+export type EmailApiUsageOverviewInput = z.infer<typeof zEmailApiUsageOverviewInput>;
+
+export const zEmailApiUsageCounts = z.strictObject({
+  total: z.number().int().min(0),
+  queued: z.number().int().min(0),
+  sending: z.number().int().min(0),
+  sent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  bounced: z.number().int().min(0),
+  complained: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  suppressed: z.number().int().min(0),
+  ambiguous: z.number().int().min(0),
+});
+export type EmailApiUsageCounts = z.infer<typeof zEmailApiUsageCounts>;
+
+export const zEmailApiUsageMessageItem = z.strictObject({
+  id: zId,
+  status: z.enum(EMAIL_MESSAGE_STATUSES),
+  templateKey: z.string(),
+  recipientMasked: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  attempts: z.number().int().min(0),
+  createdAt: z.iso.datetime({ offset: true }),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type EmailApiUsageMessageItem = z.infer<typeof zEmailApiUsageMessageItem>;
+
+export const zEmailApiUsageOverviewResult = z.strictObject({
+  utcDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  todaySentCount: z.number().int().min(0),
+  dailySendCap: z.number().int().min(1).max(1_000_000),
+  windowDays: z.literal(EMAIL_API_USAGE_WINDOW_DAYS),
+  counts: zEmailApiUsageCounts,
+  filteredTotal: z.number().int().min(0),
+  messages: z.array(zEmailApiUsageMessageItem),
+});
+export type EmailApiUsageOverviewResult = z.infer<typeof zEmailApiUsageOverviewResult>;
+
 
 

@@ -793,8 +793,14 @@ describe('Email E4 UI panels (#541)', () => {
     expect(parseEmailSearch({ tab: 'import' })).toEqual({ tab: 'import' });
     expect(parseEmailSearch({ tab: 'domains' })).toEqual({ tab: 'domains' });
     expect(parseEmailSearch({ tab: 'messages' })).toEqual({ tab: 'messages' });
+    expect(parseEmailSearch({ tab: 'api' })).toEqual({ tab: 'api' });
     expect(parseEmailSearch({ tab: 'unknown-tab' })).toEqual({});
     expect(parseEmailSearch({ tab: 123 })).toEqual({});
+
+    const routeSource = readFileSync(new URL('../src/routes/email.tsx', import.meta.url), 'utf8');
+    expect(routeSource).toContain("case 'api':");
+    expect(routeSource).toContain("tab === 'api'");
+    expect(routeSource).toContain('<EmailApiUsagePanel');
   });
 
   it('renders compact 3-step SME quick-start banner in VI and EN with role-gated domain action (#8767)', () => {

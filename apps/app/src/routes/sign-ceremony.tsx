@@ -1412,8 +1412,15 @@ export function SignCeremonyPage() {
     }
   };
 
+  const otpRequestInFlightRef = useRef(false);
+  const otpVerifyInFlightRef = useRef(false);
+  const passcodeVerifyInFlightRef = useRef(false);
+  const submitInFlightRef = useRef(false);
+  const declineInFlightRef = useRef(false);
+
   const handleRequestOtp = async (channel: 'email' | 'sms' | 'zns' = 'email') => {
-    if (!token) return;
+    if (!token || otpRequestInFlightRef.current) return;
+    otpRequestInFlightRef.current = true;
     setOtpSending(true);
     setOtpError(null);
     try {
@@ -1423,13 +1430,15 @@ export function SignCeremonyPage() {
     } catch (error) {
       setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
+      otpRequestInFlightRef.current = false;
       setOtpSending(false);
     }
   };
 
   const handleVerifyOtp = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || otpVerifyInFlightRef.current) return;
+    otpVerifyInFlightRef.current = true;
     setOtpVerifying(true);
     setOtpError(null);
     try {
@@ -1442,15 +1451,17 @@ export function SignCeremonyPage() {
     } catch {
       setOtpError(t('otpInvalid'));
     } finally {
+      otpVerifyInFlightRef.current = false;
       setOtpVerifying(false);
     }
   };
 
   const handleVerifyPasscode = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || passcodeVerifyInFlightRef.current) return;
     const trimmed = passcodeInput.trim();
     if (trimmed.length < 4 || trimmed.length > 12) return;
+    passcodeVerifyInFlightRef.current = true;
     setPasscodeVerifying(true);
     setPasscodeError(null);
     try {
@@ -1479,6 +1490,7 @@ export function SignCeremonyPage() {
     } catch {
       setPasscodeError(t('passcodeError'));
     } finally {
+      passcodeVerifyInFlightRef.current = false;
       setPasscodeVerifying(false);
     }
   };
@@ -1569,92 +1581,98 @@ export function SignCeremonyPage() {
   };
 
   const handleSubmit = async () => {
-    if (!token || viewState?.state !== 'ready' || incompleteRequired.length > 0 || !consentChecked) return;
+    if (!token || viewState?.state !== 'ready' || incompleteRequired.length > 0 || !consentChecked || submitInFlightRef.current) return;
     if (!canSubmit) {
       setSubmitError(t(isApproverCeremony ? 'approverPdfRequired' : 'pdfRequiredToSign'));
       return;
     }
+    submitInFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
-    await submitCeremonyWithGenerationGuard({
-      getGeneration: () => requestGenRef.current,
-      runSubmit: () =>
-        publicSignApi.submit(
-          buildSignSubmitPayload({
-            token,
-            fields: viewState.fields,
-            answers,
-            dependencyValues: viewState.dependencyValues,
-          }),
-        ),
-      onSuccess: (submitRes) => {
-        const wasInPerson = Boolean(inPersonMode || viewState.inPerson || submitRes.inPerson);
-        if (wasInPerson) {
-          setInPersonMode(true);
-        }
-        const hasInstallments = Boolean(viewState.installments && viewState.installments.length > 0);
-        const keepPortalToken = !wasInPerson && Boolean(submitRes.deposit || hasInstallments);
-        if (!keepPortalToken) {
-          forgetSignToken();
-        }
-        void clearCeremonyDraft(token);
-        setPendingDraft(null);
-        setDraftAutosaveArmed(false);
-        toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
-        setViewState({
-          state: 'already_completed',
-          ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
-          title: viewState.title,
-          status: 'completed',
-          signerRole: isApproverCeremony ? 'approver' : 'signer',
-          ...(wasInPerson ? { inPerson: true } : {}),
-          ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
-          ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
-          ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
-        });
-        setPdfBytes(null);
-      },
-      onError: (error) => {
-        if (isOtpRequiredError(error)) {
-          setOtpSent(false);
-          setOtpCode('');
-          setOtpError(publicErrorMessage(error, t('otpInvalid')));
-          setPdfBytes(null);
-          setViewState(
-            buildOtpRequiredViewState({
-              orgName: viewState.orgName,
-              title: viewState.title,
-              inPerson: Boolean(inPersonMode || viewState.inPerson),
-              branding: viewState.branding,
+    try {
+      await submitCeremonyWithGenerationGuard({
+        getGeneration: () => requestGenRef.current,
+        runSubmit: () =>
+          publicSignApi.submit(
+            buildSignSubmitPayload({
+              token,
+              fields: viewState.fields,
+              answers,
+              dependencyValues: viewState.dependencyValues,
             }),
-          );
-          toast(t('otpInvalid'), 'error');
-        } else if (error instanceof PublicSignError && error.code === 'STALE_DEPENDENCY') {
-          const msg = t('staleDependencyError');
-          setSubmitError(msg);
-          toast(msg, 'error');
-          void publicSignApi.view(token).then((fresh) => {
-            setViewState(fresh);
-          }).catch(() => undefined);
-        } else {
-          const msg = publicErrorMessage(error, t('actionFailed'));
-          setSubmitError(msg);
-          toast(msg, 'error');
-        }
-      },
-      onSettled: () => {
-        setSubmitting(false);
-      },
-    });
+          ),
+        onSuccess: (submitRes) => {
+          const wasInPerson = Boolean(inPersonMode || viewState.inPerson || submitRes.inPerson);
+          if (wasInPerson) {
+            setInPersonMode(true);
+          }
+          const hasInstallments = Boolean(viewState.installments && viewState.installments.length > 0);
+          const keepPortalToken = !wasInPerson && Boolean(submitRes.deposit || hasInstallments);
+          if (!keepPortalToken) {
+            forgetSignToken();
+          }
+          void clearCeremonyDraft(token);
+          setPendingDraft(null);
+          setDraftAutosaveArmed(false);
+          toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
+          setViewState({
+            state: 'already_completed',
+            ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
+            title: viewState.title,
+            status: 'completed',
+            signerRole: isApproverCeremony ? 'approver' : 'signer',
+            ...(wasInPerson ? { inPerson: true } : {}),
+            ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
+            ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
+            ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),
+          });
+          setPdfBytes(null);
+        },
+        onError: (error) => {
+          if (isOtpRequiredError(error)) {
+            setOtpSent(false);
+            setOtpCode('');
+            setOtpError(publicErrorMessage(error, t('otpInvalid')));
+            setPdfBytes(null);
+            setViewState(
+              buildOtpRequiredViewState({
+                orgName: viewState.orgName,
+                title: viewState.title,
+                inPerson: Boolean(inPersonMode || viewState.inPerson),
+                branding: viewState.branding,
+              }),
+            );
+            toast(t('otpInvalid'), 'error');
+          } else if (error instanceof PublicSignError && error.code === 'STALE_DEPENDENCY') {
+            const msg = t('staleDependencyError');
+            setSubmitError(msg);
+            toast(msg, 'error');
+            void publicSignApi.view(token).then((fresh) => {
+              setViewState(fresh);
+            }).catch(() => undefined);
+          } else {
+            const msg = publicErrorMessage(error, t('actionFailed'));
+            setSubmitError(msg);
+            toast(msg, 'error');
+          }
+        },
+        onSettled: () => {
+          setSubmitting(false);
+        },
+      });
+    } finally {
+      submitInFlightRef.current = false;
+    }
   };
 
   const handleDecline = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token || viewState?.state !== 'ready') return;
+    if (!token || viewState?.state !== 'ready' || declineInFlightRef.current) return;
     if (!declineReason.trim()) {
       setDeclineError(t('declineReasonRequired'));
       return;
     }
+    declineInFlightRef.current = true;
     setDeclining(true);
     setDeclineError(null);
     try {
@@ -1695,6 +1713,7 @@ export function SignCeremonyPage() {
         setDeclineError(publicErrorMessage(error, t('actionFailed')));
       }
     } finally {
+      declineInFlightRef.current = false;
       setDeclining(false);
     }
   };
@@ -2856,10 +2875,13 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   return (
     <div
-      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
+      className={cn(
+        'space-y-4 overflow-x-clip',
+        !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+      )}
       data-testid="sign-ceremony-ready"
     >
-      <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <h1 className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{viewState.title}</h1>
