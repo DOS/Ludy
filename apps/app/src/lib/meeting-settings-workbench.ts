@@ -17,6 +17,62 @@ export const TEMPLATES_SEARCH_THRESHOLD = 4;
 export const MORNING_NOTICE_PRESETS = [390, 420, 450, 480, 510] as const;
 export const WEEKLY_NOTICE_PRESETS = [450, 480, 510, 540] as const;
 
+const MAX_SEARCH_QUERY_TOKENS = 20;
+const SEARCH_LINE_BREAK_RE = /[\r\n\t\v\f\u0085\p{Zl}\p{Zp}]+/gu;
+const SEARCH_INVISIBLE_RE =
+  /(?:[\p{Cc}\p{Cf}\u115F\u1160\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|\u180B|\u180C|\u180D)+/gu;
+const VALID_TEMPLATE_STATUS_FILTERS: ReadonlySet<string> = new Set<string>(
+  ['all', 'active', 'archived'] satisfies readonly TemplateStatusFilter[],
+);
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('und', { granularity: 'grapheme' });
+
+function stripLoneSurrogates(value: string): string {
+  let out = '';
+  let sliceStart = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += value.slice(sliceStart, i);
+      sliceStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += value.slice(sliceStart, i);
+      sliceStart = i + 1;
+    }
+  }
+  if (sliceStart === 0) return value;
+  return out + value.slice(sliceStart);
+}
+
+function sanitizeForSearch(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return foldSearchText(
+    stripLoneSurrogates(value)
+      .replace(SEARCH_LINE_BREAK_RE, ' ')
+      .replace(SEARCH_INVISIBLE_RE, ''),
+  );
+}
+
+function tokenizeSearchQuery(query: unknown): string[] {
+  const folded = sanitizeForSearch(query);
+  if (folded === '') return [];
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const word of folded.split(' ')) {
+    if (word === '' || seen.has(word)) continue;
+    seen.add(word);
+    tokens.push(word);
+    if (tokens.length >= MAX_SEARCH_QUERY_TOKENS) break;
+  }
+  return tokens;
+}
+
 type CapacityTone = 'normal' | 'warning' | 'full';
 
 interface CapacitySummary {
@@ -27,15 +83,16 @@ interface CapacitySummary {
 }
 
 export function capacitySummary(used: number, max: number): CapacitySummary {
-  const safeMax = Math.max(1, max);
-  const clampedUsed = Math.max(0, used);
-  const percent = Math.min(100, Math.round((clampedUsed / safeMax) * 100));
+  const safeMax = Number.isFinite(max) && max >= 1 ? Math.floor(max) : 1;
+  const clampedUsed = Number.isFinite(used) && used > 0 ? Math.floor(used) : 0;
+  const percent = clampedUsed === 0 ? 0 : Math.min(100, Math.round((clampedUsed / safeMax) * 100));
   const tone: CapacityTone = clampedUsed >= safeMax ? 'full' : clampedUsed / safeMax >= 0.8 ? 'warning' : 'normal';
   return { used: clampedUsed, max: safeMax, percent, tone };
 }
 
 /** Counts Unicode code points (matching server validation such as glossaryTermProblem). */
 export function codePointLength(value: string): number {
+  if (typeof value !== 'string' || value === '') return 0;
   return Array.from(value).length;
 }
 
@@ -66,13 +123,25 @@ export function assessGlossaryDraft(
   existing: readonly Pick<GlossaryTermView, 'id' | 'term'>[],
   excludeId?: string,
 ): GlossaryDraftAssessment {
-  const cleaned = cleanTemplateText(raw).normalize('NFC');
+  const rawText = typeof raw === 'string' ? raw : '';
+  const cleaned = cleanTemplateText(rawText).normalize('NFC');
   const length = codePointLength(cleaned);
   const problem = classifyGlossaryProblem(glossaryTermProblem(cleaned));
   const needle = cleaned.toLowerCase();
-  const duplicate =
-    cleaned !== '' &&
-    existing.some((item) => item.id !== excludeId && cleanTemplateText(item.term).normalize('NFC').toLowerCase() === needle);
+  const normalizedExcludeId = typeof excludeId === 'string' ? excludeId.trim().toLowerCase() : '';
+  const hasExcludeId = normalizedExcludeId !== '';
+  let duplicate = false;
+  if (cleaned !== '' && Array.isArray(existing)) {
+    for (const item of existing) {
+      if (!item || typeof item !== 'object' || typeof item.term !== 'string') continue;
+      const normalizedItemId = typeof item.id === 'string' ? item.id.trim().toLowerCase() : '';
+      if (hasExcludeId && normalizedItemId === normalizedExcludeId) continue;
+      if (cleanTemplateText(item.term).normalize('NFC').toLowerCase() === needle) {
+        duplicate = true;
+        break;
+      }
+    }
+  }
   return {
     cleaned,
     length,
@@ -84,10 +153,14 @@ export function assessGlossaryDraft(
 
 /** Diacritic-folded multi-word search over glossary terms. Empty query keeps all terms. */
 export function filterGlossaryTerms<T extends Pick<GlossaryTermView, 'term'>>(terms: readonly T[], query: string): T[] {
-  const words = foldSearchText(query).split(' ').filter((w) => w !== '');
-  if (words.length === 0) return [...terms];
+  if (!Array.isArray(terms)) return [];
+  const words = tokenizeSearchQuery(query);
+  if (words.length === 0) {
+    return terms.filter((item) => Boolean(item) && typeof item === 'object' && typeof item.term === 'string');
+  }
   return terms.filter((item) => {
-    const hay = foldSearchText(item.term);
+    if (!item || typeof item !== 'object' || typeof item.term !== 'string') return false;
+    const hay = sanitizeForSearch(item.term);
     return words.every((w) => hay.includes(w));
   });
 }
@@ -99,13 +172,15 @@ export function templateCounts(templates: readonly Pick<MinutesTemplateView, 'ar
   active: number;
   archived: number;
 } {
+  if (!Array.isArray(templates)) return { total: 0, active: 0, archived: 0 };
   let active = 0;
   let archived = 0;
   for (const tpl of templates) {
+    if (!tpl || typeof tpl !== 'object') continue;
     if (tpl.archived) archived += 1;
     else active += 1;
   }
-  return { total: templates.length, active, archived };
+  return { total: active + archived, active, archived };
 }
 
 /** Filters minutes templates by archive status and diacritic-folded search across template name and section titles. */
@@ -113,22 +188,35 @@ export function filterMinutesTemplates<T extends Pick<MinutesTemplateView, 'name
   templates: readonly T[],
   filter: { status: TemplateStatusFilter; query: string },
 ): T[] {
-  const words = foldSearchText(filter.query).split(' ').filter((w) => w !== '');
+  if (!Array.isArray(templates) || !filter || typeof filter !== 'object') return [];
+  const status = filter.status;
+  if (typeof status !== 'string' || !VALID_TEMPLATE_STATUS_FILTERS.has(status)) return [];
+  const words = tokenizeSearchQuery(filter.query);
   return templates.filter((tpl) => {
-    if (filter.status === 'active' && tpl.archived) return false;
-    if (filter.status === 'archived' && !tpl.archived) return false;
+    if (!tpl || typeof tpl !== 'object') return false;
+    const isArchived = Boolean(tpl.archived);
+    if (status === 'active' && isArchived) return false;
+    if (status === 'archived' && !isArchived) return false;
     if (words.length === 0) return true;
-    const hay = `${foldSearchText(tpl.name)} ${tpl.sections.map((s) => foldSearchText(s.title)).join(' ')}`;
+    const sections = Array.isArray(tpl.sections) ? tpl.sections : [];
+    const sectionText = sections
+      .map((s) => (s && typeof s === 'object' && typeof s.title === 'string' ? sanitizeForSearch(s.title) : ''))
+      .filter((s) => s !== '')
+      .join(' ');
+    const hay = `${sanitizeForSearch(tpl.name)} ${sectionText}`;
     return words.every((w) => hay.includes(w));
   });
 }
 
 function clipUtf16(value: string, maxUnits: number): string {
-  if (maxUnits <= 0) return '';
+  if (typeof value !== 'string' || value === '' || !Number.isFinite(maxUnits) || maxUnits <= 0) return '';
+  const limit = Math.floor(maxUnits);
+  if (limit <= 0) return '';
+  const normalized = stripLoneSurrogates(value).normalize('NFC');
   let out = '';
-  for (const ch of Array.from(value)) {
-    if (out.length + ch.length > maxUnits) break;
-    out += ch;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(normalized)) {
+    if (out.length + segment.length > limit) break;
+    out += segment;
   }
   return out.trimEnd();
 }
@@ -139,9 +227,16 @@ export function duplicateTemplatePayload(
   copySuffix: string,
   existingActiveNames: readonly string[] = [],
 ): { name: string; sections: Array<{ title: string; hint: string }> } {
-  const base = cleanTemplateText(template.name);
-  const suffix = cleanTemplateText(copySuffix);
-  const taken = new Set(existingActiveNames.map((n) => cleanTemplateText(n).toLowerCase()));
+  const base = cleanTemplateText(typeof template?.name === 'string' ? template.name : '').normalize('NFC');
+  const suffix = cleanTemplateText(typeof copySuffix === 'string' ? copySuffix : '').normalize('NFC');
+  const taken = new Set<string>();
+  if (Array.isArray(existingActiveNames)) {
+    for (const rawName of existingActiveNames) {
+      if (typeof rawName !== 'string') continue;
+      const cleaned = cleanTemplateText(rawName).normalize('NFC');
+      if (cleaned !== '') taken.add(cleaned.toLowerCase());
+    }
+  }
 
   const buildCandidate = (tag: string): string => {
     if (tag === '') return clipUtf16(base, TEMPLATE_NAME_MAX).trim();
@@ -152,27 +247,43 @@ export function duplicateTemplatePayload(
   };
 
   let name = buildCandidate(suffix);
-  if (taken.has(name.toLowerCase())) {
-    for (let n = 2; n <= 200; n += 1) {
-      const tag = suffix === '' ? `(${n})` : `${suffix} ${n}`;
+  if (name === '' || taken.has(name.toLowerCase())) {
+    const start = name === '' && suffix === '' ? 1 : 2;
+    for (let n = start; n <= 200; n += 1) {
+      const num = String(n);
+      const trimmedSuffix = suffix === '' ? '' : clipUtf16(suffix, TEMPLATE_NAME_MAX - num.length - 1).trim();
+      const tag = trimmedSuffix === '' ? `(${n})` : `${trimmedSuffix} ${n}`;
       const next = buildCandidate(tag);
-      if (!taken.has(next.toLowerCase())) {
+      if (next !== '' && !taken.has(next.toLowerCase())) {
         name = next;
         break;
       }
     }
   }
+  if (name === '') name = '(1)';
+
+  const sections = Array.isArray(template?.sections)
+    ? template.sections
+        .filter((section): section is MinutesTemplateView['sections'][number] => Boolean(section) && typeof section === 'object')
+        .map((section) => ({
+          title: cleanTemplateText(typeof section.title === 'string' ? section.title : '').normalize('NFC'),
+          hint: cleanTemplateText(typeof section.hint === 'string' ? section.hint : '').normalize('NFC'),
+        }))
+    : [];
+
   return {
     name,
-    sections: template.sections.map((section) => ({ title: section.title, hint: section.hint })),
+    sections,
   };
 }
 
 /** Returns the set of section indexes whose cleaned non-empty title collides with another section in the same template. */
 export function duplicateSectionTitleIndexes(sections: readonly { title: string }[]): Set<number> {
+  if (!Array.isArray(sections)) return new Set<number>();
   const seen = new Map<string, number[]>();
   sections.forEach((section, index) => {
-    const cleaned = cleanTemplateText(section.title);
+    if (!section || typeof section !== 'object' || typeof section.title !== 'string') return;
+    const cleaned = cleanTemplateText(section.title).normalize('NFC');
     if (cleaned === '') return;
     const list = seen.get(cleaned);
     if (list) list.push(index);
