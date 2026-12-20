@@ -6,6 +6,7 @@
 // - finance.tax_filing_receipt.meta (read-only query returning blob metadata for readVerified download)
 import { sql } from 'kysely';
 import { z } from 'zod';
+import type { ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
 import { readAccessibleOrgFile } from '@ludy/kernel';
 import { zId } from '@ludy/kernel-contract';
@@ -17,11 +18,17 @@ import {
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import {
+  parseGntReceiptPdfText,
+  parseGntReceiptXml,
+  type GntReceiptParseResult,
+} from './domain/gnt-receipt-parser.ts';
+import {
   TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES,
   TAX_FILING_RECEIPT_CONTENT_TYPES,
   TAX_FILING_RECEIPT_MAX_BYTES,
   TAX_FILING_RETURN_KINDS,
   computeSupersededReceiptMap,
+  isAllowedReceiptContentType,
   isAllowedReceiptFileSource,
   isCompatibleReceiptContentType,
   isValidIsoDate,
@@ -459,5 +466,133 @@ export async function readVerifiedTaxFilingReceipt(
   return bytes;
 }
 
+export const zTaxFilingReceiptParseInput = z.object({
+  fileId: zId,
+  legalEntityId: zId.optional(),
+});
+export type TaxFilingReceiptParseInput = z.infer<typeof zTaxFilingReceiptParseInput>;
+
+export interface TaxFilingReceiptParseTarget {
+  legalEntityId: string;
+  fileId: string;
+  fileName: string;
+  contentType: TaxFilingReceiptContentType;
+  sha256: string;
+  storageKey: string;
+  generation: string | null;
+  sizeBytes: number;
+}
+
+export interface TaxFilingReceiptParseResult {
+  legalEntityId: string;
+  fileId: string;
+  fileSha256: string;
+  fileName: string;
+  contentType: TaxFilingReceiptContentType;
+  parsed: GntReceiptParseResult;
+}
+
+// Read-only authorization and file-binding query for GNT tax receipt auto-parsing (Wave 7B-2A, #10904):
+// enforces the exact same fail-closed RBAC + file access/source/creator/entity/size/MIME gate as
+// finance.tax_filing_receipt.record without ever writing to the database.
+export const taxFilingReceiptParseTarget = defineQuery({
+  name: 'finance.tax_filing_receipt.parse',
+  input: zTaxFilingReceiptParseInput,
+  access: FILERS,
+  permission: 'finance.vat.file',
+  permissionScope: 'legal_entity',
+  handler: async (ctx, input): Promise<TaxFilingReceiptParseTarget> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    }
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    ctx.permissionEntity(legalEntityId);
+
+    const file = await readAccessibleOrgFile(ctx, input.fileId);
+    if (file.id.toLowerCase() !== input.fileId.toLowerCase()) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp biên nhận trong kho lưu trữ');
+    }
+    if (!isAllowedReceiptFileSource(file.source)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được đọc tệp chứng từ đã tải lên trực tiếp làm biên nhận nộp thuế');
+    }
+    if (!file.created_by || file.created_by.toLowerCase() !== ctx.actor.userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người đã tải tệp lên mới được đọc biên nhận nộp thuế từ tệp này');
+    }
+    if (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp đã tải lên thuộc pháp nhân khác với biên nhận nộp thuế');
+    }
+    const sizeBytes = Number(file.size_bytes);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > TAX_FILING_RECEIPT_MAX_BYTES) {
+      throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận phải lớn hơn 0 và không vượt quá 10 MB');
+    }
+    if (!isAllowedReceiptContentType(file.content_type)) {
+      throw new DomainError('INVALID', 422, 'Định dạng tệp biên nhận chỉ hỗ trợ PDF hoặc XML');
+    }
+    const fileName = (file.filename ?? 'gnt-receipt').trim().slice(0, 255) || 'gnt-receipt';
+
+    return {
+      legalEntityId,
+      fileId: file.id,
+      fileName,
+      contentType: file.content_type,
+      sha256: file.sha256.toLowerCase(),
+      storageKey: file.storage_key,
+      generation: file.generation,
+      sizeBytes,
+    };
+  },
+});
+
+export interface ParseUploadedTaxFilingReceiptDeps {
+  store: BlobStore;
+  extract?: ExtractClient;
+}
+
+/**
+ * Reads a verified uploaded PDF/XML tax receipt from BlobStore outside any DB transaction
+ * and runs the deterministic GNT parser (XML or sandboxed PDF text) to prefill fields for human review.
+ * Never persists or auto-saves any record.
+ */
+export async function parseUploadedTaxFilingReceipt(
+  deps: ParseUploadedTaxFilingReceiptDeps,
+  target: TaxFilingReceiptParseTarget,
+): Promise<TaxFilingReceiptParseResult> {
+  if (target.sizeBytes <= 0 || target.sizeBytes > TAX_FILING_RECEIPT_MAX_BYTES) {
+    throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận không hợp lệ');
+  }
+  const bytes = await readVerified(
+    deps.store,
+    { key: target.storageKey, generation: target.generation, sha256: target.sha256 },
+    target.sizeBytes,
+  );
+  if (!matchesReceiptMagicBytes(target.contentType, bytes)) {
+    throw new DomainError('INVALID', 422, 'Nội dung tệp biên nhận không khớp với định dạng PDF/XML đã khai báo');
+  }
+
+  let parsed: GntReceiptParseResult;
+  if (target.contentType === 'application/pdf') {
+    if (!deps.extract) {
+      throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF chưa sẵn sàng');
+    }
+    const pdfRead = await deps.extract.extract('pdf_text', bytes);
+    if (!pdfRead.ok) {
+      throw new DomainError('INVALID', 422, pdfRead.message || 'Không thể đọc nội dung văn bản từ tệp PDF biên nhận');
+    }
+    parsed = parseGntReceiptPdfText(pdfRead.text);
+  } else {
+    const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    parsed = parseGntReceiptXml(xmlText);
+  }
+
+  return {
+    legalEntityId: target.legalEntityId,
+    fileId: target.fileId,
+    fileSha256: target.sha256.toLowerCase(),
+    fileName: target.fileName,
+    contentType: target.contentType,
+    parsed,
+  };
+}
+
 export const taxFilingReceiptCommands = [taxFilingReceiptRecord] as const;
-export const taxFilingReceiptQueries = [taxFilingReceiptList, taxFilingReceiptMeta] as const;
+export const taxFilingReceiptQueries = [taxFilingReceiptList, taxFilingReceiptMeta, taxFilingReceiptParseTarget] as const;

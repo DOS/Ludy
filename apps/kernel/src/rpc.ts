@@ -536,7 +536,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -8935,6 +8935,42 @@ export function createRpcHandler(
               sha256: file.sha256.toLowerCase(),
               contentBase64: Buffer.from(bytes).toString('base64'),
             };
+          }),
+        ),
+        parse: os.financeMonthEnd.taxFilingReceipts.parse.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const target = await runtime.query<TaxFilingReceiptParseTarget>('finance.tax_filing_receipt.parse', input, { actor, orgId });
+            // Defense-in-depth (#8257, #10904): enforce kernel.file.get and exact file ID + SHA-256 + storage binding at the RPC edge.
+            const file = await runtime.query<{
+              id: string;
+              sha256: string;
+              storage_key: string;
+              generation: string | null;
+              size_bytes: string;
+              source: string;
+            }>('kernel.file.get', { id: target.fileId }, { actor, orgId });
+            if (
+              file.id.toLowerCase() !== target.fileId.toLowerCase() ||
+              !isAllowedReceiptFileSource(file.source) ||
+              file.sha256.toLowerCase() !== target.sha256.toLowerCase() ||
+              file.storage_key !== target.storageKey ||
+              file.generation !== target.generation ||
+              Number(file.size_bytes) !== target.sizeBytes
+            ) {
+              throw new DomainError('FORBIDDEN', 403, 'Tệp biên nhận nộp thuế không khớp với bản lưu trữ hợp lệ');
+            }
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+            }
+            return parseUploadedTaxFilingReceipt(
+              { store, ...(extract ? { extract } : {}) },
+              {
+                ...target,
+                sha256: file.sha256.toLowerCase(),
+                storageKey: file.storage_key,
+                generation: file.generation,
+              },
+            );
           }),
         ),
       },
