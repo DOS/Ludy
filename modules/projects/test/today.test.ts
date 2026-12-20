@@ -4,11 +4,13 @@
 import { describe, expect, it } from 'vitest';
 import { TODAY_ITEMS_MAX, todayCoworkerKey, zTodayItems } from '@ludy/kernel-contract';
 import {
+  CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS,
   EXPENSE_MISSING_VOUCHER_STALE_DAYS,
   projectsTodayItemsOf,
   STUCK_WAITING_DAYS,
   TIME_UNBILLED_STALE_DAYS,
   TIMESHEET_PENDING_APPROVAL_STALE_DAYS,
+  type ProjectTodayChangeOrderRow,
   type ProjectTodayExpenseRow,
   type ProjectTodayPortalDocRequestRow,
   type ProjectTodayRow,
@@ -19,6 +21,7 @@ const ME = '0190c4a1-0000-7000-8000-000000000001';
 const OTHER = '0190c4a1-0000-7000-8000-000000000002';
 const AGENT = '0190c4a1-0000-7000-8000-000000000003';
 const PROJECT_ID = '0190c4a1-0000-7000-8000-000000000100';
+const PROJECT_2 = '0190c4a1-0000-7000-8000-000000000101';
 const SEAT_ME = '0190c4a1-0000-7000-8000-000000000201';
 const SEAT_VACANT = '0190c4a1-0000-7000-8000-000000000202';
 const SEAT_AGENT = '0190c4a1-0000-7000-8000-000000000203';
@@ -805,5 +808,86 @@ describe('projects.today pure projection (#2596)', () => {
       ],
     });
     expect(viewerTsItems).toEqual([]);
+  });
+
+  it('emits manager-only projects.changeOrdersPendingClient alert for sent change orders older than 3 days (Wave 33B Slice 2, #10493)', () => {
+    const DAY_MS = 86_400_000;
+    const staleDate = new Date(NOW.getTime() - (CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS + 60_000)).toISOString();
+    const exactBoundaryDate = new Date(NOW.getTime() - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS).toISOString();
+    const recentDate = new Date(NOW.getTime() - 2 * DAY_MS).toISOString();
+
+    const coRow = (over: Partial<ProjectTodayChangeOrderRow> = {}): ProjectTodayChangeOrderRow => ({
+      changeOrderId: taskId(801),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      status: 'sent',
+      updatedAt: staleDate,
+      ...over,
+    });
+
+    // Single project -> links to /projects/:id?view=time, ignores <= 3d boundary and deduplicates changeOrderId
+    const singleItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      changeOrderRows: [
+        coRow({ changeOrderId: taskId(801), updatedAt: staleDate }),
+        coRow({ changeOrderId: taskId(801), updatedAt: staleDate }),
+        coRow({ changeOrderId: taskId(802), updatedAt: exactBoundaryDate }),
+        coRow({ changeOrderId: taskId(803), updatedAt: recentDate }),
+      ],
+    });
+    expect(zTodayItems.safeParse(singleItems).success).toBe(true);
+    expect(singleItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'change-orders-pending-client',
+        title: { key: 'projects.changeOrdersPendingClient', params: { count: 1 } },
+        count: 1,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}?view=time`,
+      },
+    ]);
+
+    // Multi-project visible to admin -> links to /projects?view=portfolio
+    const adminMultiItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      changeOrderRows: [
+        coRow({ changeOrderId: taskId(804), projectId: PROJECT_ID, ownerUserId: ME }),
+        coRow({ changeOrderId: taskId(805), projectId: PROJECT_2, ownerUserId: OTHER }),
+      ],
+    });
+    expect(zTodayItems.safeParse(adminMultiItems).success).toBe(true);
+    expect(adminMultiItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'change-orders-pending-client',
+        title: { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=portfolio',
+      },
+    ]);
+
+    // Non-owning member and viewer receive ZERO alerts
+    const ordinaryMemberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      changeOrderRows: [coRow({ changeOrderId: taskId(806), ownerUserId: ME })],
+    });
+    expect(ordinaryMemberItems).toEqual([]);
+
+    const viewerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      changeOrderRows: [coRow({ changeOrderId: taskId(807), ownerUserId: ME })],
+    });
+    expect(viewerItems).toEqual([]);
   });
 });

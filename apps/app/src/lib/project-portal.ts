@@ -5,6 +5,8 @@ import type { CSSProperties } from 'react';
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
+  PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
+  PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX,
   PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
   PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN,
   PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX,
@@ -33,6 +35,8 @@ import {
   zProjectIntakePublicView,
   zProjectPortalAllowedEmails,
   zProjectPortalBrandLogo,
+  zProjectPortalChangeOrderDecideInput,
+  zProjectPortalChangeOrderDecideResult,
   zProjectPortalDocumentRequestUploadResult,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
@@ -40,6 +44,7 @@ import {
   zProjectPortalOtpRequestResult,
   zProjectPortalOtpVerifyResult,
   zProjectPortalPublicView,
+  type ProjectChangeOrderDecision,
   type ProjectIntakeCustomAnswerInput,
   type ProjectIntakeCustomQuestion,
   type ProjectIntakeCustomQuestionType,
@@ -47,6 +52,7 @@ import {
   type ProjectIntakePublicView,
   type ProjectPortalFeedbackSubmitInput,
   type ProjectPortalFeedbackVerdict,
+  type ProjectPortalPublicChangeOrder,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
@@ -82,7 +88,7 @@ function loadPortalSessionToken(token: string): string | null {
   return null;
 }
 
-function rememberPortalSessionToken(token: string, sessionToken: string): void {
+export function rememberPortalSessionToken(token: string, sessionToken: string): void {
   const key = portalSessionStorageKey(token);
   memoryPortalSessions.set(key, sessionToken);
   if (typeof window === 'undefined') return;
@@ -1296,4 +1302,139 @@ export async function uploadPortalDocumentRequest(
     return { kind: 'validationError', message: 'Invalid upload response' };
   }
   return { kind: 'ok', documentRequest: parsed.data.documentRequest };
+}
+
+export interface ProjectPortalChangeOrderSummary {
+  total: number;
+  pending: number;
+  approved: number;
+  declined: number;
+}
+
+export function summarizePortalChangeOrders(
+  changeOrders: readonly ProjectPortalPublicChangeOrder[],
+): ProjectPortalChangeOrderSummary {
+  let pending = 0;
+  let approved = 0;
+  let declined = 0;
+  for (const item of changeOrders) {
+    if (item.status === 'sent') pending += 1;
+    else if (item.status === 'approved' || item.status === 'applied') approved += 1;
+    else if (item.status === 'declined') declined += 1;
+  }
+  return {
+    total: changeOrders.length,
+    pending,
+    approved,
+    declined,
+  };
+}
+
+export type ProjectPortalChangeOrderDecideActionResult =
+  | { kind: 'ok'; changeOrder: ProjectPortalPublicChangeOrder }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'rateLimited' }
+  | { kind: 'conflict'; code?: string; message: string }
+  | { kind: 'validationError'; code?: string; message: string };
+
+/**
+ * Submits a client approval or decline decision for a specific portal change order.
+ * Security contract (Wave 33B S1/S2):
+ * - POST /api/projects/portal/change-order/decide
+ * - Portal token travels ONLY in x-portal-token header (never in URL query or JSON body).
+ * - Optional OTP session travels in x-ludy-portal-session header.
+ * - Referrer-Policy: no-referrer.
+ */
+export async function decidePortalChangeOrder(
+  input: {
+    token: string;
+    changeOrderId: string;
+    decision: ProjectChangeOrderDecision;
+    decidedByName: string;
+    decisionNote?: string | null | undefined;
+    sessionToken?: string | null | undefined;
+  },
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalChangeOrderDecideActionResult> {
+  const token = input.token.trim();
+  const changeOrderId = input.changeOrderId.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !PORTAL_DOC_REQUEST_UUID_RE.test(changeOrderId)) {
+    return { kind: 'invalidLink' };
+  }
+
+  const trimmedName = input.decidedByName.trim();
+  if (!trimmedName || trimmedName.length > PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid signer name' };
+  }
+
+  const trimmedNote = (input.decisionNote ?? '').trim();
+  if (trimmedNote.length > PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Decision note is too long' };
+  }
+
+  const parsedPayload = zProjectPortalChangeOrderDecideInput.safeParse({
+    changeOrderId,
+    decision: input.decision,
+    decidedByName: trimmedName,
+    ...(trimmedNote ? { decisionNote: trimmedNote } : {}),
+  });
+  if (!parsedPayload.success) {
+    return {
+      kind: 'validationError',
+      code: 'VALIDATION',
+      message: parsedPayload.error.issues[0]?.message ?? 'Invalid change order decision input',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    [PORTAL_TOKEN_HEADER]: token,
+  };
+  const resolvedSessionToken = (input.sessionToken ?? '').trim() || loadPortalSessionToken(token);
+  if (resolvedSessionToken) {
+    headers[PORTAL_SESSION_HEADER] = resolvedSessionToken;
+  }
+
+  const res = await doFetch(apiUrl('/api/projects/portal/change-order/decide'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(parsedPayload.data),
+    referrerPolicy: 'no-referrer',
+  });
+
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 409) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'conflict',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Change order has already been decided',
+    };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (res.status === 400 || res.status === 422) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid change order decision',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectPortalChangeOrderDecideResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid change order decision response' };
+  }
+  return { kind: 'ok', changeOrder: parsed.data.changeOrder };
 }

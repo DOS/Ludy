@@ -245,6 +245,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} lượt giờ công tính phí đã duyệt quá 7 ngày chưa lập hóa đơn',
     en: '{count} approved billable time entry(s) over 7 days old are still unbilled',
   },
+  'projects.changeOrdersPendingClient': {
+    vi: '{count} đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
+    en: '{count} change order(s) have been awaiting client approval for over 3 days',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

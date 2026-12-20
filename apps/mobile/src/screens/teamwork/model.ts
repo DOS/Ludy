@@ -169,6 +169,7 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.timesheetUnsubmittedDrafts': 'teamwork.alerts.today.timesheetUnsubmittedDrafts',
   'projects.timesheetPendingApproval': 'teamwork.alerts.today.timesheetPendingApproval',
   'projects.timeUnbilledStale': 'teamwork.alerts.today.timeUnbilledStale',
+  'projects.changeOrdersPendingClient': 'teamwork.alerts.today.changeOrdersPendingClient',
   'projects.more': 'teamwork.alerts.today.more',
 };
 
