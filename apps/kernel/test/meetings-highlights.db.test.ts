@@ -5,13 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { HIGHLIGHTS_PER_MEMBER_MAX, type HighlightAdded, type HighlightRemoved, type Highlights } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, vnDay } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -290,5 +290,231 @@ suite('Highlights (#4819)', () => {
     );
     expect(waited, 'the publish waits while an add holds the lines').toBe(true);
     expect(await publish).toMatchObject({ lines: 1 });
+  });
+
+  it('enforces ctx.now Vietnam retention cutoffs and stamps explicit created_at across highlightAdd, highlightRemove, and highlightList (#10774)', async () => {
+    const retentionDay = vnDay(new Date(Date.now() + 15 * 86_400_000));
+    const retentionStartMs = Date.parse(`${retentionDay}T00:00:00Z`) - 7 * 3_600_000;
+    const justBeforeCutoff = new Date(retentionStartMs - 1_000);
+    const atCutoff = new Date(retentionStartMs);
+
+    const id = await fiveLines('Họp kiểm tra mốc lưu giữ đánh dấu');
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2', [orgId, id, retentionDay]);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 23:59:59+07:00 on the day before retentionDay: still readable and mutable, and created_at follows ctx.now.
+      vi.setSystemTime(justBeforeCutoff);
+      const added = await mark('lan', id, 10);
+      expect(added.created).toBe(true);
+      const stamped = await sqlAdmin<{ created_at: Date }>(
+        'SELECT created_at FROM ludy_meetings.meeting_highlight WHERE org_id = $1 AND id = $2',
+        [orgId, added.highlightId],
+      );
+      expect(stamped.rows[0]?.created_at.toISOString()).toBe(justBeforeCutoff.toISOString());
+      expect((await list('nam', id)).highlights).toHaveLength(1);
+
+      // 00:00:00+07:00 on retentionDay: text_retention_date <= vnDay(now) fails closed across all three endpoints.
+      vi.setSystemTime(atCutoff);
+      await expect(list('rec', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(list('lan', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(mark('lan', id, 20)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(unmark('lan', id, added.highlightId)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(unmark('rec', id, added.highlightId)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+
+      // Moving clock back before cutoff proves nothing was removed and remove works before expiry.
+      vi.setSystemTime(justBeforeCutoff);
+      expect(await unmark('lan', id, added.highlightId)).toEqual({ meetingId: id, highlightId: added.highlightId });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializes concurrent duplicate adds at 49/50, mixed-case UUIDs under org-scoped advisory locks, and concurrent deletes without duplicate audits (#10774)', async () => {
+    const settle = <T>(promise: Promise<T>) =>
+      promise.then(
+        (value) => ({ ok: true as const, value }),
+        (err: unknown) => ({ ok: false as const, err }),
+      );
+
+    const waitForLockWaiters = async (blockingPid: number, expectedCount = 1): Promise<void> => {
+      const poller = new pg.Client({ connectionString: adminUrl });
+      await poller.connect();
+      try {
+        for (let i = 0; i < 80; i += 1) {
+          // Walk blocking chains transitively: two concurrent DELETEs waiting behind a FOR SHARE
+          // holder queue as locker -> waiter1 -> waiter2 on the tuple heavyweight lock.
+          const res = await poller.query<{ n: string }>(
+            `WITH RECURSIVE blocked(pid) AS (
+               SELECT pid
+               FROM pg_catalog.pg_stat_activity
+               WHERE datname = $1
+                 AND wait_event_type = 'Lock'
+                 AND $2::int = ANY(pg_catalog.pg_blocking_pids(pid))
+               UNION
+               SELECT a.pid
+               FROM pg_catalog.pg_stat_activity a
+               JOIN blocked b ON b.pid = ANY(pg_catalog.pg_blocking_pids(a.pid))
+               WHERE a.datname = $1
+                 AND a.wait_event_type = 'Lock'
+             )
+             SELECT count(*)::text AS n FROM blocked`,
+            [dbName, blockingPid],
+          );
+          if (Number(res.rows[0]?.n ?? 0) >= expectedCount) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      } finally {
+        await poller.end();
+      }
+      throw new Error(`Timed out waiting for ${expectedCount} highlight command(s) to block on lock`);
+    };
+
+    const withAdvisoryLock = async (lockKey: string, fn: (client: pg.Client, pid: number) => Promise<void>): Promise<void> => {
+      const locker = new pg.Client({ connectionString: adminUrl });
+      await locker.connect();
+      try {
+        await locker.query('BEGIN');
+        const pidRes = await locker.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+        const pid = pidRes.rows[0]?.pid;
+        if (pid === undefined) throw new Error('Missing locker backend pid');
+        await locker.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+        await fn(locker, pid);
+        await locker.query('COMMIT');
+      } finally {
+        await locker.query('ROLLBACK').catch(() => undefined);
+        await locker.end();
+      }
+    };
+
+    const memberLockKeyOf = (org: string, meetingId: string, userId: string) =>
+      `meetings.highlight:${org.toLowerCase()}:${meetingId.toLowerCase()}:${userId.toLowerCase()}`;
+
+    // 1. Concurrent duplicate add at 49/50 marks returns { created: false } idempotently instead of 422 HIGHLIGHT_LIMIT.
+    const capId = await meeting('Họp đua đánh dấu trùng ở mốc 49/50');
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       SELECT $1, $2, g::numeric, g::numeric + 1, 'Người nói 1', 'Dòng ' || g, 'published'
+       FROM pg_catalog.generate_series(0, $3) AS g`,
+      [orgId, capId, HIGHLIGHTS_PER_MEMBER_MAX],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_highlight (org_id, meeting_id, created_by, start_seconds, end_seconds)
+       SELECT $1, $2, $3, g, g
+       FROM pg_catalog.generate_series(0, $4) AS g`,
+      [orgId, capId, users.lan, HIGHLIGHTS_PER_MEMBER_MAX - 2],
+    );
+
+    let dupA!: Promise<{ ok: true; value: HighlightAdded } | { ok: false; err: unknown }>;
+    let dupB!: Promise<{ ok: true; value: HighlightAdded } | { ok: false; err: unknown }>;
+    await withAdvisoryLock(memberLockKeyOf(orgId, capId, users.lan as string), async (_locker, pid) => {
+      dupA = settle(mark('lan', capId, HIGHLIGHTS_PER_MEMBER_MAX - 1));
+      dupB = settle(mark('lan', capId.toUpperCase(), HIGHLIGHTS_PER_MEMBER_MAX - 1));
+      await waitForLockWaiters(pid, 2);
+    });
+    const [resA, resB] = await Promise.all([dupA, dupB]);
+    expect(resA.ok).toBe(true);
+    expect(resB.ok).toBe(true);
+    if (resA.ok && resB.ok) {
+      expect(resA.value.highlightId).toBe(resB.value.highlightId);
+      expect([resA.value.created, resB.value.created].sort()).toEqual([false, true]);
+    }
+    expect((await list('lan', capId)).highlights.filter((h) => h.mine)).toHaveLength(HIGHLIGHTS_PER_MEMBER_MAX);
+
+    // 2. Advisory lock is org-scoped and case-insensitive: another org's lock does not block this org,
+    //    while mixed-case meetingId serializes against the same lock and fails closed on concurrent expiry.
+    const mixedId = await fiveLines('Họp khóa theo tổ chức và chữ hoa');
+    await withAdvisoryLock(memberLockKeyOf(randomUUID(), mixedId, users.lan as string), async () => {
+      const added = await mark('lan', mixedId.toUpperCase(), 10);
+      expect(added.created).toBe(true);
+    });
+
+    let pendingAfterExpiry!: Promise<{ ok: true; value: HighlightAdded } | { ok: false; err: unknown }>;
+    await withAdvisoryLock(memberLockKeyOf(orgId, mixedId, users.lan as string), async (locker, pid) => {
+      pendingAfterExpiry = settle(mark('lan', mixedId.toUpperCase(), 20));
+      await waitForLockWaiters(pid, 1);
+      await locker.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, mixedId]);
+    });
+    expect(await pendingAfterExpiry).toMatchObject({ ok: false, err: { code: 'MEETING_NOT_FOUND' } });
+
+    // 3. Concurrent highlightRemove: first succeeds with highlightId audited, second returns 404 HIGHLIGHT_NOT_FOUND with no duplicate audit.
+    const delId = await fiveLines('Họp xóa đồng thời đoạn nổi bật');
+    const target = await mark('lan', delId, 10);
+    let delA!: Promise<{ ok: true; value: HighlightRemoved } | { ok: false; err: unknown }>;
+    let delB!: Promise<{ ok: true; value: HighlightRemoved } | { ok: false; err: unknown }>;
+    const locker = new pg.Client({ connectionString: adminUrl });
+    await locker.connect();
+    try {
+      await locker.query('BEGIN');
+      const pidRes = await locker.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+      const pid = pidRes.rows[0]?.pid;
+      if (pid === undefined) throw new Error('Missing locker backend pid');
+      // Admin FOR SHARE lock holds the target row without blocking unlocked pre-check SELECTs, forcing both DELETEs to collide deterministically.
+      await locker.query(
+        'SELECT 1 FROM ludy_meetings.meeting_highlight WHERE org_id = $1 AND meeting_id = $2 AND id = $3 FOR SHARE',
+        [orgId, delId, target.highlightId],
+      );
+      delA = settle(unmark('lan', delId, target.highlightId));
+      delB = settle(unmark('rec', delId, target.highlightId));
+      await waitForLockWaiters(pid, 2);
+      await locker.query('COMMIT');
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined);
+      await locker.end();
+    }
+    const delResults = await Promise.all([delA, delB]);
+    const delOk = delResults.filter((r) => r.ok);
+    const delErr = delResults.filter((r) => !r.ok);
+    expect(delOk).toHaveLength(1);
+    expect(delErr).toHaveLength(1);
+    expect(delOk[0]).toEqual({ ok: true, value: { meetingId: delId, highlightId: target.highlightId } });
+    expect(delErr[0]).toMatchObject({ ok: false, err: { code: 'HIGHLIGHT_NOT_FOUND' } });
+
+    const removeAudits = await sqlAdmin<{ outcome: string; detail: Record<string, unknown> }>(
+      `SELECT outcome, detail
+       FROM ludy_kernel.audit_event
+       WHERE org_id = $1
+         AND command = 'meetings.highlight.remove'
+         AND outcome = 'ok'
+         AND detail->>'meetingId' = $2`,
+      [orgId, delId],
+    );
+    expect(removeAudits.rows).toHaveLength(1);
+    expect(removeAudits.rows[0]?.detail).toMatchObject({ meetingId: delId, highlightId: target.highlightId });
+  });
+
+  it('batches ludy_kernel.member_profiles lookups across >500 distinct highlight authors while preserving order and cleanSpeakerName normalization (#10774)', async () => {
+    const id = await fiveLines('Họp nhiều người đánh dấu theo lô');
+    await sqlAdmin(
+      `WITH seeded AS (
+         INSERT INTO ludy_kernel.user_account (issuer, subject, email, display_name)
+         SELECT 'hl-batch', 'author-' || g, 'author-' || g || '@hl.test', '  Người   Đánh Dấu ' || g || '  '
+         FROM pg_catalog.generate_series(1, 505) AS g
+         RETURNING id, subject
+       ),
+       members AS (
+         INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         SELECT $1::uuid, id, 'member' FROM seeded
+         RETURNING user_id
+       )
+       INSERT INTO ludy_meetings.meeting_highlight (org_id, meeting_id, created_by, start_seconds, end_seconds, created_at)
+       SELECT
+         $1::uuid,
+         $2::uuid,
+         s.id,
+         10,
+         10,
+         '2026-12-20T00:00:00Z'::timestamptz + pg_catalog.make_interval(secs => pg_catalog.split_part(s.subject, '-', 2)::int)
+       FROM seeded s`,
+      [orgId, id],
+    );
+
+    const seen = await list('rec', id);
+    expect(seen.highlights).toHaveLength(505);
+    expect(seen.highlights[0]?.markedBy).toBe('Người Đánh Dấu 1');
+    expect(seen.highlights[499]?.markedBy).toBe('Người Đánh Dấu 500');
+    expect(seen.highlights[500]?.markedBy).toBe('Người Đánh Dấu 501');
+    expect(seen.highlights[504]?.markedBy).toBe('Người Đánh Dấu 505');
+    expect(seen.highlights.every((h) => h.mine === false && h.markedBy !== null)).toBe(true);
   });
 });
