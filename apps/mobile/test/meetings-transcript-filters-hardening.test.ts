@@ -340,7 +340,7 @@ describe('mobile transcript-filters hardening (#10732): ReDoS bounds, YYYY/MM/DD
 
     expect(elapsedMs).toBeLessThan(1000);
     expect(hasFigure('Ngân sách hai triệu rưỡi.')).toBe(true);
-    expect(hasFigure('Tổng dự toán một trăm hai mươi lăm nghìn.')).toBe(true);
+    expect(hasFigure('Tổng dự toán năm trăm hai mươi nghìn.')).toBe(true);
   });
 
   it('scrubs YYYY/MM/DD and YYYY.MM.DD dates in bareFigure while keeping real bare figures', () => {
