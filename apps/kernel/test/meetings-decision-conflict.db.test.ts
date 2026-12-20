@@ -474,66 +474,79 @@ suite('the decision conflict warning (#6097)', () => {
     expect((await facts('recorder', target)).earlier).toHaveLength(1);
   });
 
-  it('skips non-array meeting_result.decisions JSONB rows without throwing a Postgres error (#10524)', async () => {
+  it('skips empty and whitespace-only decisions arrays without DDL and verifies the CASE predicate on non-array/non-string JSONB (#10524, #10603)', async () => {
     const series = randomUUID();
     const validOlder = await meeting({ title: 'Họp cũ hợp lệ', startedAt: '2026-11-01T03:00:00Z', series });
     await result(validOlder, 'published', ['Quyết định hợp lệ trước dữ liệu lỗi.']);
-    const badObj = await meeting({ title: 'Họp JSONB object', startedAt: '2026-11-10T03:00:00Z', series });
-    const badNull = await meeting({ title: 'Họp JSONB null', startedAt: '2026-11-11T03:00:00Z', series });
-    const badScalar = await meeting({ title: 'Họp JSONB số', startedAt: '2026-11-12T03:00:00Z', series });
+    const badEmpty = await meeting({ title: 'Họp JSONB mảng rỗng', startedAt: '2026-11-10T03:00:00Z', series });
+    const badBlankStrings = await meeting({ title: 'Họp JSONB chuỗi rỗng và tab', startedAt: '2026-11-11T03:00:00Z', series });
+    const badWhitespace = await meeting({ title: 'Họp JSONB chỉ khoảng trắng', startedAt: '2026-11-12T03:00:00Z', series });
     const target = await meeting({ title: 'Họp mới đọc sau JSONB lỗi', startedAt: '2026-11-20T03:00:00Z', series });
     await result(target, 'draft', ['Quyết định bản nháp.']);
 
-    const { rows: decisionChecks } = await sqlAdmin<{ conname: string; def: string }>(
-      `SELECT conname, pg_catalog.pg_get_constraintdef(oid) AS def
-       FROM pg_catalog.pg_constraint
-       WHERE conrelid = 'ludy_meetings.meeting_result'::pg_catalog.regclass
-         AND contype = 'c'
-         AND pg_catalog.pg_get_constraintdef(oid) LIKE '%decisions%'`,
-    );
-    const { rows: partialIndexes } = await sqlAdmin<{ indexname: string; indexdef: string }>(
-      `SELECT indexname, indexdef
-       FROM pg_catalog.pg_indexes
-       WHERE schemaname = 'ludy_meetings'
-         AND tablename = 'meeting_result'
-         AND indexdef LIKE '%jsonb_array_length%'`,
+    // Schema-valid JSONB string arrays satisfy both decisions CHECK constraints and the partial index without DDL.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES
+         ($1, $2, $3, 'Tóm tắt mảng rỗng', '[]'::jsonb, 'manual', 'published', false),
+         ($1, $4, $5, 'Tóm tắt chuỗi rỗng và tab', '["", "\\t\\n"]'::jsonb, 'manual', 'published', false),
+         ($1, $6, $7, 'Tóm tắt chỉ khoảng trắng', '["   "]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), badEmpty, randomUUID(), badBlankStrings, randomUUID(), badWhitespace],
     );
 
-    const quoteIdent = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
-    const malformedMeetings = [badObj, badNull, badScalar];
-    const droppedIndexes: Array<{ indexname: string; indexdef: string }> = [];
-    const droppedChecks: Array<{ conname: string; def: string }> = [];
-    try {
-      for (const idx of partialIndexes) {
-        await sqlAdmin(`DROP INDEX IF EXISTS ludy_meetings.${quoteIdent(idx.indexname)}`);
-        droppedIndexes.push(idx);
-      }
-      for (const chk of decisionChecks) {
-        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result DROP CONSTRAINT IF EXISTS ${quoteIdent(chk.conname)}`);
-        droppedChecks.push(chk);
-      }
-      await sqlAdmin(
-        `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+    const got = await facts('recorder', target);
+    expect(got.earlier).toEqual([
+      { meetingId: validOlder, heldOn: '2026-11-01', text: 'Quyết định hợp lệ trước dữ liệu lỗi.' },
+    ]);
+
+    // Table CHECK constraints (jsonb_typeof = 'array' and meeting_result_decisions_strings) reject non-array and
+    // non-string writes on ludy_meetings.meeting_result. Verify Postgres evaluates the exact guarded CASE predicate
+    // from modules/meetings/src/decision-conflict.ts on non-array/non-string JSONB via a read-only VALUES CTE
+    // (no DDL or index rebuilds during parallel DB runs; compiled SQL shape is also asserted in decision-conflict.test.ts).
+    const { rows: predicateRows } = await sqlAdmin<{ label: string; matched: boolean }>(
+      `WITH samples(ord, label, decisions) AS (
          VALUES
-           ($1, $2, $3, 'Tóm tắt lỗi object', '{}'::jsonb, 'manual', 'published', false),
-           ($1, $4, $5, 'Tóm tắt lỗi null', 'null'::jsonb, 'manual', 'published', false),
-           ($1, $6, $7, 'Tóm tắt lỗi số', '42'::jsonb, 'manual', 'published', false)`,
-        [orgId, randomUUID(), badObj, randomUUID(), badNull, randomUUID(), badScalar],
-      );
-
-      const got = await facts('recorder', target);
-      expect(got.earlier).toEqual([
-        { meetingId: validOlder, heldOn: '2026-11-01', text: 'Quyết định hợp lệ trước dữ liệu lỗi.' },
-      ]);
-    } finally {
-      await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = ANY($2::uuid[])`, [orgId, malformedMeetings]);
-      for (const chk of droppedChecks) {
-        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result ADD CONSTRAINT ${quoteIdent(chk.conname)} ${chk.def}`);
-      }
-      for (const idx of droppedIndexes) {
-        await sqlAdmin(idx.indexdef);
-      }
-    }
+           (1, 'object', '{}'::jsonb),
+           (2, 'null', 'null'::jsonb),
+           (3, 'number', '42'::jsonb),
+           (4, 'string', '"str"'::jsonb),
+           (5, 'boolean', 'true'::jsonb),
+           (6, 'empty_array', '[]'::jsonb),
+           (7, 'non_string_array', '[123, null]'::jsonb),
+           (8, 'mixed_non_string_and_whitespace', '[123, null, {}, "   "]'::jsonb),
+           (9, 'whitespace_array', '["   "]'::jsonb),
+           (10, 'mixed_with_valid_string', '[123, null, "Quyết định hợp lệ"]'::jsonb),
+           (11, 'valid_array', '["Quyết định hợp lệ"]'::jsonb)
+       )
+       SELECT
+         label,
+         CASE
+           WHEN pg_catalog.jsonb_typeof(decisions) = 'array' THEN
+             pg_catalog.jsonb_array_length(decisions) > 0
+             AND EXISTS (
+               SELECT 1
+               FROM pg_catalog.jsonb_array_elements(decisions) AS d(value)
+               WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
+                 AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+             )
+           ELSE false
+         END AS matched
+       FROM samples
+       ORDER BY ord`,
+    );
+    expect(predicateRows).toEqual([
+      { label: 'object', matched: false },
+      { label: 'null', matched: false },
+      { label: 'number', matched: false },
+      { label: 'string', matched: false },
+      { label: 'boolean', matched: false },
+      { label: 'empty_array', matched: false },
+      { label: 'non_string_array', matched: false },
+      { label: 'mixed_non_string_and_whitespace', matched: false },
+      { label: 'whitespace_array', matched: false },
+      { label: 'mixed_with_valid_string', matched: true },
+      { label: 'valid_array', matched: true },
+    ]);
   });
 
   it('does not starve valid older series meetings behind 17+ newer meetings with only zero-width or bidi decisions (#10524)', async () => {
