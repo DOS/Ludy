@@ -42,14 +42,34 @@ export interface LinkedContextSummaryItem {
   displayName: string;
 }
 
-/** Picks the deterministic quick-label preset list matching the active UI locale. */
-export function quickLabelPresetsForLocale(locale: string): readonly string[] {
-  return locale.toLowerCase().startsWith('vi') ? VN_SME_QUICK_LABEL_PRESETS.vi : VN_SME_QUICK_LABEL_PRESETS.en;
+const VIETNAMESE_LOCALE_PATTERN = /^vi(?:[-_][a-z0-9]{1,8})*$/i;
+const INLINE_BREAK_PATTERN = /[\t\n\r\v\f\u0085\u2028\u2029]/g;
+const UNSAFE_UNICODE_PATTERN = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180B-\u180E\u{E0000}-\u{E007F}]/gu;
+
+function normalizeEntityId(id: string | null | undefined): string {
+  if (typeof id !== 'string') return '';
+  return id.trim().toLowerCase();
 }
 
-/** Returns remaining label slots for a meeting, clamped to >= 0. */
+/** Picks the deterministic quick-label preset list matching the active UI locale. */
+export function quickLabelPresetsForLocale(locale: string | null | undefined): readonly string[] {
+  if (typeof locale !== 'string') return VN_SME_QUICK_LABEL_PRESETS.en;
+  return VIETNAMESE_LOCALE_PATTERN.test(locale.trim())
+    ? VN_SME_QUICK_LABEL_PRESETS.vi
+    : VN_SME_QUICK_LABEL_PRESETS.en;
+}
+
+/** Returns remaining label slots for a meeting, clamped to a finite non-negative integer. */
 export function remainingMeetingLabelSlots(existingCount: number, max: number = MEETING_LABELS_MAX): number {
-  return Math.max(0, max - Math.max(0, existingCount));
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(max)))
+      : MEETING_LABELS_MAX;
+  const safeExisting =
+    typeof existingCount === 'number' && Number.isFinite(existingCount)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(existingCount)))
+      : 0;
+  return Math.max(0, safeMax - safeExisting);
 }
 
 /**
@@ -120,24 +140,30 @@ export function planBulkLabelAccept(
   return { toAdd, skippedDuplicate, skippedCapacity, remaining };
 }
 
-/** Deduplicates deals by `deal.id` across multiple linked contacts, preserving first-seen order. */
+/** Deduplicates deals by normalized `deal.id` across multiple linked contacts, preserving first-seen order. */
 export function dedupeDealsById<T extends { id: string }>(deals: readonly T[]): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const deal of deals) {
-    if (seen.has(deal.id)) continue;
-    seen.add(deal.id);
+    const id = normalizeEntityId(deal.id);
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
     out.push(deal);
   }
   return out;
 }
 
-/** Deduplicates deals by `id` and excludes any deal already linked to the meeting. */
+/** Deduplicates deals by normalized `id` and excludes any deal already linked to the meeting. */
 export function filterUnlinkedDeals<T extends { id: string }>(
   deals: readonly T[],
   linkedDealIds: ReadonlySet<string>,
 ): T[] {
-  return dedupeDealsById(deals).filter((deal) => !linkedDealIds.has(deal.id));
+  const linked = new Set<string>();
+  for (const rawId of linkedDealIds) {
+    const id = normalizeEntityId(rawId);
+    if (id !== '') linked.add(id);
+  }
+  return dedupeDealsById(deals).filter((deal) => !linked.has(normalizeEntityId(deal.id)));
 }
 
 /** Deduplicates contact search hits and annotates each row with whether it is already linked to the meeting. */
@@ -145,12 +171,18 @@ export function markLinkedParties<T extends { id: string }>(
   parties: readonly T[],
   linkedPartyIds: ReadonlySet<string>,
 ): Array<MarkedParty<T>> {
+  const linked = new Set<string>();
+  for (const rawId of linkedPartyIds) {
+    const id = normalizeEntityId(rawId);
+    if (id !== '') linked.add(id);
+  }
   const seen = new Set<string>();
   const out: Array<MarkedParty<T>> = [];
   for (const party of parties) {
-    if (seen.has(party.id)) continue;
-    seen.add(party.id);
-    out.push({ party, alreadyLinked: linkedPartyIds.has(party.id) });
+    const id = normalizeEntityId(party.id);
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ party, alreadyLinked: linked.has(id) });
   }
   return out;
 }
@@ -167,14 +199,17 @@ export function filterUnlinkedSuggestions(
   const linkedPartyIds = new Set<string>();
   const linkedDealIds = new Set<string>();
   for (const link of links) {
-    if (link.kind === 'party') linkedPartyIds.add(link.targetId);
-    else if (link.kind === 'deal') linkedDealIds.add(link.targetId);
+    const targetId = normalizeEntityId(link.targetId);
+    if (targetId === '') continue;
+    if (link.kind === 'party') linkedPartyIds.add(targetId);
+    else if (link.kind === 'deal') linkedDealIds.add(targetId);
   }
   const seenParty = new Set<string>();
   const parties: MeetingLinkSuggested['parties'] = [];
   for (const party of suggested.parties) {
-    if (linkedPartyIds.has(party.partyId) || seenParty.has(party.partyId)) continue;
-    seenParty.add(party.partyId);
+    const partyId = normalizeEntityId(party.partyId);
+    if (partyId === '' || linkedPartyIds.has(partyId) || seenParty.has(partyId)) continue;
+    seenParty.add(partyId);
     parties.push(party);
   }
   const hasDeal = linkedDealIds.size > 0;
@@ -182,8 +217,9 @@ export function filterUnlinkedSuggestions(
   const deals: MeetingLinkSuggested['deals'] = [];
   if (!hasDeal) {
     for (const deal of suggested.deals) {
-      if (linkedDealIds.has(deal.dealId) || seenDeal.has(deal.dealId)) continue;
-      seenDeal.add(deal.dealId);
+      const dealId = normalizeEntityId(deal.dealId);
+      if (dealId === '' || linkedDealIds.has(dealId) || seenDeal.has(dealId)) continue;
+      seenDeal.add(dealId);
       deals.push(deal);
     }
   }
@@ -191,30 +227,12 @@ export function filterUnlinkedSuggestions(
 }
 
 function stripUnsafeInlineChars(value: string): string {
-  let out = '';
-  for (const ch of value) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (ch === '\t' || ch === '\n' || ch === '\r') {
-      out += ' ';
-      continue;
-    }
-    const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
-    const isBidi =
-      code === 0x061c ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069);
-    if (!isControl && !isBidi) {
-      out += ch;
-    }
-  }
-  return out;
+  return value.replace(INLINE_BREAK_PATTERN, ' ').replace(UNSAFE_UNICODE_PATTERN, '').normalize('NFC');
 }
 
-/** Sanitizes a single-line plain-text value for clipboard output: removes control/bidi chars and raw UUIDs. */
+/** Sanitizes a single-line plain-text value for clipboard output: normalizes NFC and removes unsafe chars and raw UUIDs. */
 export function sanitizeOrganizationInline(value: string | null | undefined): string {
-  if (!value) return '';
+  if (typeof value !== 'string' || value === '') return '';
   return scrubIds(stripUnsafeInlineChars(value)).replace(/\s+/gu, ' ').trim();
 }
 
@@ -223,13 +241,16 @@ export function formatLinkedContextSummary(
   heading: string,
   items: readonly LinkedContextSummaryItem[],
 ): string {
+  const seen = new Set<string>();
   const lines: string[] = [];
   for (const item of items) {
     const kind = sanitizeOrganizationInline(item.kindLabel);
     const name = sanitizeOrganizationInline(item.displayName);
     if (name === '') continue;
-    const line = kind !== '' ? `- ${kind}: ${name}` : `- ${name}`;
-    if (!lines.includes(line)) lines.push(line);
+    const line = (kind !== '' ? `- ${kind}: ${name}` : `- ${name}`).normalize('NFC');
+    if (seen.has(line)) continue;
+    seen.add(line);
+    lines.push(line);
   }
   if (lines.length === 0) return '';
   const cleanHeading = sanitizeOrganizationInline(heading);
@@ -243,31 +264,76 @@ export function formatTitleCandidateForCopy(title: string | null | undefined): s
 
 /**
  * Copies non-empty plain text using `copyText` (Clipboard API first, then `execCommand('copy')` on a temporary
- * off-screen readonly textarea).
+ * off-screen readonly textarea that restores prior keyboard focus).
  */
 export async function copyOrganizationText(text: string, env?: CopyEnv): Promise<boolean> {
-  if (text.trim() === '') return false;
+  if (typeof text !== 'string' || stripUnsafeInlineChars(text).trim() === '') return false;
   if (env) return copyText(text, env);
-  const clipboard =
-    typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
-      ? navigator.clipboard
-      : undefined;
+  let clipboard: CopyEnv['clipboard'];
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      clipboard = navigator.clipboard;
+    }
+  } catch {
+    clipboard = undefined;
+  }
   const execCopy =
-    typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    document.body &&
+    typeof document.body.appendChild === 'function'
       ? () => {
+          const previousActive = document.activeElement as
+            | (Element & { focus?: (() => void) | undefined; isConnected?: boolean | undefined })
+            | null
+            | undefined;
           const area = document.createElement('textarea');
           area.value = text;
-          area.setAttribute('readonly', '');
+          if (typeof area.setAttribute === 'function') {
+            area.setAttribute('readonly', '');
+            area.setAttribute('aria-hidden', 'true');
+          }
+          area.tabIndex = -1;
           area.style.position = 'fixed';
           area.style.left = '-9999px';
           area.style.top = '0';
-          document.body.appendChild(area);
+          let appended = false;
           try {
+            document.body.appendChild(area);
+            appended = true;
             if (typeof area.focus === 'function') area.focus();
             if (typeof area.select === 'function') area.select();
-            return typeof document.execCommand === 'function' && document.execCommand('copy');
+            return typeof document.execCommand === 'function' && document.execCommand('copy') === true;
           } finally {
-            document.body.removeChild(area);
+            if (appended) {
+              try {
+                if (typeof area.remove === 'function') {
+                  area.remove();
+                } else if (area.parentNode && typeof area.parentNode.removeChild === 'function') {
+                  area.parentNode.removeChild(area);
+                }
+              } catch {
+                // Ignore cleanup errors if the temporary node was already detached.
+              }
+            }
+            if (
+              appended &&
+              previousActive &&
+              previousActive !== area &&
+              previousActive !== document.body &&
+              previousActive.isConnected !== false &&
+              typeof previousActive.focus === 'function'
+            ) {
+              try {
+                previousActive.focus();
+              } catch {
+                // Ignore focus restoration errors on detached or non-focusable elements.
+              }
+            }
           }
         }
       : undefined;

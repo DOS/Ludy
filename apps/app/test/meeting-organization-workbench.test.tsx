@@ -340,6 +340,250 @@ describe('meeting-organization-workbench pure helpers (#9874)', () => {
   });
 });
 
+describe('meeting-organization-workbench hardening regressions (#10744)', () => {
+  it('guards remainingMeetingLabelSlots against non-finite, negative, and fractional bounds', () => {
+    expect(remainingMeetingLabelSlots(Number.NaN)).toBe(MEETING_LABELS_MAX);
+    expect(remainingMeetingLabelSlots(Number.POSITIVE_INFINITY)).toBe(MEETING_LABELS_MAX);
+    expect(remainingMeetingLabelSlots(Number.NEGATIVE_INFINITY)).toBe(MEETING_LABELS_MAX);
+    expect(remainingMeetingLabelSlots(2, Number.NaN)).toBe(MEETING_LABELS_MAX - 2);
+    expect(remainingMeetingLabelSlots(2, Number.POSITIVE_INFINITY)).toBe(MEETING_LABELS_MAX - 2);
+    expect(remainingMeetingLabelSlots(2, Number.NEGATIVE_INFINITY)).toBe(MEETING_LABELS_MAX - 2);
+    expect(remainingMeetingLabelSlots(Number.NaN, Number.POSITIVE_INFINITY)).toBe(MEETING_LABELS_MAX);
+    expect(remainingMeetingLabelSlots(undefined as unknown as number, undefined as unknown as number)).toBe(
+      MEETING_LABELS_MAX,
+    );
+
+    expect(remainingMeetingLabelSlots(-3, 5)).toBe(5);
+    expect(remainingMeetingLabelSlots(-0.5, 5)).toBe(5);
+    expect(remainingMeetingLabelSlots(2, -1)).toBe(0);
+    expect(remainingMeetingLabelSlots(0, -0.2)).toBe(0);
+    expect(Object.is(remainingMeetingLabelSlots(-0, 0), 0)).toBe(true);
+
+    expect(remainingMeetingLabelSlots(2.9, 5)).toBe(3);
+    expect(remainingMeetingLabelSlots(1.9, 4.8)).toBe(3);
+    expect(remainingMeetingLabelSlots(4.9, 4.1)).toBe(0);
+
+    expect(availableQuickLabelPresets(['A', 'B'], VN_SME_QUICK_LABEL_PRESETS.vi, -1)).toEqual([]);
+    expect(availableQuickLabelPresets(['A', 'B'], VN_SME_QUICK_LABEL_PRESETS.vi, Number.NaN)).toEqual([
+      ...VN_SME_QUICK_LABEL_PRESETS.vi,
+    ]);
+    const plan = planBulkLabelAccept(['Họp tuần'], ['Khách hàng', 'Báo giá', 'Dự án'], 2.9);
+    expect(plan).toEqual({
+      toAdd: ['Khách hàng'],
+      skippedDuplicate: 0,
+      skippedCapacity: 2,
+      remaining: 1,
+    });
+  });
+
+  it('deduplicates and filters case-variant and whitespace-padded UUIDs while skipping blank IDs', () => {
+    const dealUpper = DEAL_1.toUpperCase();
+    const dealPadded = `  ${DEAL_1.toUpperCase()}  `;
+    const partyUpper = PARTY_1.toUpperCase();
+    const partyPadded = `  ${PARTY_1}  `;
+
+    const deals = [
+      { id: '', title: 'Blank' },
+      { id: '   ', title: 'Whitespace' },
+      { id: dealUpper, title: 'Gói kế toán (upper)' },
+      { id: DEAL_1, title: 'Gói kế toán (lower)' },
+      { id: dealPadded, title: 'Gói kế toán (padded)' },
+      { id: ` ${DEAL_2} `, title: 'Gói ERP' },
+    ];
+    expect(dedupeDealsById(deals)).toEqual([
+      { id: dealUpper, title: 'Gói kế toán (upper)' },
+      { id: ` ${DEAL_2} `, title: 'Gói ERP' },
+    ]);
+    expect(filterUnlinkedDeals(deals, new Set(['', '  ', DEAL_1])).map((d) => d.title)).toEqual(['Gói ERP']);
+    expect(filterUnlinkedDeals(deals, new Set([DEAL_2.toUpperCase()])).map((d) => d.title)).toEqual([
+      'Gói kế toán (upper)',
+    ]);
+
+    const marked = markLinkedParties(
+      [
+        { id: '', name: 'Blank' },
+        { id: ' \t ', name: 'Whitespace' },
+        { id: partyUpper, name: 'Acme upper' },
+        { id: partyPadded, name: 'Acme padded' },
+        { id: PARTY_2, name: 'Hoa Sen' },
+      ],
+      new Set(['   ', ` ${PARTY_1} `]),
+    );
+    expect(marked).toEqual([
+      { party: { id: partyUpper, name: 'Acme upper' }, alreadyLinked: true },
+      { party: { id: PARTY_2, name: 'Hoa Sen' }, alreadyLinked: false },
+    ]);
+
+    const suggested: MeetingLinkSuggested = {
+      tainted: true,
+      ai: 'off',
+      parties: [
+        { partyId: '   ', name: 'Blank party', mentions: 1, invited: false },
+        { partyId: partyUpper, name: 'Acme upper', mentions: 2, invited: true },
+        { partyId: PARTY_2.toUpperCase(), name: 'Hoa Sen upper', mentions: 1, invited: false },
+        { partyId: ` ${PARTY_2} `, name: 'Hoa Sen dup', mentions: 1, invited: false },
+      ],
+      deals: [
+        { dealId: '', title: 'Blank deal', partyId: PARTY_2, partyName: 'Hoa Sen', invited: false },
+        { dealId: dealUpper, title: 'Gói A upper', partyId: PARTY_1, partyName: 'Acme', invited: true },
+        { dealId: ` ${DEAL_1} `, title: 'Gói A dup', partyId: PARTY_1, partyName: 'Acme', invited: true },
+        { dealId: DEAL_2, title: 'Gói B', partyId: PARTY_2, partyName: 'Hoa Sen', invited: false },
+      ],
+    };
+
+    // Blank deal link must not suppress valid suggested deals; case-variant party link filters suggested party.
+    const withBlankDealLink = filterUnlinkedSuggestions(suggested, [
+      { kind: 'party', targetId: ` ${PARTY_1} ` },
+      { kind: 'deal', targetId: '   ' },
+    ]);
+    expect(withBlankDealLink.parties.map((p) => p.name)).toEqual(['Hoa Sen upper']);
+    expect(withBlankDealLink.deals.map((d) => d.title)).toEqual(['Gói A upper', 'Gói B']);
+
+    // Valid uppercase/padded deal link suppresses all suggested deals.
+    const withDealLink = filterUnlinkedSuggestions(suggested, [{ kind: 'deal', targetId: dealPadded }]);
+    expect(withDealLink.deals).toEqual([]);
+  });
+
+  it('normalizes NFC, strips unsafe Unicode/surrogates/tags, converts line separators to spaces, and deduplicates context in O(N)', () => {
+    const nfd = 'Ho\u0323p tua\u0302\u0300n';
+    const nfc = 'Họp tuần';
+    expect(sanitizeOrganizationInline(nfd)).toBe(nfc);
+
+    const unicodeTag = String.fromCodePoint(0xe0000, 0xe0041, 0xe007f);
+    const dirty = `A\u0000\u0007\u001F\u007F\u009FB\u00AD\u034F\u180B\u180C\u180D\u180E\u200B\u200C\u200D\u2060\uFEFF${unicodeTag}\u061C\u200E\u200F\u202A\u202E\u2066\u2069\uDC00\uD800C\u0085D\u2028E\u2029F \u{1F4C5}`;
+    expect(sanitizeOrganizationInline(dirty)).toBe('ABC D E F 📅');
+
+    // Zero-width obfuscation inside a UUID is stripped before UUID scrubbing.
+    const obfuscatedId = `${DEAL_1.slice(0, 8)}\u200B${DEAL_1.slice(8)}`;
+    expect(formatTitleCandidateForCopy(`Chốt hợp đồng (${obfuscatedId})`)).toBe('Chốt hợp đồng');
+    expect(sanitizeOrganizationInline(123 as unknown as string)).toBe('');
+
+    // NFD and NFC Vietnamese items deduplicate cleanly into a single NFC line.
+    const summary = formatLinkedContextSummary('Lie\u0302n ke\u0302\u0301t', [
+      { kindLabel: 'Lie\u0302n he\u0323', displayName: 'Co\u0302ng ty Hoa\u0300ng Ha\u0300' },
+      { kindLabel: 'Liên hệ', displayName: 'Công ty Hoàng Hà' },
+      { kindLabel: 'Dự án', displayName: '\u200B\uFEFF\u202E\uD800' },
+      { kindLabel: 'Cơ hội', displayName: `Gói A\u2028Q4\u0085${DEAL_1}` },
+    ]);
+    expect(summary).toBe('Liên kết\n- Liên hệ: Công ty Hoàng Hà\n- Cơ hội: Gói A Q4');
+  });
+
+  it('enforces strict BCP-47 Vietnamese locale tags in quickLabelPresetsForLocale', () => {
+    for (const tag of ['vi', 'VI', ' vi-VN ', 'vi_VN', 'vi-Latn-VN', 'vi-u-ca-gregory']) {
+      expect(quickLabelPresetsForLocale(tag), tag).toEqual(VN_SME_QUICK_LABEL_PRESETS.vi);
+    }
+    for (const bad of [
+      'vie',
+      'viola',
+      'vietnamese',
+      'vi-',
+      'vi_',
+      'vi--VN',
+      'vi-VN!',
+      'vi-toolongsubtag',
+      'en',
+      'en-US',
+      '',
+      '   ',
+      null,
+      undefined,
+      123 as unknown as string,
+      {} as unknown as string,
+    ]) {
+      expect(quickLabelPresetsForLocale(bad), String(bad)).toEqual(VN_SME_QUICK_LABEL_PRESETS.en);
+    }
+  });
+
+  it('hardens copyOrganizationText against invisible input, sets ARIA/tabIndex, restores focus, and removes textarea safely', async () => {
+    const spyWrite = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    expect(await copyOrganizationText(null as unknown as string, { clipboard: { writeText: spyWrite } })).toBe(false);
+    expect(await copyOrganizationText(undefined as unknown as string, { clipboard: { writeText: spyWrite } })).toBe(
+      false,
+    );
+    expect(await copyOrganizationText(42 as unknown as string, { clipboard: { writeText: spyWrite } })).toBe(false);
+    expect(
+      await copyOrganizationText('\u200B\uFEFF\u202E\u00AD\u034F\u180E\u2060\uD800\u0007\u2028\u2029', {
+        clipboard: { writeText: spyWrite },
+      }),
+    ).toBe(false);
+    expect(spyWrite).not.toHaveBeenCalled();
+
+    const harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const originalNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    try {
+      // Throwing navigator.clipboard getter still falls back cleanly to execCommand.
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        get() {
+          return {
+            get clipboard() {
+              throw new Error('blocked clipboard getter');
+            },
+          };
+        },
+      });
+
+      const body = document.body as unknown as FakeDomNode;
+      const triggerBtn = document.createElement('button') as unknown as FakeDomNode;
+      body.appendChild(triggerBtn);
+      triggerBtn.focus();
+      expect(document.activeElement).toBe(triggerBtn);
+
+      const seenAreas: FakeDomNode[] = [];
+      const execCommand = vi.fn<(cmd: string) => boolean>(() => {
+        const area = body.childNodes.find((n) => n.tagName === 'TEXTAREA') ?? null;
+        if (area) seenAreas.push(area);
+        expect(area?.getAttribute('readonly')).toBe('');
+        expect(area?.getAttribute('aria-hidden')).toBe('true');
+        expect(area?.tabIndex).toBe(-1);
+        expect(document.activeElement).toBe(area);
+        return true;
+      });
+      (globalThis.document as unknown as Record<string, unknown>).execCommand = execCommand;
+
+      expect(await copyOrganizationText('Chốt giá Q4')).toBe(true);
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(seenAreas).toHaveLength(1);
+      expect(seenAreas[0]?.parentNode).toBeNull();
+      expect(document.activeElement).toBe(triggerBtn);
+
+      // Focus is restored and node is removed even when execCommand throws or detaches early.
+      const throwingExec = vi.fn<(cmd: string) => boolean>(() => {
+        const area = body.childNodes.find((n) => n.tagName === 'TEXTAREA');
+        if (area?.parentNode) area.parentNode.removeChild(area);
+        throw new Error('execCommand failed');
+      });
+      (globalThis.document as unknown as Record<string, unknown>).execCommand = throwingExec;
+      expect(await copyOrganizationText('Chốt giá Q4')).toBe(false);
+      expect(document.activeElement).toBe(triggerBtn);
+      expect(body.childNodes.filter((n) => n.tagName === 'TEXTAREA')).toHaveLength(0);
+
+      // Prefers area.remove() when available without double-calling parentNode.removeChild.
+      const removeSpy = vi.fn();
+      const origCreate = document.createElement.bind(document);
+      (document as unknown as { createElement: (tag: string) => FakeDomNode }).createElement = (tag: string) => {
+        const node = origCreate(tag) as unknown as FakeDomNode & { remove?: () => void };
+        if (tag === 'textarea') {
+          node.remove = () => {
+            removeSpy();
+            node.parentNode?.removeChild(node);
+          };
+        }
+        return node;
+      };
+      (globalThis.document as unknown as Record<string, unknown>).execCommand = vi.fn().mockReturnValue(true);
+      expect(await copyOrganizationText('Via remove()')).toBe(true);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(triggerBtn);
+    } finally {
+      if (originalNav) Object.defineProperty(globalThis, 'navigator', originalNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+      await harness.teardownScopedDom();
+    }
+  });
+});
+
 describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', () => {
   const domHarness = createScopedDomHarness(() => {
     rpcState.client.clear();
