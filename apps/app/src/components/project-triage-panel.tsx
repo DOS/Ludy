@@ -6,7 +6,7 @@
 // Core triage controls stay 100% usable when AI is off, paused, or over budget; OKLCH tokens only.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_TRIAGE_DECLINE_REASON_MAX,
@@ -19,6 +19,7 @@ import {
   type ProjectTriageItem,
   type ProjectTriagePriority,
   type ProjectTriageProjectOption,
+  type ProjectTriageSourceChannel,
   type ProjectTriageSourceType,
   type ProjectTriageStatus,
 } from '@ludy/kernel-contract';
@@ -50,11 +51,29 @@ import { useFormat } from '../i18n/provider.tsx';
 import { taskDueFromDay } from '../lib/agents.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import {
+  computeTriageSlaCountdown,
+  invalidateTicketLoopQueries,
+  linkedTaskIdOf,
+  resolveTriagePillStatus,
+  triageSlaBadgeVariant,
+  triageSlaMessageKey,
+} from '../lib/project-triage-ticket-loop.ts';
 import { toast } from '../lib/toast.ts';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 
 type StatusTab = 'pending' | 'snoozed' | 'resolved';
 export type TriageSourceQuickFilter = 'all' | 'projects.intake_form';
+export type TriageChannelFilter = 'all' | ProjectTriageSourceChannel;
+
+const BASE_CHANNEL_FILTERS: readonly TriageChannelFilter[] = [
+  'all',
+  'zalo',
+  'messenger',
+  'email',
+  'portal',
+  'manual',
+];
 
 const STATUS_TAB_VALUES: Record<StatusTab, ProjectTriageStatus[]> = {
   pending: ['pending'],
@@ -93,9 +112,7 @@ function priorityBadgeVariant(priority: ProjectTriagePriority): 'destructive' | 
 }
 
 function invalidateTriageQueries(): void {
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.triage.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.listCycles.key() });
+  invalidateTicketLoopQueries(queryClient);
 }
 
 function tomorrowMorningIso(): string {
@@ -130,10 +147,17 @@ export function ProjectTriagePanel({
   orgSlug,
   projectId,
   initialSourceFilter = 'all',
+  initialNotifyPending = false,
+  onNotifyPendingChange,
+  nowMs,
 }: {
   orgSlug: string;
   projectId?: string | undefined;
   initialSourceFilter?: TriageSourceQuickFilter | undefined;
+  initialNotifyPending?: boolean | undefined;
+  onNotifyPendingChange?: ((next: boolean) => void) | undefined;
+  onOpenTask?: ((taskId: string) => void) | undefined;
+  nowMs?: number | undefined;
 }) {
   const t = useTranslations('projects.triage');
   const tt = useTranslations('tasks');
@@ -141,10 +165,21 @@ export function ProjectTriagePanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [statusTab, setStatusTab] = useState<StatusTab>('pending');
-  const [sourceFilter, setSourceFilter] = useState<TriageSourceQuickFilter>(initialSourceFilter);
+  const [channelFilter, setChannelFilter] = useState<TriageChannelFilter>(
+    initialSourceFilter === 'projects.intake_form' ? 'portal' : 'all',
+  );
+  const [notifyPending, setNotifyPending] = useState<boolean>(Boolean(initialNotifyPending));
+  const [seenWhatsapp, setSeenWhatsapp] = useState(false);
   const [projectFilterId, setProjectFilterId] = useState<string>('all');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [notifyingItemId, setNotifyingItemId] = useState<string | null>(null);
+  const notifyKeyByItemRef = useRef<Map<string, string>>(new Map());
+  const channelChipGroupRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setNotifyPending(Boolean(initialNotifyPending));
+  }, [initialNotifyPending]);
 
   // Accept form state synced when switching selected item
   const [acceptTitle, setAcceptTitle] = useState('');
@@ -175,7 +210,11 @@ export function ProjectTriagePanel({
 
   // Server-side filter & cursor pagination state
   const activeProjectId = projectId ?? (projectFilterId !== 'all' ? projectFilterId : undefined);
-  const scopeKey = `${activeProjectId ?? 'all'}:${statusTab}`;
+  const activeSourceChannels = useMemo<ProjectTriageSourceChannel[] | undefined>(
+    () => (channelFilter === 'all' ? undefined : [channelFilter]),
+    [channelFilter],
+  );
+  const scopeKey = `${activeProjectId ?? 'all'}:${notifyPending ? 'notify_pending' : statusTab}:${channelFilter}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const [loadedMore, setLoadedMore] = useState<{
@@ -196,7 +235,9 @@ export function ProjectTriagePanel({
     orpc.projects.triage.list.queryOptions({
       input: {
         ...(activeProjectId ? { projectId: activeProjectId } : {}),
-        statuses: STATUS_TAB_VALUES[statusTab],
+        ...(!notifyPending ? { statuses: STATUS_TAB_VALUES[statusTab] } : {}),
+        ...(activeSourceChannels ? { sourceChannels: activeSourceChannels } : {}),
+        ...(notifyPending ? { clientNotifyPending: true } : {}),
         limit: 100,
       },
     }),
@@ -240,21 +281,28 @@ export function ProjectTriagePanel({
     () => mergeTriagePages(data?.items ?? [], loadedMore, scopeKey),
     [data?.items, loadedMore, scopeKey],
   );
-  const intakePendingCount = useMemo(
+  const hasWhatsappItem = useMemo(
+    () => mergedItems.some((item) => item.sourceChannel === 'whatsapp'),
+    [mergedItems],
+  );
+  useEffect(() => {
+    if (hasWhatsappItem && !seenWhatsapp) {
+      setSeenWhatsapp(true);
+    }
+  }, [hasWhatsappItem, seenWhatsapp]);
+  const visibleChannelFilters = useMemo<readonly TriageChannelFilter[]>(
     () =>
-      mergedItems.filter(
-        (item) =>
-          item.sourceType === 'projects.intake_form' &&
-          (statusTab === 'pending' ? item.status === 'pending' : true),
-      ).length,
-    [mergedItems, statusTab],
+      hasWhatsappItem || seenWhatsapp || channelFilter === 'whatsapp'
+        ? [...BASE_CHANNEL_FILTERS, 'whatsapp']
+        : BASE_CHANNEL_FILTERS,
+    [hasWhatsappItem, seenWhatsapp, channelFilter],
   );
   const filteredItems = useMemo(
     () =>
-      sourceFilter === 'projects.intake_form'
-        ? mergedItems.filter((item) => item.sourceType === 'projects.intake_form')
-        : mergedItems,
-    [mergedItems, sourceFilter],
+      channelFilter === 'all'
+        ? mergedItems
+        : mergedItems.filter((item) => item.sourceChannel === channelFilter),
+    [mergedItems, channelFilter],
   );
   const activeNextCursor = loadedMore?.scopeKey === scopeKey ? loadedMore.nextCursor : (data?.nextCursor ?? null);
 
@@ -363,6 +411,13 @@ export function ProjectTriagePanel({
         setCreateTitle('');
         setCreateDescription('');
         setLoadedMore(null);
+        if (notifyPending) {
+          setNotifyPending(false);
+          onNotifyPendingChange?.(false);
+        }
+        if (channelFilter !== 'all' && channelFilter !== 'manual') {
+          setChannelFilter('all');
+        }
         setStatusTab('pending');
         setSelectedItemId(res.item.id);
         invalidateTriageQueries();
@@ -426,16 +481,80 @@ export function ProjectTriagePanel({
     }),
   );
 
+  const markNotifiedMutation = useMutation(
+    orpc.projects.triage.markClientNotified.mutationOptions({
+      onSuccess: (_res, vars) => {
+        notifyKeyByItemRef.current.delete(vars.triageItemId);
+        setNotifyingItemId(null);
+        setLoadedMore(null);
+        invalidateTriageQueries();
+        toast(t('ticketLoop.toast.markedNotified'), 'success');
+      },
+      onError: (err) => {
+        setNotifyingItemId(null);
+        toast(errorMessage(err), 'error');
+      },
+    }),
+  );
+
+  const handleMarkClientNotified = (itemId: string) => {
+    let key = notifyKeyByItemRef.current.get(itemId);
+    if (!key) {
+      key = crypto.randomUUID();
+      notifyKeyByItemRef.current.set(itemId, key);
+    }
+    setNotifyingItemId(itemId);
+    markNotifiedMutation.mutate({
+      triageItemId: itemId,
+      idempotencyKey: key,
+    });
+  };
+
+  const toggleNotifyPending = (next: boolean) => {
+    setNotifyPending(next);
+    setLoadedMore(null);
+    setMobileDetailOpen(false);
+    onNotifyPendingChange?.(next);
+  };
+
+  const handleChannelChipKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const group = channelChipGroupRef.current;
+    if (!group) return;
+    if (
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    if (buttons.length === 0) return;
+    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (currentIndex === -1) return;
+    event.preventDefault();
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % buttons.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = buttons.length - 1;
+    buttons[nextIndex]?.focus();
+  };
+
   const loadMoreMutation = useMutation({
     mutationFn: (vars: {
       cursor: ProjectTriageCursor;
       capturedScope: string;
       capturedProjectId?: string;
-      capturedStatuses: ProjectTriageStatus[];
+      capturedStatuses?: ProjectTriageStatus[];
+      capturedSourceChannels?: ProjectTriageSourceChannel[];
+      capturedClientNotifyPending?: boolean;
     }) =>
       client.projects.triage.list({
         ...(vars.capturedProjectId ? { projectId: vars.capturedProjectId } : {}),
-        statuses: vars.capturedStatuses,
+        ...(vars.capturedStatuses ? { statuses: vars.capturedStatuses } : {}),
+        ...(vars.capturedSourceChannels ? { sourceChannels: vars.capturedSourceChannels } : {}),
+        ...(vars.capturedClientNotifyPending ? { clientNotifyPending: true } : {}),
         cursor: vars.cursor,
         limit: 100,
       }),
@@ -468,6 +587,7 @@ export function ProjectTriagePanel({
     snoozeMutation.error ??
     declineMutation.error ??
     reopenMutation.error ??
+    markNotifiedMutation.error ??
     loadMoreMutation.error ??
     assistMutation.error;
 
@@ -556,9 +676,14 @@ export function ProjectTriagePanel({
     <div className="space-y-4" data-testid="project-triage-panel">
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <Tabs
-          value={statusTab}
+          value={notifyPending ? '' : statusTab}
           onValueChange={(next) => {
+            if (!next) return;
             setStatusTab(next as StatusTab);
+            if (notifyPending) {
+              setNotifyPending(false);
+              onNotifyPendingChange?.(false);
+            }
             setLoadedMore(null);
             setMobileDetailOpen(false);
           }}
@@ -574,7 +699,9 @@ export function ProjectTriagePanel({
               data-testid="triage-tab-pending"
             >
               <span>{t('tabs.pending')}</span>
-              <Badge variant={statusTab === 'pending' ? 'secondary' : 'outline'}>{counts.pending}</Badge>
+              <Badge variant={!notifyPending && statusTab === 'pending' ? 'secondary' : 'outline'}>
+                {counts.pending}
+              </Badge>
             </TabsTrigger>
             <TabsTrigger
               value="snoozed"
@@ -600,45 +727,44 @@ export function ProjectTriagePanel({
 
         <div className="flex flex-wrap items-center gap-2">
           <div
+            ref={channelChipGroupRef}
             role="group"
-            aria-label={t('sourceFilterLabel')}
+            aria-label={t('ticketLoop.filters.channelGroupLabel')}
+            onKeyDown={handleChannelChipKeyDown}
             className="flex flex-wrap items-center gap-1.5"
-            data-testid="triage-source-filter-pills"
+            data-testid="triage-channel-filter-chips"
           >
+            {visibleChannelFilters.map((channel) => {
+              const active = channelFilter === channel;
+              return (
+                <Button
+                  key={channel}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'outline'}
+                  aria-pressed={active}
+                  className="min-h-11"
+                  data-testid={`triage-channel-filter-${channel}`}
+                  onClick={() => {
+                    setChannelFilter(channel === 'all' ? 'all' : active ? 'all' : channel);
+                    setLoadedMore(null);
+                    setMobileDetailOpen(false);
+                  }}
+                >
+                  {t(`ticketLoop.channels.${channel}`)}
+                </Button>
+              );
+            })}
             <Button
               type="button"
               size="sm"
-              variant={sourceFilter === 'all' ? 'default' : 'outline'}
-              aria-pressed={sourceFilter === 'all'}
-              className="min-h-11 sm:min-h-9"
-              data-testid="triage-source-filter-all"
-              onClick={() => {
-                setSourceFilter('all');
-                setMobileDetailOpen(false);
-              }}
+              variant={notifyPending ? 'default' : 'outline'}
+              aria-pressed={notifyPending}
+              className={`min-h-11 ${notifyPending ? '' : 'border-success/40 text-success hover:bg-success/10'}`}
+              data-testid="triage-filter-notify-pending"
+              onClick={() => toggleNotifyPending(!notifyPending)}
             >
-              {t('allSources')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={sourceFilter === 'projects.intake_form' ? 'default' : 'outline'}
-              aria-pressed={sourceFilter === 'projects.intake_form'}
-              className="min-h-11 gap-1.5 sm:min-h-9"
-              data-testid="triage-source-filter-intake"
-              onClick={() => {
-                setSourceFilter((prev) => (prev === 'projects.intake_form' ? 'all' : 'projects.intake_form'));
-                setMobileDetailOpen(false);
-              }}
-            >
-              <span>{t('sources.intake_form')}</span>
-              <Badge
-                variant={sourceFilter === 'projects.intake_form' ? 'secondary' : 'outline'}
-                className="tabular-nums"
-                data-testid="triage-source-intake-count"
-              >
-                {intakePendingCount}
-              </Badge>
+              {t('ticketLoop.filters.readyToNotifyBtn')}
             </Button>
           </div>
           {!projectId && projects.length > 1 && (
@@ -706,9 +832,34 @@ export function ProjectTriagePanel({
       {listQuery.isLoading ? (
         <ListSkeleton rows={4} />
       ) : filteredItems.length === 0 ? (
-        sourceFilter === 'projects.intake_form' ? (
-          <div className="space-y-3" data-testid="triage-intake-filter-empty">
-            <Empty title={t('intakeFilterEmptyTitle')} hint={t('intakeFilterEmptyBody')} />
+        notifyPending ? (
+          <div className="space-y-3" data-testid="triage-notify-pending-empty">
+            <Empty
+              title={t('ticketLoop.empty.notifyPendingTitle')}
+              hint={t('ticketLoop.empty.notifyPendingBody')}
+            />
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                data-testid="triage-notify-pending-reset-btn"
+                onClick={() => {
+                  setChannelFilter('all');
+                  toggleNotifyPending(false);
+                }}
+              >
+                {t('ticketLoop.filters.showAllBtn')}
+              </Button>
+            </div>
+          </div>
+        ) : channelFilter !== 'all' ? (
+          <div className="space-y-3" data-testid="triage-channel-filter-empty">
+            <Empty
+              title={t('ticketLoop.empty.channelTitle')}
+              hint={t('ticketLoop.empty.channelBody')}
+            />
             <div className="flex flex-wrap items-center justify-center gap-2">
               {activeNextCursor !== null && (
                 <Button
@@ -722,7 +873,9 @@ export function ProjectTriagePanel({
                       cursor: activeNextCursor,
                       capturedScope: scopeKey,
                       ...(activeProjectId ? { capturedProjectId: activeProjectId } : {}),
-                      capturedStatuses: STATUS_TAB_VALUES[statusTab],
+                      ...(!notifyPending ? { capturedStatuses: STATUS_TAB_VALUES[statusTab] } : {}),
+                      ...(activeSourceChannels ? { capturedSourceChannels: activeSourceChannels } : {}),
+                      ...(notifyPending ? { capturedClientNotifyPending: true } : {}),
                     })
                   }
                   data-testid="triage-load-more-btn"
@@ -735,10 +888,13 @@ export function ProjectTriagePanel({
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                data-testid="triage-source-filter-reset-btn"
-                onClick={() => setSourceFilter('all')}
+                data-testid="triage-channel-filter-reset-btn"
+                onClick={() => {
+                  setChannelFilter('all');
+                  setLoadedMore(null);
+                }}
               >
-                {t('showAllSourcesBtn')}
+                {t('ticketLoop.filters.showAllBtn')}
               </Button>
             </div>
           </div>
@@ -746,7 +902,7 @@ export function ProjectTriagePanel({
           <Empty title={t(`empty.${statusTab}.title`)} hint={t(`empty.${statusTab}.body`)} />
         )
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,360px)_1fr]">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,380px)_1fr]">
           {/* List column: hidden on mobile while viewing detail */}
           <div
             className={`space-y-2 ${mobileDetailOpen && selectedItem ? 'hidden md:block' : 'block'}`}
@@ -754,44 +910,152 @@ export function ProjectTriagePanel({
           >
             {filteredItems.map((item) => {
               const isSelected = selectedItem?.id === item.id;
+              const slaCountdown = computeTriageSlaCountdown(item, nowMs);
+              const linkedTaskId = linkedTaskIdOf(item);
+              const linkedStatus = item.linkedTask ? resolveTriagePillStatus(item) : null;
+              const itemWritable = projects.some((p) => p.id === item.projectId && p.canWrite);
+              const hasConversationLink = item.sourceType === 'kernel.conversation' && Boolean(item.sourceId);
+              const hasCardActions =
+                hasConversationLink || Boolean(linkedTaskId) || (item.readyToNotifyClient && itemWritable);
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedItemId(item.id);
-                    setMobileDetailOpen(true);
-                  }}
-                  className={`min-h-11 w-full rounded-xl border p-3 text-left transition-colors ${
-                    isSelected
-                      ? 'border-primary bg-muted/60'
-                      : 'border-border bg-card hover:bg-muted/40'
+                  className={`rounded-xl border transition-colors ${
+                    item.readyToNotifyClient
+                      ? isSelected
+                        ? 'border-success bg-success/10'
+                        : 'border-success/50 bg-success/5 hover:bg-success/10'
+                      : isSelected
+                        ? 'border-primary bg-muted/60'
+                        : 'border-border bg-card hover:bg-muted/40'
                   }`}
                   data-testid={`triage-item-row-${item.id}`}
                 >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={priorityBadgeVariant(item.priority)}>
-                      {t(`priorities.${item.priority}`)}
-                    </Badge>
-                    <Badge variant="outline">{t(`sources.${sourceTypeKey(item.sourceType)}`)}</Badge>
-                    {item.tainted && (
-                      <Badge variant="secondary" data-testid={`triage-tainted-${item.id}`}>
-                        {t('taintedBadge')}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedItemId(item.id);
+                      setMobileDetailOpen(true);
+                    }}
+                    className="min-h-11 w-full rounded-xl p-3 text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                    data-testid={`triage-item-select-${item.id}`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={priorityBadgeVariant(item.priority)}>
+                        {t(`priorities.${item.priority}`)}
                       </Badge>
-                    )}
-                    {item.snoozeElapsed && (
-                      <Badge variant="destructive" data-testid={`triage-snooze-elapsed-${item.id}`}>
-                        {t('snoozeElapsedBadge')}
+                      <Badge variant="outline" data-testid={`triage-channel-badge-${item.id}`}>
+                        {t(`ticketLoop.channels.${item.sourceChannel}`)}
                       </Badge>
-                    )}
-                  </div>
-                  <p className="mt-1.5 line-clamp-2 text-sm font-medium text-foreground">{item.title}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {!projectId && <span>{item.projectName}</span>}
-                    <span>{t(`statuses.${item.status}`)}</span>
-                    <span>{f.dateTime(item.createdAt)}</span>
-                  </div>
-                </button>
+                      {linkedStatus && (
+                        <Badge
+                          variant={linkedStatus.variant}
+                          data-testid={`triage-linked-task-status-${item.id}`}
+                        >
+                          {t(`ticketLoop.taskStatuses.${linkedStatus.key}`)}
+                        </Badge>
+                      )}
+                      {slaCountdown && (
+                        <Badge
+                          variant={triageSlaBadgeVariant(slaCountdown.state)}
+                          className="tabular-nums"
+                          data-testid={`triage-sla-badge-${item.id}`}
+                        >
+                          {t(`ticketLoop.sla.${triageSlaMessageKey(slaCountdown)}`, {
+                            count: String(slaCountdown.value),
+                          })}
+                        </Badge>
+                      )}
+                      {item.readyToNotifyClient && (
+                        <Badge variant="success" data-testid={`triage-ready-notify-badge-${item.id}`}>
+                          {t('ticketLoop.card.readyToNotifyBadge')}
+                        </Badge>
+                      )}
+                      {item.tainted && (
+                        <Badge variant="secondary" data-testid={`triage-tainted-${item.id}`}>
+                          {t('taintedBadge')}
+                        </Badge>
+                      )}
+                      {item.snoozeElapsed && (
+                        <Badge variant="destructive" data-testid={`triage-snooze-elapsed-${item.id}`}>
+                          {t('snoozeElapsedBadge')}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 text-sm font-medium text-foreground">{item.title}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {item.sourceContactLabel && (
+                        <span
+                          className="font-medium text-foreground"
+                          data-testid={`triage-contact-label-${item.id}`}
+                        >
+                          {item.sourceContactLabel}
+                        </span>
+                      )}
+                      {!projectId && <span>{item.projectName}</span>}
+                      <span>{t(`statuses.${item.status}`)}</span>
+                      <span>{f.dateTime(item.createdAt)}</span>
+                    </div>
+                  </button>
+
+                  {hasCardActions && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 px-3 py-2">
+                      {item.readyToNotifyClient && itemWritable && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-11 border border-success/40 bg-success/10 text-success hover:bg-success/20"
+                          disabled={markNotifiedMutation.isPending}
+                          loading={markNotifiedMutation.isPending && notifyingItemId === item.id}
+                          onClick={() => handleMarkClientNotified(item.id)}
+                          data-testid={`triage-mark-notified-${item.id}`}
+                        >
+                          {t('ticketLoop.card.markNotified')}
+                        </Button>
+                      )}
+                      {item.readyToNotifyClient && hasConversationLink && item.sourceId && (
+                        <Link
+                          to="/$slug/social/inbox"
+                          params={{ slug: orgSlug }}
+                          search={{ c: item.sourceId }}
+                          className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
+                          data-testid={`triage-open-reply-${item.id}`}
+                        >
+                          {t('ticketLoop.card.openReply')}
+                        </Link>
+                      )}
+                      {!item.readyToNotifyClient && hasConversationLink && item.sourceId && (
+                        <Link
+                          to="/$slug/social/inbox"
+                          params={{ slug: orgSlug }}
+                          search={{ c: item.sourceId }}
+                          className={`${buttonVariants({ size: 'sm', variant: 'ghost' })} min-h-11 text-xs`}
+                          data-testid={`triage-open-conversation-${item.id}`}
+                        >
+                          {t('ticketLoop.card.openConversation')}
+                        </Link>
+                      )}
+                      {linkedTaskId && (
+                        <Link
+                          to="/$slug/projects/$id"
+                          params={{ slug: orgSlug, id: item.projectId }}
+                          search={{ task: linkedTaskId } as never}
+                          onClick={(e) => {
+                            if (onOpenTask && item.projectId === projectId) {
+                              e.preventDefault();
+                              onOpenTask(linkedTaskId);
+                            }
+                          }}
+                          className={`${buttonVariants({ size: 'sm', variant: 'ghost' })} min-h-11 text-xs`}
+                          data-testid={`triage-open-linked-task-${item.id}`}
+                        >
+                          {t('resolved.openTask')}
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
             {activeNextCursor !== null && (
@@ -806,7 +1070,9 @@ export function ProjectTriagePanel({
                     cursor: activeNextCursor,
                     capturedScope: scopeKey,
                     ...(activeProjectId ? { capturedProjectId: activeProjectId } : {}),
-                    capturedStatuses: STATUS_TAB_VALUES[statusTab],
+                    ...(!notifyPending ? { capturedStatuses: STATUS_TAB_VALUES[statusTab] } : {}),
+                    ...(activeSourceChannels ? { capturedSourceChannels: activeSourceChannels } : {}),
+                    ...(notifyPending ? { capturedClientNotifyPending: true } : {}),
                   })
                 }
                 data-testid="triage-load-more-btn"
@@ -838,8 +1104,34 @@ export function ProjectTriagePanel({
                     <Badge variant={priorityBadgeVariant(selectedItem.priority)}>
                       {t(`priorities.${selectedItem.priority}`)}
                     </Badge>
+                    <Badge variant="outline" data-testid="triage-detail-channel">
+                      {t(`ticketLoop.channels.${selectedItem.sourceChannel}`)}
+                    </Badge>
                     <Badge variant="outline">{t(`sources.${sourceTypeKey(selectedItem.sourceType)}`)}</Badge>
                     <Badge variant="outline">{t(`statuses.${selectedItem.status}`)}</Badge>
+                    {selectedItem.linkedTask && (
+                      <Badge
+                        variant={resolveTriagePillStatus(selectedItem).variant}
+                        data-testid="triage-detail-linked-status"
+                      >
+                        {t(`ticketLoop.taskStatuses.${resolveTriagePillStatus(selectedItem).key}`)}
+                      </Badge>
+                    )}
+                    {(() => {
+                      const detailSla = computeTriageSlaCountdown(selectedItem, nowMs);
+                      if (!detailSla) return null;
+                      return (
+                        <Badge
+                          variant={triageSlaBadgeVariant(detailSla.state)}
+                          className="tabular-nums"
+                          data-testid="triage-detail-sla"
+                        >
+                          {t(`ticketLoop.sla.${triageSlaMessageKey(detailSla)}`, {
+                            count: String(detailSla.value),
+                          })}
+                        </Badge>
+                      );
+                    })()}
                     {selectedItem.tainted && (
                       <Badge variant="secondary" data-testid="triage-detail-tainted">
                         {t('taintedBadge')}
@@ -853,12 +1145,68 @@ export function ProjectTriagePanel({
                 <CardTitle className="text-lg">{selectedItem.title}</CardTitle>
                 <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span>{selectedItem.projectName}</span>
+                  {selectedItem.sourceContactLabel && (
+                    <span className="font-medium text-foreground" data-testid="triage-detail-contact">
+                      {selectedItem.sourceContactLabel}
+                    </span>
+                  )}
                   {selectedItem.sourceLabel && <span>{selectedItem.sourceLabel}</span>}
                   {selectedItem.createdByName && <span>{t('createdBy', { name: selectedItem.createdByName })}</span>}
                 </CardDescription>
               </CardHeader>
 
               <CardContent className="space-y-5">
+                {selectedItem.readyToNotifyClient && (
+                  <Alert
+                    className="border-success/50 bg-success/10"
+                    data-testid="triage-detail-ready-notify-banner"
+                  >
+                    <AlertDescription className="space-y-2.5">
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-foreground">
+                          {t('ticketLoop.card.readyToNotifyBannerTitle')}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {t('ticketLoop.card.readyToNotifyBannerHint')}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canWriteSelected && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            className="min-h-11"
+                            disabled={markNotifiedMutation.isPending}
+                            loading={markNotifiedMutation.isPending && notifyingItemId === selectedItem.id}
+                            onClick={() => handleMarkClientNotified(selectedItem.id)}
+                            data-testid="triage-detail-mark-notified-btn"
+                          >
+                            {t('ticketLoop.card.markNotified')}
+                          </Button>
+                        )}
+                        {selectedItem.sourceType === 'kernel.conversation' && selectedItem.sourceId && (
+                          <Link
+                            to="/$slug/social/inbox"
+                            params={{ slug: orgSlug }}
+                            search={{ c: selectedItem.sourceId }}
+                            className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
+                            data-testid="triage-detail-open-reply-link"
+                          >
+                            {t('ticketLoop.card.openReply')}
+                          </Link>
+                        )}
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {selectedItem.clientNotifiedAt && (
+                  <p className="text-xs text-muted-foreground" data-testid="triage-detail-notified-note">
+                    {t('ticketLoop.card.notifiedAt', { date: f.dateTime(selectedItem.clientNotifiedAt) })}
+                  </p>
+                )}
+
                 {selectedItem.tainted && (
                   <Alert data-testid="triage-tainted-notice">
                     <AlertDescription>{t('taintedNotice')}</AlertDescription>
@@ -876,11 +1224,13 @@ export function ProjectTriagePanel({
                 {selectedItem.sourceType === 'kernel.conversation' && selectedItem.sourceId && (
                   <p className="text-xs text-muted-foreground">
                     <Link
-                      to="/$slug/inbox"
+                      to="/$slug/social/inbox"
                       params={{ slug: orgSlug }}
+                      search={{ c: selectedItem.sourceId }}
                       className="inline-flex min-h-11 items-center underline hover:text-foreground"
+                      data-testid="triage-detail-open-conversation-link"
                     >
-                      {t('sourceLinks.conversation')}
+                      {t('ticketLoop.card.openConversation')}
                     </Link>
                   </p>
                 )}
@@ -899,10 +1249,24 @@ export function ProjectTriagePanel({
                 {selectedItem.status === 'accepted' && selectedItem.acceptedTaskId && (
                   <Alert data-testid="triage-accepted-link-box">
                     <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{t('resolved.acceptedText')}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span>{t('resolved.acceptedText')}</span>
+                        {selectedItem.linkedTask && (
+                          <Badge variant={resolveTriagePillStatus(selectedItem).variant}>
+                            {t(`ticketLoop.taskStatuses.${resolveTriagePillStatus(selectedItem).key}`)}
+                          </Badge>
+                        )}
+                      </span>
                       <Link
-                        to="/$slug/tasks/$id"
-                        params={{ slug: orgSlug, id: selectedItem.acceptedTaskId }}
+                        to="/$slug/projects/$id"
+                        params={{ slug: orgSlug, id: selectedItem.projectId }}
+                        search={{ task: selectedItem.acceptedTaskId } as never}
+                        onClick={(e) => {
+                          if (onOpenTask && selectedItem.projectId === projectId && selectedItem.acceptedTaskId) {
+                            e.preventDefault();
+                            onOpenTask(selectedItem.acceptedTaskId);
+                          }
+                        }}
                         className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
                       >
                         {t('resolved.openTask')}
@@ -914,10 +1278,24 @@ export function ProjectTriagePanel({
                 {selectedItem.status === 'merged' && selectedItem.mergedIntoTaskId && (
                   <Alert data-testid="triage-merged-link-box">
                     <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{t('resolved.mergedText')}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span>{t('resolved.mergedText')}</span>
+                        {selectedItem.linkedTask && (
+                          <Badge variant={resolveTriagePillStatus(selectedItem).variant}>
+                            {t(`ticketLoop.taskStatuses.${resolveTriagePillStatus(selectedItem).key}`)}
+                          </Badge>
+                        )}
+                      </span>
                       <Link
-                        to="/$slug/tasks/$id"
-                        params={{ slug: orgSlug, id: selectedItem.mergedIntoTaskId }}
+                        to="/$slug/projects/$id"
+                        params={{ slug: orgSlug, id: selectedItem.projectId }}
+                        search={{ task: selectedItem.mergedIntoTaskId } as never}
+                        onClick={(e) => {
+                          if (onOpenTask && selectedItem.projectId === projectId && selectedItem.mergedIntoTaskId) {
+                            e.preventDefault();
+                            onOpenTask(selectedItem.mergedIntoTaskId);
+                          }
+                        }}
                         className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
                       >
                         {t('resolved.openTask')}
