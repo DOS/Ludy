@@ -153,7 +153,10 @@ export function PublicPortalView({
   const changeOrders = openView?.changeOrders ?? [];
   const embeddedIntakeForm = openView?.intakeForm ?? null;
   const esignAcceptance =
-    openView?.esignAcceptance && openView.esignAcceptance.url.startsWith('/-/sign/')
+    openView?.esignAcceptance &&
+    openView.esignAcceptance.url.startsWith('/-/sign/') &&
+    !openView.esignAcceptance.url.includes('..') &&
+    !openView.esignAcceptance.url.includes('//')
       ? openView.esignAcceptance
       : null;
 
@@ -565,6 +568,7 @@ export function PublicPortalView({
                         href={esignAcceptance.url}
                         target="_blank"
                         rel="noopener noreferrer"
+                        referrerPolicy="no-referrer"
                         className={buttonVariants({ size: 'sm', variant: 'default', className: 'min-h-11' })}
                         data-testid="client-portal-esign-link"
                       >
@@ -596,6 +600,7 @@ export function PublicPortalView({
                 <PortalChangeOrdersCard
                   changeOrders={changeOrders}
                   token={token}
+                  esignAcceptance={esignAcceptance}
                   defaultSignerName={feedbackAuthor}
                   onSignerNameChange={setFeedbackAuthor}
                   onDecided={onChangeOrderDecided}
@@ -669,6 +674,33 @@ export function PublicPortalView({
                 </h2>
                 <Badge variant="success">{handoverUpdates.length}</Badge>
               </div>
+              {esignAcceptance && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
+                  data-testid="client-portal-handover-esign-bar"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-medium text-foreground">{esignAcceptance.title}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {esignAcceptance.kind === 'verify'
+                        ? t('handoverEsignVerifiedHint')
+                        : t('handoverEsignSignHint')}
+                    </p>
+                  </div>
+                  <a
+                    href={esignAcceptance.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
+                    className={buttonVariants({ size: 'sm', variant: 'outline', className: 'min-h-11' })}
+                    data-testid="client-portal-handover-esign-link"
+                  >
+                    {esignAcceptance.kind === 'verify'
+                      ? t('esignVerifyButton')
+                      : t('esignSignButton')}
+                  </a>
+                </div>
+              )}
               <div className="space-y-3">
                 {handoverUpdates.map((update) => (
                   <Card

@@ -23,9 +23,11 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  ASK_CLOCK_MAX_SECONDS,
   ASK_STARTER_IDS,
   ASK_WORKBENCH_SCOPES,
   copyText,
+  defaultFormatDate,
   formatAskAnswerCopy,
   formatAskClock,
   formatDecisionAskAnswerCopy,
@@ -439,6 +441,353 @@ describe('meeting-ask-workbench pure helpers (issue 9875)', () => {
     }
     expect(getAskStarters('customer')[0]?.id).toBe('pricing');
     expect(getAskStarters('decisions')[0]?.id).toBe('decisions');
+  });
+});
+
+describe('meeting-ask-workbench hardening (issue 10666)', () => {
+  it('deep-freezes scope/starter constants and returns frozen empty array for unknown or prototype keys', () => {
+    expect(Object.isFrozen(ASK_WORKBENCH_SCOPES)).toBe(true);
+    expect(Object.isFrozen(ASK_STARTER_IDS)).toBe(true);
+    for (const scope of ASK_WORKBENCH_SCOPES) {
+      const starters = getAskStarters(scope);
+      expect(Object.isFrozen(starters)).toBe(true);
+      for (const spec of starters) {
+        expect(Object.isFrozen(spec)).toBe(true);
+      }
+    }
+
+    const badScopes: unknown[] = [
+      'toString',
+      'constructor',
+      '__proto__',
+      'valueOf',
+      'hasOwnProperty',
+      'unknown',
+      '',
+      null,
+      undefined,
+      42,
+      { toString: () => 'all' },
+    ];
+    for (const bad of badScopes) {
+      const result = getAskStarters(bad as never);
+      expect(result).toEqual([]);
+      expect(Object.isFrozen(result)).toBe(true);
+    }
+  });
+
+  it('strips zero-width/format, Unicode tags, lone surrogates, bidi, controls, and UUIDs while normalizing Vietnamese NFD to NFC', () => {
+    expect(sanitizeAskCopyText(null)).toBe('');
+    expect(sanitizeAskCopyText(undefined)).toBe('');
+    expect(sanitizeAskCopyText(123 as never)).toBe('');
+    expect(sanitizeAskCopyText({} as never)).toBe('');
+
+    // Invisible-only, lone-surrogate-only, and tag-only inputs collapse to empty string.
+    expect(sanitizeAskCopyText('\u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F\u180E\u2800\u3164\uFFA0')).toBe('');
+    expect(sanitizeAskCopyText('\u061C\u200E\u200F\u202E\u2066\u2069')).toBe('');
+    expect(sanitizeAskCopyText('\u0000\u0007\u001B\u007F\u009F')).toBe('');
+    expect(sanitizeAskCopyText('\uDC00\uDFFF\uD800\uDBFF')).toBe('');
+    expect(sanitizeAskCopyText('\uD800 \uDFFF \uDC00 \uDBFF')).toBe('');
+    expect(sanitizeAskCopyText('\u{E0001}\u{E0041}\u{E007F}')).toBe('');
+
+    // Vietnamese NFD -> NFC, obfuscated UUID scrubbing, valid astral emoji preserved, line-breaks collapsed.
+    const nfd = 'Ho\u0323p ba\u0301o gia\u0301 Tie\u0302\u0301ng Vie\u0323\u0302t';
+    const obfuscatedUuid = `00000000-0000-\u200B4000-8000-000000009871`;
+    const dirty = `\uFEFF${nfd}\u200B\u{E0041}\uD800\u0085chốt\u20288%\u202E (${obfuscatedUuid}) 😀`;
+    const clean = sanitizeAskCopyText(dirty);
+    expect(clean).toBe('Họp báo giá Tiếng Việt chốt 8% 😀');
+    expect(clean).toBe(clean.normalize('NFC'));
+    expect(clean).not.toContain('\u200B');
+    expect(clean).not.toContain('\uD800');
+    expect(clean).not.toContain('\u{E0041}');
+  });
+
+  it('clamps formatAskClock upper bound and validates strict Gregorian dates in defaultFormatDate', () => {
+    expect(ASK_CLOCK_MAX_SECONDS).toBe(359_999);
+    expect(formatAskClock(0)).toBe('0:00');
+    expect(formatAskClock(-10)).toBe('0:00');
+    expect(formatAskClock(Number.NaN)).toBe('0:00');
+    expect(formatAskClock(Number.POSITIVE_INFINITY)).toBe('0:00');
+    expect(formatAskClock(Number.NEGATIVE_INFINITY)).toBe('0:00');
+    expect(formatAskClock('120' as never)).toBe('0:00');
+    expect(formatAskClock(359_999)).toBe('99:59:59');
+    expect(formatAskClock(360_000)).toBe('99:59:59');
+    expect(formatAskClock(9_999_999_999)).toBe('99:59:59');
+    expect(formatAskClock(Number.MAX_SAFE_INTEGER)).toBe('99:59:59');
+
+    // Valid Gregorian dates including leap years (2024, 2000) and ISO timestamps.
+    expect(defaultFormatDate('2024-02-29')).toBe('2024-02-29');
+    expect(defaultFormatDate('2024-02-29T10:30:00.000Z')).toBe('2024-02-29');
+    expect(defaultFormatDate('2000-02-29T00:00:00+07:00')).toBe('2000-02-29');
+    expect(defaultFormatDate('2026-12-01 09:00:00+07')).toBe('2026-12-01');
+    expect(defaultFormatDate('  2026-04-30  ')).toBe('2026-04-30');
+
+    // Impossible Gregorian dates, malformed strings, and non-strings return ''.
+    const invalidDates: unknown[] = [
+      '2026-02-30',
+      '2026-02-30T00:00:00.000Z',
+      '2025-02-29',
+      '1900-02-29',
+      '2026-04-31',
+      '0000-01-01',
+      '2026-00-10',
+      '2026-13-01',
+      '2026-12-00',
+      '2026-12-01garbage',
+      '2026-12-01T25:00:00Z',
+      'not-a-date',
+      '',
+      '   ',
+      null,
+      undefined,
+      20261201,
+    ];
+    for (const bad of invalidDates) {
+      expect(defaultFormatDate(bad as never), String(bad)).toBe('');
+    }
+
+    // Default citation formatting omits impossible dates and keeps valid leap dates.
+    const transcriptWithDates: AskAnswer = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [
+        { text: 'Chốt giá.', sources: [0] },
+        { text: 'Chốt lịch.', sources: [1] },
+      ],
+      sources: [
+        sampleHit({ meetingTitle: 'Họp ngày lỗi', heldAt: '2026-02-30T00:00:00.000Z', startSeconds: 65 }),
+        sampleHit({ meetingTitle: 'Họp năm nhuận', heldAt: '2024-02-29T02:00:00.000Z', startSeconds: 120 }),
+      ],
+      hits: [],
+      dropped: 0,
+    };
+    expect(formatAskAnswerCopy(transcriptWithDates)).toBe(
+      ['1. Chốt giá. (Họp ngày lỗi [1:05])', '2. Chốt lịch. (Họp năm nhuận, 2024-02-29 [2:00])'].join('\n'),
+    );
+
+    const decisionWithDates: DecisionAskAnswer = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [
+        { text: 'Quyết định A.', sources: [0] },
+        { text: 'Quyết định B.', sources: [1] },
+      ],
+      sources: [
+        sampleDecisionRow({ meetingTitle: 'Họp A', heldAt: '2025-02-29T02:00:00.000Z' }),
+        sampleDecisionRow({ meetingTitle: 'Họp B', heldAt: '2024-02-29T02:00:00.000Z' }),
+      ],
+      hits: [],
+      dropped: 0,
+    };
+    expect(formatDecisionAskAnswerCopy(decisionWithDates)).toBe(
+      ['1. Quyết định A. (Họp A)', '2. Quyết định B. (Họp B, 2024-02-29)'].join('\n'),
+    );
+  });
+
+  it('fails closed on malformed answer shapes and ignores out-of-bounds, non-integer, or prototype citation indices', () => {
+    expect(formatAskAnswerCopy(null)).toBe('');
+    expect(formatAskAnswerCopy(undefined)).toBe('');
+    expect(formatAskAnswerCopy('bad' as never)).toBe('');
+    expect(formatAskAnswerCopy({ state: 'answered', sentences: null, sources: [] } as never)).toBe('');
+    expect(formatAskAnswerCopy({ state: 'answered', sentences: 'bad', sources: [] } as never)).toBe('');
+
+    expect(formatDecisionAskAnswerCopy(null)).toBe('');
+    expect(formatDecisionAskAnswerCopy(undefined)).toBe('');
+    expect(formatDecisionAskAnswerCopy({ state: 'answered', sentences: null, sources: [] } as never)).toBe('');
+
+    const malformedAsk = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [
+        null,
+        { text: '\u200B\uD800', sources: [0] },
+        {
+          text: 'Chốt chiết khấu.',
+          sources: ['toString', 'constructor', '0', -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 99, 0, 1],
+        },
+        { text: 'Không có mảng sources.', sources: 'not-array' },
+      ],
+      sources: [
+        sampleHit({ meetingTitle: 'Họp chuẩn', heldAt: '2026-12-01T02:00:00.000Z', startSeconds: 90 }),
+        sampleHit({ meetingTitle: 'Họp thiếu giờ', heldAt: '2026-12-02T02:00:00.000Z', startSeconds: Number.NaN }),
+      ],
+      hits: [],
+      dropped: 0,
+    } as unknown as AskAnswer;
+
+    expect(formatAskAnswerCopy(malformedAsk, null)).toBe(
+      [
+        '1. Chốt chiết khấu. (Họp chuẩn, 2026-12-01 [1:30]; Họp thiếu giờ, 2026-12-02)',
+        '2. Không có mảng sources.',
+      ].join('\n'),
+    );
+
+    const malformedDecision = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [
+        null,
+        {
+          text: 'Duyệt ngân sách.',
+          sources: ['toString', 'constructor', -1, 0.5, Number.NaN, 5, 0],
+        },
+        { text: 'Ghi chú không nguồn.', sources: null },
+      ],
+      sources: [sampleDecisionRow({ meetingTitle: 'Họp ngân sách', heldAt: '2026-12-05T03:00:00.000Z' })],
+      hits: [],
+      dropped: 0,
+    } as unknown as DecisionAskAnswer;
+
+    expect(formatDecisionAskAnswerCopy(malformedDecision, null)).toBe(
+      ['1. Duyệt ngân sách. (Họp ngân sách, 2026-12-05)', '2. Ghi chú không nguồn.'].join('\n'),
+    );
+
+    // Non-array answer.sources does not crash.
+    const missingSources = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [{ text: 'Câu trả lời hợp lệ.', sources: [0] }],
+      sources: null,
+      hits: [],
+      dropped: 0,
+    } as unknown as AskAnswer;
+    expect(formatAskAnswerCopy(missingSources)).toBe('1. Câu trả lời hợp lệ.');
+    expect(formatDecisionAskAnswerCopy(missingSources as unknown as DecisionAskAnswer)).toBe('1. Câu trả lời hợp lệ.');
+  });
+
+  it('rejects non-string or invisible-only copyText input and keeps finally cleanup exception-safe', async () => {
+    const writeText = vi.fn(async () => undefined);
+    expect(await copyText(null, { clipboard: { writeText } })).toBe(false);
+    expect(await copyText(undefined, { clipboard: { writeText } })).toBe(false);
+    expect(await copyText(123 as never, { clipboard: { writeText } })).toBe(false);
+    expect(await copyText('\u200B\u200C\uFEFF\u202E\uD800\u{E0001}', { clipboard: { writeText } })).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+
+    const makeArea = () => ({
+      value: '',
+      setAttribute: vi.fn(),
+      style: { position: '', left: '', top: '' },
+      focus: vi.fn(),
+      select: vi.fn(),
+    });
+
+    // removeChild throws, previousFocus.focus still runs and copy succeeds without rejecting.
+    const prevFocus = vi.fn();
+    expect(
+      await copyText('Nội dung cần sao chép', {
+        clipboard: undefined,
+        document: {
+          activeElement: { focus: prevFocus },
+          createElement: () => makeArea(),
+          body: {
+            appendChild: () => undefined,
+            removeChild: () => {
+              throw new Error('detached node');
+            },
+          },
+          execCommand: () => true,
+        },
+      }),
+    ).toBe(true);
+    expect(prevFocus).toHaveBeenCalledTimes(1);
+
+    // Both removeChild and previousFocus.focus throw: still resolves to true, never rejects.
+    expect(
+      await copyText('Nội dung cần sao chép', {
+        clipboard: undefined,
+        document: {
+          activeElement: {
+            focus: () => {
+              throw new Error('focus blocked');
+            },
+          },
+          createElement: () => makeArea(),
+          body: {
+            appendChild: () => undefined,
+            removeChild: () => {
+              throw new Error('remove blocked');
+            },
+          },
+          execCommand: () => true,
+        },
+      }),
+    ).toBe(true);
+
+    // execCommand throws AND both cleanup hooks throw: resolves to false, never rejects.
+    expect(
+      await copyText('Nội dung cần sao chép', {
+        clipboard: undefined,
+        document: {
+          activeElement: {
+            focus: () => {
+              throw new Error('focus blocked');
+            },
+          },
+          createElement: () => makeArea(),
+          body: {
+            appendChild: () => undefined,
+            removeChild: () => {
+              throw new Error('remove blocked');
+            },
+          },
+          execCommand: () => {
+            throw new Error('execCommand blocked');
+          },
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it('handles nullish keyboard events and clamps NaN/Infinity/fractional/non-string inputs in getAskCharCountState', () => {
+    expect(shouldSubmitAskShortcut(null)).toBe(false);
+    expect(shouldSubmitAskShortcut(undefined)).toBe(false);
+    expect(shouldSubmitAskShortcut('Enter' as never)).toBe(false);
+
+    expect(shouldClearAskOnEscape(null, true)).toBe(false);
+    expect(shouldClearAskOnEscape(undefined, true)).toBe(false);
+    expect(shouldClearAskOnEscape('Escape' as never, true)).toBe(false);
+
+    for (const badText of [null, undefined, 123, {}]) {
+      expect(getAskCharCountState(badText as never)).toEqual({
+        count: 0,
+        max: ASK_QUESTION_MAX,
+        remaining: ASK_QUESTION_MAX,
+        visible: false,
+        nearLimit: false,
+        atLimit: false,
+      });
+    }
+
+    for (const badMax of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -20, 0.5, '50', null]) {
+      const stateVal = getAskCharCountState('hello', badMax as never);
+      expect(stateVal).toEqual({
+        count: 5,
+        max: ASK_QUESTION_MAX,
+        remaining: ASK_QUESTION_MAX - 5,
+        visible: false,
+        nearLimit: false,
+        atLimit: false,
+      });
+      expect(Number.isFinite(stateVal.max)).toBe(true);
+      expect(Number.isFinite(stateVal.remaining)).toBe(true);
+    }
+
+    expect(getAskCharCountState('hello', 10.9)).toEqual({
+      count: 5,
+      max: 10,
+      remaining: 5,
+      visible: false,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getAskCharCountState('abcdefghij', 10.9)).toEqual({
+      count: 10,
+      max: 10,
+      remaining: 0,
+      visible: true,
+      nearLimit: true,
+      atLimit: true,
+    });
   });
 });
 

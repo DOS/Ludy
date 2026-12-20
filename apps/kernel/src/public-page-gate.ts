@@ -9,7 +9,7 @@ export type CrmPublicPageKind = 'booking_page' | 'booking_manage' | 'booking_fee
 export type MeetingsPublicPageKind = 'minutes_link';
 export type ProjectsPublicPageKind = 'portal_link' | 'project_intake_form' | 'project_calendar_feed';
 export type EmailPublicPageKind = 'signup_form' | 'signup_confirm' | 'unsubscribe' | 'campaign_click' | 'campaign_open';
-export type NotesPublicPageKind = 'todo_feed' | 'note_share_link';
+export type NotesPublicPageKind = 'todo_feed' | 'note_share_link' | 'notebook_share_link';
 export type FinancePublicPageKind = 'document_request_link' | 'balance_confirmation_link';
 
 type PublicPageSpec =
@@ -21,7 +21,11 @@ type PublicPageSpec =
   | { module: 'notes'; kind: NotesPublicPageKind }
   | { module: 'finance'; kind: FinancePublicPageKind };
 
-export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, key: string): Promise<boolean> {
+export async function publicPageAllowedOrg(
+  runtime: Runtime,
+  spec: PublicPageSpec,
+  key: string,
+): Promise<string | null> {
   const orgId = await runtime.orgless(async (db) => {
     if (spec.module === 'social') {
       const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_social.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
@@ -50,6 +54,10 @@ export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, 
     const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_meetings.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
     return rows[0]?.org_id ?? null;
   });
-  if (!orgId) return false;
-  return runtime.appEntitled(orgId, spec.module);
+  if (!orgId) return null;
+  return (await runtime.appEntitled(orgId, spec.module)) ? orgId : null;
+}
+
+export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, key: string): Promise<boolean> {
+  return (await publicPageAllowedOrg(runtime, spec, key)) !== null;
 }

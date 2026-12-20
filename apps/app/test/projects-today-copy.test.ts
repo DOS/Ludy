@@ -22,6 +22,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.costBudgetWarning', params: { pct: 85 } },
   { key: 'projects.costBudgetExceeded', params: { pct: 100 } },
   { key: 'projects.marginNegative', params: { pct: 120 } },
+  { key: 'projects.marginThin', params: { count: 2 } },
   { key: 'projects.okrSlippingProjects', params: { count: 2 } },
   { key: 'projects.milestonePendingAcceptance', params: { count: 2 } },
   { key: 'projects.milestoneBillingOverdue', params: { count: 3 } },
@@ -35,6 +36,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.timesheetPendingApproval', params: { count: 3 } },
   { key: 'projects.timeUnbilledStale', params: { count: 4 } },
   { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
+  { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -185,6 +187,24 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
       '2 đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
+    );
+    expect(enSay('today.items.projects.marginThin', { count: 1 })).toBe(
+      '1 active project has a thin profit margin under 20%',
+    );
+    expect(enSay('today.items.projects.marginThin', { count: 3 })).toBe(
+      '3 active projects have a thin profit margin under 20%',
+    );
+    expect(viSay('today.items.projects.marginThin', { count: 2 })).toBe(
+      '2 dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
+    );
+    expect(enSay('today.items.projects.esignUnsignedOverdue', { count: 1 })).toBe(
+      '1 project eSign envelope has been awaiting signature for over 3 days',
+    );
+    expect(enSay('today.items.projects.esignUnsignedOverdue', { count: 3 })).toBe(
+      '3 project eSign envelopes have been awaiting signature for over 3 days',
+    );
+    expect(viSay('today.items.projects.esignUnsignedOverdue', { count: 3 })).toBe(
+      '3 hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
     );
   });
 });

@@ -12,9 +12,10 @@ import {
   type ProjectChangeOrderDecision,
   type ProjectChangeOrderPortalStatus,
   type ProjectPortalPublicChangeOrder,
+  type ProjectPortalPublicEsignAcceptance,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -33,6 +34,7 @@ import {
 export interface PortalChangeOrdersCardProps {
   changeOrders: readonly ProjectPortalPublicChangeOrder[];
   token: string;
+  esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
   defaultSignerName?: string | undefined;
   onSignerNameChange?: ((name: string) => void) | undefined;
   onDecided?: ((updated: ProjectPortalPublicChangeOrder) => void) | undefined;
@@ -74,6 +76,7 @@ export function formatSignedDaysDelta(days: number): string {
 export function PortalChangeOrdersCard({
   changeOrders,
   token,
+  esignAcceptance = null,
   defaultSignerName = '',
   onSignerNameChange,
   onDecided,
@@ -89,6 +92,20 @@ export function PortalChangeOrdersCard({
 
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
   const summary = useMemo(() => summarizePortalChangeOrders(changeOrders), [changeOrders]);
+  const isApprovedViaEsign = (item: ProjectPortalPublicChangeOrder) =>
+    item.approvedVia === 'esign' && (item.status === 'approved' || item.status === 'applied');
+  const hasEsignApproved = useMemo(
+    () => changeOrders.some((item) => isApprovedViaEsign(item)),
+    [changeOrders],
+  );
+  const safeVerifyUrl =
+    esignAcceptance &&
+    esignAcceptance.kind === 'verify' &&
+    esignAcceptance.url.startsWith('/-/sign/') &&
+    !esignAcceptance.url.includes('..') &&
+    !esignAcceptance.url.includes('//')
+      ? esignAcceptance.url
+      : null;
 
   const activeTokenRef = useRef(token);
   activeTokenRef.current = token;
@@ -312,12 +329,22 @@ export function PortalChangeOrdersCard({
                         <p className="whitespace-pre-wrap text-xs text-muted-foreground">{item.description}</p>
                       )}
                     </div>
-                    <Badge
-                      variant={changeOrderPortalStatusVariant(item.status)}
-                      data-testid={`portal-change-order-status-${item.id}`}
-                    >
-                      {t(`status.${item.status}`)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={changeOrderPortalStatusVariant(item.status)}
+                        data-testid={`portal-change-order-status-${item.id}`}
+                      >
+                        {t(`status.${item.status}`)}
+                      </Badge>
+                      {isApprovedViaEsign(item) && (
+                        <Badge
+                          variant="success"
+                          data-testid={`portal-change-order-esign-badge-${item.id}`}
+                        >
+                          {t('approvedViaEsignBadge')}
+                        </Badge>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -439,6 +466,27 @@ export function PortalChangeOrdersCard({
           );
         })}
       </ul>
+
+      {hasEsignApproved && safeVerifyUrl && esignAcceptance && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3"
+          data-testid="portal-change-orders-esign-verify-bar"
+        >
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {t('verifyProjectCertificateHint', { title: esignAcceptance.title })}
+          </p>
+          <a
+            href={safeVerifyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
+            className={buttonVariants({ size: 'sm', variant: 'outline', className: 'min-h-11 shrink-0' })}
+            data-testid="portal-change-orders-esign-verify-link"
+          >
+            {t('verifyCertificateBtn')}
+          </a>
+        </div>
+      )}
     </section>
   );
 }

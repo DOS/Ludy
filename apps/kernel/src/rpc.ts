@@ -4803,6 +4803,21 @@ export function createRpcHandler(
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
+      wikiLinks: {
+        list: os.notes.wikiLinks.list.handler(notesQuery('notes.notebook_share_link.list')),
+        create: os.notes.wikiLinks.create.handler(notesCommand('notes.notebook_share_link.create')),
+        revoke: os.notes.wikiLinks.revoke.handler(notesCommand('notes.notebook_share_link.revoke')),
+      },
+      onboardingPacks: {
+        list: os.notes.onboardingPacks.list.handler(notesQuery('notes.onboarding_pack.list')),
+        progress: os.notes.onboardingPacks.progress.handler(notesQuery('notes.onboarding_pack.progress')),
+        myPending: os.notes.onboardingPacks.myPending.handler(notesQuery('notes.onboarding_pack.my_pending')),
+        create: os.notes.onboardingPacks.create.handler(notesCommand('notes.onboarding_pack.create')),
+        update: os.notes.onboardingPacks.update.handler(notesCommand('notes.onboarding_pack.update')),
+        delete: os.notes.onboardingPacks.delete.handler(notesCommand('notes.onboarding_pack.delete')),
+        assign: os.notes.onboardingPacks.assign.handler(notesCommand('notes.onboarding_pack.assign')),
+        unassign: os.notes.onboardingPacks.unassign.handler(notesCommand('notes.onboarding_pack.unassign')),
+      },
       comments: {
         list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
         create: os.notes.comments.create.handler(notesCommand('notes.comment.create')),

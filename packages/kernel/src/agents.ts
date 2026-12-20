@@ -1104,9 +1104,11 @@ export const noteShareOtpCleanup = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới dọn mã OTP chia sẻ ghi chú');
     }
-    const { rows } = await sql<{ deleted: number }>`
+    const { rows: noteRows } = await sql<{ deleted: number }>`
       SELECT ludy_notes.cleanup_note_share_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
-    const deleted = Number(rows[0]?.deleted ?? 0);
+    const { rows: notebookRows } = await sql<{ deleted: number }>`
+      SELECT ludy_notes.cleanup_notebook_share_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
+    const deleted = Number(noteRows[0]?.deleted ?? 0) + Number(notebookRows[0]?.deleted ?? 0);
     ctx.audit({ deleted });
     return { deleted };
   },

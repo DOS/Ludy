@@ -29,6 +29,9 @@ import {
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
   NOTE_SHARE_SESSION_HEADER,
+  NOTEBOOK_SHARE_PAGE_PREFIX,
+  NOTEBOOK_SHARE_SESSION_HEADER,
+  NOTEBOOK_SHARE_TOKEN_HEADER,
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
@@ -472,13 +475,27 @@ import {
   NOTE_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE,
   NOTE_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE,
   NOTE_SHARE_PUBLIC_VIEWS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
+  WIKI_SHARE_PUBLIC_VIEWS_PER_MINUTE,
   deriveNoteShareSessionKey,
+  deriveWikiShareSessionKey,
+  extractWikiBodyWithToken,
   formatClearNoteShareSessionCookie,
+  formatClearWikiShareSessionCookie,
   formatNoteShareSessionSetCookie,
+  formatWikiShareSessionSetCookie,
   noteShareOtpRequest,
   noteShareOtpVerify,
   noteShareView,
   verifyNoteShareSessionForBody,
+  verifyWikiShareSessionForBody,
+  wikiShareOtpRequest,
+  wikiShareOtpVerify,
+  wikiShareView,
 } from './notes-share-link.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
@@ -933,6 +950,17 @@ export interface HttpDeps {
     otpRequest: RateLimiter;
     emailOtpRequest: RateLimiter;
     otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
+  }>;
+  // Per-client, per-token-hash, and per-email rate limiters for Notes public multi-page wiki routes (#10619, Wave 34D Slice 1).
+  wikiShareLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    otpRequest: RateLimiter;
+    tokenOtpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    tokenOtpVerify: RateLimiter;
     emailOtpVerify: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
@@ -5538,6 +5566,134 @@ export function createHttpApp(deps: HttpDeps) {
           c.header(
             'set-cookie',
             formatNoteShareSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isNoteShareHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        return c.json({ verified: false, reason: 'invalid' }, 401);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Orgless public read-only Multi-Page Wiki Notebook share routes (#10619, Wave 34D Slice 1, ADR-0053, ADR-0062):
+    // 43-char 256-bit capability token in x-ludy-wiki-token header or POST JSON body (never ?token= query param),
+    // isolated HKDF session key (ws1.) + HttpOnly cookie scoped to Path=/api/notes/wiki, uniform 404, per-IP/token/email limits.
+    const wikiShareSessionKey = deriveWikiShareSessionKey(deps.broker, config.AUTH_JWT_SECRET);
+    const wikiShareViewLimit = deps.wikiShareLimits?.views ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_VIEWS_PER_MINUTE });
+    const wikiShareTokenViewLimit =
+      deps.wikiShareLimits?.tokenViews ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_TOKEN_VIEWS_PER_MINUTE });
+    const wikiShareOtpReqLimit =
+      deps.wikiShareLimits?.otpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const wikiShareTokenOtpReqLimit =
+      deps.wikiShareLimits?.tokenOtpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE * 4 });
+    const wikiShareOtpEmailLimit =
+      deps.wikiShareLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const wikiShareOtpVerifyLimit =
+      deps.wikiShareLimits?.otpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const wikiShareTokenOtpVerifyLimit =
+      deps.wikiShareLimits?.tokenOtpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE * 4 });
+    const wikiShareOtpVerifyEmailLimit =
+      deps.wikiShareLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: WIKI_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
+
+    const wikiShareEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setNoteShareSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'WIKI_SHARE_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return noteShareRateLimited(c, decision.retryAfterSeconds);
+      }
+      await next();
+    };
+
+    const wikiShareOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'WIKI_SHARE_LINK_INVALID',
+          message: 'Liên kết tài liệu wiki không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const wikiShareTokenMismatch = (c: Context) =>
+      c.json(
+        {
+          code: 'WIKI_SHARE_TOKEN_MISMATCH',
+          message: 'Mã truy cập không khớp giữa header và nội dung yêu cầu',
+        },
+        400,
+      );
+
+    app.post('/api/notes/wiki/view', wikiShareEdgeGuard(wikiShareViewLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const verifiedSession = verifyWikiShareSessionForBody(
+          extracted.body,
+          c.req.header(NOTEBOOK_SHARE_SESSION_HEADER),
+          c.req.header('cookie'),
+          wikiShareSessionKey,
+        );
+        const res = await wikiShareView(
+          runtime,
+          extracted.body,
+          verifiedSession?.emailHash ?? null,
+          (bucket) => wikiShareTokenViewLimit.take(bucket),
+        );
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (verifiedSession && (res.status !== 'ok' || res.view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearWikiShareSessionCookie(isNoteShareHttpsRequest(c)));
+        }
+        return res.status === 'ok' ? c.json(res.view) : wikiShareOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/wiki/otp/request', wikiShareEdgeGuard(wikiShareOtpReqLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const res = await wikiShareOtpRequest(
+          runtime,
+          extracted.body,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => wikiShareOtpEmailLimit.take(bucket),
+          (bucket) => wikiShareTokenOtpReqLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return wikiShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/wiki/otp/verify', wikiShareEdgeGuard(wikiShareOtpVerifyLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const extracted = extractWikiBodyWithToken(rawBody, c.req.header(NOTEBOOK_SHARE_TOKEN_HEADER));
+        if (extracted.status === 'mismatch') return wikiShareTokenMismatch(c);
+        const res = await wikiShareOtpVerify(
+          runtime,
+          extracted.body,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          wikiShareSessionKey,
+          (bucket) => wikiShareOtpVerifyEmailLimit.take(bucket),
+          (bucket) => wikiShareTokenOtpVerifyLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return wikiShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatWikiShareSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isNoteShareHttpsRequest(c)),
           );
           return c.json(res.result, 200);
         }
@@ -11167,11 +11323,14 @@ export function createHttpApp(deps: HttpDeps) {
       const isPublicNotePage =
         c.req.path === NOTE_SHARE_PAGE_PREFIX ||
         c.req.path.startsWith(`${NOTE_SHARE_PAGE_PREFIX}/`);
+      const isPublicWikiPage =
+        c.req.path === NOTEBOOK_SHARE_PAGE_PREFIX ||
+        c.req.path.startsWith(`${NOTEBOOK_SHARE_PAGE_PREFIX}/`);
       const isPublicReviewPage =
         c.req.path === '/-/review' ||
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage ? signCsp : csp;
       if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {
         const frameAncestors = await resolveSignEmbedFrameAncestors(runtime, roadmapBilling, c.req.query('org'));
         if (frameAncestors && frameAncestors.length > 0) {
@@ -11185,12 +11344,12 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicReviewPage) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isInterviewBookingPage || isPublicReviewPage) {
+      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

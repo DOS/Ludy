@@ -37,7 +37,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
@@ -66,7 +66,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { useEmailAppEnabled } from '../../lib/cross-app-modules.ts';
+import { useCrossAppModuleEnabled, useEmailAppEnabled } from '../../lib/cross-app-modules.ts';
 import { usePrintInLight } from '../../lib/print.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import {
@@ -80,6 +80,12 @@ import { SafeRoadmapMarkdown } from '../roadmap-markdown.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 import { ProjectHandoverEmailEnrollCard } from './project-handover-email-enroll-card.tsx';
 import { ProjectHandoverVyBar } from './project-handover-vy-bar.tsx';
+import {
+  ProjectHandoverEsignDialog,
+  esignStatusBadgeVariant,
+  handoverEsignPollMs,
+  normalizeEsignStatusKey,
+} from './project-esign-handoff-dialogs.tsx';
 
 const ZERO = money('0');
 
@@ -125,6 +131,10 @@ export interface ProjectHandoverPackDrawerProps {
   initialPrintOpen?: boolean | undefined;
   notesEnabled?: boolean | undefined;
   emailEnabled?: boolean | undefined;
+  signEnabled?: boolean | undefined;
+  providerDefaultName?: string | null | undefined;
+  /** Optional extension slot for Wave 34A Slice 3 (@Vy handover eSign warranty/legal assist). */
+  esignVySlot?: ReactNode | undefined;
   onUpdated?: (() => Promise<void> | void) | undefined;
 }
 
@@ -599,6 +609,242 @@ function InternalMarginKpiCard({
   );
 }
 
+/** Handover Acceptance eSign Card (Wave 34A Slice 2, #10676). Strictly mounted only when Sign is active, project is non-private, and caller can manage. */
+function HandoverPackEsignCard({
+  pack,
+  project,
+  slug,
+  isArchived,
+  providerDefaultName,
+  esignVySlot,
+  onPackUpdated,
+}: {
+  pack: ProjectHandoverPack;
+  project: HandoverPackDrawerProject;
+  slug: string;
+  isArchived: boolean;
+  providerDefaultName?: string | null | undefined;
+  esignVySlot?: ReactNode | undefined;
+  onPackUpdated: (nextPack: ProjectHandoverPack) => Promise<void>;
+}) {
+  const t = useTranslations('projects.handoverPack.esign');
+  const f = useFormat();
+  const qc = useQueryClient();
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
+  const syncKeyRef = useRef<string | null>(null);
+  const projectIdRef = useRef(project.id);
+  projectIdRef.current = project.id;
+
+  const storedEsign = pack.snapshot.esign ?? null;
+  const linkedEnvelopeId = storedEsign?.envelopeId ?? null;
+
+  const statusQuery = useQuery({
+    ...orpc.projects.handoverPack.esignStatus.queryOptions({
+      input: { projectId: project.id, packId: pack.id },
+    }),
+    enabled: linkedEnvelopeId !== null,
+    refetchInterval: (query) => handoverEsignPollMs(query.state.data),
+    retry: false,
+  });
+
+  const statusData = statusQuery.data;
+  const activeEnvelopeId = statusData?.envelopeId ?? linkedEnvelopeId;
+  const statusKey = statusData?.envelopeStatus ? normalizeEsignStatusKey(statusData.envelopeStatus) : null;
+  const certificateCode = statusData?.certificateCode ?? storedEsign?.certificateCode ?? null;
+  const signedAt = statusData?.signedAt ?? storedEsign?.signedAt ?? null;
+  const verifyPath =
+    statusData?.certificateVerifyPath &&
+    statusData.certificateVerifyPath.startsWith('/-/sign/') &&
+    !statusData.certificateVerifyPath.includes('..') &&
+    !statusData.certificateVerifyPath.includes('//')
+      ? statusData.certificateVerifyPath
+      : certificateCode
+        ? `/-/sign/verify#code=${encodeURIComponent(certificateCode)}`
+        : null;
+  const isSealing =
+    statusData?.envelopeStatus === 'completed' &&
+    (statusData.sealStatus === null || statusData.sealStatus === 'pending');
+
+  const syncMutation = useMutation(
+    orpc.projects.handoverPack.syncEsign.mutationOptions({
+      onMutate: (): HandoverMutationContext => ({
+        originOrg: captureCurrentOrg(),
+        originProjectId: projectIdRef.current,
+        originEpoch: getCacheEpoch(qc),
+      }),
+      onSuccess: async (res, _vars, ctx) => {
+        syncKeyRef.current = null;
+        if (
+          !ctx ||
+          !isSameOrgContext(ctx.originOrg) ||
+          ctx.originProjectId !== projectIdRef.current ||
+          ctx.originEpoch !== getCacheEpoch(qc)
+        ) {
+          return;
+        }
+        await onPackUpdated(res.pack);
+        void qc.invalidateQueries({ queryKey: orpc.projects.handoverPack.key() });
+        setSyncBanner(res.synced ? t('syncSuccessSigned') : t('syncNoChange'));
+      },
+    }),
+  );
+
+  const handleSync = () => {
+    if (isArchived || syncMutation.isPending) return;
+    if (!syncKeyRef.current) {
+      syncKeyRef.current = crypto.randomUUID();
+    }
+    setSyncBanner(null);
+    syncMutation.mutate({
+      projectId: project.id,
+      packId: pack.id,
+      idempotencyKey: syncKeyRef.current,
+    });
+  };
+
+  const canSendNew = !isArchived && (activeEnvelopeId === null || statusData?.needsRelink === true);
+  const canSync = !isArchived && statusData?.canSync === true;
+
+  return (
+    <Card data-testid="handover-esign-card">
+      <CardContent className="space-y-3 p-4">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+          <p className="text-xs text-muted-foreground">{t('hint')}</p>
+        </div>
+
+        {activeEnvelopeId && (
+          <div
+            className="flex flex-wrap items-center gap-2 text-xs"
+            aria-live="polite"
+            data-testid="handover-esign-status-bar"
+          >
+            {statusKey && (
+              <Badge
+                variant={esignStatusBadgeVariant(statusKey)}
+                data-testid="handover-esign-status-badge"
+              >
+                {t(`status.${statusKey}`)}
+              </Badge>
+            )}
+            {(statusKey === 'sent' || statusKey === 'in_progress') &&
+              statusData &&
+              statusData.totalSigners > 0 && (
+                <span className="text-muted-foreground tabular-nums">
+                  {t('signedProgress', {
+                    signed: statusData.signedCount,
+                    total: statusData.totalSigners,
+                  })}
+                </span>
+              )}
+            {isSealing && <span className="text-muted-foreground">{t('sealingHint')}</span>}
+            {signedAt && (
+              <span className="text-muted-foreground">
+                {t('signedAtMeta', { date: f.date(vietnamToday(new Date(signedAt))) })}
+              </span>
+            )}
+            {certificateCode && (
+              <Badge
+                variant="success"
+                className="font-mono text-xs"
+                data-testid="handover-esign-cert-badge"
+              >
+                {t('certificateBadge', { code: certificateCode })}
+              </Badge>
+            )}
+            {verifyPath && (
+              <a
+                href={verifyPath}
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerPolicy="no-referrer"
+                className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-2"
+                data-testid="handover-esign-verify-link"
+              >
+                {t('verifyCertificateLink')}
+              </a>
+            )}
+          </div>
+        )}
+
+        {statusData?.needsRelink && statusKey && (
+          <p className="text-xs text-muted-foreground" data-testid="handover-esign-relink-hint">
+            {t('needsRelinkHint', { status: t(`status.${statusKey}`) })}
+          </p>
+        )}
+
+        {isArchived && (activeEnvelopeId === null || statusData?.needsRelink === true) && (
+          <p className="text-xs text-muted-foreground">{t('archivedDisabledHint')}</p>
+        )}
+
+        {syncBanner && (
+          <Alert className="border-success/40 bg-success/10" aria-live="polite" data-testid="handover-esign-sync-banner">
+            <AlertDescription className="text-xs font-medium text-foreground">{syncBanner}</AlertDescription>
+          </Alert>
+        )}
+
+        {syncMutation.error && <ErrorText>{errorMessage(syncMutation.error)}</ErrorText>}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canSendNew && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              className="min-h-11"
+              onClick={() => setDialogOpen(true)}
+              data-testid="handover-esign-send-btn"
+            >
+              {statusData?.needsRelink ? t('resendBtn') : t('sendBtn')}
+            </Button>
+          )}
+          {canSync && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              className="min-h-11"
+              loading={syncMutation.isPending}
+              disabled={syncMutation.isPending}
+              onClick={handleSync}
+              data-testid="handover-esign-sync-btn"
+            >
+              {syncMutation.isPending ? t('syncingBtn') : t('syncBtn')}
+            </Button>
+          )}
+          {activeEnvelopeId && slug && (
+            <Link
+              to="/$slug/sign/envelopes/$id"
+              params={{ slug, id: activeEnvelopeId }}
+              className={buttonVariants({ size: 'sm', variant: 'outline', className: 'min-h-11' })}
+              data-testid="handover-esign-open-link"
+            >
+              {t('openEnvelopeLink')}
+            </Link>
+          )}
+        </div>
+
+        {dialogOpen && (
+          <ProjectHandoverEsignDialog
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            slug={slug}
+            project={project}
+            pack={pack}
+            providerDefaultName={providerDefaultName}
+            vySlot={esignVySlot}
+            onLinked={() => {
+              void qc.invalidateQueries({ queryKey: orpc.projects.handoverPack.key() });
+            }}
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Isolated Tab 1 subcomponent: holds title, Markdown summary, preview, approve, portal publish, and Print/PDF state. */
 function ClientHandoverTabPanel({
   pack,
@@ -607,6 +853,9 @@ function ClientHandoverTabPanel({
   canManage,
   canWrite,
   emailEnabled,
+  signEnabled,
+  providerDefaultName,
+  esignVySlot,
   livePortalLinks,
   clientVySlot,
   pendingClientDraft,
@@ -621,6 +870,9 @@ function ClientHandoverTabPanel({
   canManage: boolean;
   canWrite: boolean;
   emailEnabled: boolean;
+  signEnabled: boolean;
+  providerDefaultName?: string | null | undefined;
+  esignVySlot?: ReactNode | undefined;
   livePortalLinks: readonly ProjectPortalLinkItem[];
   clientVySlot?: HandoverPackVySlot | undefined;
   pendingClientDraft: { markdown: string; title?: string } | null;
@@ -1137,6 +1389,20 @@ function ClientHandoverTabPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* Handover Acceptance eSign (Wave 34A Slice 2): strictly gated on Sign active + non-private project + manager */}
+      {canManage && project.visibility !== 'private' && signEnabled && (
+        <HandoverPackEsignCard
+          key={`handover-esign:${slug}:${project.id}:${pack.id}`}
+          pack={pack}
+          project={project}
+          slug={slug}
+          isArchived={isArchived}
+          providerDefaultName={providerDefaultName}
+          esignVySlot={esignVySlot}
+          onPackUpdated={onPackUpdated}
+        />
+      )}
 
       {/* Post-Handover Email Sequence Enrollment (Wave 33A Slice 2) */}
       {canWrite && !isArchived && emailEnabled && (
@@ -1744,6 +2010,9 @@ function ProjectHandoverPackDrawerContent({
   initialPrintOpen = false,
   notesEnabled,
   emailEnabled,
+  signEnabled,
+  providerDefaultName,
+  esignVySlot,
   onUpdated,
 }: Omit<ProjectHandoverPackDrawerProps, 'open'>) {
   const t = useTranslations('projects.handoverPack');
@@ -1783,6 +2052,11 @@ function ProjectHandoverPackDrawerContent({
     emailEnabled === undefined && effectiveCanWrite && project.status !== 'archived',
   );
   const effectiveEmailEnabled = emailEnabled ?? autoEmailEnabled;
+  const autoSignEnabled = useCrossAppModuleEnabled(
+    'sign',
+    signEnabled === undefined && effectiveCanManage && project.visibility !== 'private',
+  );
+  const effectiveSignEnabled = signEnabled ?? autoSignEnabled;
 
   const portalLinks = initialPortalLinks ?? portalQuery.data?.links ?? [];
   const livePortalLinks = useMemo(
@@ -2025,6 +2299,9 @@ function ProjectHandoverPackDrawerContent({
                   canManage={effectiveCanManage}
                   canWrite={effectiveCanWrite}
                   emailEnabled={effectiveEmailEnabled}
+                  signEnabled={effectiveSignEnabled}
+                  providerDefaultName={providerDefaultName}
+                  esignVySlot={esignVySlot}
                   livePortalLinks={livePortalLinks}
                   clientVySlot={resolvedClientVySlot}
                   pendingClientDraft={pendingClientDraft}

@@ -201,6 +201,7 @@ const CRM_SCREENS = {
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
     { path: 'companies', app: 'crm', find: 'companies' },
+    { path: 'companies/import', app: 'crm' },
     { path: 'companies/$companyId', app: 'crm' },
     { path: 'crm', app: 'crm' },
     { path: 'crm/bookings', app: 'crm' },

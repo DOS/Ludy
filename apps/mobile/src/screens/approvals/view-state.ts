@@ -197,6 +197,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một dự án bạn quản lý có biên lợi nhuận âm (chi phí đạt {pct}% dự toán)',
     en: 'A project you manage has negative gross margin (actual cost at {pct}% of budget)',
   },
+  'projects.marginThin': {
+    vi: '{count} dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
+    en: '{count} active project(s) have a thin profit margin under 20%',
+  },
   'projects.okrSlippingProjects': {
     vi: '{count} dự án liên kết mục tiêu công ty đang chậm tiến độ cần rà soát',
     en: '{count} project(s) linked to a company OKR are slipping',
@@ -248,6 +252,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
   'projects.changeOrdersPendingClient': {
     vi: '{count} đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
     en: '{count} change order(s) have been awaiting client approval for over 3 days',
+  },
+  'projects.esignUnsignedOverdue': {
+    vi: '{count} hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
+    en: '{count} project eSign envelope(s) have been awaiting signature for over 3 days',
   },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',

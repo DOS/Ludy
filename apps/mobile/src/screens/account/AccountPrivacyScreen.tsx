@@ -22,6 +22,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkProjectsCache,
+  teamworkTimeQueue,
 } from '../../runtime.ts';
 import { deviceAudioRecorder } from '../../platform/audio-recorder.ts';
 import {
@@ -149,6 +150,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
           clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+          clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });
       }

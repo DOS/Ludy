@@ -45,6 +45,25 @@ vi.mock('../src/components/deal-create-dialog.tsx', () => ({
     open ? <div data-testid="stub-deal-create-dialog" data-initial-stage={initialStageId ?? ''} /> : null,
 }));
 
+vi.mock('../src/components/pipeline-stages-dialog.tsx', () => ({
+  PipelineStagesDialog: ({
+    open,
+    slug,
+    dealCountsByStage,
+  }: {
+    open: boolean;
+    slug: string;
+    dealCountsByStage?: ReadonlyMap<string, number>;
+  }) =>
+    open ? (
+      <div
+        data-testid="pipeline-stages-dialog"
+        data-slug={slug}
+        data-stage-new-count={String(dealCountsByStage?.get('stage-new') ?? '')}
+      />
+    ) : null,
+}));
+
 vi.mock('@ludy/ui/components/dropdown-menu', async () => {
   const { cloneElement, createElement: h, isValidElement } = await import('react');
   const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
@@ -322,5 +341,40 @@ describe('Deals board UX overhaul (#10328)', () => {
     expect(html).toMatch(/value="stage-quote"[^>]*selected/);
     expect(html).not.toContain('value="stage-won"');
     expect(html).not.toContain('value="stage-lost"');
+  });
+
+  it('opens PipelineStagesDialog in-place from "Sửa giai đoạn" button with per-stage deal counts (#10660)', async () => {
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    state.client.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+    state.client.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
+    state.client.setQueryData(['crm', 'deals', 'board', {}], sampleBoard);
+    state.client.setQueryData(['crm', 'deals', 'list'], { pages: [{ items: [deal], next: null }], pageParams: [undefined] });
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <DealsPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const root = container as unknown as FakeDomNode;
+    const editStagesBtn = root.querySelectorAll('[data-testid="deals-edit-stages-btn"]')[0]!;
+    expect(editStagesBtn).toBeDefined();
+    expect(root.querySelectorAll('[data-testid="pipeline-stages-dialog"]')).toHaveLength(0);
+
+    await act(async () => {
+      editStagesBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    const dialog = root.querySelectorAll('[data-testid="pipeline-stages-dialog"]')[0]!;
+    expect(dialog).toBeDefined();
+    expect(dialog.getAttribute('data-slug')).toBe('acme');
+    expect(dialog.getAttribute('data-stage-new-count')).toBe('1');
   });
 });
