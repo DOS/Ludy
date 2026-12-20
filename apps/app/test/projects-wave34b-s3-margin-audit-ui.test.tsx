@@ -336,6 +336,7 @@ describe('Wave 34B Slice 3: ProjectMarginAuditDialog, Trigger, Wiring & i18n (#1
     );
     expect(projectsSrc).toContain('LazyProjectMarginAuditTrigger');
     expect(projectsSrc).toContain('advisorSlot=');
+    expect(projectsSrc).toContain('disabled={ctx.hasDateWindowError}');
   });
 
   it('lazy-mounts when closed and fires zero RPC mutations on trigger render until explicitly clicked', () => {

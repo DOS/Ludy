@@ -71,6 +71,7 @@ export interface ProjectProfitabilityAdvisorSlotContext {
   toOn?: string | undefined;
   currency?: ProjectBudgetCurrency | undefined;
   includeArchived: boolean;
+  hasDateWindowError: boolean;
 }
 
 interface ProjectProfitabilityViewProps {
@@ -393,6 +394,7 @@ export function ProjectProfitabilityView({
             : {}),
           ...(currencyFilter !== 'all' ? { currency: currencyFilter } : {}),
           includeArchived,
+          hasDateWindowError: profWindow.error !== null,
         })
       : advisorSlot;
 

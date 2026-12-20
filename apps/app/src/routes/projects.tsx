@@ -1099,6 +1099,7 @@ export function ProjectsPage() {
                     <Suspense fallback={null}>
                       <LazyProjectMarginAuditTrigger
                         slug={slug}
+                        disabled={ctx.hasDateWindowError}
                         filters={{
                           ...(ctx.fromOn !== undefined && ctx.toOn !== undefined
                             ? { fromOn: ctx.fromOn, toOn: ctx.toOn }
