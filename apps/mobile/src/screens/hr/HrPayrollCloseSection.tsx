@@ -2,8 +2,9 @@
 // Mobile HR biometric-gated Monthly Payroll Close Hub, zero-PII metered Ly pre-disbursement audit,
 // bank readiness summary, and MFA-gated Micro-SME VietQR payout section (issue #9664).
 // Memory-only: never persists salary totals, bank accounts, or QR images to device storage,
-// and purges ['hr', 'payroll-close'] + ['hr', 'payroll-vietqr'] on every lock, hide, pill/tab
-// switch, backgrounding, org switch, or session revocation.
+// and purges ['hr', 'payroll-close'], ['hr', 'payroll-vietqr'], ['hr', 'branch-payroll-cost'],
+// and ['hr', 'attendance-pay'] on every lock, hide, pill/tab switch, backgrounding, org switch,
+// or session revocation.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -44,8 +45,11 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatMoney, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { HrBranchPayrollCostCard } from './HrBranchPayrollCostCard.tsx';
 import { vietnamCurrentMonth } from './model.ts';
 import {
+  loadHrAttendancePayPreview,
+  loadHrBranchPayrollCost,
   loadHrPayrollBankFileSummary,
   loadHrPayrollCloseHub,
   loadHrPayrollCloseHubAiStatus,
@@ -57,22 +61,31 @@ import {
   buildVietQrShareText,
   canAccessPayrollClose,
   createPayrollCloseGate,
+  deterministicCheckTone,
+  evictStaleRunAttendancePayQueries,
   filterVietQrItems,
+  formatDeterministicCheckSummary,
   formatSignedVndDelta,
   HR_PAYROLL_VIETQR_QUERY_PREFIX,
+  hrAttendancePayPreviewQueryKey,
+  hrBranchPayrollCostQueryKey,
   hrPayrollBankSummaryQueryKey,
   hrPayrollCloseAiStatusQueryKey,
   hrPayrollCloseHubQueryKey,
   hrPayrollRunsQueryKey,
   hrPayrollVietQrQueryKey,
+  isPositiveDecimalString,
   overallStatusBadgeTone,
   payrollCloseFailureMessageKey,
   purgePayrollCloseQueries,
+  resolveAttendancePayReadiness,
   resolvePayrollCloseAuditDisplay,
   resolveSelectedPayrollRun,
   stepStatusBadgeTone,
   vietqrStatusBadgeTone,
+  type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
+  type HrBranchPayrollCostResult,
   type HrPayrollCloseAiMode,
   type HrPayrollCloseBhxhStatus,
   type HrPayrollCloseGlStatus,
@@ -614,7 +627,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const effectiveRunId = selectedRun?.id ?? '';
   const isSelectedRunApproved = selectedRun?.status === 'approved';
 
-  // Reset per-run sensitive UI and VietQR cache whenever the active run changes (manual pick or refetch).
+  // Reset per-run sensitive UI and previous-run caches whenever the active run changes (manual pick or refetch).
   useEffect(() => {
     if (prevEffectiveRunIdRef.current !== effectiveRunId) {
       const hadPrev = prevEffectiveRunIdRef.current.length > 0;
@@ -629,6 +642,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           () => undefined,
         );
         qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
+        evictStaleRunAttendancePayQueries(qc, effectiveRunId);
       }
     }
   }, [effectiveRunId, clearVietQrUiState, qc]);
@@ -714,6 +728,74 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     gcTime: 0,
   });
 
+  const branchCostQueryKey = useMemo(
+    () =>
+      hrBranchPayrollCostQueryKey(
+        serverUrl,
+        orgSlug,
+        userId,
+        effectiveRunId,
+        effectiveMonth,
+        effectiveLegalEntityId,
+        locale,
+      ),
+    [serverUrl, orgSlug, userId, effectiveRunId, effectiveMonth, effectiveLegalEntityId, locale],
+  );
+
+  const branchCostQuery = useQuery<HrBranchPayrollCostResult, QueryError>({
+    queryKey: branchCostQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrBranchPayrollCost(
+        buildDeps(expectedScope),
+        {
+          ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+          month: effectiveMonth,
+          legalEntityId: effectiveLegalEntityId,
+          lang: locale,
+        },
+        role,
+      );
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  const attendancePayPreviewQueryKey = useMemo(
+    () => hrAttendancePayPreviewQueryKey(serverUrl, orgSlug, userId, effectiveRunId),
+    [serverUrl, orgSlug, userId, effectiveRunId],
+  );
+
+  const attendancePayPreviewQuery = useQuery<HrAttendancePayPreviewResult, QueryError>({
+    queryKey: attendancePayPreviewQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrAttendancePayPreview(
+        buildDeps(expectedScope),
+        effectiveRunId,
+        role,
+      );
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess && effectiveRunId.length > 0,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
   const vietqrQueryKey = useMemo(
     () => hrPayrollVietQrQueryKey(serverUrl, orgSlug, userId, effectiveRunId),
     [serverUrl, orgSlug, userId, effectiveRunId],
@@ -790,6 +872,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     void runsQuery.refetch();
     void closeHubQuery.refetch();
     void aiStatusQuery.refetch();
+    void branchCostQuery.refetch();
+    if (effectiveRunId) {
+      void attendancePayPreviewQuery.refetch();
+    }
     if (isSelectedRunApproved && effectiveRunId) {
       void bankSummaryQuery.refetch();
       if (vietqrRequested) {
@@ -810,6 +896,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       () => undefined,
     );
     qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
+    evictStaleRunAttendancePayQueries(qc, runId);
   }
 
   async function handleRunLyAudit() {
@@ -904,6 +991,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         void qc.invalidateQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
       } else {
         void closeHubQuery.refetch();
+        void branchCostQuery.refetch();
+        if (targetRunId) {
+          void attendancePayPreviewQuery.refetch();
+        }
       }
     } finally {
       mfaInFlightRef.current = false;
@@ -1021,6 +1112,14 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     bankSummaryQuery.isError && bankSummaryQuery.error.message !== 'stale-session'
       ? (bankSummaryQuery.error.reason ?? 'refused')
       : null;
+  const branchCostErrorReason =
+    branchCostQuery.isError && branchCostQuery.error.message !== 'stale-session'
+      ? (branchCostQuery.error.reason ?? 'refused')
+      : null;
+  const attendancePayErrorReason =
+    attendancePayPreviewQuery.isError && attendancePayPreviewQuery.error.message !== 'stale-session'
+      ? (attendancePayPreviewQuery.error.reason ?? 'refused')
+      : null;
   const vietqrErrorReason =
     vietqrQuery.isError && vietqrQuery.error.message !== 'stale-session'
       ? (vietqrQuery.error.reason ?? 'refused')
@@ -1029,6 +1128,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const showMfaBanner = needsMfaStepUp || vietqrErrorReason === 'kernel-step-up';
   const auditDisplay = auditResult ? resolvePayrollCloseAuditDisplay(auditResult) : null;
   const closeHub = closeHubQuery.data ?? null;
+  const attendancePayPreview = attendancePayPreviewQuery.data ?? null;
+  const attendancePayReadiness = attendancePayPreview
+    ? resolveAttendancePayReadiness(attendancePayPreview)
+    : null;
 
   const listHeader = (
     <View style={{ gap: 12 }}>
@@ -1306,6 +1409,214 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                 </Text>
               </View>
             </View>
+          ) : null}
+
+          {effectiveRunId.length > 0 && runsQuery.isSuccess ? (
+            attendancePayPreviewQuery.isPending ? (
+              <View
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+                ]}
+              >
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  {t('hr.attendancePay.sync.heading')}
+                </Text>
+                <ActivityIndicator accessibilityLabel={t('hr.attendancePay.sync.loading')} />
+                <Body tone="muted">{t('hr.attendancePay.sync.loading')}</Body>
+              </View>
+            ) : attendancePayErrorReason ? (
+              <Banner tone="warn">
+                <Body tone="warning">
+                  {t(payrollCloseFailureMessageKey(attendancePayErrorReason))}
+                </Body>
+              </Banner>
+            ) : attendancePayPreview && attendancePayReadiness ? (
+              <View
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+                ]}
+              >
+                <View style={styles.row}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                      {t('hr.attendancePay.sync.heading')}
+                    </Text>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('hr.attendancePay.sync.subtitle')}
+                    </Text>
+                  </View>
+                  <Badge
+                    tone={attendancePayReadiness.tone}
+                    label={
+                      attendancePayReadiness.status === 'pending_sync'
+                        ? t('hr.attendancePay.sync.status.pendingSync', {
+                            count: String(attendancePayReadiness.changedLineCount),
+                          })
+                        : attendancePayReadiness.status === 'attention'
+                          ? t('hr.attendancePay.sync.status.attention')
+                          : t('hr.attendancePay.sync.status.synced')
+                    }
+                  />
+                </View>
+
+                <View style={styles.actionsRow}>
+                  {attendancePayReadiness.nearMissCount > 0 ? (
+                    <Badge
+                      tone="warn"
+                      label={t('hr.attendancePay.sync.nearMissBadge', {
+                        count: String(attendancePayReadiness.nearMissCount),
+                      })}
+                    />
+                  ) : null}
+                  {attendancePayReadiness.mealPitCapExceededCount > 0 ? (
+                    <Badge
+                      tone="warn"
+                      label={t('hr.attendancePay.sync.mealCapExceededBadge', {
+                        count: String(attendancePayReadiness.mealPitCapExceededCount),
+                      })}
+                    />
+                  ) : null}
+                  {attendancePayReadiness.manualOverrideCount > 0 ? (
+                    <Badge
+                      tone="info"
+                      label={t('hr.attendancePay.sync.overrideCount', {
+                        count: String(attendancePayReadiness.manualOverrideCount),
+                      })}
+                    />
+                  ) : null}
+                  <Badge tone="info" label={t('hr.attendancePay.sync.deterministicBadge')} />
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('hr.attendancePay.sync.qualifiedSummary', {
+                    qualified: String(attendancePayReadiness.qualifiedCount),
+                    total: String(attendancePayReadiness.employeeCount),
+                    forfeited: String(attendancePayReadiness.forfeitedCount),
+                  })}
+                </Text>
+
+                {attendancePayReadiness.isDraftRun && attendancePayReadiness.changedLineCount > 0 ? (
+                  <Banner tone="warn">
+                    <Body tone="warning">
+                      {t('hr.attendancePay.sync.changedLinesHint', {
+                        count: String(attendancePayReadiness.changedLineCount),
+                      })}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {isPositiveDecimalString(attendancePayPreview.totals.computedAttendanceBonusTotal) ||
+                isPositiveDecimalString(attendancePayPreview.totals.computedPerDayAllowanceTotal) ? (
+                  <View style={{ gap: 4 }}>
+                    {isPositiveDecimalString(
+                      attendancePayPreview.totals.computedAttendanceBonusTotal,
+                    ) ? (
+                      <View style={styles.row}>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.attendancePay.sync.bonusTotalLabel')}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {formatMoney(
+                            attendancePayPreview.totals.computedAttendanceBonusTotal,
+                            'VND',
+                            locale,
+                          )}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {isPositiveDecimalString(
+                      attendancePayPreview.totals.computedPerDayAllowanceTotal,
+                    ) ? (
+                      <>
+                        <View style={styles.row}>
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {t('hr.attendancePay.sync.perDayTotalLabel')}
+                          </Text>
+                          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                            {formatMoney(
+                              attendancePayPreview.totals.computedPerDayAllowanceTotal,
+                              'VND',
+                              locale,
+                            )}
+                          </Text>
+                        </View>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.attendancePay.sync.perDayTaxSplit', {
+                            exempt: formatMoney(
+                              attendancePayPreview.totals.computedPerDayTaxExemptTotal,
+                              'VND',
+                              locale,
+                            ),
+                            taxable: formatMoney(
+                              attendancePayPreview.totals.computedPerDayTaxableTotal,
+                              'VND',
+                              locale,
+                            ),
+                          })}
+                        </Text>
+                      </>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {attendancePayReadiness.checks.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <View style={[styles.divider, { backgroundColor: palette.border }]} />
+                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                      {t('hr.attendancePay.sync.checksHeading')}
+                    </Text>
+                    {attendancePayReadiness.checks.map((check, idx) => (
+                      <View
+                        key={`${check.code}-${idx}`}
+                        style={[
+                          styles.banner,
+                          {
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            gap: 4,
+                          },
+                        ]}
+                      >
+                        <View style={styles.actionsRow}>
+                          <Badge
+                            tone={deterministicCheckTone(check.severity)}
+                            label={
+                              check.severity === 'critical'
+                                ? t('hr.branchPayrollCost.checks.severity.critical')
+                                : check.severity === 'warn'
+                                  ? t('hr.branchPayrollCost.checks.severity.warn')
+                                  : t('hr.branchPayrollCost.checks.severity.info')
+                            }
+                          />
+                        </View>
+                        <Text style={[styles.meta, { color: palette.text }]}>
+                          {formatDeterministicCheckSummary(check, locale)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                {attendancePayReadiness.isDraftRun ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.attendancePay.sync.webSyncHint')}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null
+          ) : null}
+
+          {runsQuery.isSuccess ? (
+            <HrBranchPayrollCostCard
+              role={role}
+              locale={locale}
+              branchCost={branchCostQuery.data ?? null}
+              errorReason={branchCostErrorReason}
+              isReadOnly={isReadOnly}
+              onRetry={() => void branchCostQuery.refetch()}
+            />
           ) : null}
 
           <View
@@ -1754,7 +2065,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           <RefreshControl
             refreshing={
               (runsQuery.isFetching && !runsQuery.isPending) ||
-              (closeHubQuery.isFetching && !closeHubQuery.isPending)
+              (closeHubQuery.isFetching && !closeHubQuery.isPending) ||
+              (branchCostQuery.isFetching && !branchCostQuery.isPending) ||
+              (attendancePayPreviewQuery.isFetching && !attendancePayPreviewQuery.isPending)
             }
             onRefresh={handleRefresh}
           />
