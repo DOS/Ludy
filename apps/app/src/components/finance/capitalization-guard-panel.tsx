@@ -43,7 +43,6 @@ import { CoworkerAttribution } from '../proposal-surface.tsx';
 import { CardSkeleton, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import type { FixedAssetKind } from '../../lib/fixed-assets.ts';
 import { formatDate, formatMoney } from '../../lib/format.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
@@ -83,16 +82,16 @@ export function computeCandidateFingerprint(
   return `${report.legalEntityId}:${report.fromDate}:${report.toDate}:${keys}`;
 }
 
-/** Verifies an AI-enriched report belongs to the same entity and date span as the active base scan. */
+/** Verifies an AI-enriched report matches the active base scan's entity, date span, and exact candidate keys. */
 export function reportMatchesScope(
-  a: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate'>,
-  b: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate'>,
+  a: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate' | 'candidates'>,
+  b: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate' | 'candidates'>,
 ): boolean {
-  return (
-    a.legalEntityId === b.legalEntityId &&
-    a.fromDate === b.fromDate &&
-    a.toDate === b.toDate
-  );
+  if (a.legalEntityId !== b.legalEntityId || a.fromDate !== b.fromDate || a.toDate !== b.toDate) {
+    return false;
+  }
+  if (a.candidates.length !== b.candidates.length) return false;
+  return a.candidates.every((c, index) => c.candidateKey === b.candidates[index]?.candidateKey);
 }
 
 /** Pure decimal.js check verifying a reclassification voucher draft is balanced (debit === credit > 0) and requires human approval. */
@@ -264,7 +263,6 @@ export function CapitalizationGuardPanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
-  const coworkerNames = useCoworkerNames();
 
   const headingId = useId();
   const legalSheetId = useId();
@@ -331,17 +329,23 @@ export function CapitalizationGuardPanel({
     [dateFilter, entity.legalEntityId, locale],
   );
 
+  const aiQueryOptions = orpc.fixedAssets.capitalizationGuard.queryOptions({ input: aiInput });
   const aiQuery = useQuery({
-    ...orpc.fixedAssets.capitalizationGuard.queryOptions({ input: aiInput }),
+    ...aiQueryOptions,
+    queryKey: [...aiQueryOptions.queryKey, candidateFingerprint] as const,
     enabled: shouldFetchAi,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
 
-  // Never show stale AI enrichment from a prior entity or date-span snapshot.
+  // Never show stale AI enrichment from a prior entity, date span, or outdated candidate list (e.g. after base clears to 0).
   const report: CapitalizationGuardReport | undefined =
-    aiQuery.data && baseReport && reportMatchesScope(aiQuery.data, baseReport)
+    shouldFetchAi &&
+    aiQuery.data &&
+    baseReport &&
+    baseReport.candidates.length > 0 &&
+    reportMatchesScope(aiQuery.data, baseReport)
       ? aiQuery.data
       : baseReport;
 
@@ -575,7 +579,7 @@ export function CapitalizationGuardPanel({
               {aiUsed ? (
                 <CoworkerAttribution
                   coworker="finance"
-                  badgeLabel={t('aiBadge', { finance: coworkerNames.finance })}
+                  badgeLabel={t('aiBadge')}
                   badgeVariant="proposal"
                   source={t('aiSource')}
                   tag="ai"
@@ -690,7 +694,6 @@ export function CapitalizationGuardPanel({
                         >
                           {isAiClassification
                             ? t('lyVerdictTag', {
-                                finance: coworkerNames.finance,
                                 verdict: t(`verdicts.${candidate.classification.verdict}`),
                               })
                             : t(`verdicts.${candidate.classification.verdict}`)}
