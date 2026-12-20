@@ -16,6 +16,7 @@
 import { sql } from 'kysely';
 import {
   zProjectPortalCashCsatVyDraftInput,
+  type PaymentCollectionIntentView,
   type ProjectBudgetCurrency,
   type ProjectPortalCashCsatChannel,
   type ProjectPortalCashCsatDraftMode,
@@ -167,6 +168,45 @@ async function resolveAllowlistedPortalBank(
   }
 }
 
+async function resolveLivePaymentIntent(
+  ctx: QueryContext,
+  paymentIntentId: string,
+  referenceCandidates: readonly string[],
+): Promise<Pick<PaymentCollectionIntentView, 'status' | 'currency' | 'paidAmount'> | null> {
+  if (!ctx.installed('finance')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return null;
+
+  try {
+    if (referenceCandidates.length > 0) {
+      const res = await ctx.query<PaymentCollectionIntentView[]>(
+        'finance.payment_collection.list_intents',
+        { referenceIds: [...referenceCandidates], limit: 100 },
+      );
+      if (res.status === 'ok' && Array.isArray(res.value)) {
+        const found = res.value.find((row) => row.id === paymentIntentId);
+        if (found) return found;
+      }
+    }
+    const fallback = await ctx.query<PaymentCollectionIntentView[]>(
+      'finance.payment_collection.list_intents',
+      { limit: 100 },
+    );
+    if (fallback.status === 'ok' && Array.isArray(fallback.value)) {
+      const found = fallback.value.find((row) => row.id === paymentIntentId);
+      if (found) return found;
+    }
+    return null;
+  } catch (err: unknown) {
+    if (
+      err instanceof DomainError &&
+      (err.status === 403 || err.status === 404 || err.code === 'MODULE_OFF')
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export const projectPortalCashCsatVySource = defineQuery({
   name: 'projects.portal.cash_csat_vy_source',
   input: zProjectPortalCashCsatVyDraftInput,
@@ -219,6 +259,8 @@ export const projectPortalCashCsatVySource = defineQuery({
           'billing_currency',
           'billing_status',
           'billing_due_on',
+          'finance_draft_id',
+          'payment_intent_id',
           'invoice_ref',
           'billed_amount',
           'collected_amount',
@@ -236,15 +278,43 @@ export const projectPortalCashCsatVySource = defineQuery({
         return base;
       }
 
+      const currency = toBudgetCurrency(ms.billing_currency);
       const billedDec = money(ms.billed_amount ?? ms.billable_amount ?? '0');
-      const collectedDec = money(ms.collected_amount ?? '0');
+      let collectedDec = money(ms.collected_amount ?? '0');
+      let intentPaidSameCurrency = false;
+
+      // Reconcile Finance payment_collection_intent paid_amount and paid status ahead of async
+      // projects.milestone.sync_collection_from_event so Vy never drafts a nudge for an already-paid balance.
+      if (ms.payment_intent_id) {
+        const refCandidates = [ms.finance_draft_id, ms.invoice_ref].filter(
+          (v): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 128,
+        );
+        const liveIntent = await resolveLivePaymentIntent(ctx, ms.payment_intent_id, refCandidates);
+        if (liveIntent) {
+          const intentCurrency = liveIntent.currency.trim().toUpperCase();
+          if (intentCurrency === currency) {
+            if (typeof liveIntent.paidAmount === 'string' && liveIntent.paidAmount.trim().length > 0) {
+              const intentPaidDec = money(liveIntent.paidAmount);
+              if (intentPaidDec.gt(collectedDec)) {
+                collectedDec = intentPaidDec;
+              }
+            }
+            if (liveIntent.status === 'paid') {
+              intentPaidSameCurrency = true;
+              if (billedDec.gt(collectedDec)) {
+                collectedDec = billedDec;
+              }
+            }
+          }
+        }
+      }
+
       const diff = billedDec.minus(collectedDec);
-      const remainingDec = diff.gt(0) ? diff : new Decimal(0);
+      const remainingDec = intentPaidSameCurrency || !diff.gt(0) ? new Decimal(0) : diff;
       if (!remainingDec.gt(0)) {
         return base;
       }
 
-      const currency = toBudgetCurrency(ms.billing_currency);
       const invoiceRef = ms.invoice_ref ? clampSingleLine(ms.invoice_ref, 120) || null : null;
 
       // Select ONLY allowlisted payment strip config from an active portal link (never token_hash/allowed_emails).
@@ -392,15 +462,18 @@ export const projectPortalCashCsatVySource = defineQuery({
       sql<{ client_title: string | null }>`
         SELECT pt.client_title
         FROM ludy_projects.portal_task pt
+        INNER JOIN LATERAL (
+          SELECT pf.verdict
+          FROM ludy_projects.portal_feedback pf
+          WHERE pf.org_id = pt.org_id
+            AND pf.portal_task_id = pt.id
+            AND pf.verdict IN ('approved', 'changes_requested')
+          ORDER BY pf.created_at DESC, pf.id DESC
+          LIMIT 1
+        ) latest_fb ON latest_fb.verdict = 'approved'
         WHERE pt.org_id = ${ctx.orgId}::uuid
           AND pt.project_id = ${project.id}::uuid
           AND pt.portal_link_id = ${csatRow.portal_link_id}::uuid
-          AND EXISTS (
-            SELECT 1 FROM ludy_projects.portal_feedback pf
-            WHERE pf.org_id = pt.org_id
-              AND pf.portal_task_id = pt.id
-              AND pf.verdict = 'approved'
-          )
         ORDER BY pt.sort_order ASC, pt.id ASC
         LIMIT ${DELIVERABLES_LIMIT}`.execute(ctx.trx),
     ]);

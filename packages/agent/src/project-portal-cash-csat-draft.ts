@@ -283,16 +283,22 @@ function decimalNumberForms(raw: string | null | undefined): string[] {
   const dec = safeDecimal(raw);
   if (!dec) return [];
   const abs = dec.abs();
+  const exact = abs.toFixed();
   const forms = new Set<string>();
-  const candidates = new Set<string>([
-    abs.toFixed(),
-    abs.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
-    abs.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0),
-  ]);
+  const candidates = new Set<string>([exact]);
+  const [, rawFrac] = exact.split('.');
+  // Only include fixed-2 or integer forms when they preserve the exact decimal value
+  // (never silently round 3-4 decimal milestone amounts like 100.1250 USD to 100.13).
+  if (rawFrac === undefined || rawFrac.length <= 2) {
+    candidates.add(abs.toFixed(2));
+  }
+  if (abs.isInteger()) {
+    candidates.add(abs.toFixed(0));
+  }
+  if (rawFrac !== undefined && rawFrac.length < 4) {
+    candidates.add(abs.toFixed(4));
+  }
   for (const s of candidates) {
-    // Only include rounded-0 form when the decimal value itself is an integer,
-    // so fractional USD/EUR amounts cannot silently drop cents.
-    if (!s.includes('.') && !abs.isInteger()) continue;
     forms.add(s);
     const [intPart, fracPart] = s.split('.');
     if (intPart) {
@@ -320,11 +326,11 @@ function parseFormattedMoneyToDecimal(rawNumber: string, currency: ProjectPortal
   const s = rawNumber.trim();
   if (!s) return null;
   if (/^\d+$/.test(s)) return safeDecimal(s);
-  // 1.250.000,50 or 1,250,000.50
-  if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(s)) {
+  // 1.250.000,50 or 1,250,000.50 (preserving up to 4 fractional digits)
+  if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,4})?$/.test(s)) {
     return safeDecimal(s.replace(/\./g, '').replace(',', '.'));
   }
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(s)) {
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(s)) {
     return safeDecimal(s.replace(/,/g, ''));
   }
   // Single separator: decide thousands vs decimal.
@@ -354,11 +360,17 @@ function formatMoneyAmount(
 ): string {
   const dec = safeDecimal(amountRaw) ?? new Decimal(0);
   const abs = dec.abs();
-  const isVnd = currency === 'VND';
-  const rounded = isVnd
-    ? abs.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
-    : abs.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
-  const [intPart = '0', fracPart] = rounded.split('.');
+  // Preserve full exact fractional precision (e.g. 100.1250 USD -> 100.125 USD) without rounding.
+  const exact = abs.toFixed();
+  const [intPart = '0', rawFrac] = exact.split('.');
+  const fracPart =
+    currency === 'VND'
+      ? rawFrac
+      : rawFrac === undefined
+        ? '00'
+        : rawFrac.length < 2
+          ? rawFrac.padEnd(2, '0')
+          : rawFrac;
   const grouped = groupDigits(intPart, locale === 'vi' ? '.' : ',');
   const numStr = fracPart !== undefined ? `${grouped}${locale === 'vi' ? ',' : '.'}${fracPart}` : grouped;
   return `${numStr} ${currency}`;

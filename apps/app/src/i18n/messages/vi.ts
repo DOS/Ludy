@@ -32183,7 +32183,7 @@ export const vi = {
         copyFailedToast: 'Không thể truy cập bộ nhớ tạm. Bạn có thể chọn và sao chép trực tiếp từ ô văn bản.',
       },
       vyCashCsat: {
-        safetyBanner: 'Bản nháp do {gm} tạo là dữ liệu cần kiểm chứng. {gm} chỉ hỗ trợ sao chép, không tự gửi tin nhắn, không tự tạo hóa đơn hay giao dịch thanh toán; hãy rà soát và tự gửi cho khách hàng.',
+        safetyBanner: 'Bản nháp do {gm} tạo cần bạn kiểm chứng trước khi dùng. {gm} chỉ hỗ trợ sao chép, không tự gửi tin hay tạo giao dịch.',
         channelGroupLabel: 'Chọn kênh gửi tin nhắn',
         channels: {
           email: 'Email',

@@ -554,11 +554,13 @@ function ProjectPortalCashCsatVyDialogContent({
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground tabular-nums">
                       <span>
-                        {t('facts.openFeedbackCount', { count: csatFacts.openFeedbackCount })}
+                        {t('facts.openFeedbackCount', {
+                          count: String(csatFacts.openFeedbackCount),
+                        })}
                       </span>
                       <span>
                         {t('facts.completedMilestonesCount', {
-                          count: csatFacts.completedMilestoneCount,
+                          count: String(csatFacts.completedMilestoneCount),
                         })}
                       </span>
                     </div>

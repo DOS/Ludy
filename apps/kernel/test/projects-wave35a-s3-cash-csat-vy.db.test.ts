@@ -375,8 +375,8 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
 
     const recordedFeatures: string[] = [];
     const testMeter: AiMeter = {
-      before: () => undefined,
-      record: (entry) => {
+      admit: async () => undefined,
+      record: async (entry) => {
         recordedFeatures.push(entry.feature);
       },
     };

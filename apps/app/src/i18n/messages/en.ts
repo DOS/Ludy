@@ -32159,7 +32159,7 @@ export const en = {
         copyFailedToast: 'Clipboard is unavailable. Select and copy the text directly from the fields.',
       },
       vyCashCsat: {
-        safetyBanner: 'This draft from {gm} is untrusted content requiring human review. {gm} is copy-only and never sends messages, creates invoices, or posts payments automatically; review and send it yourself.',
+        safetyBanner: 'Drafts from {gm} require human review. {gm} is copy-only and never sends messages or posts payments automatically.',
         channelGroupLabel: 'Select delivery channel',
         channels: {
           email: 'Email',

@@ -113,8 +113,8 @@ describe('projects.portal_cash_csat_draft pure agent module (#10913)', () => {
   it('meters verified AI drafts under projects.portal_cash_csat_draft and sets tainted + humanApprovalRequired', async () => {
     const recorded: string[] = [];
     const meter: AiMeter = {
-      before: () => undefined,
-      record: (entry) => {
+      admit: async () => undefined,
+      record: async (entry) => {
         recorded.push(entry.feature);
       },
     };
@@ -416,5 +416,48 @@ describe('projects.portal_cash_csat_draft pure agent module (#10913)', () => {
     expect(emptyOut.source).toBe('deterministic');
     expect(emptyOut.fallbackReason).toBe('empty');
     expect(emptyOut.messageBody).toBe('');
+  });
+
+  it('preserves up to 4 fractional decimal places for USD/EUR without rounding and rejects rounded amounts', () => {
+    const input = makePaymentInput(
+      { locale: 'en', channel: 'email' },
+      {
+        currency: 'USD',
+        billedAmount: '1250.1250',
+        collectedAmount: '0',
+        remainingAmount: '1250.1250',
+        bankName: null,
+        bankCode: null,
+        bankAccountNumber: null,
+        transferMemo: null,
+      },
+    );
+    const built = buildDeterministicProjectPortalCashCsatDraft(input);
+    expect(built.messageBody).toContain('1,250.125 USD');
+    expect(built.messageBody).not.toContain('1,250.13 USD');
+
+    expect(
+      verifyProjectPortalCashCsatDraftOutput(
+        {
+          subject: 'Payment reminder for milestone Giai đoạn 2: Bàn giao giao diện (INV-2026-088)',
+          messageBody:
+            'Hello, this is a polite reminder that 1,250.125 USD remains due for invoice INV-2026-088.',
+          internalChecklist: ['Confirm wire receipt of 1,250.125 USD before sending.'],
+        },
+        input,
+      ),
+    ).toBe(true);
+
+    expect(
+      verifyProjectPortalCashCsatDraftOutput(
+        {
+          subject: 'Payment reminder for milestone Giai đoạn 2: Bàn giao giao diện (INV-2026-088)',
+          messageBody:
+            'Hello, this is a polite reminder that 1,250.13 USD remains due for invoice INV-2026-088.',
+          internalChecklist: ['Confirm wire receipt before sending.'],
+        },
+        input,
+      ),
+    ).toBe(false);
   });
 });
