@@ -428,4 +428,226 @@ suite('the decision conflict warning (#6097)', () => {
     }
   });
 
+  it('refuses direct meetings.decision_conflict.facts queries when AI is off, vy.use is denied, or Vy is paused/over budget (#10524)', async () => {
+    const series = randomUUID();
+    const earlier = await meeting({ title: 'Họp cũ kiểm tra cổng Vy', startedAt: '2026-11-10T03:00:00Z', series });
+    await result(earlier, 'published', ['Giá sỉ từ 50 cái.']);
+    const target = await meeting({ title: 'Họp mới kiểm tra cổng Vy', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(target, 'draft', ['Giá sỉ từ 100 cái.']);
+
+    expect((await facts('recorder', target)).earlier).toHaveLength(1);
+
+    setSummaryEnabled(false);
+    try {
+      expect(await refuses(facts('recorder', target))).toBe('SUMMARY_OFF');
+    } finally {
+      setSummaryEnabled(true);
+    }
+
+    const setUse = (allowed: boolean | null) =>
+      runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed }, { actor: asUser('owner'), orgId });
+    await setUse(false);
+    try {
+      expect(await refuses(facts('recorder', target))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await setUse(null);
+    }
+
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+    try {
+      expect(await refuses(facts('recorder', target))).toBe('AI_BUDGET_EXHAUSTED');
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+    }
+
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by)
+       VALUES ($1, 'org', '*', 0, 80, true, $2)`,
+      [orgId, users.owner],
+    );
+    try {
+      expect(await refuses(facts('recorder', target))).toBe('AI_BUDGET_EXHAUSTED');
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
+    }
+
+    expect((await facts('recorder', target)).earlier).toHaveLength(1);
+  });
+
+  it('skips non-array meeting_result.decisions JSONB rows without throwing a Postgres error (#10524)', async () => {
+    const series = randomUUID();
+    const validOlder = await meeting({ title: 'Họp cũ hợp lệ', startedAt: '2026-11-01T03:00:00Z', series });
+    await result(validOlder, 'published', ['Quyết định hợp lệ trước dữ liệu lỗi.']);
+    const badObj = await meeting({ title: 'Họp JSONB object', startedAt: '2026-11-10T03:00:00Z', series });
+    const badNull = await meeting({ title: 'Họp JSONB null', startedAt: '2026-11-11T03:00:00Z', series });
+    const badScalar = await meeting({ title: 'Họp JSONB số', startedAt: '2026-11-12T03:00:00Z', series });
+    const target = await meeting({ title: 'Họp mới đọc sau JSONB lỗi', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(target, 'draft', ['Quyết định bản nháp.']);
+
+    const { rows: decisionChecks } = await sqlAdmin<{ conname: string; def: string }>(
+      `SELECT conname, pg_catalog.pg_get_constraintdef(oid) AS def
+       FROM pg_catalog.pg_constraint
+       WHERE conrelid = 'ludy_meetings.meeting_result'::pg_catalog.regclass
+         AND contype = 'c'
+         AND pg_catalog.pg_get_constraintdef(oid) LIKE '%decisions%'`,
+    );
+    const { rows: partialIndexes } = await sqlAdmin<{ indexname: string; indexdef: string }>(
+      `SELECT indexname, indexdef
+       FROM pg_catalog.pg_indexes
+       WHERE schemaname = 'ludy_meetings'
+         AND tablename = 'meeting_result'
+         AND indexdef LIKE '%jsonb_array_length%'`,
+    );
+
+    const quoteIdent = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
+    const malformedMeetings = [badObj, badNull, badScalar];
+    const droppedIndexes: Array<{ indexname: string; indexdef: string }> = [];
+    const droppedChecks: Array<{ conname: string; def: string }> = [];
+    try {
+      for (const idx of partialIndexes) {
+        await sqlAdmin(`DROP INDEX IF EXISTS ludy_meetings.${quoteIdent(idx.indexname)}`);
+        droppedIndexes.push(idx);
+      }
+      for (const chk of decisionChecks) {
+        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result DROP CONSTRAINT IF EXISTS ${quoteIdent(chk.conname)}`);
+        droppedChecks.push(chk);
+      }
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+         VALUES
+           ($1, $2, $3, 'Tóm tắt lỗi object', '{}'::jsonb, 'manual', 'published', false),
+           ($1, $4, $5, 'Tóm tắt lỗi null', 'null'::jsonb, 'manual', 'published', false),
+           ($1, $6, $7, 'Tóm tắt lỗi số', '42'::jsonb, 'manual', 'published', false)`,
+        [orgId, randomUUID(), badObj, randomUUID(), badNull, randomUUID(), badScalar],
+      );
+
+      const got = await facts('recorder', target);
+      expect(got.earlier).toEqual([
+        { meetingId: validOlder, heldOn: '2026-11-01', text: 'Quyết định hợp lệ trước dữ liệu lỗi.' },
+      ]);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = ANY($2::uuid[])`, [orgId, malformedMeetings]);
+      for (const chk of droppedChecks) {
+        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result ADD CONSTRAINT ${quoteIdent(chk.conname)} ${chk.def}`);
+      }
+      for (const idx of droppedIndexes) {
+        await sqlAdmin(idx.indexdef);
+      }
+    }
+  });
+
+  it('does not starve valid older series meetings behind 17+ newer meetings with only zero-width or bidi decisions (#10524)', async () => {
+    const series = randomUUID();
+    const oldest = await meeting({ title: 'Họp cũ thật sự', startedAt: '2026-10-01T03:00:00Z', series });
+    await result(oldest, 'published', ['Quyết định thật sau 17 cuộc họp ký tự ẩn.']);
+
+    // 17 meetings crosses both EARLIER_MEETINGS_MAX (8) and EARLIER_MEETINGS_BATCH_SIZE (16).
+    for (let day = 1; day <= 17; day += 1) {
+      const dayStr = String(day).padStart(2, '0');
+      const m = await meeting({ title: `Họp ký tự ẩn ${day}`, startedAt: `2026-11-${dayStr}T03:00:00Z`, series });
+      await result(m, 'published', ['\u200B\u202E\uFEFF', '\u2066\u2069\u0007']);
+    }
+
+    const target = await meeting({ title: 'Họp mới cần đối chiếu', startedAt: '2026-11-25T03:00:00Z', series });
+    await result(target, 'draft', ['Quyết định mới.']);
+
+    const got = await facts('recorder', target);
+    expect(got.earlier).toEqual([
+      { meetingId: oldest, heldOn: '2026-10-01', text: 'Quyết định thật sau 17 cuộc họp ký tự ẩn.' },
+    ]);
+  });
+
+  it('enforces Vietnam midnight retention boundary via clock and serializes concurrent decision_conflict.start with VY_RUN_BUSY (#10524)', async () => {
+    const series = randomUUID();
+    const earlierExpiring = await meeting({
+      title: 'Họp cũ hết hạn ngày 9',
+      startedAt: '2026-11-15T03:00:00Z',
+      series,
+      retention: `DATE '2026-12-09'`,
+    });
+    await result(earlierExpiring, 'published', ['Quyết định hết hạn lúc nửa đêm VN.']);
+    const earlierLong = await meeting({
+      title: 'Họp cũ còn hạn',
+      startedAt: '2026-11-10T03:00:00Z',
+      series,
+      retention: `DATE '2026-12-30'`,
+    });
+    await result(earlierLong, 'published', ['Quyết định vẫn còn hạn.']);
+    const target = await meeting({
+      title: 'Họp nháp hết hạn ngày 10',
+      startedAt: '2026-12-01T03:00:00Z',
+      series,
+      retention: `DATE '2026-12-10'`,
+    });
+    await result(target, 'draft', ['Quyết định mới cần kiểm tra.']);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 2026-12-08T16:30:00Z = 2026-12-08 23:30 VN -> text_retention_date 2026-12-09 is still valid (> 2026-12-08).
+      vi.setSystemTime(new Date('2026-12-08T16:30:00Z'));
+      expect((await facts('recorder', target)).earlier.map((e) => e.meetingId)).toEqual([earlierExpiring, earlierLong]);
+
+      // 2026-12-08T17:30:00Z = 2026-12-09 00:30 VN -> text_retention_date 2026-12-09 has expired (<= 2026-12-09).
+      vi.setSystemTime(new Date('2026-12-08T17:30:00Z'));
+      expect((await facts('recorder', target)).earlier.map((e) => e.meetingId)).toEqual([earlierLong]);
+
+      // 2026-12-09T17:30:00Z = 2026-12-10 00:30 VN -> target meeting itself has expired.
+      vi.setSystemTime(new Date('2026-12-09T17:30:00Z'));
+      expect(await refuses(facts('recorder', target))).toBe('MEETING_NOT_FOUND');
+      expect(
+        await refuses(
+          runtime.query('meetings.decision_conflict.status', { meetingId: target }, { actor: asUser('recorder'), orgId }),
+        ),
+      ).toBe('MEETING_NOT_FOUND');
+      expect(
+        await refuses(
+          runtime.execute('meetings.decision_conflict.start', { meetingId: target }, { actor: asUser('recorder'), orgId }),
+        ),
+      ).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Serialized start: a live run rejects a second start with VY_RUN_BUSY without superseding the active run,
+    // and two concurrent starts settle as 1 fulfilled + 1 VY_RUN_BUSY.
+    const liveMeeting = await meeting({ title: 'Họp kiểm tra khóa start', startedAt: '2026-12-11T03:00:00Z', series });
+    const startOne = () =>
+      runtime.execute<{ meetingId: string; runId: string }>(
+        'meetings.decision_conflict.start',
+        { meetingId: liveMeeting },
+        { actor: asUser('recorder'), orgId },
+      );
+    const finishRun = (runId: string) =>
+      runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, conflicts: 0, dropped: 0 }) } },
+        { actor: asUser('recorder'), orgId },
+      );
+
+    const first = await startOne();
+    try {
+      expect(await refuses(startOne())).toBe('VY_RUN_BUSY');
+      const { rows: runState } = await sqlAdmin<{ status: string }>(
+        `SELECT status FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2`,
+        [orgId, first.runId],
+      );
+      expect(runState[0]?.status).toBe('running');
+    } finally {
+      await finishRun(first.runId);
+    }
+
+    const settled = await Promise.allSettled([startOne(), startOne()]);
+    const won = settled.filter((r): r is PromiseFulfilledResult<{ meetingId: string; runId: string }> => r.status === 'fulfilled');
+    const lost = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    try {
+      expect(won).toHaveLength(1);
+      expect(lost).toHaveLength(1);
+      expect((lost[0]?.reason as { code?: string } | undefined)?.code).toBe('VY_RUN_BUSY');
+    } finally {
+      for (const w of won) {
+        await finishRun(w.value.runId);
+      }
+    }
+  });
+
 });
