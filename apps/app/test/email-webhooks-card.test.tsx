@@ -84,6 +84,7 @@ function makeDelivery(overrides: Partial<EmailWebhookDeliveryRecord> = {}): Emai
       messageId: '01950000-0000-7000-8000-000000000230',
     },
     replayedFromId: null,
+    isReplay: false,
     ...overrides,
   };
 }
@@ -207,6 +208,13 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
       attempts: 5,
       lastCode: 502,
     });
+    const failedAlreadyReplayed = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000224',
+      endpointId: activeEp.id,
+      status: 'failed',
+      attempts: 5,
+      lastCode: 502,
+    });
     const failedPaused = makeDelivery({
       id: '01950000-0000-7000-8000-000000000222',
       endpointId: pausedEp.id,
@@ -220,13 +228,23 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
       status: 'queued',
       attempts: 0,
       lastCode: null,
-      replayedFromId: failedActive.id,
+      replayedFromId: failedAlreadyReplayed.id,
+      isReplay: true,
+    });
+    const replayedPrunedOrigin = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000225',
+      endpointId: activeEp.id,
+      status: 'sent',
+      attempts: 1,
+      lastCode: 200,
+      replayedFromId: null,
+      isReplay: true,
     });
 
     for (const locale of ['vi', 'en'] as const) {
       const html = renderWebhooks(locale, 'owner', [activeEp, pausedEp], {
         selectedStatus: 'failed',
-        deliveries: [failedActive, failedPaused, replayedQueued],
+        deliveries: [failedActive, failedAlreadyReplayed, failedPaused, replayedQueued, replayedPrunedOrigin],
       });
       expect(html).toContain('data-testid="email-webhook-delivery-status-filters"');
       for (const chip of ['all', 'failed', 'queued', 'sent', 'dropped']) {
@@ -235,15 +253,23 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
       const failedChipTag = html.match(/<button[^>]+data-testid="email-webhook-status-filter-failed"[^>]*>/)?.[0] ?? '';
       expect(failedChipTag).toContain('aria-pressed="true"');
 
-      // Inspect button on all deliveries + Replayed badge on replayed row
+      // Inspect button on all deliveries + Replayed badge even after original row retention prune (isReplay=true, replayedFromId=null)
       expect(html).toContain(`data-testid="email-webhook-delivery-inspect-${failedActive.id}"`);
       expect(html).toContain(`data-testid="email-webhook-delivery-replayed-${replayedQueued.id}"`);
+      expect(html).toContain(`data-testid="email-webhook-delivery-replayed-${replayedPrunedOrigin.id}"`);
 
-      // Replay button only on failed rows; disabled when endpoint is paused/disabled
+      // Replay button only on failed rows; enabled on unreplayed active endpoint, disabled when pending replay exists or endpoint paused
       const activeReplayTag =
         html.match(new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedActive.id}"[^>]*>`))?.[0] ?? '';
       expect(activeReplayTag).not.toBe('');
       expect(activeReplayTag).not.toContain('disabled=""');
+
+      const alreadyReplayedTag =
+        html.match(
+          new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedAlreadyReplayed.id}"[^>]*>`),
+        )?.[0] ?? '';
+      expect(alreadyReplayedTag).not.toBe('');
+      expect(alreadyReplayedTag).toContain('disabled=""');
 
       const pausedReplayTag =
         html.match(new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedPaused.id}"[^>]*>`))?.[0] ?? '';

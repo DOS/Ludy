@@ -129,6 +129,15 @@ export function EmailWebhooksView({
     for (const wh of list?.items ?? []) map.set(wh.id, wh);
     return map;
   }, [list?.items]);
+  const pendingReplaySourceIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of deliveries) {
+      if (d.replayedFromId && (d.status === 'queued' || d.status === 'sent')) {
+        set.add(d.replayedFromId);
+      }
+    }
+    return set;
+  }, [deliveries]);
 
   useEffect(() => {
     if (createSuccessVersion > 0) {
@@ -620,7 +629,7 @@ export function EmailWebhooksView({
                               <span>
                                 {d.eventType === 'ping' ? t('pingEventLabel') : t(`events.${EVENT_I18N_KEY[d.eventType]}`)}
                               </span>
-                              {d.replayedFromId ? (
+                              {d.isReplay || d.replayedFromId ? (
                                 <Badge variant="outline" data-testid={`email-webhook-delivery-replayed-${d.id}`}>
                                   {t('replayedBadge')}
                                 </Badge>
@@ -669,7 +678,12 @@ export function EmailWebhooksView({
                                   size="sm"
                                   variant="outline"
                                   className="min-h-11"
-                                  disabled={endpointDisabled || !brokerAvailable || d.payload === null}
+                                  disabled={
+                                    endpointDisabled ||
+                                    !brokerAvailable ||
+                                    d.payload === null ||
+                                    pendingReplaySourceIds.has(d.id)
+                                  }
                                   loading={busyAction === `replay:${d.id}`}
                                   onClick={() => onReplay?.(d)}
                                   data-testid={`email-webhook-delivery-replay-${d.id}`}

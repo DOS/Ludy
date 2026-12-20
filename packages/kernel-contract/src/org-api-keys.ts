@@ -50,6 +50,9 @@ export const zOrgApiKeyCreateResult = z.strictObject({
 });
 export type OrgApiKeyCreateResult = z.infer<typeof zOrgApiKeyCreateResult>;
 
+// Carries no idempotencyKey (matching org.apiKeys.create and email.domains.add): the secret is
+// minted fresh at the RPC edge and never stored in idempotency_key.response; a retry after a lost
+// response is refused deterministically with API_KEY_ALREADY_ROTATED (grace) or API_KEY_ALREADY_REVOKED (immediate).
 export const zOrgApiKeyRotateInput = z.strictObject({
   apiKeyId: zId,
   graceWindow: zOrgApiKeyGraceWindow.default('24h'),

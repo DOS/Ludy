@@ -194,12 +194,19 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
   it('renders requestCount telemetry, rotation lineage, expiry badges, and active-only Rotate buttons (#10876)', () => {
     const soonIso = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
     const expiredIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const graceSourceKey = makeKey({
+      id: '01950000-0000-7000-8000-000000000119',
+      name: 'Expiring Worker (rotated 2026-12-20)',
+      expiresAt: soonIso,
+      requestCount: 410,
+      rotatedFromId: null,
+    });
     const activeSoon = makeKey({
       id: '01950000-0000-7000-8000-000000000120',
       name: 'Expiring Worker',
       expiresAt: soonIso,
       requestCount: 1280,
-      rotatedFromId: '01950000-0000-7000-8000-000000000119',
+      rotatedFromId: graceSourceKey.id,
     });
     const expiredKey = makeKey({
       id: '01950000-0000-7000-8000-000000000121',
@@ -216,7 +223,7 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
     const rotatedSecret = `ludy_ak_${'r'.repeat(40)}`;
 
     for (const locale of ['vi', 'en'] as const) {
-      const html = renderKeys(locale, 'owner', [activeSoon, expiredKey, revokedKey], {
+      const html = renderKeys(locale, 'owner', [activeSoon, graceSourceKey, expiredKey, revokedKey], {
         createdSecret: rotatedSecret,
         rotatedBannerMeta: { previousExpiresAt: '2026-12-21T10:00:00.000Z', previousRevokedAt: null },
       });
@@ -230,8 +237,9 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
       expect(html).toContain(catalog(locale).settings.apiKeys.expiringSoonBadge);
       expect(html).toContain(catalog(locale).settings.apiKeys.expiredBadge);
       expect(html).toContain(catalog(locale).settings.apiKeys.revokedBadge);
-      // Rotate button is offered only on active non-expired keys
+      // Rotate button is offered only on active non-expired keys not already replaced by a successor
       expect(html).toContain(`data-testid="org-api-key-rotate-btn-${activeSoon.id}"`);
+      expect(html).not.toContain(`data-testid="org-api-key-rotate-btn-${graceSourceKey.id}"`);
       expect(html).not.toContain(`data-testid="org-api-key-rotate-btn-${expiredKey.id}"`);
       expect(html).not.toContain(`data-testid="org-api-key-rotate-btn-${revokedKey.id}"`);
     }

@@ -62,7 +62,7 @@ export const EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE = tableWrite(
   emailManifest.tables,
   'ludy_email',
   'webhook_delivery',
-  ['org_id', 'id', 'endpoint_id', 'message_id', 'contact_point_id', 'event_type', 'status', 'payload_json', 'replayed_from_id', 'created_at'],
+  ['org_id', 'id', 'endpoint_id', 'message_id', 'contact_point_id', 'event_type', 'status', 'payload_json', 'replayed_from_id', 'is_replay', 'created_at'],
 );
 
 const endpointTarget = (input: { endpointId: string }) => ({ type: 'email.webhook_endpoint', id: input.endpointId });
@@ -119,6 +119,12 @@ function mapEmailWebhookSqlError(error: unknown): never {
         'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD',
         422,
         'This delivery no longer has a stored payload to replay',
+      );
+    case 'EMAIL_WEBHOOK_REPLAY_PENDING':
+      throw new DomainError(
+        'EMAIL_WEBHOOK_REPLAY_PENDING',
+        409,
+        'This failed delivery already has a queued or sent replay',
       );
     case 'EMAIL_WEBHOOK_REPLAY_RATE_LIMITED':
       throw new DomainError(

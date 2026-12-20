@@ -165,6 +165,10 @@ export function OrgApiKeysView({
   };
 
   const nowMs = Date.now();
+  const rotatedSourceIds = new Set<string>();
+  for (const item of items) {
+    if (item.rotatedFromId) rotatedSourceIds.add(item.rotatedFromId);
+  }
 
   return (
     <div className="space-y-4" data-testid="org-api-keys-section">
@@ -411,7 +415,7 @@ export function OrgApiKeysView({
                         </div>
                         {!isRevoked ? (
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {!isExpired && onRotate ? (
+                            {!isExpired && !rotatedSourceIds.has(item.id) && onRotate ? (
                               <Button
                                 type="button"
                                 variant="outline"

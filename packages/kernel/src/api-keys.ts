@@ -121,6 +121,9 @@ function mapOrgApiKeySqlError(error: unknown): never {
   if (message.includes('API_KEY_ALREADY_REVOKED')) {
     throw new DomainError('API_KEY_ALREADY_REVOKED', 409, 'Revoked API keys cannot be rotated');
   }
+  if (message.includes('API_KEY_ALREADY_ROTATED')) {
+    throw new DomainError('API_KEY_ALREADY_ROTATED', 409, 'This API key has already been rotated');
+  }
   if (message.includes('API_KEY_EXPIRED')) {
     throw new DomainError('API_KEY_EXPIRED', 409, 'Expired API keys cannot be rotated');
   }

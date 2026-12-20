@@ -4,7 +4,7 @@
 -- PII-minimal payload CHECK, source/contact isolation, 7-day circuit breaker, and
 -- org_purge cleanup; issue #10370).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(41);
+SELECT plan(43);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -313,6 +313,7 @@ SELECT ok(
 -- 5b. Dead-letter status filtering and safe manual replay (#10876)
 -- ---------------------------------------------------------------------------
 SELECT has_column('ludy_email', 'webhook_delivery', 'replayed_from_id', 'ludy_email.webhook_delivery has replayed_from_id column');
+SELECT has_column('ludy_email', 'webhook_delivery', 'is_replay', 'ludy_email.webhook_delivery has is_replay column');
 
 SELECT ok(
   pg_catalog.has_function_privilege('ludy_app', 'ludy_email.webhook_deliveries_list(uuid, integer, text)', 'EXECUTE')
@@ -392,10 +393,15 @@ SELECT ok(
   (current_setting('test.replay1')::jsonb ->> 'id') <> current_setting('test.fail_del_id')
   AND (current_setting('test.replay1')::jsonb ->> 'status') = 'queued'
   AND (current_setting('test.replay1')::jsonb ->> 'replayedFromId') = current_setting('test.fail_del_id')
+  AND (current_setting('test.replay1')::jsonb ->> 'isReplay')::boolean = true
   AND (current_setting('test.replay1')::jsonb -> 'payload' ->> 'eventId') = (current_setting('test.replay1')::jsonb ->> 'id')
   AND (current_setting('test.replay1')::jsonb -> 'payload' ->> 'eventType') = 'email.unsubscribed',
-  'webhook_replay enqueues a fresh queued delivery with new eventId and replayedFromId lineage'
+  'webhook_replay enqueues a fresh queued delivery with new eventId, isReplay=true, and replayedFromId lineage'
 );
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid)
+$$, '22023', 'EMAIL_WEBHOOK_REPLAY_PENDING', 'webhook_replay refuses duplicate replay while a queued replay already exists');
 
 SELECT ok(
   (SELECT status = 'failed' AND replayed_from_id IS NULL FROM ludy_email.webhook_delivery WHERE org_id = current_setting('test.o_a')::uuid AND id = current_setting('test.fail_del_id')::uuid),
@@ -421,13 +427,27 @@ SELECT throws_ok($$
   SELECT ludy_email.webhook_replay('00000000-0000-7000-8000-000000000299'::uuid)
 $$, '22023', 'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD', 'webhook_replay refuses failed delivery with NULL payload');
 
--- Trigger 9 more replays (total 10 in 1 minute) then verify 11th hits EMAIL_WEBHOOK_REPLAY_RATE_LIMITED
+-- Trigger 9 more replays (marking each preceding replay failed so pending-replay guard allows retry,
+-- and simulating retention prune nulling replayed_from_id on one row to prove is_replay still enforces 10/min)
 DO $$
 DECLARE
   i integer;
+  v_prev_id uuid := (current_setting('test.replay1')::jsonb ->> 'id')::uuid;
+  v_res jsonb;
 BEGIN
+  UPDATE ludy_email.webhook_delivery
+     SET status = 'failed',
+         replayed_from_id = NULL
+   WHERE org_id = current_setting('test.o_a')::uuid
+     AND id = v_prev_id;
+
   FOR i IN 2..10 LOOP
-    PERFORM ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid);
+    v_res := ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid);
+    v_prev_id := (v_res ->> 'id')::uuid;
+    UPDATE ludy_email.webhook_delivery
+       SET status = 'failed'
+     WHERE org_id = current_setting('test.o_a')::uuid
+       AND id = v_prev_id;
   END LOOP;
 END $$;
 

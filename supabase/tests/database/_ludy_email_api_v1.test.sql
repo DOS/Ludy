@@ -3,7 +3,7 @@
 -- External Email API v1 (ludy_email.api_daily_usage, template.api_slug, and
 -- orgless SECURITY DEFINER procedures, issue #10368).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(53);
+SELECT plan(54);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -501,6 +501,17 @@ SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
   'le_scope', pg_catalog.jsonb_build_array('*'),
   'flags', '[]'::jsonb
 ));
+
+SELECT throws_ok($$
+  SELECT ludy_kernel.api_key_rotate(
+    '00000000-0000-7000-8000-000000000101'::uuid,
+    '00000000-0000-7000-8000-000000000117'::uuid,
+    'ludy_ak_rot70007',
+    repeat('9', 64),
+    '24h',
+    NULL
+  )
+$$, '22023', 'API_KEY_ALREADY_ROTATED', 'api_key_rotate rejects already-rotated key still in grace window');
 
 SELECT set_config(
   'test.rot_second',

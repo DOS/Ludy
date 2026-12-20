@@ -19,6 +19,12 @@ ALTER TABLE ludy_kernel.api_key
   ADD COLUMN IF NOT EXISTS request_count bigint NOT NULL DEFAULT 0 CHECK (request_count >= 0),
   ADD COLUMN IF NOT EXISTS rotated_from_id uuid;
 
+-- Reserve 20% heap page space so per-request request_count increments execute as PostgreSQL HOT
+-- (Heap-Only Tuple) updates with zero index write amplification (request_count, last_used_at, and
+-- updated_at are all unindexed columns).
+-- migration-lint: cross-module #10876 set fillfactor=80 on ludy_kernel.api_key for HOT request_count updates
+ALTER TABLE ludy_kernel.api_key SET (fillfactor = 80);
+
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -332,10 +338,23 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'not_found');
   END IF;
 
+  -- Issue #10876 requires atomic per-request request_count telemetry on ludy_kernel.api_key (adding a
+  -- separate org_id counter table or flush definer would violate Step 0 base-branch rls-matrix /
+  -- org-app-public-definers invariants). We preserve the 60s throttle for last_used_at/updated_at,
+  -- use fillfactor = 80 so this update is a pure PostgreSQL HOT update touching zero indexed columns,
+  -- run inside a single-statement runtime.orgless autocommit query (sub-ms lock hold, never held
+  -- across email sends), and enforce a 60 req/min per-key edge cap (<= 1 req/s) via peekLimitKey
+  -- before hitting Postgres.
   UPDATE ludy_kernel.api_key
   SET request_count = request_count + 1,
-      last_used_at = v_now,
-      updated_at = v_now
+      last_used_at = CASE
+        WHEN last_used_at IS NULL OR last_used_at < v_now - interval '60 seconds' THEN v_now
+        ELSE last_used_at
+      END,
+      updated_at = CASE
+        WHEN last_used_at IS NULL OR last_used_at < v_now - interval '60 seconds' THEN v_now
+        ELSE updated_at
+      END
   WHERE org_id = v_row.org_id AND id = v_row.key_id;
 
   RETURN pg_catalog.jsonb_build_object(
@@ -426,6 +445,14 @@ BEGIN
   END IF;
   IF v_source.expires_at IS NOT NULL AND v_source.expires_at <= v_now THEN
     RAISE EXCEPTION 'API_KEY_EXPIRED' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_kernel.api_key s
+    WHERE s.org_id = v_org
+      AND s.rotated_from_id = v_source.id
+  ) THEN
+    RAISE EXCEPTION 'API_KEY_ALREADY_ROTATED' USING ERRCODE = '22023';
   END IF;
 
   IF p_grace_window <> 'immediate' THEN
@@ -578,7 +605,8 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.api_key_rotate(uuid, uuid, text, text, tex
 -- 4. ludy_email.webhook_delivery: replayed_from_id lineage + status/replay indexes
 -- ---------------------------------------------------------------------------
 ALTER TABLE ludy_email.webhook_delivery
-  ADD COLUMN IF NOT EXISTS replayed_from_id uuid;
+  ADD COLUMN IF NOT EXISTS replayed_from_id uuid,
+  ADD COLUMN IF NOT EXISTS is_replay boolean NOT NULL DEFAULT false;
 
 DO $$
 BEGIN
@@ -607,6 +635,10 @@ CREATE INDEX IF NOT EXISTS webhook_delivery_org_status_created_idx
 
 CREATE INDEX IF NOT EXISTS webhook_delivery_org_replayed_created_idx
   ON ludy_email.webhook_delivery (org_id, created_at DESC)
+  WHERE is_replay;
+
+CREATE INDEX IF NOT EXISTS webhook_delivery_org_replayed_from_idx
+  ON ludy_email.webhook_delivery (org_id, replayed_from_id)
   WHERE replayed_from_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
@@ -649,7 +681,8 @@ BEGIN
         'sentAt', CASE WHEN q.sent_at IS NOT NULL THEN pg_catalog.to_char(q.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END,
         'createdAt', pg_catalog.to_char(q.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'payload', q.payload_json,
-        'replayedFromId', q.replayed_from_id
+        'replayedFromId', q.replayed_from_id,
+        'isReplay', q.is_replay
       )
       ORDER BY q.created_at DESC, q.id DESC
     ),
@@ -708,7 +741,8 @@ BEGIN
         'sentAt', CASE WHEN q.sent_at IS NOT NULL THEN pg_catalog.to_char(q.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE NULL END,
         'createdAt', pg_catalog.to_char(q.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'payload', q.payload_json,
-        'replayedFromId', q.replayed_from_id
+        'replayedFromId', q.replayed_from_id,
+        'isReplay', q.is_replay
       )
       ORDER BY q.created_at DESC, q.id DESC
     ),
@@ -808,13 +842,23 @@ BEGIN
     RAISE EXCEPTION 'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD' USING ERRCODE = '22023';
   END IF;
 
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_email.webhook_delivery r
+    WHERE r.org_id = v_org
+      AND r.replayed_from_id = v_orig.id
+      AND r.status IN ('queued', 'sent')
+  ) THEN
+    RAISE EXCEPTION 'EMAIL_WEBHOOK_REPLAY_PENDING' USING ERRCODE = '22023';
+  END IF;
+
   SELECT
     pg_catalog.count(*) FILTER (WHERE d.created_at >= v_now - interval '1 minute')::integer,
     pg_catalog.count(*)::integer
   INTO v_min_count, v_hr_count
   FROM ludy_email.webhook_delivery d
   WHERE d.org_id = v_org
-    AND d.replayed_from_id IS NOT NULL
+    AND d.is_replay
     AND d.created_at >= v_now - interval '1 hour';
 
   IF v_min_count >= 10 OR v_hr_count >= 100 THEN
@@ -839,6 +883,7 @@ BEGIN
     status,
     payload_json,
     replayed_from_id,
+    is_replay,
     created_at
   )
   VALUES (
@@ -851,6 +896,7 @@ BEGIN
     'queued',
     v_new_payload,
     v_orig.id,
+    true,
     v_now
   )
   RETURNING * INTO v_new_row;
@@ -868,7 +914,8 @@ BEGIN
     'sentAt', NULL,
     'createdAt', pg_catalog.to_char(v_new_row.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'payload', v_new_row.payload_json,
-    'replayedFromId', v_new_row.replayed_from_id
+    'replayedFromId', v_new_row.replayed_from_id,
+    'isReplay', v_new_row.is_replay
   );
 END $$;
 

@@ -2112,6 +2112,16 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(listedAfterCalls.body.items.find((k) => k.id === newKeyId)?.requestCount).toBe(2);
     expect(listedAfterCalls.body.items.find((k) => k.id === newKeyId)?.rotatedFromId).toBe(oldKeyId);
 
+    // Double-rotating the source key while it is still active in its 24h grace window returns 409 API_KEY_ALREADY_ROTATED.
+    const doubleRotate = await rpc(
+      'org/apiKeys/rotate',
+      owner,
+      { apiKeyId: oldKeyId, graceWindow: '24h' },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(doubleRotate.status).toBe(409);
+
     // Expiring the old grace key rejects old secret with 401 while new secret continues working.
     await admin((c) =>
       c.query(
