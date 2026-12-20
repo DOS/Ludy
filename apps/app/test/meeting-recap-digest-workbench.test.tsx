@@ -583,6 +583,181 @@ describe('meeting-recap-digest-workbench pure helpers (#9860)', () => {
     // Empty text returns false without touching document.
     expect(execCopyFallback('')).toBe(false);
   });
+
+  it('hardens calendar validation, prototype-safe status lookup, mixed-case UUIDs, numeric bounds, and digest sanitization (#10633)', () => {
+    // 1. Numeric bounds in briefFactDomId and countSelectedAgendaItems.
+    expect(briefFactDomId('m-123', Number.NaN)).toBe('brief-fact-m-123-0');
+    expect(briefFactDomId('m-123', -1)).toBe('brief-fact-m-123-0');
+    expect(briefFactDomId('m-123', Number.POSITIVE_INFINITY)).toBe('brief-fact-m-123-0');
+    expect(briefFactDomId('m-123', 1.5)).toBe('brief-fact-m-123-1');
+    expect(briefFactDomId('m-123', -0)).toBe('brief-fact-m-123-0');
+
+    expect(countSelectedAgendaItems(Number.NaN, new Set([0]))).toEqual({
+      selected: 0,
+      total: 0,
+      allSelected: false,
+    });
+    expect(countSelectedAgendaItems(-2, new Set())).toEqual({
+      selected: 0,
+      total: 0,
+      allSelected: false,
+    });
+    expect(countSelectedAgendaItems(Number.POSITIVE_INFINITY, new Set([0]))).toEqual({
+      selected: 0,
+      total: 0,
+      allSelected: false,
+    });
+    expect(countSelectedAgendaItems(3.9, new Set([-1, 1.5, Number.NaN, 99, 1]))).toEqual({
+      selected: 2,
+      total: 3,
+      allSelected: false,
+    });
+
+    // 2. Impossible Gregorian dates, prototype-key taskStatus, lone surrogates, bidi, line separators,
+    // whitespace-only inner lines, mixed-case UUIDs, nullish member entries, blank decisions/titles, and days guard.
+    const mixedUuid = 'AaBbCcDd-1111-4222-8333-444455556666';
+    const membersWithNullish = [
+      null as unknown as (typeof ORG_MEMBERS)[number],
+      undefined as unknown as (typeof ORG_MEMBERS)[number],
+      {
+        userId: `  ${mixedUuid.toLowerCase()}  `,
+        displayName: '  Chị\u202E Hoa\uD800\u2028  ',
+        email: 'hoa@example.com',
+      },
+      {
+        userId: USER_NAM.toUpperCase(),
+        displayName: '   \u200B  ',
+        email: '  nam\u202E@example.com\uDC00 ',
+      },
+    ];
+
+    const impossibleDateItem = makeOpenItem({
+      id: 'i-impossible',
+      title: 'Gửi\uD800 báo giá\n   \n  cho khách\u202E 🎉  ',
+      who: 'Fallback',
+      whoUserId: `  ${mixedUuid.toUpperCase()} `,
+      assigned: true,
+      taskStatus: 'toString' as unknown as SeriesOpenItem['taskStatus'],
+      due: null,
+      whenDate: '2026-02-31',
+    });
+
+    const secondImpossibleDateItem = makeOpenItem({
+      id: 'i-month-13',
+      title: 'Kiểm tra hợp đồng',
+      who: 'Fallback Nam',
+      whoUserId: USER_NAM.toLowerCase(),
+      assigned: true,
+      taskStatus: 'constructor' as unknown as SeriesOpenItem['taskStatus'],
+      due: null,
+      whenDate: '2026-13-01',
+    });
+
+    const leapYearItem = makeOpenItem({
+      id: 'i-leap',
+      title: 'Chốt sổ năm nhuận',
+      who: 'An',
+      whoUserId: null,
+      assigned: false,
+      taskStatus: null,
+      due: null,
+      whenDate: '2024-02-29',
+    });
+
+    const badMeeting = {
+      meetingId: 'm-hardening',
+      title: '   \u202E\uD800  ',
+      startedAt: 'not-a-timestamp',
+      decisions: ['   \n\t\u2028  ', 'Chốt\uD800 giá\u2028   \u2029  gói A\u202E  '],
+      items: [impossibleDateItem, secondImpossibleDateItem, leapYearItem],
+    };
+
+    const hardenedDigest = makeDigest({ meetings: [badMeeting] });
+    const byMixedUuidOwner = filterDigestMeetings(hardenedDigest, {
+      kind: 'open',
+      query: 'chi hoa',
+      members: membersWithNullish,
+    });
+    expect(byMixedUuidOwner.visibleFacts).toBe(1);
+    expect(byMixedUuidOwner.meetings[0]?.items[0]?.n).toBe(3);
+
+    const filtered = filterDigestMeetings(hardenedDigest, { kind: 'all', members: membersWithNullish });
+    const viOut = formatFilteredDigestPlainText(Number.NaN as unknown as DigestFacts['days'], filtered.meetings, {
+      locale: 'vi',
+      members: membersWithNullish,
+    });
+
+    expect(viOut).toContain('Tuần này trong các cuộc họp của bạn (7 ngày gần đây, đã lọc)');
+    expect(viOut).toContain('1. Cuộc họp');
+    expect(viOut).not.toContain('- [1] Đã chốt:');
+    expect(viOut).toContain('- [2] Đã chốt: Chốt giá\n\n  gói A');
+    expect(viOut).toContain('- [3] Còn dở: Gửi báo giá\n\n  cho khách 🎉 (Chị Hoa | toString)');
+    expect(viOut).toContain('- [4] Còn dở: Kiểm tra hợp đồng (nam@example.com | constructor)');
+    expect(viOut).toContain('- [5] Còn dở: Chốt sổ năm nhuận (An | Chưa giao | Hạn: 29/02/2024)');
+    expect(viOut).not.toContain('31/02/2026');
+    expect(viOut).not.toContain('2026-02-31');
+    expect(viOut).not.toContain('2026-13-01');
+    expect(viOut).not.toContain('Hạn: )');
+    expect(viOut).not.toContain('[native code]');
+    expect(viOut).not.toContain('function ');
+    expect(viOut).not.toMatch(/[\u2028\u2029\u202E\p{Cs}]/u);
+    for (const line of viOut.split('\n')) {
+      expect(line.endsWith(' ')).toBe(false);
+    }
+
+    const enOut = formatFilteredDigestPlainText(0.5 as unknown as DigestFacts['days'], filtered.meetings, {
+      locale: 'en',
+      members: membersWithNullish,
+    });
+    expect(enOut).toContain('This week in your meetings (Last 7 days, filtered)');
+    expect(enOut).toContain('1. Meeting');
+    expect(enOut).not.toContain('2026-02-31');
+    expect(enOut).not.toContain('2026-13-01');
+    expect(enOut).not.toContain('Due: )');
+    expect(enOut).toContain('Due: 2024-02-29');
+    expect(enOut).not.toContain('[native code]');
+    expect(enOut).not.toMatch(/[\u2028\u2029\u202E\p{Cs}]/u);
+
+    // Meeting containing only blank decisions produces empty string.
+    const blankOnlyFiltered = filterDigestMeetings(
+      makeDigest({
+        meetings: [
+          {
+            meetingId: 'm-blank',
+            title: 'Họp trống',
+            startedAt: '2026-12-15T02:00:00.000Z',
+            decisions: ['   ', '\u202E\u2028'],
+            items: [],
+          },
+        ],
+      }),
+      { kind: 'all' },
+    );
+    expect(formatFilteredDigestPlainText(14, blankOnlyFiltered.meetings, { locale: 'vi' })).toBe('');
+
+    // 3. Partial responses with nullish arrays in countDigestSummary and filterDigestMeetings never throw.
+    const partialDigest = {
+      days: 7,
+      meetings: [
+        null,
+        { meetingId: 'm-partial', title: 'Họp thiếu mảng', startedAt: '2026-12-15T02:00:00.000Z', decisions: null, items: undefined },
+      ],
+      cut: false,
+      empty: false,
+    } as unknown as DigestFacts;
+    expect(countDigestSummary(partialDigest)).toEqual({ meetings: 0, decisions: 0, open: 0, total: 0 });
+    expect(filterDigestMeetings(partialDigest, { kind: 'all' })).toEqual({
+      meetings: [],
+      visibleFacts: 0,
+      totalFacts: 0,
+    });
+    expect(countDigestSummary({ days: 7, meetings: undefined } as unknown as DigestFacts)).toEqual({
+      meetings: 0,
+      decisions: 0,
+      open: 0,
+      total: 0,
+    });
+  });
 });
 
 describe('Cross-Meeting Brief, Digest, Chat Recap, Quick-Share & Next-Meeting Workbench DOM flows (#9860)', () => {
@@ -1083,6 +1258,44 @@ describe('Cross-Meeting Brief, Digest, Chat Recap, Quick-Share & Next-Meeting Wo
       dispatchKeyDown(todaySearch!, { key: 'Escape' });
     });
     expect(container.querySelectorAll('[data-testid="meeting-agenda-event"]')).toHaveLength(4);
+  });
+
+  it('execCopyFallback cleans up its temporary textarea and restores keyboard focus when still connected (#10633)', () => {
+    const body = domHarness.installScopedDom();
+    const copyButton = new FakeDomNode(1, 'button');
+    body.appendChild(copyButton);
+    copyButton.focus();
+    expect(document.activeElement).toBe(copyButton);
+
+    const execMock = vi.fn(() => true);
+    (document as unknown as Record<string, unknown>).execCommand = execMock;
+
+    expect(execCopyFallback('Tóm tắt cuộc họp')).toBe(true);
+    expect(execMock).toHaveBeenCalledWith('copy');
+    expect(body.querySelectorAll('textarea')).toHaveLength(0);
+    expect(document.activeElement).toBe(copyButton);
+
+    // Restores focus and removes temp textarea even when execCommand throws.
+    execMock.mockImplementationOnce(() => {
+      throw new Error('copy failed');
+    });
+    expect(execCopyFallback('Tóm tắt cuộc họp')).toBe(false);
+    expect(body.querySelectorAll('textarea')).toHaveLength(0);
+    expect(document.activeElement).toBe(copyButton);
+
+    // Does not call focus() when previouslyFocused is detached during copy.
+    const detachedButton = new FakeDomNode(1, 'button');
+    const detachedFocusSpy = vi.spyOn(detachedButton, 'focus');
+    body.appendChild(detachedButton);
+    detachedButton.focus();
+    detachedFocusSpy.mockClear();
+    execMock.mockImplementationOnce(() => {
+      body.removeChild(detachedButton);
+      return true;
+    });
+    expect(execCopyFallback('Tóm tắt cuộc họp')).toBe(true);
+    expect(body.querySelectorAll('textarea')).toHaveLength(0);
+    expect(detachedFocusSpy).not.toHaveBeenCalled();
   });
 });
 
