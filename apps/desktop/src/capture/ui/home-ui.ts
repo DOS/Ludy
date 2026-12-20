@@ -103,7 +103,7 @@ export function cleanInlineTextLocal(raw: string, max: number): string {
 
 function isValidCalendarDateLocal(year: number, month: number, day: number): boolean {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
-  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  if (year < 100 || month < 1 || month > 12 || day < 1) return false;
   const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const daysInMonth =
     month === 2
@@ -143,10 +143,7 @@ export function parseStrictIsoMsLocal(raw: string): number | null {
   }
 
   const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute, second, ms);
-  const utcMs = date.getTime() - offsetMs;
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMs;
   return Number.isFinite(utcMs) ? utcMs : null;
 }
 

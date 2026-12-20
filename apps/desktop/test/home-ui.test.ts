@@ -217,6 +217,8 @@ describe('home-ui.ts hardening (#10743)', () => {
     expect(parseStrictIsoMsLocal('2026-04-31T09:00:00Z')).toBeNull();
     expect(parseStrictIsoMsLocal('2026-13-01T09:00:00Z')).toBeNull();
     expect(parseStrictIsoMsLocal('0000-01-01T00:00:00Z')).toBeNull();
+    expect(parseStrictIsoMsLocal('0099-12-31T23:59:59Z')).toBeNull();
+    expect(parseStrictIsoMsLocal('0100-01-01T00:00:00Z')).toBe(Date.UTC(100, 0, 1, 0, 0, 0));
     expect(parseStrictIsoMsLocal('2026-12-18T24:00:00Z')).toBeNull();
     expect(parseStrictIsoMsLocal('2026-12-18T09:60:00Z')).toBeNull();
     expect(parseStrictIsoMsLocal('2026-12-18T09:00:60Z')).toBeNull();
@@ -501,13 +503,53 @@ describe('home-ui.ts hardening (#10743)', () => {
     expect(apply.tickCountdowns(Number.NaN)).toBe(false);
     expect(apply.tickCountdowns(Number.POSITIVE_INFINITY)).toBe(false);
     expect(apply.tickCountdowns(Number.NEGATIVE_INFINITY)).toBe(false);
-    expect(apply.tickCountdowns(Date.UTC(2026, 2, 3, 8, 57, 0))).toBe(false); // Would be imminent if 2026-02-31 rolled over to 2026-03-03!
+    expect(apply.tickCountdowns(Date.UTC(2026, 11, 18, 9, 5, 0))).toBe(false);
     expect(elements.upcomingList.children[0]).toBe(initialUpcomingLi);
 
     // Non-finite injectable now() clock also returns false cleanly.
     clockMs = Number.NaN;
     expect(apply.tickCountdowns()).toBe(false);
     expect(elements.upcomingList.children[0]).toBe(initialUpcomingLi);
+
+    // On the exact rolled-over date (2026-03-03 08:57Z, 3m before JS rollover of 2026-02-31T09:00Z),
+    // tickCountdowns must NOT mark the event imminent or rebuild DOM on the same Vietnam calendar day.
+    const rolloverDom = createFakeDom();
+    const rolloverApply = createHomeApplier(
+      {
+        dot: rolloverDom.elements.dot,
+        statusSection: rolloverDom.elements.statusSection,
+        statusList: rolloverDom.elements.statusList as unknown as HTMLElement,
+        primaryBox: rolloverDom.elements.primaryBox as unknown as HTMLElement,
+        secondaryBox: rolloverDom.elements.secondaryBox as unknown as HTMLElement,
+        upcomingSection: rolloverDom.elements.upcomingSection as unknown as HTMLElement,
+        upcomingList: rolloverDom.elements.upcomingList as unknown as HTMLElement,
+        upcomingEmpty: rolloverDom.elements.upcomingEmpty as unknown as HTMLElement,
+      },
+      () => undefined,
+      rolloverDom.doc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      () => Date.UTC(2026, 2, 3, 8, 0, 0),
+    );
+    rolloverApply(
+      makeBaseState({
+        upcomingEvents: [
+          {
+            id: agendaId,
+            title: 'Họp ngày bất khả thi',
+            startsAt: '2026-02-31T09:00:00Z',
+            endsAt: '2026-02-31T09:30:00Z',
+            joinHost: 'meet.google.com',
+          },
+        ],
+      }),
+    );
+    const rolloverLi = rolloverDom.elements.upcomingList.children[0];
+    expect(rolloverApply.tickCountdowns(Date.UTC(2026, 2, 3, 8, 57, 0))).toBe(false);
+    expect(rolloverDom.elements.upcomingList.children[0]).toBe(rolloverLi);
+    expect(
+      walk(rolloverDom.elements.upcomingList).filter(
+        (n) => n.className.includes('home-countdown-badge') || n.className.includes('home-imminent-badge'),
+      ),
+    ).toHaveLength(0);
 
     // Direct buildPrepCard with empty-after-sanitization title and malformed lists falls back cleanly without wedging Copy.
     let copiedMalformed = '';
