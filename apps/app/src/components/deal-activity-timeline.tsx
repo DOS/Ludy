@@ -55,7 +55,7 @@ export function isTaskPartyActivityItem(item: CrmActivityItem): boolean {
 
 export function isTaskTimelineItem(item: CrmDealTimelineItem): boolean {
   if (item.source === 'activity') {
-    return isTaskPartyActivityItem(item.activity);
+    return item.activity.linkedTaskId !== null || !!item.activity.nextStepText;
   }
   if (item.source === 'deal_event') {
     return item.eventKind === 'deal.next_step_raised' || item.eventKind === 'deal.next_step_resolved';

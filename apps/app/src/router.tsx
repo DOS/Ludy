@@ -1345,11 +1345,10 @@ const CONTACT_DETAIL_TABS = new Set(['all', 'tasks', 'notes', 'email', 'calls', 
 const contactDetailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'contacts/$contactId',
-  validateSearch: (search: Record<string, unknown>): { tab?: 'all' | 'tasks' | 'notes' | 'email' | 'calls' | 'deals' } => ({
-    ...(typeof search.tab === 'string' && CONTACT_DETAIL_TABS.has(search.tab)
+  validateSearch: (search: Record<string, unknown>): { tab?: 'all' | 'tasks' | 'notes' | 'email' | 'calls' | 'deals' } =>
+    typeof search.tab === 'string' && CONTACT_DETAIL_TABS.has(search.tab)
       ? { tab: search.tab as 'all' | 'tasks' | 'notes' | 'email' | 'calls' | 'deals' }
-      : {}),
-  }),
+      : {},
   loader: ({ params }) => {
     if (CONTACT_TARGET_UUID_RE.test(params.contactId)) {
       prefetchActiveOrg(params.slug, orpc.crm.contacts.get.queryOptions({ input: { partyId: params.contactId.toLowerCase() } }));
