@@ -63,16 +63,34 @@ export interface NumberedProcedureStep {
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+interface ParsedIsoDay {
+  iso: string;
+  year: number;
+  month: number;
+  day: number;
+  yearStr: string;
+  monthStr: string;
+  dayStr: string;
+}
+
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
+  const wellFormed = value.toWellFormed().replace(/\r\n?/g, '\n');
   let out = '';
-  for (const ch of value) {
+  for (const ch of wellFormed) {
     const code = ch.codePointAt(0) ?? 0;
-    if (preserveNewline && ch === '\n') {
-      out += '\n';
+    if (
+      ch === '\n' ||
+      code === 0x000b ||
+      code === 0x000c ||
+      code === 0x0085 ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      out += preserveNewline ? '\n' : ' ';
       continue;
     }
-    // Convert tabs (and line breaks in single-line mode) to spaces so adjacent words never concatenate.
-    if (ch === '\t' || (!preserveNewline && (ch === '\n' || ch === '\r'))) {
+    // Convert tabs to spaces so adjacent words never concatenate.
+    if (ch === '\t') {
       out += ' ';
       continue;
     }
@@ -93,15 +111,14 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
 
 /** Sanitizes single-line plain text by removing control/bidi characters and collapsing whitespace. */
 export function sanitizeHandoffInline(value: string | null | undefined): string {
-  if (!value) return '';
+  if (typeof value !== 'string' || value === '') return '';
   return stripUnsafeChars(value, false).replace(/\s+/gu, ' ').trim();
 }
 
 /** Sanitizes multiline plain text while keeping intentional line breaks and removing control/bidi characters. */
 export function sanitizeHandoffMultiline(value: string | null | undefined): string {
-  if (!value) return '';
-  const normalized = value.replace(/\r\n?/g, '\n');
-  const cleaned = stripUnsafeChars(normalized, true);
+  if (typeof value !== 'string' || value === '') return '';
+  const cleaned = stripUnsafeChars(value, true);
   return cleaned
     .split('\n')
     .map((line) => line.replace(/[ \t]+$/gu, ''))
@@ -109,39 +126,111 @@ export function sanitizeHandoffMultiline(value: string | null | undefined): stri
     .trim();
 }
 
-/** Formats an ISO calendar date (`YYYY-MM-DD`) as `DD/MM/YYYY`, or returns sanitized text otherwise. */
+function parseStrictIsoDay(raw: string | null | undefined): ParsedIsoDay | null {
+  const clean = sanitizeHandoffInline(raw);
+  const match = ISO_DAY_RE.exec(clean);
+  if (!match) return null;
+  const yearStr = match[1]!;
+  const monthStr = match[2]!;
+  const dayStr = match[3]!;
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(0, 0, 0, 0);
+  if (!Number.isFinite(probe.getTime())) return null;
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
+    return null;
+  }
+  return {
+    iso: `${yearStr}-${monthStr}-${dayStr}`,
+    year,
+    month,
+    day,
+    yearStr,
+    monthStr,
+    dayStr,
+  };
+}
+
+/**
+ * Formats a valid Gregorian ISO calendar date (`YYYY-MM-DD`) as `DD/MM/YYYY`, rejects impossible ISO dates
+ * by returning `''`, and returns sanitized text for non-ISO date strings.
+ */
 export function formatHandoffDay(isoDay: string): string {
   const clean = sanitizeHandoffInline(isoDay);
-  const match = ISO_DAY_RE.exec(clean);
-  return match ? `${match[3]}/${match[2]}/${match[1]}` : clean;
+  const parsed = parseStrictIsoDay(clean);
+  if (parsed !== null) {
+    return `${parsed.dayStr}/${parsed.monthStr}/${parsed.yearStr}`;
+  }
+  return ISO_DAY_RE.test(clean) ? '' : clean;
 }
 
 /**
  * Copies non-empty plain text using existing `copyText` (Clipboard API first, then `execCommand('copy')`
- * on a temporary off-screen readonly textarea).
+ * on a temporary off-screen readonly textarea with focus restoration and error isolation).
  */
 export async function copyHandoffText(text: string): Promise<boolean> {
-  if (text.trim() === '') return false;
-  const clipboard =
-    typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
-      ? navigator.clipboard
-      : undefined;
+  if (typeof text !== 'string' || text.trim() === '') return false;
+  let clipboard: { writeText(value: string): Promise<void> } | undefined;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      clipboard = navigator.clipboard;
+    }
+  } catch {
+    clipboard = undefined;
+  }
   const execCopy =
-    typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    document.body &&
+    typeof document.body.appendChild === 'function'
       ? () => {
+          const previousFocus = document.activeElement as
+            | (Element & { focus?: () => void; isConnected?: boolean })
+            | null
+            | undefined;
           const area = document.createElement('textarea');
           area.value = text;
-          area.setAttribute('readonly', '');
+          if (typeof area.setAttribute === 'function') area.setAttribute('readonly', '');
           area.style.position = 'fixed';
           area.style.left = '-9999px';
           area.style.top = '0';
-          document.body.appendChild(area);
+          let appended = false;
           try {
+            document.body.appendChild(area);
+            appended = true;
             if (typeof area.focus === 'function') area.focus();
             if (typeof area.select === 'function') area.select();
-            return typeof document.execCommand === 'function' && document.execCommand('copy');
+            return typeof document.execCommand === 'function' && document.execCommand('copy') === true;
+          } catch {
+            return false;
           } finally {
-            document.body.removeChild(area);
+            if (appended) {
+              try {
+                if (area.parentNode && typeof area.parentNode.removeChild === 'function') {
+                  area.parentNode.removeChild(area);
+                } else if (area.parentNode === undefined && typeof document.body.removeChild === 'function') {
+                  document.body.removeChild(area);
+                }
+              } catch {
+                // Ignore cleanup errors if the temporary node was already detached.
+              }
+            }
+            if (
+              previousFocus &&
+              previousFocus !== area &&
+              typeof previousFocus.focus === 'function' &&
+              previousFocus.isConnected !== false
+            ) {
+              try {
+                previousFocus.focus();
+              } catch {
+                // Ignore focus restoration errors on non-focusable or detached elements.
+              }
+            }
           }
         }
       : undefined;
@@ -157,17 +246,22 @@ export function getCharLimitStatus(
   max: number,
   warningRatio: number = CHAR_LIMIT_WARNING_RATIO,
 ): CharLimitStatus {
-  const safeMax = Math.max(0, Math.floor(max));
-  const used = value.length;
+  const safeMax = typeof max === 'number' && Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+  const safeRatio =
+    typeof warningRatio === 'number' && Number.isFinite(warningRatio)
+      ? Math.min(1, Math.max(0, warningRatio))
+      : CHAR_LIMIT_WARNING_RATIO;
+  const used = typeof value === 'string' ? value.length : 0;
   const remaining = Math.max(0, safeMax - used);
   const atLimit = safeMax > 0 && used >= safeMax;
-  const threshold = Math.ceil(safeMax * warningRatio);
+  const threshold = Math.ceil(safeMax * safeRatio);
   const nearLimit = safeMax > 0 && used >= threshold;
   return { used, max: safeMax, remaining, nearLimit, atLimit };
 }
 
 /** Counts lines, words, and characters in the Client Portal Markdown draft body. */
 export function countPortalDraftStats(bodyMd: string): PortalDraftStats {
+  if (typeof bodyMd !== 'string' || bodyMd === '') return { lines: 0, words: 0, chars: 0 };
   const normalized = bodyMd.replace(/\r\n?/g, '\n');
   const chars = normalized.length;
   const trimmed = normalized.trim();
@@ -201,43 +295,57 @@ export function formatDealUpdatePlainText(input: FormatDealUpdateInput): string 
   const cleanNote = sanitizeHandoffMultiline(input.note);
   if (cleanStep === '' && cleanNote === '') return '';
 
-  const lines: string[] = [];
-  const heading = sanitizeHandoffInline(input.labels.heading);
-  if (heading !== '') lines.push(heading);
+  const fieldLines: string[] = [];
 
   const dealTitle = sanitizeHandoffInline(input.dealTitle);
   const dealStage = sanitizeHandoffInline(input.dealStage);
   if (dealTitle !== '') {
-    const dealText = dealStage !== '' ? `${dealTitle} (${dealStage})` : dealTitle;
-    lines.push(`${sanitizeHandoffInline(input.labels.deal)}: ${dealText}`);
+    const dealLabel = sanitizeHandoffInline(input.labels.deal);
+    if (dealLabel !== '') {
+      const dealText = dealStage !== '' ? `${dealTitle} (${dealStage})` : dealTitle;
+      fieldLines.push(`${dealLabel}: ${dealText}`);
+    }
   }
 
   if (cleanStep !== '') {
-    lines.push(`${sanitizeHandoffInline(input.labels.step)}: ${cleanStep}`);
+    const stepLabel = sanitizeHandoffInline(input.labels.step);
+    if (stepLabel !== '') {
+      fieldLines.push(`${stepLabel}: ${cleanStep}`);
+    }
     const cleanDue = input.dueOn ? formatHandoffDay(input.dueOn) : '';
     if (cleanDue !== '') {
-      const cleanDueItem = sanitizeHandoffInline(input.dueItem);
-      const dueText = cleanDueItem !== '' ? `${cleanDue} (${cleanDueItem})` : cleanDue;
-      lines.push(`${sanitizeHandoffInline(input.labels.due)}: ${dueText}`);
+      const dueLabel = sanitizeHandoffInline(input.labels.due);
+      if (dueLabel !== '') {
+        const cleanDueItem = sanitizeHandoffInline(input.dueItem);
+        const dueText = cleanDueItem !== '' ? `${cleanDue} (${cleanDueItem})` : cleanDue;
+        fieldLines.push(`${dueLabel}: ${dueText}`);
+      }
     }
   }
 
   if (cleanNote !== '') {
-    lines.push(`${sanitizeHandoffInline(input.labels.note)}:\n${cleanNote}`);
+    const noteLabel = sanitizeHandoffInline(input.labels.note);
+    if (noteLabel !== '') {
+      fieldLines.push(`${noteLabel}:\n${cleanNote}`);
+    }
   }
 
-  return lines.join('\n');
+  if (fieldLines.length === 0) return '';
+  const heading = sanitizeHandoffInline(input.labels.heading);
+  return heading !== '' ? [heading, ...fieldLines].join('\n') : fieldLines.join('\n');
 }
 
 // --- 2. Pre-Publish Decision Conflict ---
 
 /** Computes how many conflicts have been marked reviewed, ignoring out-of-range indices. */
 export function summarizeConflictReview(total: number, checkedIndices: ReadonlySet<number>): ConflictReviewSummary {
-  const safeTotal = Math.max(0, Math.floor(total));
+  const safeTotal = typeof total === 'number' && Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
   let reviewed = 0;
-  for (const idx of checkedIndices) {
-    if (Number.isInteger(idx) && idx >= 0 && idx < safeTotal) {
-      reviewed += 1;
+  if (safeTotal > 0 && checkedIndices) {
+    for (const idx of checkedIndices) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < safeTotal) {
+        reviewed += 1;
+      }
     }
   }
   const unreviewed = Math.max(0, safeTotal - reviewed);
@@ -278,28 +386,37 @@ export interface FormatDecisionConflictsInput {
 /** Formats possible decision conflicts as plain text (draft line vs earlier line + date + reason). */
 export function formatDecisionConflictsPlainText(input: FormatDecisionConflictsInput): string {
   if (input.conflicts.length === 0) return '';
-  const blocks: string[] = [];
-  const heading = sanitizeHandoffInline(input.labels.heading);
-  if (heading !== '') blocks.push(heading);
-
   const draftLabel = sanitizeHandoffInline(input.labels.draft);
   const reasonLabel = sanitizeHandoffInline(input.labels.reason);
+  const conflictBlocks: string[] = [];
 
-  input.conflicts.forEach((conflict, index) => {
+  for (const conflict of input.conflicts) {
     const draft = sanitizeHandoffInline(conflict.draft);
     const earlierDate = sanitizeHandoffInline(conflict.earlierHeldOn);
     const earlier = sanitizeHandoffInline(conflict.earlier);
     const why = sanitizeHandoffInline(conflict.why);
-    const earlierLabel = sanitizeHandoffInline(input.labels.earlier(earlierDate));
-    const lines = [
-      `${index + 1}. ${draftLabel} ${draft}`,
-      `   ${earlierLabel} ${earlier}`,
-      ...(why !== '' ? [`   ${reasonLabel}: ${why}`] : []),
-    ];
-    blocks.push(lines.join('\n'));
-  });
+    if (draft === '' && earlier === '' && why === '') continue;
 
-  return blocks.join('\n\n');
+    const itemLines: string[] = [];
+    if (draft !== '') {
+      itemLines.push(draftLabel !== '' ? `${draftLabel} ${draft}` : draft);
+    }
+    if (earlier !== '') {
+      const earlierLabel = sanitizeHandoffInline(input.labels.earlier(earlierDate));
+      itemLines.push(earlierLabel !== '' ? `${earlierLabel} ${earlier}` : earlier);
+    }
+    if (why !== '') {
+      itemLines.push(reasonLabel !== '' ? `${reasonLabel}: ${why}` : why);
+    }
+    const itemNumber = conflictBlocks.length + 1;
+    conflictBlocks.push(
+      itemLines.map((line, lineIndex) => (lineIndex === 0 ? `${itemNumber}. ${line}` : `   ${line}`)).join('\n'),
+    );
+  }
+
+  if (conflictBlocks.length === 0) return '';
+  const heading = sanitizeHandoffInline(input.labels.heading);
+  return heading !== '' ? [heading, ...conflictBlocks].join('\n\n') : conflictBlocks.join('\n\n');
 }
 
 // --- 3. Payment Promise Reminder Pause ---
@@ -309,16 +426,19 @@ export function describePayPromisePauseEffect(
   party: { pausedUntil: string | null } | undefined,
   promisedOn: string,
 ): PayPromisePauseEffect {
+  const parsedTarget = parseStrictIsoDay(promisedOn);
+  const targetPausedUntil = parsedTarget?.iso ?? '';
   if (!party) {
-    return { kind: 'no_customer', currentPausedUntil: null, targetPausedUntil: promisedOn };
+    return { kind: 'no_customer', currentPausedUntil: null, targetPausedUntil };
   }
-  if (party.pausedUntil !== null && party.pausedUntil >= promisedOn) {
-    return { kind: 'already_covered', currentPausedUntil: party.pausedUntil, targetPausedUntil: promisedOn };
+  const parsedCurrent = parseStrictIsoDay(party.pausedUntil);
+  if (parsedCurrent === null) {
+    return { kind: 'new_pause', currentPausedUntil: null, targetPausedUntil };
   }
-  if (party.pausedUntil !== null) {
-    return { kind: 'extends_pause', currentPausedUntil: party.pausedUntil, targetPausedUntil: promisedOn };
+  if (parsedTarget === null || parsedCurrent.iso >= parsedTarget.iso) {
+    return { kind: 'already_covered', currentPausedUntil: parsedCurrent.iso, targetPausedUntil };
   }
-  return { kind: 'new_pause', currentPausedUntil: null, targetPausedUntil: promisedOn };
+  return { kind: 'extends_pause', currentPausedUntil: parsedCurrent.iso, targetPausedUntil };
 }
 
 export interface FormatPayPromiseInput {
@@ -339,21 +459,24 @@ export function formatPayPromisePlainText(input: FormatPayPromiseInput): string 
   const cleanCited = sanitizeHandoffInline(input.citedLine);
   if (cleanDate === '' && cleanCited === '') return '';
 
-  const lines: string[] = [];
-  const heading = sanitizeHandoffInline(input.labels.heading);
-  if (heading !== '') lines.push(heading);
-
+  const fieldLines: string[] = [];
   const cleanCustomer = sanitizeHandoffInline(input.customerName);
   if (cleanCustomer !== '') {
-    lines.push(`${sanitizeHandoffInline(input.labels.customer)}: ${cleanCustomer}`);
+    const customerLabel = sanitizeHandoffInline(input.labels.customer);
+    if (customerLabel !== '') fieldLines.push(`${customerLabel}: ${cleanCustomer}`);
   }
   if (cleanDate !== '') {
-    lines.push(`${sanitizeHandoffInline(input.labels.promisedDate)}: ${cleanDate}`);
+    const promisedDateLabel = sanitizeHandoffInline(input.labels.promisedDate);
+    if (promisedDateLabel !== '') fieldLines.push(`${promisedDateLabel}: ${cleanDate}`);
   }
   if (cleanCited !== '') {
-    lines.push(`${sanitizeHandoffInline(input.labels.cited)}: ${cleanCited}`);
+    const citedLabel = sanitizeHandoffInline(input.labels.cited);
+    if (citedLabel !== '') fieldLines.push(`${citedLabel}: ${cleanCited}`);
   }
-  return lines.join('\n');
+  if (fieldLines.length === 0) return '';
+
+  const heading = sanitizeHandoffInline(input.labels.heading);
+  return heading !== '' ? [heading, ...fieldLines].join('\n') : fieldLines.join('\n');
 }
 
 // --- 4. Client Portal Update Draft ---
@@ -368,11 +491,16 @@ export function formatPortalUpdatePlainText(input: { title: string; bodyMd: stri
 
 // --- 5. Procedure / SOP Proposal ---
 
+function normalizeProcedureSpeaker(who: string | null | undefined): string {
+  const clean = sanitizeHandoffInline(who);
+  return clean === '' ? '' : clean.normalize('NFC');
+}
+
 /** Summarizes total step count and distinct non-empty speakers in first-appearance order. */
 export function summarizeProcedureSteps(steps: readonly ProcedureStep[]): ProcedureStepSummary {
   const speakerCounts = new Map<string, number>();
   for (const step of steps) {
-    const who = step.who?.trim() ?? '';
+    const who = normalizeProcedureSpeaker(step.who);
     if (who === '') continue;
     speakerCounts.set(who, (speakerCounts.get(who) ?? 0) + 1);
   }
@@ -388,10 +516,12 @@ export function filterProcedureSteps(
   steps: readonly ProcedureStep[],
   speaker: string | null,
 ): NumberedProcedureStep[] {
+  const normalizedFilter = speaker === null ? null : normalizeProcedureSpeaker(speaker);
+  if (normalizedFilter === '') return [];
   const out: NumberedProcedureStep[] = [];
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index]!;
-    if (speaker !== null && (step.who?.trim() ?? '') !== speaker) continue;
+    if (normalizedFilter !== null && normalizeProcedureSpeaker(step.who) !== normalizedFilter) continue;
     out.push({ stepNumber: index + 1, step });
   }
   return out;
@@ -415,13 +545,19 @@ export function formatProcedurePlainText(input: FormatProcedureInput): string {
     const cleanText = sanitizeHandoffInline(step.text);
     if (cleanText === '') continue;
     const meta: string[] = [];
-    const cleanWho = sanitizeHandoffInline(step.who);
+    const cleanWho = normalizeProcedureSpeaker(step.who);
     if (cleanWho !== '') {
-      meta.push(sanitizeHandoffInline(input.labels.doneBy(cleanWho)));
+      const doneByText = sanitizeHandoffInline(input.labels.doneBy(cleanWho));
+      if (doneByText !== '') meta.push(doneByText);
     }
-    if (step.cites.length > 0) {
-      const timestamps = step.cites.map((seconds) => `[${sanitizeHandoffInline(input.formatTime(seconds))}]`).join(' ');
-      if (timestamps !== '') meta.push(timestamps);
+    if (Array.isArray(step.cites) && step.cites.length > 0) {
+      const timestamps: string[] = [];
+      for (const seconds of step.cites) {
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) continue;
+        const formatted = sanitizeHandoffInline(input.formatTime(seconds));
+        if (formatted !== '') timestamps.push(`[${formatted}]`);
+      }
+      if (timestamps.length > 0) meta.push(timestamps.join(' '));
     }
     stepLines.push(meta.length > 0 ? `${stepNumber}. ${cleanText} (${meta.join(' | ')})` : `${stepNumber}. ${cleanText}`);
   }
