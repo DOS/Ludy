@@ -446,7 +446,7 @@ describe('ActionItemForm pure helpers (#10554)', () => {
     const labels = buildActionItemMemberLabels(
       [
         { userId: '   ', displayName: 'Should Skip', email: 'skip@example.test' },
-        { userId: '\u0000\u202e', displayName: 'Also Skip', email: null },
+        { userId: '\u0000\u202e', displayName: 'Also Skip', email: '' },
         {
           userId: `  ${USER_1.toUpperCase()}  `,
           displayName: '\u202eNguyễn\nLan\u0000\ud800',
@@ -477,9 +477,9 @@ describe('ActionItemForm pure helpers (#10554)', () => {
     const unknown = t('meetings.detail.actionItem.unknownMember');
     const labels = buildActionItemMemberLabels(
       [
-        { userId: USER_1, displayName: null, email: null },
-        { userId: USER_1.toUpperCase(), displayName: 'Trần Minh', email: null },
-        { userId: USER_1, displayName: 'Second Name', email: null },
+        { userId: USER_1, displayName: null, email: '' },
+        { userId: USER_1.toUpperCase(), displayName: 'Trần Minh', email: '' },
+        { userId: USER_1, displayName: 'Second Name', email: '' },
       ],
       unknown,
     );
