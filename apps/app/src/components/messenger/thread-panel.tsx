@@ -12,6 +12,7 @@ import type {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
@@ -33,6 +34,7 @@ export interface MessengerThreadPanelProps {
   canSend: boolean;
   canCreateTask?: boolean | undefined;
   canSaveNote?: boolean | undefined;
+  canPackageThread?: boolean | undefined;
   projectsEnabled?: boolean | undefined;
   cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null> | undefined;
   canUseVy: boolean;
@@ -43,6 +45,7 @@ export interface MessengerThreadPanelProps {
   onToggleReaction: (messageId: string, emoji: string) => void;
   onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
   onSaveThreadNote?: ((rootMessageId: string) => void) | undefined;
+  onOpenVyPackager?: ((rootMessageId: string) => void) | undefined;
   onThreadRepliesChange?: ((replies: readonly MessengerMessageView[]) => void) | undefined;
   onEditMessage: (messageId: string, body: string) => void;
   onDeleteMessage: (messageId: string) => void;
@@ -62,6 +65,7 @@ export function MessengerThreadPanel({
   canSend,
   canCreateTask = false,
   canSaveNote = false,
+  canPackageThread = false,
   projectsEnabled = false,
   cardPreviews,
   canUseVy,
@@ -72,6 +76,7 @@ export function MessengerThreadPanel({
   onToggleReaction,
   onCreateTask,
   onSaveThreadNote,
+  onOpenVyPackager,
   onThreadRepliesChange,
   onEditMessage,
   onDeleteMessage,
@@ -82,6 +87,7 @@ export function MessengerThreadPanel({
   const tMsg = useTranslations('messenger.message');
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
+  const tVyPackager = useTranslations('messenger.vyPackager');
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -166,6 +172,20 @@ export function MessengerThreadPanel({
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {canPackageThread && onOpenVyPackager ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenVyPackager(parentMessage.id)}
+              aria-label={tVyPackager('trigger')}
+              className="min-h-11 gap-1 px-2 text-xs motion-reduce:transition-none md:min-h-8"
+              data-testid="messenger-thread-vy-packager-trigger"
+            >
+              <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-proposal" />
+              <span className="hidden sm:inline">{tVyPackager('trigger')}</span>
+            </Button>
+          ) : null}
           {canSaveNote && onSaveThreadNote ? (
             <Button
               type="button"

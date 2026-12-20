@@ -4738,8 +4738,10 @@ export function ProjectDetailView({
               status: project.status,
               visibility: project.visibility,
               clientPartyId: project.clientPartyId ?? null,
+              targetOn: project.targetOn ?? null,
             }}
             canWrite={project.canWrite}
+            currentUserId={currentUserId}
             tasks={resolveTimeTabTasks({
               boardFiltered,
               boardTasks: board.tasks,

@@ -11,8 +11,9 @@ import {
   type ProjectTaskCard,
   type ProjectTimeEntry,
   type ProjectTimeSummaryResult,
+  type ProjectTimeWeeklyGridEntry,
 } from '@ludy/kernel-contract';
-import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -29,13 +30,19 @@ import { DateInput } from './date-input.tsx';
 import { completedTasksOfBoard } from './project-acceptance-sign-handoff.tsx';
 import type { MilestoneBillingDrawerProject } from './projects/milestone-billing-drawer.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
+import { ProjectChangeOrdersPanel } from './projects/project-change-orders-panel.tsx';
 import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
+import { ProjectTimeVyAuditorCard } from './projects/project-time-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
-import { ProjectTimeBillingHandoffDialog } from './projects/project-time-billing-handoff-dialog.tsx';
+import { ProjectTimeFinanceInvoiceDialog } from './projects/project-time-finance-invoice-dialog.tsx';
+import { ProjectTimeHrPayoutDialog } from './projects/project-time-hr-payout-dialog.tsx';
+import { ProjectWeeklyTimesheetCard } from './projects/project-weekly-timesheet-card.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../lib/projects.ts';
 import {
   EMPTY_PROJECT_TIME_FILTER,
@@ -66,7 +73,30 @@ import {
   type TimeEntryValidationErrorKey,
   type TimeFormSession,
 } from '../lib/projects-time.ts';
+import {
+  entryApprovalStatus,
+  isFinanceDraftMissingOrDeleted,
+  isTimeEntryLockedForEdit,
+} from '../lib/projects-timesheet.ts';
 import { taskTitleText } from '../lib/task-title.ts';
+
+function mergeEntriesById(
+  preferred: readonly ProjectTimeEntry[] | null,
+  fallback: readonly ProjectTimeEntry[],
+): ProjectTimeEntry[] {
+  const byId = new Map<string, ProjectTimeEntry>();
+  if (preferred) {
+    for (const entry of preferred) {
+      byId.set(entry.id, entry);
+    }
+  }
+  for (const entry of fallback) {
+    if (!byId.has(entry.id)) {
+      byId.set(entry.id, entry);
+    }
+  }
+  return Array.from(byId.values());
+}
 
 function refreshTimeQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
@@ -707,6 +737,12 @@ function TimeEntryRow({
           hours: formatMinutesAsHours(entry.durationMinutes, locale),
         });
   const isBilled = entry.billedAt !== null;
+  const hasFinanceDraft = entry.financeDraftId !== undefined && entry.financeDraftId !== null;
+  const hasHrPayout = entry.hrContractorPayoutId !== undefined && entry.hrContractorPayoutId !== null;
+  const approvalStatus = entryApprovalStatus(entry);
+  const lockedForEdit = isTimeEntryLockedForEdit(entry);
+  const approvalBadgeVariant =
+    approvalStatus === 'approved' ? 'success' : approvalStatus === 'submitted' ? 'warning' : 'outline';
 
   return (
     <li
@@ -718,6 +754,15 @@ function TimeEntryRow({
           <Badge variant={entry.running ? 'brand' : 'outline'} className="h-5 px-1.5 text-xs tabular-nums">
             {durationText}
           </Badge>
+          {!entry.running && (
+            <Badge
+              variant={approvalBadgeVariant}
+              className="h-5 px-1.5 text-xs"
+              data-testid={`time-entry-approval-${approvalStatus}`}
+            >
+              {t(`approvalStatusBadges.${approvalStatus}`)}
+            </Badge>
+          )}
           {entry.billable ? (
             <Badge variant="success" className="h-5 px-1.5 text-xs">
               {t('billableBadge')}
@@ -737,6 +782,16 @@ function TimeEntryRow({
                 {t('unbilledBadge')}
               </Badge>
             )
+          )}
+          {hasFinanceDraft && (
+            <Badge variant="brand" className="h-5 px-1.5 text-xs" data-testid="time-entry-finance-draft-badge">
+              {t('financeDraftLinkedBadge')}
+            </Badge>
+          )}
+          {hasHrPayout && (
+            <Badge variant="secondary" className="h-5 px-1.5 text-xs" data-testid="time-entry-hr-payout-badge">
+              {t('hrPayoutLinkedBadge')}
+            </Badge>
           )}
           {entry.billableAmount !== null && (
             <span className="font-semibold text-foreground tabular-nums">
@@ -760,11 +815,21 @@ function TimeEntryRow({
           <span className="tabular-nums">{f.dateTime(entry.startedAt)}</span>
         </div>
         {entry.note && <p className="text-xs text-foreground">{entry.note}</p>}
+        {entry.rejectionNote && (
+          <p className="text-xs text-warning" data-testid="time-entry-rejection-note">
+            {t('rejectionNotePrefix', { note: entry.rejectionNote })}
+          </p>
+        )}
+        {entry.canManage && lockedForEdit && (
+          <p className="text-xs text-muted-foreground" data-testid="time-entry-locked-hint">
+            {t('lockedEntryHint')}
+          </p>
+        )}
       </div>
 
-      {allowActions && (entry.canManage || (isBilled && canUnmarkBilled)) && (
+      {allowActions && (entry.canManage || ((isBilled || hasFinanceDraft) && canUnmarkBilled)) && (
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {isBilled && canUnmarkBilled && onUnmarkBilled && (
+          {(isBilled || hasFinanceDraft) && canUnmarkBilled && onUnmarkBilled && (
             <Button
               type="button"
               variant="outline"
@@ -781,7 +846,11 @@ function TimeEntryRow({
               type="button"
               variant="outline"
               className="min-h-11 px-3 text-xs"
-              onClick={() => onEdit(entry)}
+              disabled={lockedForEdit}
+              onClick={() => {
+                if (lockedForEdit) return;
+                onEdit(entry);
+              }}
               data-testid={`edit-time-entry-${entry.id}`}
             >
               <ProjectIcon name="edit" className="size-3.5" />
@@ -793,7 +862,11 @@ function TimeEntryRow({
               type="button"
               variant="ghost"
               className="min-h-11 px-3 text-xs text-destructive hover:text-destructive"
-              onClick={() => onDelete(entry)}
+              disabled={lockedForEdit}
+              onClick={() => {
+                if (lockedForEdit) return;
+                onDelete(entry);
+              }}
               data-testid={`delete-time-entry-${entry.id}`}
             >
               {t('deleteEntryBtn')}
@@ -1079,11 +1152,11 @@ export function TaskTimeTrackingPanel({
                 projectCurrency={data?.projectCurrency}
                 allowActions={effectiveCanWrite}
                 onEdit={(target) => {
-                  if (!effectiveCanWrite) return;
+                  if (!effectiveCanWrite || isTimeEntryLockedForEdit(target)) return;
                   setFormSession({ id: ++nextFormSessionIdRef.current, editingEntry: target });
                 }}
                 onDelete={(target) => {
-                  if (!effectiveCanWrite) return;
+                  if (!effectiveCanWrite || isTimeEntryLockedForEdit(target)) return;
                   setDeletingEntry(target);
                 }}
               />
@@ -1147,6 +1220,7 @@ export function ProjectTimeTab({
   projectId,
   project,
   canWrite,
+  currentUserId,
   tasks,
   tasksError,
   onRetryTasks,
@@ -1158,6 +1232,7 @@ export function ProjectTimeTab({
   projectId: string;
   project?: MilestoneBillingDrawerProject | undefined;
   canWrite: boolean;
+  currentUserId?: string | null | undefined;
   tasks: readonly ProjectTaskCard[];
   tasksError?: unknown;
   onRetryTasks?: (() => void) | undefined;
@@ -1188,8 +1263,21 @@ export function ProjectTimeTab({
   const [pendingSwitch, setPendingSwitch] = useState<PendingTimerSwitch | null>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
   const [clampedNotice, setClampedNotice] = useState(false);
-  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [financeDialogOpen, setFinanceDialogOpen] = useState(false);
+  const [financeSeedEntries, setFinanceSeedEntries] = useState<readonly ProjectTimeWeeklyGridEntry[] | null>(null);
+  const [hrDialogOpen, setHrDialogOpen] = useState(false);
+  const [hrSeedEntries, setHrSeedEntries] = useState<readonly ProjectTimeWeeklyGridEntry[] | null>(null);
   const [unmarkingId, setUnmarkingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const projectRef = useRef(projectId);
+  projectRef.current = projectId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const filterInput = {
     projectId,
@@ -1220,9 +1308,12 @@ export function ProjectTimeTab({
     setPendingSwitch(null);
     setExportStatus(null);
     setClampedNotice(false);
-    setHandoffOpen(false);
+    setFinanceDialogOpen(false);
+    setFinanceSeedEntries(null);
+    setHrDialogOpen(false);
+    setHrSeedEntries(null);
     setUnmarkingId(null);
-  }, [projectId]);
+  }, [projectId, slug]);
 
   useEffect(() => {
     if (!effectiveCanWrite) {
@@ -1301,6 +1392,28 @@ export function ProjectTimeTab({
     }),
   );
 
+  const unmarkFinanceDraft = useMutation(
+    orpc.projects.timesheet.unmarkFinanceDraft.mutationOptions({
+      onMutate: () => ({
+        orgSnapshot: captureCurrentOrg(),
+        cacheEpoch: getCacheEpoch(queryClient),
+        projectSnapshot: projectId,
+      }),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!mountedRef.current) return;
+        setUnmarkingId(null);
+        if (!ctx || !isSameOrgContext(ctx.orgSnapshot) || getCacheEpoch(queryClient) !== ctx.cacheEpoch) return;
+        if (projectRef.current !== ctx.projectSnapshot) return;
+        pagination.reset();
+        refreshTimeQueries();
+      },
+      onError: () => {
+        if (!mountedRef.current) return;
+        setUnmarkingId(null);
+      },
+    }),
+  );
+
   const canManageBilling = effectiveCanWrite && (summary?.canManageProject ?? false);
   const hasUnbilledBillable = (summary?.totals.unbilledBillableMinutes ?? 0) > 0;
 
@@ -1308,8 +1421,37 @@ export function ProjectTimeTab({
   const runningInCurrentProject = activeTimer?.entry.projectId === projectId;
   const runningInOtherProject = activeTimer !== null && !runningInCurrentProject;
 
-  const combinedEntries = summary ? mergeTimeSummaryEntries(summary.entries, pagination.extraEntries) : [];
+  const combinedEntries = useMemo(
+    () => (summary ? mergeTimeSummaryEntries(summary.entries, pagination.extraEntries) : []),
+    [summary, pagination.extraEntries],
+  );
+  const mergedFinanceEntries = useMemo(
+    () => mergeEntriesById(combinedEntries, financeSeedEntries ?? []),
+    [combinedEntries, financeSeedEntries],
+  );
+  const mergedHrEntries = useMemo(
+    () => mergeEntriesById(combinedEntries, hrSeedEntries ?? []),
+    [combinedEntries, hrSeedEntries],
+  );
+  const recoverableFinanceDraftEntries = useMemo(() => {
+    const liveById = new Map(combinedEntries.map((entry) => [entry.id, entry]));
+    return (financeSeedEntries ?? []).filter((entry) => {
+      if (!isFinanceDraftMissingOrDeleted(entry, true)) return false;
+      const live = liveById.get(entry.id);
+      return live ? (live.financeDraftId ?? null) !== null : true;
+    });
+  }, [combinedEntries, financeSeedEntries]);
   const hasMore = summary ? combinedEntries.length < summary.totalEntries : false;
+
+  const openFinanceDialogWithEntries = (gridEntries?: readonly ProjectTimeWeeklyGridEntry[]) => {
+    setFinanceSeedEntries(gridEntries ?? null);
+    setFinanceDialogOpen(true);
+  };
+
+  const openHrDialogWithEntries = (gridEntries?: readonly ProjectTimeWeeklyGridEntry[]) => {
+    setHrSeedEntries(gridEntries ?? null);
+    setHrDialogOpen(true);
+  };
 
   const handleLoadMore = () =>
     pagination.loadMore(
@@ -1399,16 +1541,27 @@ export function ProjectTimeTab({
           )}
 
           {canManageBilling && (
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11 gap-1.5"
-              disabled={!hasUnbilledBillable}
-              onClick={() => setHandoffOpen(true)}
-              data-testid="project-time-create-invoice-draft"
-            >
-              <span>{t('createDraftInvoiceBtn')}</span>
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 gap-1.5"
+                disabled={!hasUnbilledBillable}
+                onClick={() => openFinanceDialogWithEntries()}
+                data-testid="project-time-create-invoice-draft"
+              >
+                <span>{t('createDraftInvoiceBtn')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 gap-1.5"
+                onClick={() => openHrDialogWithEntries()}
+                data-testid="project-time-handoff-hr-payout"
+              >
+                <span>{t('handoffHrPayoutBtn')}</span>
+              </Button>
+            </>
           )}
 
           <Button
@@ -1510,6 +1663,7 @@ export function ProjectTimeTab({
       {stopTimer.error && <ErrorText>{errorMessage(stopTimer.error)}</ErrorText>}
       {deleteEntry.error && <ErrorText>{errorMessage(deleteEntry.error)}</ErrorText>}
       {unmarkBilled.error && <ErrorText>{errorMessage(unmarkBilled.error)}</ErrorText>}
+      {unmarkFinanceDraft.error && <ErrorText>{errorMessage(unmarkFinanceDraft.error)}</ErrorText>}
       {exportCsv.error && <ErrorText>{errorMessage(exportCsv.error)}</ErrorText>}
 
       {effectiveCanWrite && formSession !== null && (
@@ -1529,6 +1683,21 @@ export function ProjectTimeTab({
           onCancel={() => setFormSession(null)}
         />
       )}
+
+      <ProjectWeeklyTimesheetCard
+        slug={slug}
+        projectId={projectId}
+        projectName={project?.name}
+        projectCurrency={summary?.projectCurrency}
+        canWrite={effectiveCanWrite}
+        canManageProject={summary?.canManageProject ?? false}
+        currentUserId={currentUserId}
+        tasks={tasks}
+        members={members}
+        onEntriesMutated={pagination.reset}
+        onOpenFinanceDraft={canManageBilling ? openFinanceDialogWithEntries : undefined}
+        onOpenHrPayout={canManageBilling ? openHrDialogWithEntries : undefined}
+      />
 
       <div className="grid gap-3 rounded-xl border border-border bg-card p-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="space-y-1">
@@ -1653,6 +1822,21 @@ export function ProjectTimeTab({
             <ProjectExpenseVyAuditorCard projectId={projectId} />
           )}
 
+          {summary.canManageProject && (
+            <ProjectTimeVyAuditorCard projectId={projectId} />
+          )}
+
+          <ProjectChangeOrdersPanel
+            slug={slug}
+            projectId={projectId}
+            project={project}
+            canManage={effectiveCanWrite && summary.canManageProject}
+            canViewMoney={summary.canManageProject}
+            projectCurrency={summary.projectCurrency}
+            currentBudgetAmount={summary.budgetSummary?.budgetAmount ?? null}
+            currentBudgetHours={summary.budgetSummary?.budgetHours ?? null}
+          />
+
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
             <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryTotalHours')}</dt>
@@ -1749,18 +1933,28 @@ export function ProjectTimeTab({
                     projectCurrency={summary.projectCurrency}
                     allowActions={effectiveCanWrite}
                     canUnmarkBilled={canManageBilling}
-                    unmarking={unmarkingId === entry.id && unmarkBilled.isPending}
+                    unmarking={
+                      unmarkingId === entry.id && (unmarkBilled.isPending || unmarkFinanceDraft.isPending)
+                    }
                     onEdit={(target) => {
-                      if (!effectiveCanWrite) return;
+                      if (!effectiveCanWrite || isTimeEntryLockedForEdit(target)) return;
                       setFormSession({ id: ++nextFormSessionIdRef.current, editingEntry: target });
                     }}
                     onDelete={(target) => {
-                      if (!effectiveCanWrite) return;
+                      if (!effectiveCanWrite || isTimeEntryLockedForEdit(target)) return;
                       setDeletingEntry(target);
                     }}
                     onUnmarkBilled={(target) => {
                       if (!canManageBilling) return;
                       setUnmarkingId(target.id);
+                      if (target.financeDraftId !== undefined && target.financeDraftId !== null) {
+                        unmarkFinanceDraft.mutate({
+                          projectId,
+                          entryIds: [target.id],
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                        return;
+                      }
                       unmarkBilled.mutate({
                         projectId,
                         entryIds: [target.id],
@@ -1821,13 +2015,37 @@ export function ProjectTimeTab({
         }}
       />
 
-      {canManageBilling && handoffOpen && (
-        <ProjectTimeBillingHandoffDialog
-          open={handoffOpen}
-          onOpenChange={setHandoffOpen}
+      {canManageBilling && financeDialogOpen && (
+        <ProjectTimeFinanceInvoiceDialog
+          open={financeDialogOpen}
+          onOpenChange={(next) => {
+            setFinanceDialogOpen(next);
+            if (!next) setFinanceSeedEntries(null);
+          }}
           slug={slug}
           projectId={projectId}
-          onMarked={pagination.reset}
+          projectCurrency={summary?.projectCurrency}
+          defaultClientPartyId={project?.clientPartyId ?? null}
+          entries={mergedFinanceEntries}
+          recoverableDraftEntries={recoverableFinanceDraftEntries}
+          onCompleted={pagination.reset}
+        />
+      )}
+
+      {canManageBilling && hrDialogOpen && (
+        <ProjectTimeHrPayoutDialog
+          open={hrDialogOpen}
+          onOpenChange={(next) => {
+            setHrDialogOpen(next);
+            if (!next) setHrSeedEntries(null);
+          }}
+          slug={slug}
+          projectId={projectId}
+          canManageProject={summary?.canManageProject ?? false}
+          projectCurrency={summary?.projectCurrency}
+          defaultProjectCostRate={summary?.defaultHourlyCostRate ?? null}
+          entries={mergedHrEntries}
+          onCompleted={pagination.reset}
         />
       )}
     </div>

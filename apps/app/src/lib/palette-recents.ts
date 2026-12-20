@@ -174,6 +174,8 @@ export function detailSectionKeyForPath(relativePathname: string): NavMessage | 
     if (first === 'tasks') return 'tasks';
     if (first === 'projects') return 'projects';
     if (first === 'deals') return 'deals';
+    if (first === 'contacts' && second !== 'import') return 'contacts';
+    if (first === 'companies') return 'companies';
     if (first === 'meetings' && second !== 'record') return 'meetings';
     if (first === 'social' && !STATIC_SOCIAL_SEGMENTS.has(second)) return 'social';
   }

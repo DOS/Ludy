@@ -58,7 +58,12 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
 } from './ops-pulse-model.ts';
-import { purgePayrollCloseQueries } from './payroll-close-model.ts';
+import {
+  HR_ATTENDANCE_PAY_QUERY_PREFIX,
+  HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
+  hrSelfAttendancePayScopeKey,
+  purgePayrollCloseQueries,
+} from './payroll-close-model.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
 import { hrRecruitingScopeKey } from './recruiting-model.ts';
@@ -205,6 +210,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
+    qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
     purgeOpsBranchCostQueries(qc);
     qc.removeQueries({ queryKey: ['hr', 'policies', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'assets', serverUrl, orgSlug] });
@@ -459,6 +467,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+      purgePayrollCloseQueries(qc);
       purgeOpsBranchCostQueries(qc);
     }
     if (!canOpenHrOps && !canOpenTeam) {
@@ -808,6 +817,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          role={role}
+          employeeLinked={canOpenAttendance}
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'attendance'}

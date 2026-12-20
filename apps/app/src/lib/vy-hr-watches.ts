@@ -13,6 +13,8 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'open_appraisal_cycles',
   'pli_01_window',
   'kiosk_anomaly_review',
+  'chuyen_can_near_miss',
+  'branch_cost_spike',
 ]);
 const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
   'contract_renewal',
@@ -63,6 +65,12 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/attendance' && (item.tabHint === 'kiosk_offline' || item.tabHint === 'kiosk_anomalies')) {
     return safeHrHref('/hr/attendance?tab=kiosk');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'attendance_pay') {
+    return safeHrHref('/hr/payroll?tab=attendance_pay');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
+    return safeHrHref('/hr/payroll?tab=branch_cost');
   }
   return base;
 }

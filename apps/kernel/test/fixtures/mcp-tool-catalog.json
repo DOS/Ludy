@@ -242,6 +242,24 @@
       "outputSchemaSha256": "dbd4fdfafbae460a0e1acce8d41f02b6422bd2aa6155e49e2eff7f4c68ab23aa"
     },
     {
+      "name": "ludy_email_api_messages",
+      "module": "email",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "543bfc86817a3eb05737b0d0ba86b110eb74ac90ab8e0765b6da228bd69604d0",
+      "outputSchemaSha256": "29619a40e28f3436dbda7c7d3432e01f41be2c1d8f7528549574915381bd74e2"
+    },
+    {
       "name": "ludy_email_audiences",
       "module": "email",
       "writeScope": null,
@@ -325,6 +343,24 @@
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
       "outputSchemaSha256": "537a95e8fbf9d6b00d219f3e2d5e7147a8c1118eb2f78ab32d7307e4f2f295ef"
+    },
+    {
+      "name": "ludy_email_sequences",
+      "module": "email",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
+      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
     },
     {
       "name": "ludy_email_templates",
@@ -2050,6 +2086,24 @@
       "outputSchemaSha256": "dbd4fdfafbae460a0e1acce8d41f02b6422bd2aa6155e49e2eff7f4c68ab23aa"
     },
     {
+      "name": "ludy_email_api_messages",
+      "module": "email",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "543bfc86817a3eb05737b0d0ba86b110eb74ac90ab8e0765b6da228bd69604d0",
+      "outputSchemaSha256": "29619a40e28f3436dbda7c7d3432e01f41be2c1d8f7528549574915381bd74e2"
+    },
+    {
       "name": "ludy_email_audiences",
       "module": "email",
       "writeScope": null,
@@ -2282,6 +2336,24 @@
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
       "outputSchemaSha256": "537a95e8fbf9d6b00d219f3e2d5e7147a8c1118eb2f78ab32d7307e4f2f295ef"
+    },
+    {
+      "name": "ludy_email_sequences",
+      "module": "email",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "f3248bb21200a61817a9e9117ef16e0a7e96f1ad74e6ec566b5bb73f939637a3",
+      "outputSchemaSha256": "09114338abc0fdfa2d3b042cec3d050cd2c66d4ed8070edc0cc459a50004a61b"
     },
     {
       "name": "ludy_email_template_draft_save",

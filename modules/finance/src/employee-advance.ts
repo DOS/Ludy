@@ -54,6 +54,8 @@ import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { recordVoucherPayload } from './cash-voucher.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { reversedSource } from './source-entry.ts';
 import {
   ADVANCE_ACCOUNT_CODE,
   INPUT_VAT_ACCOUNT_CODE,
@@ -768,7 +770,7 @@ async function resolvePurchaseDocsForClaim(
   ctx: QueryContext,
   legalEntityId: string,
   docIds: readonly string[],
-  options: { excludeClaimId?: string; lock?: boolean } = {},
+  options: { excludeClaimId?: string; lock?: boolean; claimDate?: string } = {},
 ): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string }>> {
   const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))].sort();
   const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string }>();
@@ -798,6 +800,23 @@ async function resolvePurchaseDocsForClaim(
   }
 
   const excludeSql = options.excludeClaimId ? sql`AND ec.id <> ${options.excludeClaimId.toLowerCase()}::uuid` : sql``;
+  const activeVoucherGuardSql = options.claimDate
+    ? sql`(
+        NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+        OR EXISTS (
+          SELECT 1
+            FROM ludy_finance.journal_entry o
+            JOIN ludy_finance.journal_entry r
+              ON r.org_id = o.org_id
+             AND r.reverses_entry_id = o.id
+           WHERE o.org_id = cv.org_id
+             AND o.source_type = ${VOUCHER_SOURCE}
+             AND o.source_id = cv.id
+             AND o.reverses_entry_id IS NULL
+             AND r.entry_date > ${options.claimDate}::date
+        )
+      )`
+    : sql`NOT ${reversedSource('cv', VOUCHER_SOURCE)}`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')
     .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
@@ -839,7 +858,19 @@ async function resolvePurchaseDocsForClaim(
       WHERE q.org_id = d.org_id
         AND q.kind = ${VOUCHER_KIND}
         AND q.command = ${VOUCHER_COMMAND}
-        AND q.status IN ('pending', 'executed')
+        AND (
+          q.status = 'pending'
+          OR (
+            q.status = 'executed'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_finance.cash_voucher cv
+              WHERE cv.org_id = q.org_id
+                AND cv.proposal_id = q.id
+                AND ${activeVoucherGuardSql}
+            )
+          )
+        )
         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
         AND pg_catalog.lower(elem ->> 'documentId') = d.id::text
     )`)
@@ -849,7 +880,19 @@ async function resolvePurchaseDocsForClaim(
       WHERE q.org_id = d.org_id
         AND q.kind = ${VOUCHER_KIND}
         AND q.command = ${VOUCHER_COMMAND}
-        AND q.status IN ('pending', 'executed')
+        AND (
+          q.status = 'pending'
+          OR (
+            q.status = 'executed'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_finance.cash_voucher cv
+              WHERE cv.org_id = q.org_id
+                AND cv.proposal_id = q.id
+                AND ${activeVoucherGuardSql}
+            )
+          )
+        )
         AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
         AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = d.id::text
     )`)
@@ -995,7 +1038,7 @@ export const expenseClaimCreate = defineCommand({
     if (linkedDocIds.length !== new Set(linkedDocIds).size) {
       throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, 'Không thể chọn trùng một chứng từ mua vào nhiều lần trong cùng một đề nghị');
     }
-    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds, { lock: true });
+    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds, { lock: true, claimDate: input.claimDate });
 
     const linkedFileIds = [...new Set(input.lines.flatMap((l) => (l.receiptFileId ? [l.receiptFileId.toLowerCase()] : [])))];
     if (linkedFileIds.length > 0) {
@@ -1249,7 +1292,7 @@ export const expenseClaimPrepare = defineCommand({
       ctx,
       legalEntityId,
       detail.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
-      { excludeClaimId: detail.id, lock: true },
+      { excludeClaimId: detail.id, lock: true, claimDate: detail.claimDate },
     );
     assertPurchaseDocLineBounds(evaluated.lines, prepareDocMap);
 
@@ -1449,7 +1492,7 @@ export const expenseClaimApprove = defineCommand({
       ctx,
       legalEntityId,
       evaluated.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
-      { excludeClaimId: lockedClaim.id, lock: true },
+      { excludeClaimId: lockedClaim.id, lock: true, claimDate: payload.date },
     );
     assertPurchaseDocLineBounds(evaluated.lines, docMap);
 

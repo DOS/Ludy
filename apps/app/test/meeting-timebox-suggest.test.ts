@@ -266,3 +266,208 @@ describe('describeSlotConflicts', () => {
     expect(selfExcluded.reasons).toContain('meeting');
   });
 });
+
+describe('meeting timebox suggest hardening (#10455)', () => {
+  const tuesdayEight = Date.parse('2027-06-08T08:00:00+07:00');
+  const base = {
+    nowMs: tuesdayEight,
+    timeZone: 'Asia/Ho_Chi_Minh',
+    durationMinutes: 30,
+    calendarItemsByDay: {},
+  };
+
+  it('rejects impossible Gregorian dates for startDay, preferredDay and describeSlotConflicts', () => {
+    for (const bad of ['2027-02-30', '2027-00-10', '2027-04-31', '2027-13-01', '2027-06-00']) {
+      const slots = findNextFreeTimeboxSlots({ ...base, startDay: bad, preferredDay: bad, maxSuggestions: 6 });
+      expect(slots.length).toBeGreaterThan(0);
+      for (const slot of slots) {
+        expect(slot.day).not.toBe(bad);
+        expect(slot.day >= '2027-06-08').toBe(true);
+      }
+      expect(slots[0]).toMatchObject({ day: '2027-06-08', labelKind: 'today' });
+      expect(
+        describeSlotConflicts({ day: bad, startTime: '09:00', durationMinutes: 30, calendarItemsByDay: {} }),
+      ).toEqual({ holiday: null, reasons: [], overlapsTodoCount: 0 });
+    }
+  });
+
+  it('accepts a real leap day as preferredDay', () => {
+    const slots = findNextFreeTimeboxSlots({
+      ...base,
+      nowMs: Date.parse('2028-02-28T08:00:00+07:00'),
+      preferredDay: '2028-02-29',
+      maxSuggestions: 1,
+    });
+    expect(slots[0]).toMatchObject({ day: '2028-02-29', labelKind: 'tomorrow' });
+  });
+
+  it('never throws on a non-finite or out-of-range nowMs', () => {
+    for (const nowMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 8.64e15, -8.64e15, 8.64e15 + 1]) {
+      expect(() => findNextFreeTimeboxSlots({ ...base, nowMs })).not.toThrow();
+      const slots = findNextFreeTimeboxSlots({ ...base, nowMs });
+      expect(slots.length).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('keeps caps when maxDays or maxSuggestions are not finite', () => {
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const slots = findNextFreeTimeboxSlots({ ...base, startDay: '2027-06-08', maxSuggestions: value, maxDays: value });
+      expect(slots).toHaveLength(3);
+      expect(slots[0]).toMatchObject({ day: '2027-06-08', startTime: '09:00' });
+    }
+  });
+
+  it('ignores items with non-finite minutes and clamps a 23:55 item within the day', () => {
+    const items: MyWorkCalendarItem[] = [
+      makeCalendarItem({
+        id: 'm-nan',
+        source: 'meeting',
+        kind: 'meeting',
+        day: '2027-06-08',
+        startTime: '09:00',
+        endTime: '10:00',
+        startMin: Number.NaN,
+        endMin: 10 * 60,
+      }),
+      makeCalendarItem({
+        id: 'm-inf',
+        source: 'meeting',
+        kind: 'meeting',
+        day: '2027-06-08',
+        startTime: '09:00',
+        endTime: '10:00',
+        startMin: 9 * 60,
+        endMin: Number.POSITIVE_INFINITY,
+      }),
+      makeCalendarItem({
+        id: 'm-late',
+        source: 'meeting',
+        kind: 'meeting',
+        day: '2027-06-08',
+        startTime: '23:55',
+        endTime: '23:59',
+        startMin: 23 * 60 + 55,
+        endMin: 23 * 60 + 59,
+      }),
+    ];
+    const slots = findNextFreeTimeboxSlots({
+      ...base,
+      startDay: '2027-06-08',
+      calendarItemsByDay: { '2027-06-08': items },
+      maxSuggestions: 1,
+    });
+    expect(slots[0]).toMatchObject({ day: '2027-06-08', startTime: '09:00', endTime: '09:30' });
+
+    const late = describeSlotConflicts({
+      day: '2027-06-08',
+      startTime: '23:30',
+      durationMinutes: 15,
+      calendarItemsByDay: { '2027-06-08': items },
+    });
+    expect(late.reasons).toEqual([]);
+    const lateOverlap = describeSlotConflicts({
+      day: '2027-06-08',
+      startTime: '23:50',
+      durationMinutes: 15,
+      calendarItemsByDay: { '2027-06-08': items },
+    });
+    expect(lateOverlap.reasons).toEqual(['meeting']);
+  });
+
+  it('anchors a stale startDay to the current day so its slots are labelled today', () => {
+    const slots = findNextFreeTimeboxSlots({ ...base, startDay: '2027-06-07', maxSuggestions: 6, maxDays: 2 });
+    expect(slots[0]).toMatchObject({ day: '2027-06-08', labelKind: 'today' });
+    expect(slots.every((s) => s.day === '2027-06-08' ? s.labelKind === 'today' : s.labelKind === 'tomorrow')).toBe(
+      true,
+    );
+    // maxDays counts from the anchored day, not the stale one, so the window still reaches tomorrow.
+    const wide = findNextFreeTimeboxSlots({
+      ...base,
+      startDay: '2027-06-07',
+      maxDays: 2,
+      calendarItemsByDay: {
+        '2027-06-08': [
+          makeCalendarItem({
+            id: 'busy',
+            source: 'calendar',
+            kind: 'time_off',
+            day: '2027-06-08',
+            startTime: '00:00',
+            endTime: '23:59',
+            startMin: 0,
+            endMin: 24 * 60,
+          }),
+        ],
+      },
+      maxSuggestions: 1,
+    });
+    expect(wide[0]).toMatchObject({ day: '2027-06-09', labelKind: 'tomorrow' });
+  });
+
+  it('never reads inherited keys from calendarItemsByDay or crashes on non-array values', () => {
+    const byDay = Object.create({ '2027-06-08': [{ bogus: true }] }) as Record<string, readonly MyWorkCalendarItem[]>;
+    (byDay as Record<string, unknown>)['2027-06-09'] = 'not-an-array';
+    const slots = findNextFreeTimeboxSlots({ ...base, startDay: '2027-06-08', calendarItemsByDay: byDay, maxDays: 2 });
+    expect(slots[0]).toMatchObject({ day: '2027-06-08', startTime: '09:00' });
+    expect(
+      describeSlotConflicts({ day: '2027-06-09', startTime: '09:00', durationMinutes: 30, calendarItemsByDay: byDay }),
+    ).toEqual({ holiday: null, reasons: [], overlapsTodoCount: 0 });
+  });
+
+  it('excludes a todo whose id is passed with surrounding whitespace and other case', () => {
+    const todoItem = makeCalendarItem({
+      id: 'todo:self',
+      source: 'todo',
+      kind: 'todo',
+      day: '2027-06-08',
+      startTime: '09:00',
+      endTime: '09:30',
+      startMin: 9 * 60,
+      endMin: 9 * 60 + 30,
+      todo: { id: 'Todo-Self' } as NonNullable<MyWorkCalendarItem['todo']>,
+    });
+    const slots = findNextFreeTimeboxSlots({
+      ...base,
+      startDay: '2027-06-08',
+      calendarItemsByDay: { '2027-06-08': [todoItem] },
+      excludeTodoId: '  todo-self \n',
+      maxSuggestions: 1,
+    });
+    expect(slots[0]).toMatchObject({ startTime: '09:00' });
+    const summary = describeSlotConflicts({
+      day: '2027-06-08',
+      startTime: '09:00',
+      durationMinutes: 30,
+      calendarItemsByDay: { '2027-06-08': [todoItem] },
+      excludeTodoId: ' TODO-SELF ',
+    });
+    expect(summary.overlapsTodoCount).toBe(0);
+    const blank = describeSlotConflicts({
+      day: '2027-06-08',
+      startTime: '09:00',
+      durationMinutes: 30,
+      calendarItemsByDay: { '2027-06-08': [todoItem] },
+      excludeTodoId: '   ',
+    });
+    expect(blank.overlapsTodoCount).toBe(1);
+  });
+
+  it('ignores a startDay beyond the one-year horizon', () => {
+    const slots = findNextFreeTimeboxSlots({ ...base, startDay: '9999-12-31', maxSuggestions: 1 });
+    expect(slots[0]).toMatchObject({ day: '2027-06-08', labelKind: 'today' });
+  });
+
+  it('ignores a preferredDay beyond the one-year horizon', () => {
+    for (const far of ['9999-12-31', '2030-06-10']) {
+      const slots = findNextFreeTimeboxSlots({ ...base, startDay: '2027-06-08', preferredDay: far, maxSuggestions: 1 });
+      expect(slots[0]).toMatchObject({ day: '2027-06-08', startTime: '09:00' });
+    }
+    const nearSlots = findNextFreeTimeboxSlots({
+      ...base,
+      startDay: '2027-06-08',
+      preferredDay: '2027-12-14',
+      maxSuggestions: 1,
+    });
+    expect(nearSlots[0]).toMatchObject({ day: '2027-12-14', labelKind: 'upcoming' });
+  });
+});

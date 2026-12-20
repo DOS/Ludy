@@ -18,11 +18,13 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
+import { MessengerVyThreadPackagerDialog } from '../components/messenger/messenger-vy-thread-packager-dialog.tsx';
 import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thread-note-dialog.tsx';
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
 import { TaskFromMessengerMessageDialog } from '../components/messenger/task-from-message-dialog.tsx';
@@ -118,6 +120,12 @@ export function MessengerPage() {
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
   });
+  const [vyPackagerState, setVyPackagerState] = useState<{
+    open: boolean;
+    rootMessageId?: string | undefined;
+  }>({
+    open: false,
+  });
   const [threadReplies, setThreadReplies] = useState<readonly MessengerMessageView[]>([]);
   const handleThreadRepliesChange = useCallback((next: readonly MessengerMessageView[]) => {
     setThreadReplies((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
@@ -137,6 +145,7 @@ export function MessengerPage() {
       setSearchQuery('');
       setTaskDialogMessage(null);
       setSaveNoteState({ open: false });
+      setVyPackagerState({ open: false });
       setThreadReplies([]);
       setMobilePane(search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels');
       setLiveAnnouncement('');
@@ -471,6 +480,7 @@ export function MessengerPage() {
   const canCreateChannel = canParticipate;
   const canCreateTask = canParticipate && projectsEnabled;
   const canSaveNote = canParticipate && notesEnabled;
+  const canPackageThread = canParticipate && projectsEnabled;
   const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
   const hasObjectFilter = Boolean(search.objectType && search.objectId);
   const effectiveMobilePane: MobilePane =
@@ -576,6 +586,20 @@ export function MessengerPage() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {canPackageThread ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setVyPackagerState({ open: true })}
+                      aria-label={t('vyPackager.trigger')}
+                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
+                      data-testid="messenger-channel-vy-packager-trigger"
+                    >
+                      <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-proposal" />
+                      <span className="hidden sm:inline">{t('vyPackager.trigger')}</span>
+                    </Button>
+                  ) : null}
                   {canSaveNote ? (
                     <Button
                       type="button"
@@ -768,6 +792,7 @@ export function MessengerPage() {
               canSend={canSend}
               canCreateTask={canCreateTask}
               canSaveNote={canSaveNote}
+              canPackageThread={canPackageThread}
               projectsEnabled={projectsEnabled}
               cardPreviews={cardPreviews}
               canUseVy={canUseVy}
@@ -780,6 +805,7 @@ export function MessengerPage() {
               }
               onCreateTask={(target) => setTaskDialogMessage(target)}
               onSaveThreadNote={(rootMessageId) => setSaveNoteState({ open: true, rootMessageId })}
+              onOpenVyPackager={(rootMessageId) => setVyPackagerState({ open: true, rootMessageId })}
               onThreadRepliesChange={handleThreadRepliesChange}
               onEditMessage={(messageId, body) => editMessage.mutate({ messageId, body })}
               onDeleteMessage={(messageId) => deleteMessage.mutate({ messageId })}
@@ -834,6 +860,20 @@ export function MessengerPage() {
           channel={activeChannel}
           rootMessageId={saveNoteState.rootMessageId}
           projectsEnabled={projectsEnabled}
+        />
+      ) : null}
+
+      {activeChannel && projectsEnabled ? (
+        <MessengerVyThreadPackagerDialog
+          open={vyPackagerState.open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setVyPackagerState({ open: false });
+          }}
+          slug={slug}
+          channel={activeChannel}
+          rootMessageId={vyPackagerState.rootMessageId}
+          projectsEnabled={projectsEnabled}
+          notesEnabled={notesEnabled}
         />
       ) : null}
     </div>

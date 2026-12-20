@@ -52,6 +52,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
   'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',
+  'ludy_email.webhook_delivery': 'an outbound External Email API webhook delivery queue and PII-minimal log row: runtime machinery (#10370)',
+  'ludy_email.webhook_endpoint': 'outbound External Email API webhook endpoints with broker-sealed HMAC secrets (secret_envelope): definer-only credentials (#10370)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
   'ludy_social.listening_source_secret': 'the sealed webhook signing secret of a BYO social listening source: a credential, definer-only (#9894)',

@@ -24,11 +24,23 @@ import {
   projectsMessengerCardPreview,
   projectsTaskFromMessengerMessage,
 } from './messenger-bridge.ts';
+import {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
+  projectMessengerThreadActionsQueries,
+  projectsMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
+} from './messenger-thread-actions.ts';
 export {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
   projectMessengerBridgeCommands,
   projectMessengerBridgeQueries,
+  projectMessengerThreadActionsQueries,
   projectsMessengerCardPreview,
+  projectsMessengerThreadActionsSource,
   projectsTaskFromMessengerMessage,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
 };
 import {
   projectsCashGapBriefInputs,
@@ -104,11 +116,53 @@ export {
   type ProjectExpenseCostAuditSource,
 };
 import {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+} from './time-billing-audit.ts';
+export {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+};
+import {
   projectRetainerAdvisorInputs,
   projectRetainerCommands,
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCommands,
+  projectChangeOrderCreate,
+  projectChangeOrderGet,
+  projectChangeOrderList,
+  projectChangeOrderQueries,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderUpdate,
+} from './change-orders.ts';
+export {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCreate,
+  projectChangeOrderGet,
+  projectChangeOrderList,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderUpdate,
+};
+import {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+} from './change-order-draft.ts';
+export {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+};
 import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
@@ -187,6 +241,20 @@ import {
   type EmailSequenceEligibilityResult,
   type PartyProjectProgressInput,
 } from './party-summary.ts';
+import {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+} from './client-delivery-brief.ts';
+export {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+};
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -1006,6 +1074,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
   ...projectMessengerBridgeCommands,
+  ...projectChangeOrderCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1059,6 +1128,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
   ...projectTimesheetBridgeQueries,
+  ...projectTimeBillingAuditQueries,
   projectBudgetRetainerRollover,
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
@@ -1076,5 +1146,9 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCrmKickoffQueries,
   ...projectCrmKickoffAdvisorQueries,
   ...projectMessengerBridgeQueries,
+  ...projectMessengerThreadActionsQueries,
   ...projectPartySummaryQueries,
+  ...projectChangeOrderQueries,
+  ...projectChangeOrderDraftQueries,
+  ...projectClientDeliveryBriefQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

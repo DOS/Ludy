@@ -337,4 +337,111 @@ describe('handleSignDriveImportStart / Status (RPC)', () => {
     ).rejects.toBeInstanceOf(DomainError);
     expect(query).not.toHaveBeenCalled();
   });
+
+  it('enforces kernel.file.upload.admit before putFile for source DOCX uploads with detected variables (#10561)', async () => {
+    const store = makeStore();
+    const pdfSha = sha256Hex(PDF_BYTES);
+    const docxSha = sha256Hex(DOCX_BYTES);
+    const metaBytes = new TextEncoder().encode(JSON.stringify({ filename: 'Mau hop dong.pdf' }));
+    const metaSha = sha256Hex(metaBytes);
+    await store.put(signDriveImportBlobKey(ORG_ID, pdfSha), PDF_BYTES, 'application/pdf');
+    await store.put(signDriveImportBlobKey(ORG_ID, docxSha), DOCX_BYTES, GOOGLE_DRIVE_DOCX_MIME);
+    await store.put(signDriveImportBlobKey(ORG_ID, metaSha), metaBytes, 'application/json');
+
+    const executed: Array<{ command: string; input: Record<string, unknown> }> = [];
+    const statusPayload: SignDriveImportStatus = {
+      status: 'completed',
+      jobId: '66666666-6666-4666-8666-666666666666',
+      sourceKind: 'docx',
+      pdfSha256: pdfSha,
+      pdfStorageKey: signDriveImportBlobKey(ORG_ID, pdfSha),
+      pdfSizeBytes: PDF_BYTES.byteLength,
+      pageCount: 2,
+      metaSha256: metaSha,
+      metaStorageKey: signDriveImportBlobKey(ORG_ID, metaSha),
+      inputDocxSha256: docxSha,
+      inputDocxStorageKey: signDriveImportBlobKey(ORG_ID, docxSha),
+      warnings: [],
+      detectedVariables: ['ten_cong_ty'],
+      errorCode: null,
+    };
+
+    const result = await handleSignDriveImportStatus({
+      runtime: {
+        query: async <O = unknown>() => statusPayload as O,
+        execute: async <O = unknown>(command: string, input: unknown) => {
+          executed.push({ command, input: input as Record<string, unknown> });
+          if (command === 'kernel.file.ingest') {
+            const inp = input as Record<string, unknown>;
+            return {
+              fileId:
+                inp.source === 'sign_template_docx'
+                  ? '77777777-7777-4777-8777-777777777777'
+                  : '55555555-5555-4555-8555-555555555555',
+              duplicate: false,
+            } as O;
+          }
+          return { ok: true } as O;
+        },
+      },
+      store,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      jobId: '66666666-6666-4666-8666-666666666666',
+    });
+
+    expect(result.status).toBe('completed');
+    expect(executed.map((e) => e.command)).toEqual([
+      'kernel.file.upload.admit',
+      'kernel.file.upload.admit',
+      'kernel.file.ingest',
+      'kernel.file.ingest',
+    ]);
+    expect(executed[1]?.input).toEqual({
+      sizeBytes: DOCX_BYTES.byteLength,
+      sha256: docxSha,
+    });
+  });
+
+  it('aborts openStream immediately when jobSignal is already aborted (#10561)', async () => {
+    const store = makeStore();
+    const controller = new AbortController();
+    controller.abort(new DOMException('Job cancelled', 'AbortError'));
+    let openStreamError: unknown = null;
+
+    const res = await runSignDriveImportJob(
+      {
+        runtime: {
+          appOn: async () => true,
+          query: async <O = unknown>() =>
+            ({
+              keyId: 'k1',
+              envelope: Buffer.from('sealed').toString('base64'),
+              provider: 'google_meet',
+              externalAccount: 'user@example.test',
+            }) as O,
+          execute: async <O = unknown>() => ({ ok: true }) as O,
+        },
+        broker: FAKE_BROKER,
+        store,
+        extract: { extract: vi.fn() } as unknown as ExtractClient,
+        adapters: { google_meet: FAKE_ADAPTER },
+        download: async (opts) => {
+          try {
+            await opts.openStream?.('https://www.googleapis.com/drive/v3/files/x', {}, 1024, opts.signal);
+          } catch (err) {
+            openStreamError = err;
+            throw err;
+          }
+          throw new Error('should have aborted');
+        },
+      },
+      { orgId: ORG_ID, targetKind: 'sign_drive_import', jobId: JOB_ID, connectionId: CONN_ID, fileId: FILE_ID },
+      0,
+      controller.signal,
+    );
+
+    expect(res.status).toBe('failed');
+    expect(openStreamError).toBeInstanceOf(Error);
+  });
 });

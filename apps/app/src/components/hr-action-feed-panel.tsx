@@ -176,6 +176,10 @@ export function HrActionFeedPanel({
         return t('brief.kioskOfflinePending', { count });
       case 'kioskAnomalyReview':
         return t('brief.kioskAnomalyReview', { count });
+      case 'chuyenCanNearMiss':
+        return t('brief.chuyenCanNearMiss', { count });
+      case 'branchCostSpike':
+        return t('brief.branchCostSpike', { count });
     }
   };
 

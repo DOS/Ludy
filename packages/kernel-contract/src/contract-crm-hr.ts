@@ -32,6 +32,16 @@ import {
   zHrAttendanceBonusPolicyRef,
   zHrAttendanceBonusPolicyUpdate,
   zHrAttendanceBonusPolicyView,
+  zHrAttendancePayPreviewAsk,
+  zHrAttendancePayPreviewResult,
+  zHrBranchPayrollCostAsk,
+  zHrBranchPayrollCostExportAsk,
+  zHrBranchPayrollCostExportResult,
+  zHrBranchPayrollCostResult,
+  zHrRunSyncAttendancePay,
+  zHrRunSyncAttendancePayResult,
+  zHrSelfAttendancePayAsk,
+  zHrSelfAttendancePayResult,
 } from './hr-stage39a.ts';
 import { z } from 'zod';
 import {
@@ -316,6 +326,8 @@ import {
   zDealCreate,
   zDealDelete,
   zDealDeleted,
+  zDealImportCsvInput,
+  zDealImportCsvResult,
   zDealListQuery,
   zDealMove,
   zDealPage,
@@ -1357,6 +1369,8 @@ export const crmContract = {
     update: oc.input(zDealUpdate).output(zDeal),
     move: oc.input(zDealMove).output(zDeal),
     delete: oc.input(zDealDelete).output(zDealDeleted),
+    // Batch Deals CSV import (#10560): up to 200 rows in one transaction with optional missing-party creation and duplicate skip.
+    importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
   },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {
@@ -1579,6 +1593,9 @@ export const hrContract = {
         submit: oc.input(zHrSelfAttendanceCorrectionSubmit).output(zHrAttendanceCorrectionActionResult),
         cancel: oc.input(zHrAttendanceCorrectionRef).output(zHrAttendanceCorrectionActionResult),
       },
+    },
+    attendancePay: {
+      get: oc.input(zHrSelfAttendancePayAsk).output(zHrSelfAttendancePayResult),
     },
     kiosk: {
       pin: {
@@ -2022,6 +2039,7 @@ export const hrContract = {
       syncOvertime: oc.input(zHrRunRef).output(zHrRunWritten),
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
       syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
+      syncAttendancePay: oc.input(zHrRunSyncAttendancePay).output(zHrRunSyncAttendancePayResult),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
       variance: oc.input(zHrPayrollVarianceQuery).output(zHrPayrollVarianceView),
       varianceDigest: oc.input(zHrPayrollVarianceDigestAsk).output(zHrPayrollVarianceDigestResult),
@@ -2037,6 +2055,13 @@ export const hrContract = {
       create: oc.input(zHrAttendanceBonusPolicyCreate).output(zHrAttendanceBonusPolicyActionResult),
       update: oc.input(zHrAttendanceBonusPolicyUpdate).output(zHrAttendanceBonusPolicyActionResult),
       archive: oc.input(zHrAttendanceBonusPolicyRef).output(zHrAttendanceBonusPolicyActionResult),
+    },
+    attendancePay: {
+      preview: oc.input(zHrAttendancePayPreviewAsk).output(zHrAttendancePayPreviewResult),
+    },
+    branchCost: {
+      get: oc.input(zHrBranchPayrollCostAsk).output(zHrBranchPayrollCostResult),
+      exportXlsx: oc.input(zHrBranchPayrollCostExportAsk).output(zHrBranchPayrollCostExportResult),
     },
     kpiCommissions: {
       list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),

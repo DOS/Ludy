@@ -2,7 +2,8 @@
 // Catch-up box for a meeting reader who missed the meeting (#5130, L33):
 //   - "Việc của bạn" (`yourItems`), built deterministically in code and shown even with AI off
 //   - "Cập nhật nhanh cho tôi" (`write`), Vy's ephemeral cited lines over published minutes only, scrolling smoothly to cited decisions/items.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type CatchUpAnswer, type CatchUpCitation, type CatchUpStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -10,6 +11,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import {
   classifyCatchUpUrgency,
   copyAnalyticsText,
@@ -35,6 +37,25 @@ const CATCH_UP_RUN_CODES = [
   'VY_RUN_BUSY',
 ] as const;
 
+const TERMINAL_CATCH_UP_CODES = new Set<string>([
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+  'VY_NOT_ALLOWED',
+  'CATCH_UP_OFF',
+  'CATCH_UP_NOT_PUBLISHED',
+  'CATCH_UP_REDACTED',
+]);
+
+function thrownErrorCodeOf(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as { code?: unknown; data?: { code?: unknown } | null };
+  if (typeof record.code === 'string' && record.code.length > 0) return record.code;
+  if (record.data && typeof record.data === 'object' && typeof record.data.code === 'string' && record.data.code.length > 0) {
+    return record.data.code;
+  }
+  return null;
+}
+
 export const catchUpRunCodeOf = (code: string | null): (typeof CATCH_UP_RUN_CODES)[number] | 'default' =>
   CATCH_UP_RUN_CODES.find((c) => c === code) ?? 'default';
 
@@ -42,7 +63,7 @@ function scrollToCatchUpTarget(elementId: string): void {
   if (typeof document === 'undefined') return;
   const el = document.getElementById(elementId);
   if (!el) return;
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.scrollIntoView?.({ behavior: scrollBehavior(), block: 'center' });
   if (el instanceof HTMLElement) {
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
     el.focus({ preventScroll: true });
@@ -96,6 +117,11 @@ export function CatchUpResult({ answer }: { answer: CatchUpAnswer }) {
   );
 }
 
+interface CatchUpRunVars {
+  meetingId: string;
+  epoch: number;
+}
+
 // Keyed by `meetingId` so current-session Vy lines and copy feedback reset cleanly when switching meetings.
 function MeetingCatchUpPanel({
   meetingId,
@@ -108,18 +134,117 @@ function MeetingCatchUpPanel({
 }) {
   const t = useTranslations('meetings.catchUp');
   const f = useFormat();
-  const run = useMutation({ mutationFn: () => orpc.meetings.catchUp.write.call({ meetingId }) });
+  const queryClient = useQueryClient();
+  const resultRegionId = useId();
   const copy = useCopyFeedback(copyAnalyticsText);
+
+  const mountedRef = useRef(true);
+  const meetingIdRef = useRef(meetingId);
+  const availableRef = useRef(status.available);
+  availableRef.current = status.available;
+  const prevAvailableRef = useRef(status.available);
+  const runEpochRef = useRef(0);
+  const runLockRef = useRef(false);
+
+  const [trackedMeetingId, setTrackedMeetingId] = useState(meetingId);
+  const [answer, setAnswer] = useState<{ meetingId: string; value: CatchUpAnswer } | null>(null);
+  const [runError, setRunError] = useState<{ meetingId: string; error: unknown } | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+
+  if (trackedMeetingId !== meetingId) {
+    setTrackedMeetingId(meetingId);
+    setAnswer(null);
+    setRunError(null);
+    setIsRunning(false);
+  }
+
+  const run = useMutation<CatchUpAnswer, unknown, CatchUpRunVars>({
+    mutationFn: ({ meetingId: targetMeetingId }) => orpc.meetings.catchUp.write.call({ meetingId: targetMeetingId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || !availableRef.current || meetingIdRef.current !== vars.meetingId || runEpochRef.current !== vars.epoch) {
+        return;
+      }
+      setAnswer(null);
+      setRunError(null);
+    },
+    onSuccess: (data, vars) => {
+      if (!mountedRef.current || !availableRef.current || meetingIdRef.current !== vars.meetingId || runEpochRef.current !== vars.epoch) {
+        return;
+      }
+      setAnswer({ meetingId: vars.meetingId, value: data });
+      setRunError(null);
+    },
+    onError: (error, vars) => {
+      if (!mountedRef.current || !availableRef.current || meetingIdRef.current !== vars.meetingId || runEpochRef.current !== vars.epoch) {
+        return;
+      }
+      setAnswer(null);
+      setRunError({ meetingId: vars.meetingId, error });
+    },
+    onSettled: (data, error, vars) => {
+      if (meetingIdRef.current !== vars.meetingId || runEpochRef.current !== vars.epoch) return;
+      runLockRef.current = false;
+      if (!mountedRef.current) return;
+      setIsRunning(false);
+      const terminalCode = data?.state === 'failed' ? data.errorCode : thrownErrorCodeOf(error);
+      if (terminalCode !== null && TERMINAL_CATCH_UP_CODES.has(terminalCode)) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.catchUp.status.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
+          exact: true,
+        });
+      }
+    },
+  });
+
+  const runResetRef = useRef(run.reset);
+  useEffect(() => {
+    runResetRef.current = run.reset;
+  }, [run.reset]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runEpochRef.current += 1;
+      runLockRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (meetingIdRef.current === meetingId) return;
+    meetingIdRef.current = meetingId;
+    runEpochRef.current += 1;
+    runLockRef.current = false;
+    setAnswer(null);
+    setRunError(null);
+    setIsRunning(false);
+    runResetRef.current();
+  }, [meetingId]);
+
+  useEffect(() => {
+    const wasAvailable = prevAvailableRef.current;
+    prevAvailableRef.current = status.available;
+    if (wasAvailable && !status.available) {
+      runEpochRef.current += 1;
+      runLockRef.current = false;
+      setAnswer(null);
+      setRunError(null);
+      setIsRunning(false);
+      runResetRef.current();
+    }
+  }, [status.available]);
 
   const hasYourItems = status.yourItems.length > 0;
   const showBlockedNote = !status.available && (status.reason === 'forbidden' || status.reason === 'paused' || status.reason === 'budget');
-  const answer = run.data;
-  const hasVyLines = answer?.state === 'written' && answer.lines.length > 0;
+  const activePending = isRunning && trackedMeetingId === meetingId;
+  const activeAnswer = answer !== null && answer.meetingId === meetingId ? answer.value : null;
+  const activeError = runError !== null && runError.meetingId === meetingId ? runError.error : null;
+  const hasVyLines = activeAnswer?.state === 'written' && activeAnswer.lines.length > 0;
   const totalEstimateTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
 
   const checklistText = formatCatchUpChecklist(status.yourItems, {
     todayIso,
-    vyAnswer: answer,
+    vyAnswer: activeAnswer ?? undefined,
     labels: {
       title: t('title'),
       yourItemsTitle: t('yourItemsTitle'),
@@ -134,6 +259,30 @@ function MeetingCatchUpPanel({
       citeItem: t('citeItem'),
     },
   });
+
+  const prevChecklistTextRef = useRef(checklistText);
+  const resetCopy = copy.reset;
+  useEffect(() => {
+    if (prevChecklistTextRef.current === checklistText) return;
+    prevChecklistTextRef.current = checklistText;
+    resetCopy();
+  }, [checklistText, resetCopy]);
+
+  const handleRun = () => {
+    if (!mountedRef.current || !availableRef.current) return;
+    if (meetingIdRef.current !== meetingId) {
+      meetingIdRef.current = meetingId;
+      runEpochRef.current += 1;
+      runLockRef.current = false;
+    }
+    if (runLockRef.current || activePending) return;
+    runLockRef.current = true;
+    const epoch = ++runEpochRef.current;
+    setAnswer(null);
+    setRunError(null);
+    setIsRunning(true);
+    run.mutate({ meetingId, epoch });
+  };
 
   const renderUrgencyBadge = (urgency: CatchUpUrgency) => {
     if (urgency === 'overdue') {
@@ -219,12 +368,14 @@ function MeetingCatchUpPanel({
               size="sm"
               variant="outline"
               className="max-md:min-h-11"
-              loading={run.isPending}
-              disabled={run.isPending}
-              onClick={() => run.mutate()}
+              loading={activePending}
+              disabled={activePending}
+              aria-controls={resultRegionId}
+              aria-busy={activePending}
+              onClick={handleRun}
               data-testid="catch-up-button"
             >
-              {answer ? t('restart') : t('button')}
+              {activeAnswer ? t('restart') : t('button')}
             </Button>
             {status.estimate && totalEstimateTokens !== null && (
               <span className="text-xs text-muted-foreground" data-testid="catch-up-estimate">
@@ -234,10 +385,18 @@ function MeetingCatchUpPanel({
               </span>
             )}
           </div>
-          <div role="status" aria-live="polite" className="space-y-2 empty:mb-0" data-testid="catch-up-live">
-            {run.isPending && <p className="text-xs text-muted-foreground">{t('running')}</p>}
-            {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-            {answer && <CatchUpResult answer={answer} />}
+          <div id={resultRegionId} className="space-y-2">
+            <div role="status" aria-live="polite" className={activePending ? undefined : 'sr-only'} data-testid="catch-up-live">
+              {activePending ? (
+                <p className="text-xs text-muted-foreground">{t('running')}</p>
+              ) : activeAnswer?.state === 'written' ? (
+                <span>{t('fromVy')}</span>
+              ) : activeAnswer?.state === 'none' ? (
+                <span>{t('empty')}</span>
+              ) : null}
+            </div>
+            {activeError !== null && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+            {activeAnswer !== null && <CatchUpResult answer={activeAnswer} />}
           </div>
         </div>
       )}
@@ -254,7 +413,7 @@ function MeetingCatchUpPanel({
 /** Reader-only catch-up panel showing code-built "Việc của bạn" and Vy's cited summary. */
 export function MeetingCatchUp({ meetingId, today }: { meetingId: string; today?: string }) {
   const statusQuery = useQuery({ ...orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
-  const status: CatchUpStatus | undefined = statusQuery.data;
+  const status: CatchUpStatus | undefined = statusQuery.data && statusQuery.data.meetingId === meetingId ? statusQuery.data : undefined;
   if (!status) return null;
   // The card is mounted for readers only (meeting-results.tsx), and the recorder is shown nothing here (#7431).
   if (status.reason === 'is_recorder' || status.reason === 'not_published' || status.reason === 'redacted') return null;

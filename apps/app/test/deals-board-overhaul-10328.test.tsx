@@ -233,12 +233,17 @@ describe('Deals board UX overhaul (#10328)', () => {
     setActiveLocale('vi');
   });
 
-  it('enables full-bleed workspace layout for /deals paths and ignores unrelated paths', () => {
+  it('enables full-bleed workspace layout for /deals, /contacts, and /companies paths and ignores unrelated paths', () => {
     expect(isFullBleedWorkspacePath('/acme/deals')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/deals/')).toBe(true);
     expect(isFullBleedWorkspacePath('/acme/deals/123')).toBe(true);
     expect(isFullBleedWorkspacePath('/o/acme/deals')).toBe(true);
-    expect(isFullBleedWorkspacePath('/acme/contacts')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/contacts')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/contacts/123')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/contacts/import')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/companies')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/companies/123')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/companies-archive')).toBe(false);
     expect(isFullBleedWorkspacePath('/acme/deals-archive')).toBe(false);
   });
 

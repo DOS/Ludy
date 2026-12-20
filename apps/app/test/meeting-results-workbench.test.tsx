@@ -18,6 +18,7 @@ import {
   isActionItemMine,
   isActionItemOverdue,
   isActionItemPending,
+  isValidIsoDay,
   matchesActionItemBucket,
   resolveActionItemAssignee,
   selectCopyableChecklistItems,
@@ -428,6 +429,329 @@ describe('meeting-results-workbench pure helpers (#9707)', () => {
         members: ORG_MEMBERS,
       }),
     ).toBe('');
+  });
+});
+
+describe('meeting-results-workbench hardening (#10545)', () => {
+  const MIXED_UUID_LOWER = 'aabbccdd-1111-4111-8111-111111111111';
+  const MIXED_UUID_UPPER = 'AABBCCDD-1111-4111-8111-111111111111';
+  const UNKNOWN_UUID = '99999999-aaaa-4999-8999-999999999999';
+
+  it('validates strict Gregorian calendar dates and falls back to vietnamToday on invalid today', () => {
+    // Valid Gregorian calendar dates including leap years (including year < 100).
+    expect(isValidIsoDay('2026-12-18')).toBe(true);
+    expect(isValidIsoDay('2024-02-29')).toBe(true);
+    expect(isValidIsoDay('2000-02-29')).toBe(true);
+    expect(isValidIsoDay('0004-02-29')).toBe(true);
+    expect(isValidIsoDay('0001-01-01')).toBe(true);
+    expect(isValidIsoDay('9999-12-31')).toBe(true);
+
+    // Impossible Gregorian calendar dates and malformed strings.
+    for (const invalid of [
+      '2026-02-31',
+      '2026-02-29',
+      '1900-02-29',
+      '0001-02-29',
+      '2026-04-31',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-01-00',
+      '0000-00-00',
+      '0000-01-01',
+      '2026-1-5',
+      ' 2026-12-18 ',
+      '',
+      'not-a-date',
+    ]) {
+      expect(isValidIsoDay(invalid)).toBe(false);
+    }
+
+    // Impossible due dates are never marked overdue even when lexicographically < today.
+    const today = '2026-12-18';
+    for (const impossible of ['2026-02-31', '2026-04-31', '2026-13-01', '0000-00-00']) {
+      expect(isActionItemOverdue(makeItem(`bad-${impossible}`, { whenDate: impossible }), today)).toBe(false);
+    }
+
+    // Invalid today falls back cleanly to vietnamToday() (UTC+7).
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-17T18:00:00.000Z')); // 2026-12-18 01:00 VN
+      const yesterdayItem = makeItem('y', { whenDate: '2026-12-17' });
+      const todayItem = makeItem('t', { whenDate: '2026-12-18' });
+
+      for (const badToday of ['', 'not-a-date', '2026-02-31', '0000-00-00']) {
+        expect(isActionItemOverdue(yesterdayItem, badToday)).toBe(true);
+        expect(isActionItemOverdue(todayItem, badToday)).toBe(false);
+        expect(summarizeActionItems([yesterdayItem, todayItem], null, badToday).overdue).toBe(1);
+        expect(
+          filterActionItems([yesterdayItem, todayItem], { bucket: 'overdue', today: badToday }).map((i) => i.id),
+        ).toEqual(['y']);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Impossible whenDate falls back to cleaned item.when in checklist and minutes formatting.
+    const badDateWithWhen = makeItem('bd1', {
+      title: 'Rà soát hợp đồng',
+      who: 'Lan',
+      whoUserId: READER_LAN,
+      when: 'Thứ Sáu tuần này',
+      whenDate: '2026-02-31',
+    });
+    const badDateNoWhen = makeItem('bd2', {
+      title: 'Gửi biên bản',
+      who: '',
+      whoUserId: null,
+      when: '   ',
+      whenDate: '2026-04-31',
+    });
+    const checklist = formatActionChecklistPlainText([badDateWithWhen, badDateNoWhen], {
+      language: 'vi',
+      members: ORG_MEMBERS,
+    });
+    expect(checklist).toBe(
+      ['- [ ] Rà soát hợp đồng (Chị Lan · Hạn Thứ Sáu tuần này)', '- [ ] Gửi biên bản'].join('\n'),
+    );
+    expect(checklist).not.toContain('31/02/2026');
+    expect(checklist).not.toContain('31/04/2026');
+
+    const minutes = buildResultsMinutesPlainText({
+      title: 'Họp rà soát',
+      language: 'vi',
+      isRecorder: false,
+      published: makeResultView('published', 'Đã thống nhất.', []),
+      draft: null,
+      items: [badDateWithWhen, badDateNoWhen],
+      members: ORG_MEMBERS,
+    });
+    expect(minutes).toContain('1. Rà soát hợp đồng (Chị Lan · Hạn: Thứ Sáu tuần này)');
+    expect(minutes).toContain('2. Gửi biên bản');
+    expect(minutes).not.toContain('31/02/2026');
+    expect(minutes).not.toContain('31/04/2026');
+  });
+
+  it('matches mixed-case and trimmed UUIDs consistently across triage, summary, assignee resolution, and copy outputs', () => {
+    const members = [
+      { userId: `  ${MIXED_UUID_LOWER}  `, displayName: 'Anh Hải', email: 'hai@example.com' },
+      { userId: MIXED_UUID_LOWER, displayName: 'Bản trùng không dùng', email: 'dup@example.com' },
+      { userId: READER_LAN.toUpperCase(), displayName: 'Chị Lan', email: 'lan@example.com' },
+    ];
+    const item = makeItem('m1', {
+      status: 'suggested',
+      title: 'Gửi hợp đồng',
+      who: 'Hải',
+      whoUserId: ` ${MIXED_UUID_UPPER} `,
+      whenDate: '2026-12-20',
+    });
+
+    expect(isActionItemMine(item, MIXED_UUID_LOWER)).toBe(true);
+    expect(isActionItemMine(item, `  ${MIXED_UUID_LOWER}  `)).toBe(true);
+    expect(isActionItemMine(item, '   ')).toBe(false);
+
+    expect(summarizeActionItems([item], MIXED_UUID_LOWER, '2026-12-18').mine).toBe(1);
+    expect(filterActionItems([item], { bucket: 'mine', currentUserId: ` ${MIXED_UUID_LOWER} ` }).map((i) => i.id)).toEqual([
+      'm1',
+    ]);
+
+    expect(resolveActionItemAssignee(item, members)).toBe('Anh Hải');
+    // Case-sensitive resolver passed alongside members still resolves via canonical member userId.
+    const exactResolver = (userId: string, fallback: string) => {
+      const m = members.find((x) => x.userId === userId);
+      return m ? (m.displayName ?? m.email) : fallback;
+    };
+    expect(resolveActionItemAssignee(item, members, exactResolver)).toBe('Anh Hải');
+
+    const checklist = formatActionChecklistPlainText([item], {
+      language: 'vi',
+      members,
+      resolveMemberLabel: exactResolver,
+    });
+    expect(checklist).toBe('- [ ] Gửi hợp đồng (Anh Hải · Hạn 20/12/2026)');
+
+    const minutes = buildResultsMinutesPlainText({
+      title: 'Họp chốt',
+      language: 'vi',
+      isRecorder: false,
+      published: null,
+      draft: null,
+      items: [item],
+      members,
+      resolveMemberLabel: exactResolver,
+    });
+    expect(minutes).toContain('1. Gửi hợp đồng (Anh Hải · Hạn: 20/12/2026)');
+  });
+
+  it('sanitizes control characters, bidi overrides/isolates, BOM, and lone UTF-16 surrogates', () => {
+    const bidiAndControlOnly = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\uFEFF\u0000\u0007\u001B\u007F\u009F   ';
+
+    // Control/bidi-only titles are excluded from checklist copy.
+    const hiddenItem = makeItem('hidden', { title: bidiAndControlOnly, who: 'Lan', whoUserId: null });
+    expect(selectCopyableChecklistItems([hiddenItem])).toEqual([]);
+    expect(formatActionChecklistPlainText([hiddenItem])).toBe('');
+
+    // Dirty text with bidi overrides, C0/C1 controls, BOM, and lone surrogates is sanitized cleanly.
+    const dirtyItem = makeItem('dirty', {
+      title: `Gửi \u202E báo\u0007 giá\uD800 cho\u2066 khách\uFEFF A`,
+      who: `Anh\u200F Nam\u001B`,
+      whoUserId: null,
+      when: `Thứ\u202D Sáu\uDC00`,
+      whenDate: null,
+    });
+    const checklist = formatActionChecklistPlainText([dirtyItem], { language: 'vi' });
+    expect(checklist.isWellFormed()).toBe(true);
+    expect(checklist).toBe('- [ ] Gửi báo giá\uFFFD cho khách A (Anh Nam · Hạn Thứ Sáu\uFFFD)');
+    expect(checklist).not.toMatch(/[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u);
+
+    // Control/bidi-only published summary and decisions count as empty in buildResultsMinutesPlainText.
+    expect(
+      buildResultsMinutesPlainText({
+        title: 'Họp trống',
+        language: 'vi',
+        isRecorder: false,
+        published: makeResultView('published', bidiAndControlOnly, [bidiAndControlOnly]),
+        draft: null,
+        items: [hiddenItem],
+        members: ORG_MEMBERS,
+      }),
+    ).toBe('');
+
+    // Multiline summary preserves real line breaks while stripping control/bidi/lone surrogates.
+    const cleanMinutes = buildResultsMinutesPlainText({
+      title: `Họp\u202E tuần\u0007`,
+      language: 'vi',
+      isRecorder: false,
+      published: makeResultView('published', `Dòng 1\u202E sạch\r\nDòng 2\u0000 tiếp\uD800`, [
+        `Chốt\u2066 giá\uFEFF`,
+        bidiAndControlOnly,
+      ]),
+      draft: null,
+      items: [dirtyItem],
+      members: ORG_MEMBERS,
+    });
+    expect(cleanMinutes.isWellFormed()).toBe(true);
+    expect(cleanMinutes).toContain('Họp tuần');
+    expect(cleanMinutes).toContain('Tóm tắt:\nDòng 1 sạch\nDòng 2 tiếp\uFFFD');
+    expect(cleanMinutes).toContain('Quyết định:\n1. Chốt giá');
+    expect(cleanMinutes).not.toContain('2.');
+    expect(cleanMinutes).toContain('1. Gửi báo giá\uFFFD cho khách A (Anh Nam · Hạn: Thứ Sáu\uFFFD)');
+  });
+
+  it('guards resolveActionItemAssignee against throwing resolvers and raw UUID leaks', () => {
+    const throwingResolver = () => {
+      throw new Error('resolver failed');
+    };
+    const uuidEchoResolver = (userId: string) => ` \u202E${userId.toUpperCase()} `;
+
+    // Throwing resolver falls back to members map, then spoken name.
+    expect(
+      resolveActionItemAssignee({ who: 'Lan', whoUserId: READER_LAN }, ORG_MEMBERS, throwingResolver),
+    ).toBe('Chị Lan');
+    expect(
+      resolveActionItemAssignee({ who: 'Anh Sơn', whoUserId: UNKNOWN_UUID }, ORG_MEMBERS, throwingResolver),
+    ).toBe('Anh Sơn');
+
+    // Resolver returning raw UUID is ignored and falls back to members map or non-UUID spoken name.
+    expect(
+      resolveActionItemAssignee({ who: 'Lan', whoUserId: READER_LAN }, ORG_MEMBERS, uuidEchoResolver),
+    ).toBe('Chị Lan');
+    expect(
+      resolveActionItemAssignee({ who: 'Anh Sơn', whoUserId: UNKNOWN_UUID }, ORG_MEMBERS, uuidEchoResolver),
+    ).toBe('Anh Sơn');
+
+    // Raw UUID in item.who is never emitted even when resolver throws or member is unknown.
+    expect(
+      resolveActionItemAssignee({ who: UNKNOWN_UUID, whoUserId: UNKNOWN_UUID }, ORG_MEMBERS, throwingResolver),
+    ).toBe('');
+    expect(
+      resolveActionItemAssignee({ who: `  ${UNKNOWN_UUID.toUpperCase()}  `, whoUserId: null }, ORG_MEMBERS),
+    ).toBe('');
+
+    // Raw UUID in member.displayName falls back to email; raw UUID in both falls back to non-UUID spoken name.
+    expect(
+      resolveActionItemAssignee(
+        { who: 'Sơn', whoUserId: MIXED_UUID_LOWER },
+        [{ userId: MIXED_UUID_LOWER, displayName: MIXED_UUID_UPPER, email: 'son@example.com' }],
+      ),
+    ).toBe('son@example.com');
+    expect(
+      resolveActionItemAssignee(
+        { who: 'Sơn', whoUserId: MIXED_UUID_LOWER },
+        [{ userId: MIXED_UUID_LOWER, displayName: MIXED_UUID_UPPER, email: MIXED_UUID_LOWER }],
+      ),
+    ).toBe('Sơn');
+
+    // End-to-end 1-click checklist and minutes copy survive throwing/UUID-echoing resolvers without leaking UUIDs.
+    const item = makeItem('u1', { title: 'Gửi báo giá', who: UNKNOWN_UUID, whoUserId: READER_LAN, whenDate: '2026-12-20' });
+    const orphan = makeItem('u2', { title: 'Việc ẩn tên', who: UNKNOWN_UUID, whoUserId: UNKNOWN_UUID, whenDate: null, when: '' });
+    const checklist = formatActionChecklistPlainText([item, orphan], {
+      language: 'vi',
+      members: ORG_MEMBERS,
+      resolveMemberLabel: throwingResolver,
+    });
+    expect(checklist).toBe(['- [ ] Gửi báo giá (Chị Lan · Hạn 20/12/2026)', '- [ ] Việc ẩn tên'].join('\n'));
+    expect(checklist).not.toContain(READER_LAN);
+    expect(checklist).not.toContain(UNKNOWN_UUID);
+
+    const minutes = buildResultsMinutesPlainText({
+      title: 'Họp bảo mật',
+      language: 'vi',
+      isRecorder: false,
+      published: null,
+      draft: null,
+      items: [item, orphan],
+      members: ORG_MEMBERS,
+      resolveMemberLabel: uuidEchoResolver,
+    });
+    expect(minutes).toContain('1. Gửi báo giá (Chị Lan · Hạn: 20/12/2026)');
+    expect(minutes).toContain('2. Việc ẩn tên');
+    expect(minutes).not.toContain(READER_LAN);
+    expect(minutes).not.toContain(UNKNOWN_UUID);
+  });
+
+  it('fails closed when isRecorder is omitted and guards assignedPercent against unrecognized runtime statuses', () => {
+    const publishedItem = makeItem('pub', { stage: 'published', tainted: false, title: 'Việc đã chia sẻ' });
+    const unstagedItem = { id: 'unstaged', title: 'Việc không gắn stage', who: '', whoUserId: null, when: '', whenDate: null };
+    const taintedUnstagedItem = { id: 'unstaged-ai', title: 'Việc AI chưa gắn stage', tainted: true, who: '', whoUserId: null, when: '', whenDate: null };
+    const reviewedDraft = makeItem('draft-ok', { stage: 'draft', tainted: false, title: 'Việc nháp đã duyệt' });
+    const taintedDraft = makeItem('draft-ai', { stage: 'draft', tainted: true, title: 'Việc nháp AI chưa duyệt' });
+
+    // Omitting isRecorder fails closed: excludes draft items and tainted non-published items while preserving published and untainted unstaged items.
+    expect(
+      selectCopyableChecklistItems([publishedItem, unstagedItem, taintedUnstagedItem, reviewedDraft, taintedDraft]).map((i) => i.id),
+    ).toEqual(['pub', 'unstaged']);
+    const defaultCopy = formatActionChecklistPlainText([publishedItem, reviewedDraft, taintedDraft], {
+      language: 'vi',
+      members: ORG_MEMBERS,
+    });
+    expect(defaultCopy).toContain('Việc đã chia sẻ');
+    expect(defaultCopy).not.toContain('Việc nháp đã duyệt');
+    expect(defaultCopy).not.toContain('Việc nháp AI chưa duyệt');
+
+    // Explicit isRecorder: true allows reviewed drafts while still blocking AI-tainted drafts.
+    expect(
+      selectCopyableChecklistItems([publishedItem, reviewedDraft, taintedDraft], { isRecorder: true }).map((i) => i.id),
+    ).toEqual(['pub', 'draft-ok']);
+
+    // Unrecognized runtime status values do not falsely report 100% completion.
+    const unknownStatusItem = makeItem('unk', { status: 'archived' as unknown as ActionItemView['status'] });
+    const dismissedItem = makeItem('dis', { status: 'dismissed' });
+    expect(summarizeActionItems([unknownStatusItem], READER_LAN, '2026-12-18')).toEqual({
+      all: 1,
+      pending: 0,
+      mine: 1,
+      overdue: 0,
+      assigned: 0,
+      dismissed: 0,
+      active: 0,
+      assignedPercent: 0,
+    });
+    expect(summarizeActionItems([dismissedItem, unknownStatusItem], READER_LAN, '2026-12-18').assignedPercent).toBe(0);
+    expect(summarizeActionItems([dismissedItem], READER_LAN, '2026-12-18').assignedPercent).toBe(100);
+
+    // Zero-allocation fast path in filterActionItems when bucket === 'all' stays intact.
+    const input = [publishedItem, reviewedDraft];
+    expect(filterActionItems(input, { bucket: 'all' })).toBe(input);
   });
 });
 

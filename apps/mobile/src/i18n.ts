@@ -2,6 +2,7 @@
 // The words of the app, Vietnamese first and English (issues #4880, #4881). Both languages have the same keys (checked in test).
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
+import { HR_ATTENDANCE_PAY_MESSAGES } from './screens/hr/i18n-attendance-pay.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_KIOSK_MESSAGES } from './screens/hr/i18n-kiosk.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
@@ -2722,6 +2723,7 @@ const vi = {
   ...HR_TEAM_MESSAGES.vi,
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
   ...HR_PAYROLL_CLOSE_MESSAGES.vi,
+  ...HR_ATTENDANCE_PAY_MESSAGES.vi,
   ...TEAMWORK_MESSAGES_VI,
 } as const;
 
@@ -5429,6 +5431,7 @@ const en: Record<MessageKey, string> = {
   ...HR_TEAM_MESSAGES.en,
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
   ...HR_PAYROLL_CLOSE_MESSAGES.en,
+  ...HR_ATTENDANCE_PAY_MESSAGES.en,
   ...TEAMWORK_MESSAGES_EN,
 };
 

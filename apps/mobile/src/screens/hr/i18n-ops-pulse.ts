@@ -78,6 +78,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.overtime-cap-risk': 'Nhân sự sắp đạt hoặc vượt trần làm thêm Điều 107',
   'hr.ops.feed.items.kiosk-offline-pending': 'Lượt chấm công kiosk ngoại tuyến chờ duyệt',
   'hr.ops.feed.items.kiosk-anomaly-review': 'Cảnh báo bất thường chấm công kiosk cần rà soát',
+  'hr.ops.feed.items.chuyen-can-near-miss': 'Nhân sự sát ngưỡng thưởng chuyên cần trong tháng',
+  'hr.ops.feed.items.branch-cost-spike': 'Chi nhánh tăng chi phí lương vượt 20% so với tháng trước',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -102,6 +104,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.brief.overtimeCapRisk': 'Có {count} nhân sự gần hoặc vượt giới hạn làm thêm Điều 107 (12g/ngày, 40g/tháng, 200g/300g/năm).',
   'hr.ops.feed.brief.kioskOfflinePending': 'Có {count} lượt chấm công kiosk ngoại tuyến đang chờ quản lý xác nhận trước khi chốt công.',
   'hr.ops.feed.brief.kioskAnomalyReview': 'Ly phát hiện {count} dấu hiệu bất thường chấm công kiosk cần rà soát.',
+  'hr.ops.feed.brief.chuyenCanNearMiss': 'Có {count} nhân sự sát ngưỡng thưởng chuyên cần trong tháng cần rà soát trước khi chốt lương.',
+  'hr.ops.feed.brief.branchCostSpike': 'Có {count} chi nhánh tăng chi phí lương vượt 20% so với tháng trước cần rà soát.',
 
   'hr.ops.exec.title': 'Nhịp đập Nhân sự & Quỹ lương',
   'hr.ops.exec.subtitle': 'Chỉ số điều hành chuẩn xác theo kỳ lương và biến động nhân sự theo phòng ban.',
@@ -266,6 +270,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.overtime-cap-risk': 'Overtime approaching or exceeding Art. 107 caps',
   'hr.ops.feed.items.kiosk-offline-pending': 'Offline kiosk punches awaiting manager approval',
   'hr.ops.feed.items.kiosk-anomaly-review': 'Kiosk attendance anomalies needing review',
+  'hr.ops.feed.items.chuyen-can-near-miss': 'Employees near attendance bonus threshold',
+  'hr.ops.feed.items.branch-cost-spike': 'Branches with payroll cost up over 20% MoM',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',
@@ -290,6 +296,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.brief.overtimeCapRisk': '{count} employee(s) are near or exceeding Art. 107 overtime caps (12h/day, 40h/month, 200h/300h year).',
   'hr.ops.feed.brief.kioskOfflinePending': '{count} offline kiosk punch(es) are waiting for manager approval.',
   'hr.ops.feed.brief.kioskAnomalyReview': 'Ly flagged {count} kiosk attendance anomaly/anomalies for review.',
+  'hr.ops.feed.brief.chuyenCanNearMiss': '{count} employee(s) are near the monthly attendance bonus threshold and need review before payroll close.',
+  'hr.ops.feed.brief.branchCostSpike': '{count} branch(es) increased payroll cost by more than 20% month-over-month and need review.',
 
   'hr.ops.exec.title': 'Executive HR & Payroll Pulse',
   'hr.ops.exec.subtitle': 'Deterministic headcount, payroll cost, leave liability, and department metrics.',

@@ -1773,6 +1773,12 @@ export function MonthEndHubView({
     retry: false,
   });
 
+  const booksHealthQuery = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({ input }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
   // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
@@ -1846,6 +1852,45 @@ export function MonthEndHubView({
       />
 
       {audit && <HardBlockerStrip audit={audit} month={month} slug={slug} />}
+
+      {booksHealthQuery.data &&
+        (booksHealthQuery.data.receivedPendingReview > 0 || booksHealthQuery.data.overdueCount > 0) && (
+          <div
+            className="mb-4 flex flex-wrap items-center gap-2"
+            role="region"
+            aria-label={t('docRequests.label')}
+            data-testid="month-end-doc-req-badges"
+          >
+            {booksHealthQuery.data.receivedPendingReview > 0 && (
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month, docRequests: 'open' }}
+                data-testid="month-end-doc-req-received"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+              >
+                {t('docRequests.receivedPendingReview')}
+                <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                  {booksHealthQuery.data.receivedPendingReview}
+                </span>
+              </Link>
+            )}
+            {booksHealthQuery.data.overdueCount > 0 && (
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month, docRequests: 'open' }}
+                data-testid="month-end-doc-req-overdue"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+              >
+                {t('docRequests.overdueCount')}
+                <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                  {booksHealthQuery.data.overdueCount}
+                </span>
+              </Link>
+            )}
+          </div>
+        )}
 
       <StatStrip columns={4} className="mb-4" data-testid="month-end-stat-strip">
         <StatCard

@@ -40,7 +40,7 @@ function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | '
         <IntlProvider locale={locale} messages={catalog(locale)}>
           <table>
             <tbody>
-              <ContactRows mode={mode} contact={contact} open={false} onToggle={() => undefined} />
+              <ContactRows mode={mode} contact={contact} onToggle={() => undefined} />
             </tbody>
           </table>
         </IntlProvider>
@@ -52,7 +52,7 @@ function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | '
 describe('a row of the contacts lists', () => {
   it("makes the name the open control, and the phone and the email links, with the person's open deals", () => {
     const html = render('people', person);
-    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-label="Mở Nguyễn Văn Khách"[^>]*>Nguyễn Văn Khách<\/button>/);
+    expect(html).toMatch(/<a[^>]*aria-label="Mở Nguyễn Văn Khách"[^>]*data-testid="contact-row-open"[^>]*>Nguyễn Văn Khách<\/a>/);
     expect(html).toContain('href="tel:0901234567"');
     expect(html).toContain('>0901 234 567</a>');
     expect(html).toContain('href="mailto:khach@example.test"');
@@ -61,8 +61,9 @@ describe('a row of the contacts lists', () => {
     expect(html).not.toMatch(/>Mở<\/button>/);
   });
 
-  it('shows a company by its tax code, its people and its open deals', () => {
+  it('shows a company by its tax code, its people and its open deals, with a detail page link', () => {
     const html = render('companies', company);
+    expect(html).toMatch(/<a[^>]*aria-label="Mở Công ty ABC"[^>]*data-testid="company-row-open"[^>]*>Công ty ABC<\/a>/);
     expect(html).toContain('0123456780');
     expect(html).toMatch(/data-label="Người liên hệ"[^>]*>3</);
     expect(html).toMatch(/data-label="Deal mở"[^>]*>1</);

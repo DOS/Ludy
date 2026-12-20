@@ -3,12 +3,12 @@
 // Checked when a voucher proposal is prepared and again under the party and document advisory locks when approved,
 // so two pending proposals from different bank lines cannot both allocate the same open invoice amount.
 import { sql } from 'kysely';
-import { isInflow, levelOneAccount, type VoucherInvoiceAllocation, type VoucherType } from '@ludy/kernel-contract';
+import { VOUCHER_COMMAND, isInflow, levelOneAccount, type VoucherInvoiceAllocation, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { layOpenInvoices, type MultiMatchInvoiceRow } from './domain/bank-multi-match.ts';
-import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { lockFxDocument, settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
 
 const INVOICE_PAGE_SIZE = 500;
@@ -22,6 +22,7 @@ export async function validateVoucherInvoiceAllocations(
     partyGroupId: string | null;
     lines: ReadonlyArray<{ account: string; amount: string; fxSettlement?: unknown }>;
     invoiceAllocations: readonly VoucherInvoiceAllocation[];
+    excludeProposalId?: string | null;
   },
 ): Promise<void> {
   const { invoiceAllocations } = params;
@@ -60,7 +61,32 @@ export async function validateVoucherInvoiceAllocations(
     });
   }
 
-  const requestedIds = [...seen];
+  const requestedIds = [...seen].sort();
+  // Lock target invoices in deterministic sorted order before checking pending feeSettlement proposals
+  // so concurrent prepare calls cannot both observe no conflict and deadlock each other at approval.
+  for (const docId of requestedIds) {
+    await lockFxDocument(ctx, docId);
+  }
+  let pendingFeeQuery = ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', VOUCHER_COMMAND)
+    .where('status', '=', 'pending')
+    .where(sql<boolean>`pg_catalog.jsonb_typeof(payload -> 'feeSettlement') = 'object'`)
+    .where(sql<boolean>`pg_catalog.lower(payload #>> '{feeSettlement,documentId}') = ANY(${sql.val(requestedIds)}::text[])`);
+  if (params.excludeProposalId) {
+    pendingFeeQuery = pendingFeeQuery.where('id', '!=', params.excludeProposalId);
+  }
+  const pendingFee = await pendingFeeQuery.executeTakeFirst();
+  if (pendingFee) {
+    throw new DomainError(
+      'INVOICE_FEE_SETTLEMENT_PENDING',
+      409,
+      'Hóa đơn này đã có đề xuất tất toán đang chờ duyệt',
+      { proposalId: pendingFee.id },
+    );
+  }
   const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.partyGroupId}::uuid OR pg.duplicate_of = ${params.partyGroupId}::uuid)`;
   const targetDocs = await ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')

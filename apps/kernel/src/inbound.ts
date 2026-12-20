@@ -25,6 +25,7 @@ import type { UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import { BlobConflictError, DomainError, fileKey, inboundKey, newInboundBlobId, putFile, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { readLookupHints, type LookupHint } from '@ludy/l10n-vn';
 import { isCsvName, safeFilename, sniffType } from './sniff.ts';
+import type { MailEventResult } from './mail-events.ts';
 import { mailFilesNote, readMailFiles, type MailImage } from './conversation-mail-files.ts';
 import {
   getConfiguredUnsubscribeKeyRing,
@@ -677,7 +678,8 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
   const recipient = report.recipients.find((r) => OUTCOMES.has(r.action));
   if (!recipient) throw new DomainError('UNREADABLE_BOUNCE', 422, 'Không đọc được báo cáo trạng thái gửi thư');
   const kind = bounceKind(recipient);
-  await deps.runtime.execute(
+  const occurredAt = new Date().toISOString();
+  const recorded = await deps.runtime.execute<MailEventResult>(
     'kernel.mail.event.record',
     {
       messageId: mail.message_id,
@@ -685,7 +687,7 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
       // The report itself: a redelivered report is the same event.
       providerEventId: `dsn:${rawSha256}`,
       kind,
-      occurredAt: new Date().toISOString(),
+      occurredAt,
       detail: recipient.status ? { status: recipient.status } : {},
     },
     { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
@@ -700,6 +702,17 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
       .catch((error: unknown) =>
         console.error(`[email.campaign] dsn event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
       );
+    if ('recorded' in recorded && recorded.recorded && kind !== 'deferred') {
+      await deps.runtime
+        .execute(
+          'email.webhook.enqueue_mail_event',
+          { messageId: mail.message_id, kind, occurredAt },
+          { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+        )
+        .catch((error: unknown) =>
+          console.error(`[email.webhook] dsn enqueue_mail_event ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+        );
+    }
   }
   return { duplicate: false, fileIds: [], bounce: kind };
 }

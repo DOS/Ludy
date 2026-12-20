@@ -56,6 +56,7 @@ export const SETTINGS_CARD = {
   todayMail: 'daily-brief-mail',
   signSettings: 'sign-settings',
   orgApiKeys: 'org-api-keys',
+  emailWebhooks: 'email-webhooks',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -82,6 +83,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.todayMail]: 'security',
   [SETTINGS_CARD.signSettings]: 'connections',
   [SETTINGS_CARD.orgApiKeys]: 'connections',
+  [SETTINGS_CARD.emailWebhooks]: 'connections',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with

@@ -3531,6 +3531,27 @@ export type ProjectsPortalDocumentRequestTable = Refine<
   }
 >;
 
+export const PROJECT_CHANGE_ORDER_STATUSES = [
+  'draft',
+  'sent',
+  'approved',
+  'declined',
+  'applied',
+  'cancelled',
+] as const;
+export type ProjectChangeOrderStatus = (typeof PROJECT_CHANGE_ORDER_STATUSES)[number];
+
+export const PROJECT_CHANGE_ORDER_APPROVED_VIAS = ['portal', 'esign', 'internal'] as const;
+export type ProjectChangeOrderApprovedVia = (typeof PROJECT_CHANGE_ORDER_APPROVED_VIAS)[number];
+
+export type ProjectsProjectChangeOrderTable = Refine<
+  G.ProjectsProjectChangeOrderTable,
+  {
+    status: Generated<ProjectChangeOrderStatus>;
+    approved_via: ProjectChangeOrderApprovedVia | null;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4446,6 +4467,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;

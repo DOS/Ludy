@@ -425,6 +425,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_email_api_v1.sql',
       // #10359 (HR Stage 39A S39A-1): org_purge restates the full table list adding ludy_hr.payroll_branch_allocation and ludy_hr.attendance_bonus_policy, preserving the meetings translation policy intact.
       'ludy_hr_stage39a_attendance_pay_branch_cost.sql',
+      // #10401 (Projects Wave 33B Slice 1): org_purge restates the full table list adding ludy_projects.project_change_order ahead of ludy_projects.portal_link, preserving the meetings translation policy intact.
+      'ludy_projects_scope_change_orders.sql',
+      // #10370 (External Email API v1.1 Slice 3 outbound webhooks): org_purge restates the full table list adding ludy_email.webhook_delivery and ludy_email.webhook_endpoint, preserving the meetings translation policy intact.
+      'ludy_email_api_webhooks.sql',
     ]);
   });
 });

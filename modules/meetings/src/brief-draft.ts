@@ -21,19 +21,75 @@ import {
   type MeetingBriefDraftPutToNotesOutput,
   type MeetingBriefTargetKind,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { recorderMeeting } from './results.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, userOf } from './transcript.ts';
 
-function sliceCodePoints(text: string, maxChars: number): string {
-  const chars = Array.from(text);
-  return chars.length <= maxChars ? text : chars.slice(0, maxChars).join('');
+/** Maximum number of deduplicated drafts returned by meetings.brief_draft.list (matches zMeetingBriefDraftListOutput). */
+export const BRIEF_DRAFT_LIST_MAX = 20;
+/** Bounded SQL fetch limit when a meeting also reads linked agenda drafts so direct meeting drafts and distinct agenda parties are not starved before deduplication. */
+export const BRIEF_DRAFT_LIST_FETCH_LIMIT = 60;
+
+type ClockCtx = Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date };
+type TargetReadableCtx = Pick<QueryContext, 'trx' | 'orgId' | 'query'> & { now?: Date };
+
+const meetingNotFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = (what: string) => new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
+
+/**
+ * Deterministic clock helper for both CommandContext (which carries ctx.now) and QueryContext (which may omit now).
+ * Defined locally on Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date } so QueryContext callers never hit TS2559.
+ */
+export function clockNow(ctx: ClockCtx): Date {
+  return ctx.now instanceof Date && !Number.isNaN(ctx.now.getTime()) ? ctx.now : new Date();
+}
+
+/** Returns true when a meeting's text_retention_date has reached or passed the Vietnam calendar day of `at`. */
+export function isMeetingTextExpired(textDay: string | null, at: Date): boolean {
+  return textDay !== null && dayText(textDay) <= vnDay(at);
+}
+
+/** Builds the lowercased advisory-lock key for one member's brief draft slot. */
+export function briefDraftAdvisoryKey(
+  orgId: string,
+  userId: string,
+  targetKind: MeetingBriefTargetKind,
+  targetId: string,
+  partyId: string,
+): string {
+  return `meetings.brief_draft:${orgId.toLowerCase()}:${userId.toLowerCase()}:${targetKind}:${targetId.toLowerCase()}:${partyId.toLowerCase()}`;
+}
+
+async function lockBriefDraft(
+  trx: QueryContext['trx'],
+  orgId: string,
+  userId: string,
+  targetKind: MeetingBriefTargetKind,
+  targetId: string,
+  partyId: string,
+): Promise<void> {
+  const key = briefDraftAdvisoryKey(orgId, userId, targetKind, targetId, partyId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/**
+ * Slices a string to at most `maxChars` Unicode code points after normalizing lone UTF-16 surrogates.
+ * Returns '' for non-finite or non-positive limits so negative limits never slice from the end.
+ */
+export function sliceCodePoints(text: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars)) return '';
+  const limit = Math.floor(maxChars);
+  if (limit <= 0) return '';
+  const normalized = text.toWellFormed();
+  const chars = Array.from(normalized);
+  return chars.length <= limit ? normalized : chars.slice(0, limit).join('');
 }
 
 const NOTES_PARAGRAPH_SPLIT = /\n\s*\n/;
 
 function splitNoteBlocks(text: string): string[] {
   return text
+    .toWellFormed()
     .normalize('NFC')
     .replace(/\r\n?/g, '\n')
     .split(NOTES_PARAGRAPH_SPLIT)
@@ -60,22 +116,31 @@ export function draftAlreadyInNotes(existing: string, draftBody: string): boolea
 
 export type AppendDraftPlan =
   | { kind: 'ok'; nextBody: string; truncated: boolean; alreadyPresent: boolean }
-  | { kind: 'full' };
+  | { kind: 'full' }
+  | { kind: 'empty' };
 
 /**
  * Computes the next meeting note body when appending a private brief draft under `maxChars`.
- * Returns `{ kind: 'full' }` when existing notes leave zero capacity for any draft characters.
+ * Returns `{ kind: 'full' }` when existing notes or `maxChars` leave zero capacity for any draft characters,
+ * and `{ kind: 'empty' }` when `draftRaw` is blank after trimming, so `{ kind: 'ok', nextBody: '' }` is never produced.
  */
 export function planAppendDraftToNotes(
   existingRaw: string,
   draftRaw: string,
   maxChars: number = NOTES_BODY_MAX,
 ): AppendDraftPlan {
-  const existing = existingRaw.trim();
-  const draftBody = draftRaw.trim();
+  if (!Number.isFinite(maxChars)) return { kind: 'full' };
+  const limit = Math.floor(maxChars);
+  if (limit <= 0) return { kind: 'full' };
+
+  const existing = existingRaw.toWellFormed().trim();
+  const draftBody = draftRaw.toWellFormed().trim();
+  if (draftBody === '') {
+    return { kind: 'empty' };
+  }
   if (existing === '') {
-    const nextBody = sliceCodePoints(draftBody, maxChars);
-    const truncated = Array.from(draftBody).length > maxChars;
+    const nextBody = sliceCodePoints(draftBody, limit);
+    const truncated = Array.from(draftBody).length > limit;
     return { kind: 'ok', nextBody, truncated, alreadyPresent: false };
   }
   if (draftAlreadyInNotes(existing, draftBody)) {
@@ -83,16 +148,44 @@ export function planAppendDraftToNotes(
   }
   const existingLen = Array.from(existing).length;
   // Two code points are reserved for the "\n\n" paragraph separator before the appended draft.
-  if (existingLen + 2 >= maxChars) {
+  if (existingLen + 2 >= limit) {
     return { kind: 'full' };
   }
   const combined = `${existing}\n\n${draftBody}`;
-  const nextBody = sliceCodePoints(combined, maxChars);
-  const truncated = Array.from(combined).length > maxChars;
+  const nextBody = sliceCodePoints(combined, limit);
+  const truncated = Array.from(combined).length > limit;
   return { kind: 'ok', nextBody, truncated, alreadyPresent: false };
 }
 
-async function assertTargetReadable(ctx: CommandContext, userId: string, targetKind: MeetingBriefTargetKind, targetId: string): Promise<void> {
+async function readOpenMeeting(
+  ctx: ClockCtx,
+  meetingId: string,
+): Promise<{ id: string; recorder_user_id: string; text_day: string | null }> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || isMeetingTextExpired(meeting.text_day, clockNow(ctx))) {
+    throw meetingNotFound();
+  }
+  return meeting;
+}
+
+async function readRecorderMeeting(ctx: CommandContext, meetingId: string, what: string) {
+  const userId = userOf(ctx.actor);
+  const meeting = await readOpenMeeting(ctx, meetingId);
+  if (meeting.recorder_user_id !== userId) throw recorderOnly(what);
+  return { userId, meeting };
+}
+
+async function assertTargetReadable(
+  ctx: TargetReadableCtx,
+  userId: string,
+  targetKind: MeetingBriefTargetKind,
+  targetId: string,
+): Promise<void> {
   if (targetKind === 'agenda') {
     const agenda = await ctx.trx
       .selectFrom('ludy_meetings.calendar_agenda as a')
@@ -108,7 +201,7 @@ async function assertTargetReadable(ctx: CommandContext, userId: string, targetK
     return;
   }
   if (targetKind === 'meeting') {
-    await openMeeting(ctx.trx, ctx.orgId, targetId);
+    await readOpenMeeting(ctx, targetId);
     return;
   }
   const res = await ctx.query<{ readable: boolean; calendarEventId: string | null }>('crm.booking.brief_target', { bookingId: targetId });
@@ -123,6 +216,8 @@ export const briefDraftList = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<MeetingBriefDraftListOutput> => {
     const userId = userOf(ctx.actor);
+    await assertTargetReadable(ctx, userId, input.targetKind, input.targetId);
+
     const linkedAgendaIds =
       input.targetKind === 'meeting'
         ? (
@@ -135,24 +230,41 @@ export const briefDraftList = defineQuery({
               .where('a.meeting_id', '=', input.targetId)
               .where('c.status', '=', 'active')
               .where('c.read_events', '=', true)
+              .orderBy('a.updated_at', 'desc')
+              .orderBy('a.id', 'desc')
+              .limit(BRIEF_DRAFT_LIST_MAX)
               .execute()
           ).map((r) => r.id)
         : [];
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_brief_draft')
-      .select(['id', 'party_id', 'target_kind', 'target_id', 'body', sql<string>`updated_at::text`.as('updated_at')])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', userId)
+    const baseQuery = ctx.trx
+      .selectFrom('ludy_meetings.meeting_brief_draft as d')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select([
+        'd.id',
+        'd.party_id',
+        'd.target_kind',
+        'd.target_id',
+        'd.body',
+        sql<string>`d.updated_at::text`.as('updated_at'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.user_id', '=', userId)
+      .where('p.erased_at', 'is', null)
       .where((eb) => {
-        const direct = eb.and([eb('target_kind', '=', input.targetKind), eb('target_id', '=', input.targetId)]);
+        const direct = eb.and([eb('d.target_kind', '=', input.targetKind), eb('d.target_id', '=', input.targetId)]);
         if (linkedAgendaIds.length === 0) return direct;
-        return eb.or([direct, eb.and([eb('target_kind', '=', 'agenda'), eb('target_id', 'in', linkedAgendaIds)])]);
-      })
-      .orderBy('updated_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(20)
-      .execute();
+        return eb.or([direct, eb.and([eb('d.target_kind', '=', 'agenda'), eb('d.target_id', 'in', linkedAgendaIds)])]);
+      });
+
+    const rows = await (linkedAgendaIds.length > 0
+      ? baseQuery
+          .orderBy(sql`CASE WHEN d.target_kind = ${input.targetKind} THEN 0 ELSE 1 END`, 'asc')
+          .orderBy('d.updated_at', 'desc')
+          .orderBy('d.id', 'desc')
+          .limit(BRIEF_DRAFT_LIST_FETCH_LIMIT)
+      : baseQuery.orderBy('d.updated_at', 'desc').orderBy('d.id', 'desc').limit(BRIEF_DRAFT_LIST_MAX)
+    ).execute();
 
     // When both a direct meeting draft and an earlier agenda draft exist for the same party, prefer the meeting draft.
     const seenParties = new Set<string>();
@@ -175,6 +287,7 @@ export const briefDraftList = defineQuery({
         body: r.body,
         updatedAt: new Date(r.updated_at).toISOString(),
       });
+      if (drafts.length >= BRIEF_DRAFT_LIST_MAX) break;
     }
 
     return zMeetingBriefDraftListOutput.parse({ drafts });
@@ -201,11 +314,17 @@ export const briefDraftSave = defineCommand({
       .executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ');
 
-    const body = sliceCodePoints(input.body.trim(), MEETING_BRIEF_DRAFT_MAX);
+    const normalizedBody = input.body.toWellFormed().trim();
+    if (normalizedBody === '') throw new DomainError('INVALID', 422, 'Nội dung bản nháp không được trống');
+    const body = sliceCodePoints(normalizedBody, MEETING_BRIEF_DRAFT_MAX);
     if (body === '') throw new DomainError('INVALID', 422, 'Nội dung bản nháp không được trống');
 
-    // The draft the form loaded must still be the draft (#5926): an erase of the contact, a removal or another tab's save since would otherwise be undone by this one. The row is held when it is read, so a
-    // second save waits for this one. Two saves of a draft that does not exist yet can still race to the insert, and the later one wins, as before.
+    // Serialize concurrent saves for the same (orgId, userId, targetKind, targetId, partyId) slot before checking
+    // basedOn so two concurrent first-save requests with basedOn: null cannot both read 0 rows and overwrite each other.
+    await lockBriefDraft(ctx.trx, ctx.orgId, userId, input.targetKind, input.targetId, input.partyId);
+
+    // The draft the form loaded must still be the draft (#5926): an erase of the contact, a removal or another tab's
+    // save since would otherwise be undone by this one.
     if (input.basedOn !== undefined) {
       const current = await ctx.trx
         .selectFrom('ludy_meetings.meeting_brief_draft')
@@ -285,19 +404,21 @@ export const briefDraftPutToNotes = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MeetingBriefDraftPutToNotesOutput> => {
-    const userId = userOf(ctx.actor);
-    await recorderMeeting(ctx, input.meetingId, 'write its notes');
+    const { userId } = await readRecorderMeeting(ctx, input.meetingId, 'write its notes');
 
     if (input.targetKind === 'meeting' && input.targetId !== input.meetingId) {
       throw new DomainError('BRIEF_DRAFT_TARGET_MISMATCH', 400, 'Bản nháp không thuộc cuộc họp này');
     }
     if (input.targetKind === 'agenda') {
       const agenda = await ctx.trx
-        .selectFrom('ludy_meetings.calendar_agenda')
-        .select('meeting_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.targetId)
-        .where('user_id', '=', userId)
+        .selectFrom('ludy_meetings.calendar_agenda as a')
+        .innerJoin('ludy_kernel.calendar_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'))
+        .select('a.meeting_id')
+        .where('a.org_id', '=', ctx.orgId)
+        .where('a.id', '=', input.targetId)
+        .where('a.user_id', '=', userId)
+        .where('c.status', '=', 'active')
+        .where('c.read_events', '=', true)
         .executeTakeFirst();
       if (!agenda || agenda.meeting_id !== input.meetingId) {
         throw new DomainError('BRIEF_DRAFT_TARGET_MISMATCH', 400, 'Sự kiện lịch chưa được gắn vào cuộc họp này');
@@ -326,23 +447,32 @@ export const briefDraftPutToNotes = defineCommand({
       }
     }
 
-    // Lock the meeting row so concurrent put_to_notes calls across multiple contacts append sequentially.
-    await ctx.trx
+    // Lock the meeting row strictly after confirming the caller is the recorder so concurrent put_to_notes calls
+    // across multiple contacts append sequentially without hitting FOR SHARE RLS pitfalls for non-recorders.
+    const lockedMeeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select('id')
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forUpdate()
       .executeTakeFirst();
+    if (!lockedMeeting || isMeetingTextExpired(lockedMeeting.text_day, clockNow(ctx))) {
+      throw meetingNotFound();
+    }
+    if (lockedMeeting.recorder_user_id !== userId) {
+      throw recorderOnly('write its notes');
+    }
 
     const draft = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_brief_draft')
-      .select('body')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', userId)
-      .where('target_kind', '=', input.targetKind)
-      .where('target_id', '=', input.targetId)
-      .where('party_id', '=', input.partyId)
+      .selectFrom('ludy_meetings.meeting_brief_draft as d')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select('d.body')
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.user_id', '=', userId)
+      .where('d.target_kind', '=', input.targetKind)
+      .where('d.target_id', '=', input.targetId)
+      .where('d.party_id', '=', input.partyId)
+      .where('p.erased_at', 'is', null)
       .executeTakeFirst();
     if (!draft) {
       throw new DomainError('BRIEF_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp tóm tắt');
@@ -355,13 +485,27 @@ export const briefDraftPutToNotes = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .executeTakeFirst();
 
-    const plan = planAppendDraftToNotes(existingRow?.body ?? '', draft.body, NOTES_BODY_MAX);
+    const existingBody = existingRow?.body ?? '';
+    const plan = planAppendDraftToNotes(existingBody, draft.body, NOTES_BODY_MAX);
+    if (plan.kind === 'empty') {
+      throw new DomainError('INVALID', 422, 'Nội dung bản nháp không được trống');
+    }
     if (plan.kind === 'full') {
       throw new DomainError(
         'BRIEF_DRAFT_NOTES_FULL',
         422,
         'Ghi chú cuộc họp đã đầy nên chưa thêm được bản nháp. Hãy rút gọn ghi chú trước.',
       );
+    }
+    if (plan.alreadyPresent) {
+      const length = existingBody.length;
+      ctx.audit({ meetingId: input.meetingId, partyId: input.partyId, length, truncated: false, alreadyPresent: true });
+      return zMeetingBriefDraftPutToNotesOutput.parse({
+        meetingId: input.meetingId,
+        partyId: input.partyId,
+        length,
+        truncated: false,
+      });
     }
     const { nextBody, truncated } = plan;
 
@@ -376,7 +520,7 @@ export const briefDraftPutToNotes = defineCommand({
       )
       .execute();
 
-    ctx.audit({ meetingId: input.meetingId, partyId: input.partyId, length: nextBody.length, truncated });
+    ctx.audit({ meetingId: input.meetingId, partyId: input.partyId, length: nextBody.length, truncated, alreadyPresent: false });
     return zMeetingBriefDraftPutToNotesOutput.parse({
       meetingId: input.meetingId,
       partyId: input.partyId,

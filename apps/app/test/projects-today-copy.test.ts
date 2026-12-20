@@ -31,6 +31,10 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.expensesMissingVoucher', params: { count: 2 } },
   { key: 'projects.expensesUnbilledPassthrough', params: { count: 3 } },
   { key: 'projects.portalDocRequestsOverdue', params: { count: 2 } },
+  { key: 'projects.timesheetUnsubmittedDrafts', params: { count: 2 } },
+  { key: 'projects.timesheetPendingApproval', params: { count: 3 } },
+  { key: 'projects.timeUnbilledStale', params: { count: 4 } },
+  { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -145,6 +149,42 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.portalDocRequestsOverdue', { count: 2 })).toBe(
       '2 yêu cầu tài liệu trên cổng khách hàng đã quá hạn',
+    );
+    expect(enSay('today.items.projects.timesheetUnsubmittedDrafts', { count: 1 })).toBe(
+      '1 draft time entry from prior weeks still needs submission',
+    );
+    expect(enSay('today.items.projects.timesheetUnsubmittedDrafts', { count: 2 })).toBe(
+      '2 draft time entries from prior weeks still need submission',
+    );
+    expect(viSay('today.items.projects.timesheetUnsubmittedDrafts', { count: 2 })).toBe(
+      '2 lượt ghi giờ nháp từ tuần trước của bạn chưa gửi duyệt',
+    );
+    expect(enSay('today.items.projects.timesheetPendingApproval', { count: 1 })).toBe(
+      '1 submitted time entry has waited over 3 days for approval',
+    );
+    expect(enSay('today.items.projects.timesheetPendingApproval', { count: 3 })).toBe(
+      '3 submitted time entries have waited over 3 days for approval',
+    );
+    expect(viSay('today.items.projects.timesheetPendingApproval', { count: 3 })).toBe(
+      '3 lượt chấm công đã gửi đang chờ bạn duyệt quá 3 ngày',
+    );
+    expect(enSay('today.items.projects.timeUnbilledStale', { count: 1 })).toBe(
+      '1 approved billable time entry is over 7 days old and still unbilled',
+    );
+    expect(enSay('today.items.projects.timeUnbilledStale', { count: 4 })).toBe(
+      '4 approved billable time entries are over 7 days old and still unbilled',
+    );
+    expect(viSay('today.items.projects.timeUnbilledStale', { count: 4 })).toBe(
+      '4 lượt giờ công tính phí đã duyệt quá 7 ngày chưa lập hóa đơn',
+    );
+    expect(enSay('today.items.projects.changeOrdersPendingClient', { count: 1 })).toBe(
+      '1 change order has been awaiting client approval for over 3 days',
+    );
+    expect(enSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
+      '2 change orders have been awaiting client approval for over 3 days',
+    );
+    expect(viSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
+      '2 đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
     );
   });
 });

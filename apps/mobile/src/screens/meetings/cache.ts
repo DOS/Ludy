@@ -108,10 +108,22 @@ export interface MeetingsCache {
 
 const encoder = new TextEncoder();
 
-function truncateText(value: string | null | undefined, max: number): string {
-  if (!value) return '';
-  if (value.length <= max) return value;
-  return `${value.slice(0, max - 1)}...`;
+export function truncateText(value: string | null | undefined, max: number): string {
+  if (!value || !Number.isFinite(max)) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  if (value.length <= limit) return value;
+  let end = limit <= 3 ? limit : limit - 3;
+  while (end > 0) {
+    const lastCode = value.charCodeAt(end - 1);
+    if (lastCode < 0xd800 || lastCode > 0xdbff) break;
+    end -= 1;
+  }
+  return limit <= 3 ? value.slice(0, end) : `${value.slice(0, end)}...`;
+}
+
+function normalizeMeetingId(id: string): string {
+  return id.toLowerCase();
 }
 
 function splitUtf8Chunks(text: string, maxBytes: number): string[] {
@@ -155,9 +167,95 @@ interface PendingCleanupEntry {
   chunks: number;
 }
 
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function isStringArray(raw: unknown): raw is string[] {
+  return Array.isArray(raw) && raw.every((entry) => typeof entry === 'string');
+}
+
+function isSeatOptionLike(raw: unknown): boolean {
+  return isPlainObject(raw) && typeof raw.id === 'string' && typeof raw.title === 'string';
+}
+
+function isMeetingSummaryLike(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  return (
+    typeof raw.id === 'string' &&
+    raw.id.length > 0 &&
+    typeof raw.title === 'string' &&
+    (raw.place === null || raw.place === undefined || typeof raw.place === 'string') &&
+    (raw.startedAt === null || raw.startedAt === undefined || typeof raw.startedAt === 'string') &&
+    typeof raw.createdAt === 'string'
+  );
+}
+
+function isMeetingListItemLike(raw: unknown): boolean {
+  return isMeetingSummaryLike(raw) && isStringArray((raw as Record<string, unknown>).labels);
+}
+
+function isResultViewLike(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  return typeof raw.summary === 'string' && isStringArray(raw.decisions);
+}
+
+function isActionItemLike(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  const suggestion = raw.suggestion;
+  const validSuggestion =
+    suggestion === null ||
+    (isPlainObject(suggestion) &&
+      typeof suggestion.name === 'string' &&
+      Array.isArray(suggestion.positions) &&
+      suggestion.positions.every(isSeatOptionLike));
+  return (
+    typeof raw.id === 'string' &&
+    raw.id.length > 0 &&
+    typeof raw.title === 'string' &&
+    typeof raw.who === 'string' &&
+    typeof raw.when === 'string' &&
+    isStringArray(raw.flags) &&
+    Array.isArray(raw.positions) &&
+    raw.positions.every(isSeatOptionLike) &&
+    validSuggestion
+  );
+}
+
+function isMeetingResultsLike(raw: unknown): boolean {
+  if (!isPlainObject(raw)) return false;
+  return (
+    (raw.draft === null || isResultViewLike(raw.draft)) &&
+    (raw.published === null || isResultViewLike(raw.published)) &&
+    Array.isArray(raw.items) &&
+    raw.items.every(isActionItemLike)
+  );
+}
+
+function isCachedMeetingDetail(raw: unknown): raw is CachedMeetingDetail {
+  if (!isPlainObject(raw)) return false;
+  if (
+    typeof raw.meetingId !== 'string' ||
+    raw.meetingId.length === 0 ||
+    typeof raw.cachedAt !== 'number' ||
+    !Number.isFinite(raw.cachedAt) ||
+    !isMeetingSummaryLike(raw.meeting)
+  ) {
+    return false;
+  }
+  const meeting = raw.meeting as Record<string, unknown>;
+  if (meeting.readers !== undefined && !isStringArray(meeting.readers)) {
+    return false;
+  }
+  if (normalizeMeetingId(meeting.id as string) !== normalizeMeetingId(raw.meetingId)) {
+    return false;
+  }
+  return raw.results === null || isMeetingResultsLike(raw.results);
+}
+
 function isCacheMeta(raw: unknown): raw is CacheMeta {
-  if (!raw || typeof raw !== 'object') return false;
-  const candidate = raw as Record<string, unknown>;
+  if (!isPlainObject(raw)) return false;
+  const candidate = raw;
   return (
     candidate.v === CACHE_VERSION &&
     typeof candidate.gen === 'number' &&
@@ -177,8 +275,8 @@ function isCacheMeta(raw: unknown): raw is CacheMeta {
 }
 
 function isCacheStage(raw: unknown): raw is CacheStage {
-  if (!raw || typeof raw !== 'object') return false;
-  const candidate = raw as Record<string, unknown>;
+  if (!isPlainObject(raw)) return false;
+  const candidate = raw;
   return (
     candidate.v === CACHE_VERSION &&
     typeof candidate.gen === 'number' &&
@@ -194,8 +292,8 @@ function isCacheStage(raw: unknown): raw is CacheStage {
 function isCleanupList(raw: unknown): raw is PendingCleanupEntry[] {
   if (!Array.isArray(raw)) return false;
   return raw.every((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const item = entry as Record<string, unknown>;
+    if (!isPlainObject(entry)) return false;
+    const item = entry;
     return (
       typeof item.gen === 'number' &&
       Number.isInteger(item.gen) &&
@@ -211,9 +309,23 @@ function isCleanupList(raw: unknown): raw is PendingCleanupEntry[] {
 function isCachedSnapshotBody(
   raw: unknown,
 ): raw is Pick<CachedMeetingsSnapshot, 'meetings' | 'details'> {
-  if (!raw || typeof raw !== 'object') return false;
-  const obj = raw as Record<string, unknown>;
-  return Array.isArray(obj.meetings) && typeof obj.details === 'object' && obj.details !== null;
+  if (!isPlainObject(raw)) return false;
+  if (!Array.isArray(raw.meetings) || !isPlainObject(raw.details)) return false;
+  if (!raw.meetings.every(isMeetingListItemLike)) return false;
+  for (const [key, value] of Object.entries(raw.details)) {
+    const normalizedKey = normalizeMeetingId(key);
+    if (
+      normalizedKey.length === 0 ||
+      normalizedKey === '__proto__' ||
+      normalizedKey === 'constructor' ||
+      normalizedKey === 'prototype'
+    ) {
+      return false;
+    }
+    if (!isCachedMeetingDetail(value)) return false;
+    if (normalizedKey !== normalizeMeetingId(value.meetingId)) return false;
+  }
+  return true;
 }
 
 function sanitizeMeetingSummary<T extends Pick<MeetingListItem, 'title' | 'place'>>(m: T): T {
@@ -321,12 +433,12 @@ function listedInstant(meeting: Pick<MeetingListItem, 'startedAt' | 'createdAt'>
 // page), and when the page is full only if the meeting is as new as the page's last meeting, since it would be on the page if the member could still read it; one that is provably older than the page
 // could be beyond it, so it stays, and one whose time cannot be compared is dropped.
 function afterListRefresh(details: Record<string, CachedMeetingDetail>, items: readonly MeetingListItem[]): Record<string, CachedMeetingDetail> {
-  const listed = new Set(items.map((item) => item.id));
+  const listed = new Set(items.map((item) => normalizeMeetingId(item.id)));
   const last = items.at(-1);
   const floor = items.length >= MEETINGS_PAGE_LIMIT && last ? listedInstant(last) : Number.NaN;
   const kept: Record<string, CachedMeetingDetail> = {};
   for (const [id, detail] of Object.entries(details)) {
-    if (listed.has(detail.meetingId)) {
+    if (listed.has(normalizeMeetingId(detail.meetingId))) {
       kept[id] = detail;
       continue;
     }
@@ -336,10 +448,44 @@ function afterListRefresh(details: Record<string, CachedMeetingDetail>, items: r
   return kept;
 }
 
+function findBestDetailEntry(
+  details: Record<string, CachedMeetingDetail>,
+  meetingId: string,
+): { key: string; detail: CachedMeetingDetail } | null {
+  const target = normalizeMeetingId(meetingId);
+  let best: { key: string; detail: CachedMeetingDetail } | null = null;
+  for (const [key, detail] of Object.entries(details)) {
+    if (normalizeMeetingId(key) !== target && normalizeMeetingId(detail.meetingId) !== target) continue;
+    if (!best || detail.cachedAt > best.detail.cachedAt || (detail.cachedAt === best.detail.cachedAt && key === meetingId)) {
+      best = { key, detail };
+    }
+  }
+  return best;
+}
+
+function omitDetailByMeetingId(
+  details: Record<string, CachedMeetingDetail>,
+  meetingId: string,
+): Record<string, CachedMeetingDetail> {
+  const target = normalizeMeetingId(meetingId);
+  const next: Record<string, CachedMeetingDetail> = {};
+  for (const [key, detail] of Object.entries(details)) {
+    if (normalizeMeetingId(key) === target || normalizeMeetingId(detail.meetingId) === target) continue;
+    next[key] = detail;
+  }
+  return next;
+}
+
 function sanitizeSnapshot(input: Omit<CachedMeetingsSnapshot, 'v'>, now: number): CachedMeetingsSnapshot {
-  const orderedDetails = Object.values(withinMaxAge(input.details, now))
-    .sort((a, b) => b.cachedAt - a.cachedAt)
-    .slice(0, MAX_CACHED_DETAILS);
+  const seenDetailIds = new Set<string>();
+  const orderedDetails: CachedMeetingDetail[] = [];
+  for (const entry of Object.values(withinMaxAge(input.details, now)).sort((a, b) => b.cachedAt - a.cachedAt)) {
+    const normalized = normalizeMeetingId(entry.meetingId);
+    if (seenDetailIds.has(normalized)) continue;
+    seenDetailIds.add(normalized);
+    orderedDetails.push(entry);
+    if (orderedDetails.length >= MAX_CACHED_DETAILS) break;
+  }
   const details: Record<string, CachedMeetingDetail> = {};
   for (const entry of orderedDetails) {
     details[entry.meetingId] = sanitizeDetail(entry);
@@ -416,9 +562,11 @@ export function evictMeetingFromSnapshot(
   meetingId: string,
 ): CachedMeetingsSnapshot | null {
   if (!snapshot) return snapshot;
-  const target = meetingId.toLowerCase();
-  const detailKeysToRemove = Object.keys(snapshot.details).filter((key) => key.toLowerCase() === target);
-  const nextMeetings = snapshot.meetings.filter((m) => m.id.toLowerCase() !== target);
+  const target = normalizeMeetingId(meetingId);
+  const detailKeysToRemove = Object.entries(snapshot.details)
+    .filter(([key, detail]) => normalizeMeetingId(key) === target || normalizeMeetingId(detail.meetingId) === target)
+    .map(([key]) => key);
+  const nextMeetings = snapshot.meetings.filter((m) => normalizeMeetingId(m.id) !== target);
   if (detailKeysToRemove.length === 0 && nextMeetings.length === snapshot.meetings.length) {
     return snapshot;
   }
@@ -437,7 +585,13 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
   const now = options.now ?? Date.now;
   let clearEpoch = 0;
   let highestGen = 0;
+  const knownChunksByGen = new Map<number, number>();
   let lock = Promise.resolve();
+
+  function trackKnownGen(gen: number, chunks: number): void {
+    const prev = knownChunksByGen.get(gen) ?? 0;
+    if (chunks > prev) knownChunksByGen.set(gen, chunks);
+  }
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = lock.then(fn, fn);
@@ -492,6 +646,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     for (let i = 0; i < count; i++) {
       await store.remove(chunkKey(gen, i));
     }
+    knownChunksByGen.delete(gen);
   }
 
   async function flushPendingCleanups(entries: PendingCleanupEntry[], activeGen?: number): Promise<void> {
@@ -510,6 +665,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
   ): Promise<CachedMeetingsSnapshot | null> {
     if (!userId) return null;
     const meta = await readMeta();
+    if (meta) trackKnownGen(meta.gen, meta.chunks);
     if (!meta || meta.serverUrl !== serverUrl || meta.orgSlug !== orgSlug || meta.userId !== userId) {
       return null;
     }
@@ -545,6 +701,9 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     const previous = await readMeta();
     const staged = await readStage();
     const pendingCleanup = await readCleanup();
+    if (previous) trackKnownGen(previous.gen, previous.chunks);
+    if (staged) trackKnownGen(staged.gen, staged.chunks);
+    for (const entry of pendingCleanup) trackKnownGen(entry.gen, entry.chunks);
     const maxCleanupGen = pendingCleanup.reduce((acc, e) => Math.max(acc, e.gen), 0);
     const nextGen = (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
     highestGen = nextGen;
@@ -562,6 +721,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     }
 
     const nextStage: CacheStage = { v: CACHE_VERSION, gen: nextGen, chunks: chunks.length };
+    trackKnownGen(nextGen, chunks.length);
     await store.set(STAGE_KEY, JSON.stringify(nextStage));
 
     for (let i = 0; i < chunks.length; i++) {
@@ -574,12 +734,30 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       return null;
     }
 
-    const toClean = [...pendingCleanup];
-    if (previous && previous.gen !== nextGen && !toClean.some((e) => e.gen === previous.gen)) {
-      toClean.push({ gen: previous.gen, chunks: previous.chunks });
-    }
-    if (toClean.length > 0) {
+    const previousToClean =
+      previous !== null && previous.gen !== nextGen && !pendingCleanup.some((e) => e.gen === previous.gen)
+        ? { gen: previous.gen, chunks: previous.chunks }
+        : null;
+    const toClean = previousToClean ? [...pendingCleanup, previousToClean] : [...pendingCleanup];
+    if (previousToClean !== null) {
       await store.set(CLEANUP_KEY, JSON.stringify(toClean));
+    }
+
+    if (isWriteStale(options)) {
+      if (previousToClean !== null) {
+        try {
+          if (pendingCleanup.length > 0) {
+            await store.set(CLEANUP_KEY, JSON.stringify(pendingCleanup));
+          } else {
+            await store.remove(CLEANUP_KEY);
+          }
+        } catch {
+          // Best-effort rollback of CLEANUP_KEY; live META_KEY was not overwritten.
+        }
+      }
+      await removeChunks(nextGen, chunks.length);
+      await store.remove(STAGE_KEY);
+      return null;
     }
 
     const meta: CacheMeta = {
@@ -592,8 +770,16 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       chunks: chunks.length,
     };
     await store.set(META_KEY, JSON.stringify(meta));
-    await store.remove(STAGE_KEY);
-    await flushPendingCleanups(toClean, nextGen);
+    try {
+      await store.remove(STAGE_KEY);
+    } catch {
+      // Best-effort post-commit cleanup; META_KEY is already committed.
+    }
+    try {
+      await flushPendingCleanups(toClean, nextGen);
+    } catch {
+      // Best-effort post-commit cleanup; CLEANUP_KEY remains for later retry.
+    }
 
     return fitted;
   }
@@ -603,9 +789,33 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     orgSlug: string;
     userId?: string | null;
   }): Promise<void> {
-    const meta = await readMeta();
-    const staged = await readStage();
-    const pendingCleanup = await readCleanup();
+    const isFullClear = !scope;
+    let meta: CacheMeta | null = null;
+    let staged: CacheStage | null = null;
+    let pendingCleanup: PendingCleanupEntry[] = [];
+
+    if (isFullClear) {
+      try {
+        meta = await readMeta();
+      } catch {
+        meta = null;
+      }
+      try {
+        staged = await readStage();
+      } catch {
+        staged = null;
+      }
+      try {
+        pendingCleanup = await readCleanup();
+      } catch {
+        pendingCleanup = [];
+      }
+    } else {
+      meta = await readMeta();
+      staged = await readStage();
+      pendingCleanup = await readCleanup();
+    }
+
     const metaMatchesScope =
       !scope ||
       !meta ||
@@ -620,6 +830,62 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     if (staged && (!meta || metaMatchesScope || staged.gen !== meta.gen) && !toClean.some((e) => e.gen === staged.gen)) {
       toClean.push({ gen: staged.gen, chunks: staged.chunks });
     }
+
+    if (isFullClear) {
+      for (const [gen, chunks] of knownChunksByGen.entries()) {
+        if (!toClean.some((e) => e.gen === gen)) {
+          toClean.push({ gen, chunks });
+        }
+      }
+      let persistedCleanup = false;
+      if (toClean.length > 0) {
+        try {
+          await store.set(CLEANUP_KEY, JSON.stringify(toClean));
+          persistedCleanup = true;
+        } catch {
+          // Proceed fail-closed to remove metadata keys even when cleanup persistence fails.
+        }
+      }
+      let firstError: unknown = null;
+      const rememberError = (err: unknown) => {
+        if (firstError === null) firstError = err;
+      };
+      try {
+        await store.remove(META_KEY);
+      } catch (err) {
+        rememberError(err);
+      }
+      let allChunksRemoved = true;
+      for (const entry of toClean) {
+        highestGen = Math.max(highestGen, entry.gen);
+        let entryRemoved = true;
+        for (let i = 0; i < entry.chunks; i++) {
+          try {
+            await store.remove(chunkKey(entry.gen, i));
+          } catch (err) {
+            entryRemoved = false;
+            allChunksRemoved = false;
+            rememberError(err);
+          }
+        }
+        if (entryRemoved) knownChunksByGen.delete(entry.gen);
+      }
+      try {
+        await store.remove(STAGE_KEY);
+      } catch (err) {
+        rememberError(err);
+      }
+      if (allChunksRemoved || (!persistedCleanup && pendingCleanup.length === 0)) {
+        try {
+          await store.remove(CLEANUP_KEY);
+        } catch (err) {
+          rememberError(err);
+        }
+      }
+      if (firstError !== null) throw firstError;
+      return;
+    }
+
     if (toClean.length > 0) {
       await store.set(CLEANUP_KEY, JSON.stringify(toClean));
     }
@@ -693,11 +959,25 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
         if (isWriteStale(params)) return null;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId);
         const prevList = existing?.meetings ?? [];
-        const matched = prevList.find((m) => m.id === params.meeting.id);
+        const targetId = normalizeMeetingId(params.meeting.id);
+        const matched = prevList.find((m) => normalizeMeetingId(m.id) === targetId);
         const summaryItem = toListItemFromDetail(params.meeting, matched);
+        let replaced = false;
         const updatedList = matched
-          ? prevList.map((m) => (m.id === params.meeting.id ? summaryItem : m))
+          ? prevList.flatMap((m) => {
+              if (normalizeMeetingId(m.id) !== targetId) return [m];
+              if (replaced) return [];
+              replaced = true;
+              return [summaryItem];
+            })
           : [summaryItem, ...prevList].slice(0, MAX_LIST_ITEMS);
+        const nextDetails = omitDetailByMeetingId(existing?.details ?? {}, params.meeting.id);
+        nextDetails[params.meeting.id] = {
+          meetingId: params.meeting.id,
+          cachedAt: params.savedAt,
+          meeting: params.meeting,
+          results: params.results,
+        };
 
         return saveUnlocked(
           {
@@ -706,15 +986,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
             userId,
             savedAt: params.savedAt,
             meetings: updatedList,
-            details: {
-              ...existing?.details,
-              [params.meeting.id]: {
-                meetingId: params.meeting.id,
-                cachedAt: params.savedAt,
-                meeting: params.meeting,
-                results: params.results,
-              },
-            },
+            details: nextDetails,
           },
           params,
         );
@@ -727,18 +999,30 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       return serialize(async () => {
         if (isWriteStale(params)) return null;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId);
-        const detail = existing?.details[params.meetingId];
-        if (!existing || !detail?.results) return existing;
-        const nextItems = detail.results.items.map((item) =>
-          item.id === params.itemId
-            ? {
-                ...item,
-                status: 'accepted' as const,
-                taskId: params.taskId,
-                clean: false,
-              }
-            : item,
-        );
+        if (isWriteStale(params)) return null;
+        const found = existing ? findBestDetailEntry(existing.details, params.meetingId) : null;
+        if (!existing || !found?.detail.results) return existing;
+        const targetItemId = normalizeMeetingId(params.itemId);
+        let matchedItem = false;
+        const nextItems = found.detail.results.items.map((item) => {
+          if (normalizeMeetingId(item.id) !== targetItemId) return item;
+          matchedItem = true;
+          return {
+            ...item,
+            status: 'accepted' as const,
+            taskId: params.taskId,
+            clean: false,
+          };
+        });
+        if (!matchedItem) return existing;
+        const nextDetails = omitDetailByMeetingId(existing.details, params.meetingId);
+        nextDetails[found.key] = {
+          ...found.detail,
+          results: {
+            ...found.detail.results,
+            items: nextItems,
+          },
+        };
         return saveUnlocked(
           {
             serverUrl: existing.serverUrl,
@@ -746,17 +1030,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
             userId: existing.userId,
             savedAt: params.savedAt,
             meetings: existing.meetings,
-            details: {
-              ...existing.details,
-              [params.meetingId]: {
-                ...detail,
-                cachedAt: params.savedAt,
-                results: {
-                  ...detail.results,
-                  items: nextItems,
-                },
-              },
-            },
+            details: nextDetails,
           },
           params,
         );
@@ -769,18 +1043,24 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       return serialize(async () => {
         if (isWriteStale(params)) return null;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId);
+        if (isWriteStale(params)) return null;
         if (!existing) return null;
+        const targetId = normalizeMeetingId(params.meetingId);
         const nextTitle = truncateText(params.title, 200);
-        const existingDetail = existing.details[params.meetingId];
-        const nextMeetings = existing.meetings.map((m) =>
-          m.id === params.meetingId ? { ...m, title: nextTitle } : m,
-        );
-        const nextDetails = existingDetail
+        let matchedList = false;
+        const nextMeetings = existing.meetings.map((m) => {
+          if (normalizeMeetingId(m.id) !== targetId) return m;
+          matchedList = true;
+          return { ...m, title: nextTitle };
+        });
+        const found = findBestDetailEntry(existing.details, params.meetingId);
+        if (!matchedList && !found) return existing;
+        const nextDetails = found
           ? {
-              ...existing.details,
-              [params.meetingId]: {
-                ...existingDetail,
-                meeting: { ...existingDetail.meeting, title: nextTitle },
+              ...omitDetailByMeetingId(existing.details, params.meetingId),
+              [found.key]: {
+                ...found.detail,
+                meeting: { ...found.detail.meeting, title: nextTitle },
               },
             }
           : existing.details;

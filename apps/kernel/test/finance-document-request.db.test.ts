@@ -804,4 +804,118 @@ suite('finance document request', () => {
     expect(finalState.items.get(line2Id)?.status).toBe('matched');
     expect(finalState.items.get(line2Id)?.matched_document_id).toBe(doc2Id);
   });
+
+  it('enforces worker-only document_request_reminders_due pre-filter, per-org advisory lock, and stale matched filtering on reopened bank lines (#10569)', async () => {
+    const dueOrg = await setupOrg('due-org-r10');
+    const idleOrg = await setupOrg('idle-org-r10');
+    const [dueLine] = await seedBankLines(dueOrg.orgId, dueOrg.legalEntityId, 1);
+    const [reopenedLine, openLine] = await seedBankLines(idleOrg.orgId, idleOrg.legalEntityId, 2);
+
+    const dueReq = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: dueOrg.legalEntityId,
+        bankLineIds: [dueLine!],
+        recipientName: 'Due Vendor R10',
+        channel: 'link',
+      },
+      { actor: asUser(dueOrg.ownerId), orgId: dueOrg.orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.document_request
+            SET next_remind_at = pg_catalog.now() - interval '1 hour'
+          WHERE org_id = $1 AND id = $2`,
+        [dueOrg.orgId, dueReq.id],
+      ),
+    );
+
+    // 1. ludy_app must NOT be allowed to execute ludy_finance.document_request_reminders_due (PG 42501)
+    await expect(
+      pool.query('SELECT * FROM ludy_finance.document_request_reminders_due($1::uuid, $2::int)', [null, 10]),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    const workerDb = createDb(workerPool);
+    const workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    try {
+      // 2. Worker pre-filter returns dueOrg and skips idleOrg
+      const dueRows = await workerPool.query<{ org_id: string }>(
+        'SELECT org_id FROM ludy_finance.document_request_reminders_due($1::uuid, $2::int)',
+        [null, 100],
+      );
+      const dueOrgIds = dueRows.rows.map((r) => r.org_id);
+      expect(dueOrgIds).toContain(dueOrg.orgId);
+      expect(dueOrgIds).not.toContain(idleOrg.orgId);
+
+      // 3. Per-org advisory lock: when another connection holds the lock, queue_due_reminders returns { checked: 0, queued: 0 } immediately
+      const lockClient = new pg.Client({ connectionString: adminUrl });
+      await lockClient.connect();
+      try {
+        await lockClient.query(
+          `SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1, 0))`,
+          [`finance.document_request_reminders:${dueOrg.orgId}`],
+        );
+        const busyResult = await workerRt.execute<{ checked: number; queued: number }>(
+          'finance.document_request.queue_due_reminders',
+          {},
+          { actor: { type: 'system', component: 'test:r10-lock' }, orgId: dueOrg.orgId },
+        );
+        expect(busyResult).toEqual({ checked: 0, queued: 0 });
+      } finally {
+        await lockClient.end();
+      }
+
+      // 4. sweepFinanceDocumentRequestReminders only invokes Runtime.execute for due orgs (never idleOrg)
+      const executedOrgs: string[] = [];
+      const trackedRuntime = {
+        appOn: workerRt.appOn.bind(workerRt),
+        execute: async <T>(command: string, input: unknown, opts: Parameters<Runtime['execute']>[2]): Promise<T> => {
+          if (command === 'finance.document_request.queue_due_reminders' && opts?.orgId) {
+            executedOrgs.push(opts.orgId);
+          }
+          return workerRt.execute<T>(command, input, opts);
+        },
+      } as unknown as Runtime;
+      const swept = await sweepFinanceDocumentRequestReminders({ runtime: trackedRuntime, workerDb });
+      expect(swept.queued).toBeGreaterThanOrEqual(1);
+      expect(executedOrgs).toContain(dueOrg.orgId);
+      expect(executedOrgs).not.toContain(idleOrg.orgId);
+    } finally {
+      await workerPool.end();
+    }
+
+    // 5. P2: documentRequestByBankLines filters stale matched items when the bank line is reopened (no active voucher)
+    const staleReq = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: idleOrg.legalEntityId,
+        bankLineIds: [reopenedLine!, openLine!],
+        recipientName: 'Reopened Line Vendor',
+        channel: 'link',
+      },
+      { actor: asUser(idleOrg.ownerId), orgId: idleOrg.orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.document_request_item
+            SET status = 'matched', resolved_at = pg_catalog.now()
+          WHERE org_id = $1 AND request_id = $2 AND bank_line_id = $3`,
+        [idleOrg.orgId, staleReq.id, reopenedLine],
+      ),
+    );
+    const byLines = await rt.query<Array<{ bank_line_id: string; item_status: string }>>(
+      'finance.document_request.by_bank_lines',
+      { bankLineIds: [reopenedLine!, openLine!] },
+      { actor: asUser(idleOrg.ownerId), orgId: idleOrg.orgId },
+    );
+    expect(byLines.some((r) => r.bank_line_id === reopenedLine)).toBe(false);
+    expect(byLines.some((r) => r.bank_line_id === openLine && r.item_status === 'pending')).toBe(true);
+  });
 });

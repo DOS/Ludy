@@ -86,6 +86,11 @@ const MAC_SETTINGS_OPEN_ERROR =
 const CONSENT_TITLE_MAX_CHARS = 200;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60_000;
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+
+const activeDisposersByWindow = new WeakMap<object, () => void>();
+const activeDisposersByDocument = new WeakMap<object, () => void>();
 
 const GENERIC_WINDOW_TITLES: ReadonlySet<string> = new Set([
   'zoom',
@@ -123,7 +128,7 @@ export function cleanOfferedWindowTitle(
   win: Pick<OfferedWindowView, 'appName' | 'title'> | null | undefined,
 ): string | null {
   if (!win || typeof win.title !== 'string') return null;
-  let cleaned = win.title.replace(/\s+/g, ' ').trim();
+  let cleaned = cleanSingleLine(win.title);
   if (!cleaned) return null;
 
   const appLabels = new Set<string>(KNOWN_APP_TITLE_LABELS);
@@ -347,8 +352,50 @@ const MEETING_VISIBILITY_LABELS: Record<MeetingVisibility, string> = {
   org: 'Toàn công ty',
 };
 
-function cleanSingleLine(raw: string | null | undefined): string {
-  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+export function cleanSingleLine(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidConsentView(raw: unknown): raw is ConsentView {
+  if (!isRecord(raw)) return false;
+  if (!Array.isArray(raw.windows)) return false;
+  if (!isRecord(raw.noticeText)) return false;
+  if (typeof raw.noticeText.vi !== 'string' || typeof raw.noticeText.en !== 'string') return false;
+  return true;
+}
+
+function isValidPid(pid: unknown): pid is number {
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0;
+}
+
+function parseTargetPid(chosen: string): number | undefined {
+  if (!chosen.startsWith('pid:')) return undefined;
+  const raw = chosen.slice(4);
+  if (!/^[1-9]\d*$/.test(raw)) return undefined;
+  const pid = Number(raw);
+  return isValidPid(pid) ? pid : undefined;
+}
+
+function clearSelectOptions(select: HTMLSelectElement): void {
+  if (typeof select.replaceChildren === 'function') {
+    select.replaceChildren();
+  } else {
+    const opts: unknown = select.options;
+    if (Array.isArray(opts)) {
+      opts.length = 0;
+    }
+    select.textContent = '';
+  }
+  select.value = '';
 }
 
 /**
@@ -385,10 +432,112 @@ function callBridgePromise<T>(fn: () => Promise<T>): Promise<T> {
 
 export const CONSENT_UI_ORIGIN = 'ludy-desktop://ui';
 
-export function bootConsentUi(): void {
-  const bridge = (window as unknown as { ludyDesktopBridge?: DesktopBridge }).ludyDesktopBridge;
-  if (!bridge) return;
+export function bootConsentUi(): () => void {
+  const noop = () => undefined;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return noop;
+  const win = window;
+  const doc = document;
+  const bridge = (win as unknown as { ludyDesktopBridge?: DesktopBridge }).ludyDesktopBridge;
+  if (!bridge || typeof bridge !== 'object') return noop;
 
+  const heading = doc.getElementById('heading');
+  const form = doc.getElementById('consent-form') as HTMLFormElement | null;
+  const windowSelect = doc.getElementById('window-select') as HTMLSelectElement | null;
+  const agendaWrap = doc.getElementById('agenda-wrap');
+  const agendaSelect = doc.getElementById('agenda-select') as HTMLSelectElement | null;
+  const suggestBox = doc.getElementById('suggest-box');
+  const suggestTitle = doc.getElementById('suggest-title');
+  const suggestDetail = doc.getElementById('suggest-detail');
+  const suggestYes = doc.getElementById('suggest-yes') as HTMLButtonElement | null;
+  const suggestNo = doc.getElementById('suggest-no') as HTMLButtonElement | null;
+  const agendaHint = doc.getElementById('agenda-hint');
+  const titleInput = doc.getElementById('title-input') as HTMLInputElement | null;
+  const quickTitleBtn = doc.getElementById('quick-title') as HTMLButtonElement | null;
+  const windowTitleFillWrap = doc.getElementById('window-title-fill-wrap');
+  const windowTitleFillBtn = doc.getElementById('window-title-fill') as HTMLButtonElement | null;
+  const windowTitlePreview = doc.getElementById('window-title-preview');
+  const summaryTemplateSelect = doc.getElementById('summary-template-select') as HTMLSelectElement | null;
+  const optionsSummaryEl = doc.getElementById('consent-options-summary');
+  const meetingLangVi = doc.getElementById('meeting-lang-vi') as HTMLInputElement | null;
+  const meetingLangEn = doc.getElementById('meeting-lang-en') as HTMLInputElement | null;
+  const meetingVisAttendees = doc.getElementById('meeting-vis-attendees') as HTMLInputElement | null;
+  const meetingVisOrg = doc.getElementById('meeting-vis-org') as HTMLInputElement | null;
+  const linkTargetsWrap = doc.getElementById('link-targets-wrap');
+  const projectWrap = doc.getElementById('project-wrap');
+  const projectSelect = doc.getElementById('project-select') as HTMLSelectElement | null;
+  const partyWrap = doc.getElementById('party-wrap');
+  const partySelect = doc.getElementById('party-select') as HTMLSelectElement | null;
+  const joinUrlInput = doc.getElementById('join-url-input') as HTMLInputElement | null;
+  const consentMethod = doc.getElementById('consent-method') as HTMLSelectElement | null;
+  const noticeText = doc.getElementById('notice-text');
+  const langToggle = doc.getElementById('lang-toggle') as HTMLButtonElement | null;
+  const copyBtn = doc.getElementById('copy-notice') as HTMLButtonElement | null;
+  const copyStatus = doc.getElementById('copy-status');
+  const consentAgreed = doc.getElementById('consent-agreed') as HTMLInputElement | null;
+  const consentStrictWrap = doc.getElementById('consent-strict-wrap') as HTMLElement | null;
+  const liveNotes = doc.getElementById('live-notes') as HTMLInputElement | null;
+  const fallbackBox = doc.getElementById('fallback-box');
+  const fallbackText = doc.getElementById('fallback-text');
+  const fallbackConfirm = doc.getElementById('fallback-confirm') as HTMLInputElement | null;
+  const errorBox = doc.getElementById('error-box');
+  const macSettingsBtn = doc.getElementById('mac-settings-btn') as HTMLButtonElement | null;
+  const startReadinessHint = doc.getElementById('start-readiness-hint');
+  const refreshBtn = doc.getElementById('refresh-btn') as HTMLButtonElement | null;
+  const cancelBtn = doc.getElementById('cancel-btn') as HTMLButtonElement | null;
+  const submitBtn = doc.getElementById('submit-btn') as HTMLButtonElement | null;
+
+  if (
+    !form ||
+    !windowSelect ||
+    !agendaWrap ||
+    !agendaSelect ||
+    !suggestBox ||
+    !suggestTitle ||
+    !suggestDetail ||
+    !suggestYes ||
+    !suggestNo ||
+    !agendaHint ||
+    !titleInput ||
+    !joinUrlInput ||
+    !consentMethod ||
+    !noticeText ||
+    !langToggle ||
+    !copyBtn ||
+    !copyStatus ||
+    !consentAgreed ||
+    !liveNotes ||
+    !fallbackBox ||
+    !fallbackText ||
+    !fallbackConfirm ||
+    !errorBox ||
+    !refreshBtn ||
+    !cancelBtn ||
+    !submitBtn
+  ) {
+    return noop;
+  }
+
+  const winObj = win as unknown as object;
+  const docObj = doc as unknown as object;
+  const prevWinDispose = activeDisposersByWindow.get(winObj);
+  if (prevWinDispose) {
+    try {
+      prevWinDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+  const prevDocDispose = activeDisposersByDocument.get(docObj);
+  if (prevDocDispose && prevDocDispose !== prevWinDispose) {
+    try {
+      prevDocDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+
+  let disposed = false;
+  let unsubscribeConsentState: (() => void) | null = null;
   let current: ConsentView | null = null;
   let noticeLang: 'vi' | 'en' = 'vi';
   let lastAudioSource = '';
@@ -396,61 +545,18 @@ export function bootConsentUi(): void {
   let lastAutoFilledTitle: string | null = null;
   let summaryTemplateUserChanged = false;
   let submitting = false;
+  let cancelling = false;
+  let cancelSeq = 0;
   let refreshSeq = 0;
   let refreshing = false;
   let copySeq = 0;
   let openingMacSettings = false;
   let macSettingsSeq = 0;
   let receivedPushedState = false;
+  let strictRevealed = false;
   // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
   const answeredSuggestions = new Set<string>();
 
-  const heading = document.getElementById('heading');
-  const form = document.getElementById('consent-form') as HTMLFormElement;
-  const windowSelect = document.getElementById('window-select') as HTMLSelectElement;
-  const agendaWrap = document.getElementById('agenda-wrap')!;
-  const agendaSelect = document.getElementById('agenda-select') as HTMLSelectElement;
-  const suggestBox = document.getElementById('suggest-box')!;
-  const suggestTitle = document.getElementById('suggest-title')!;
-  const suggestDetail = document.getElementById('suggest-detail')!;
-  const suggestYes = document.getElementById('suggest-yes') as HTMLButtonElement;
-  const suggestNo = document.getElementById('suggest-no') as HTMLButtonElement;
-  const agendaHint = document.getElementById('agenda-hint')!;
-  const titleInput = document.getElementById('title-input') as HTMLInputElement;
-  const quickTitleBtn = document.getElementById('quick-title') as HTMLButtonElement | null;
-  const windowTitleFillWrap = document.getElementById('window-title-fill-wrap');
-  const windowTitleFillBtn = document.getElementById('window-title-fill') as HTMLButtonElement | null;
-  const windowTitlePreview = document.getElementById('window-title-preview');
-  const summaryTemplateSelect = document.getElementById('summary-template-select') as HTMLSelectElement | null;
-  const optionsSummaryEl = document.getElementById('consent-options-summary');
-  const meetingLangVi = document.getElementById('meeting-lang-vi') as HTMLInputElement | null;
-  const meetingLangEn = document.getElementById('meeting-lang-en') as HTMLInputElement | null;
-  const meetingVisAttendees = document.getElementById('meeting-vis-attendees') as HTMLInputElement | null;
-  const meetingVisOrg = document.getElementById('meeting-vis-org') as HTMLInputElement | null;
-  const linkTargetsWrap = document.getElementById('link-targets-wrap');
-  const projectWrap = document.getElementById('project-wrap');
-  const projectSelect = document.getElementById('project-select') as HTMLSelectElement | null;
-  const partyWrap = document.getElementById('party-wrap');
-  const partySelect = document.getElementById('party-select') as HTMLSelectElement | null;
-  const joinUrlInput = document.getElementById('join-url-input') as HTMLInputElement;
-  const consentMethod = document.getElementById('consent-method') as HTMLSelectElement;
-  const noticeText = document.getElementById('notice-text')!;
-  const langToggle = document.getElementById('lang-toggle') as HTMLButtonElement;
-  const copyBtn = document.getElementById('copy-notice') as HTMLButtonElement;
-  const copyStatus = document.getElementById('copy-status')!;
-  const consentAgreed = document.getElementById('consent-agreed') as HTMLInputElement;
-  const consentStrictWrap = document.getElementById('consent-strict-wrap') as HTMLElement | null;
-  let strictRevealed = false;
-  const liveNotes = document.getElementById('live-notes') as HTMLInputElement;
-  const fallbackBox = document.getElementById('fallback-box')!;
-  const fallbackText = document.getElementById('fallback-text')!;
-  const fallbackConfirm = document.getElementById('fallback-confirm') as HTMLInputElement;
-  const errorBox = document.getElementById('error-box')!;
-  const macSettingsBtn = document.getElementById('mac-settings-btn') as HTMLButtonElement | null;
-  const startReadinessHint = document.getElementById('start-readiness-hint');
-  const refreshBtn = document.getElementById('refresh-btn') as HTMLButtonElement;
-  const cancelBtn = document.getElementById('cancel-btn') as HTMLButtonElement;
-  const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement;
   const toldAtStartOption = Array.from(consentMethod.options ?? []).find((o) => o.value === 'told_at_start') ?? null;
 
   const setFieldInvalid = (el: HTMLElement, invalid: boolean) => {
@@ -476,7 +582,7 @@ export function bootConsentUi(): void {
     }
   };
 
-  const uiLang = resolveQuickTitleLanguage({ documentLang: document.documentElement?.lang ?? null });
+  const uiLang = resolveQuickTitleLanguage({ documentLang: doc.documentElement?.lang ?? null });
   if (quickTitleBtn) {
     const copy = QUICK_TITLE_COPY[uiLang];
     quickTitleBtn.textContent = copy.label;
@@ -484,8 +590,9 @@ export function bootConsentUi(): void {
   }
 
   const renderNotice = () => {
-    if (!current) return;
-    noticeText.textContent = current.noticeText[noticeLang];
+    if (!current || !isRecord(current.noticeText)) return;
+    const text = current.noticeText[noticeLang];
+    noticeText.textContent = typeof text === 'string' ? text : '';
     langToggle.textContent = noticeLang === 'vi' ? 'English' : 'Tiếng Việt';
   };
 
@@ -499,11 +606,10 @@ export function bootConsentUi(): void {
   const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
 
   const selectedOfferedWindow = (): OfferedWindowView | null => {
-    const chosen = windowSelect.value;
-    if (!current || !chosen.startsWith('pid:')) return null;
-    const pid = Number(chosen.slice(4));
-    if (!Number.isInteger(pid)) return null;
-    return current.windows.find((w) => w.pid === pid) ?? null;
+    if (!current) return null;
+    const pid = parseTargetPid(windowSelect.value);
+    if (pid === undefined) return null;
+    return current.windows.find((w) => isRecord(w) && isValidPid(w.pid) && w.pid === pid) ?? null;
   };
 
   let pendingWindowTitle: string | null = null;
@@ -531,27 +637,32 @@ export function bootConsentUi(): void {
   };
 
   const syncStartReadiness = () => {
+    if (disposed) return;
+    const unloaded = current === null;
     const busy = submitting || Boolean(current?.busy);
-    const blocker = consentStartBlocker({
-      title: titleInput.value,
-      joinUrl: joinUrlInput.value,
-      consentMethod: consentMethod.value,
-      consentAgreed: consentAgreed.checked,
-      strictConsentPolicy: Boolean(current?.strictConsentPolicy),
-      systemFallbackRequired: Boolean(current?.systemFallbackRequired),
-      fallbackConfirmed: fallbackConfirm.checked,
-      isMicOnly: windowSelect.value === 'mic-only',
-    });
-    submitBtn.disabled = busy || blocker !== null;
+    const blocker = unloaded
+      ? null
+      : consentStartBlocker({
+          title: titleInput.value,
+          joinUrl: joinUrlInput.value,
+          consentMethod: consentMethod.value,
+          consentAgreed: consentAgreed.checked,
+          strictConsentPolicy: Boolean(current?.strictConsentPolicy),
+          systemFallbackRequired: Boolean(current?.systemFallbackRequired),
+          fallbackConfirmed: fallbackConfirm.checked,
+          isMicOnly: windowSelect.value === 'mic-only',
+        });
+    submitBtn.disabled = unloaded || busy || cancelling || blocker !== null;
     submitBtn.textContent = busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
-    cancelBtn.disabled = busy;
-    refreshBtn.disabled = busy || refreshing;
-    if (quickTitleBtn) quickTitleBtn.disabled = busy;
-    if (windowTitleFillBtn) windowTitleFillBtn.disabled = busy;
-    suggestYes.disabled = busy;
-    suggestNo.disabled = busy;
+    cancelBtn.disabled = busy || cancelling;
+    refreshBtn.disabled = busy || cancelling || refreshing;
+    copyBtn.disabled = unloaded || busy || cancelling;
+    if (quickTitleBtn) quickTitleBtn.disabled = busy || cancelling;
+    if (windowTitleFillBtn) windowTitleFillBtn.disabled = busy || cancelling;
+    suggestYes.disabled = busy || cancelling;
+    suggestNo.disabled = busy || cancelling;
     if (!startReadinessHint) return;
-    if (!busy && blocker) {
+    if (!unloaded && !busy && !cancelling && blocker) {
       if (startReadinessHint.textContent !== blocker.message) {
         startReadinessHint.textContent = blocker.message;
       }
@@ -571,16 +682,18 @@ export function bootConsentUi(): void {
   // Question block and hint under the drop-down. Nothing is attached here: only the drop-down value is ever sent.
   const renderSuggestion = () => {
     const state = current;
-    const events = state?.agendaEvents ?? [];
+    const events = Array.isArray(state?.agendaEvents) ? state.agendaEvents : [];
     const nothingChosen = agendaSelect.value === '';
-    const suggestedId = state?.suggestedEventId ?? null;
-    const suggested = suggestedId ? events.find((e) => e.id === suggestedId) : undefined;
+    const suggestedId = typeof state?.suggestedEventId === 'string' ? state.suggestedEventId : null;
+    const suggested = suggestedId ? events.find((e) => isRecord(e) && e.id === suggestedId) : undefined;
     const ask = Boolean(state?.agendaEnabled && suggested && nothingChosen && !answeredSuggestions.has(suggested.id ?? ''));
     if (ask && suggested) {
-      suggestTitle.textContent = suggested.title;
-      const countdown = formatConsentAgendaCountdown(suggested.startsAt, suggested.endsAt);
-      const startClock = clockOf(suggested.startsAt);
-      const endClock = clockOf(suggested.endsAt);
+      suggestTitle.textContent = typeof suggested.title === 'string' ? suggested.title : '';
+      const startsAt = typeof suggested.startsAt === 'string' ? suggested.startsAt : '';
+      const endsAt = typeof suggested.endsAt === 'string' ? suggested.endsAt : '';
+      const countdown = formatConsentAgendaCountdown(startsAt, endsAt);
+      const startClock = clockOf(startsAt);
+      const endClock = clockOf(endsAt);
       const timeRange =
         startClock && endClock
           ? `${startClock} đến ${endClock}`
@@ -589,7 +702,7 @@ export function bootConsentUi(): void {
             : endClock
               ? `đến ${endClock}`
               : '';
-      const joinHost = suggested.joinHost?.trim() ?? '';
+      const joinHost = typeof suggested.joinHost === 'string' ? suggested.joinHost.trim() : '';
       const baseDetail = [timeRange, joinHost].filter((part) => part !== '').join(', ');
       suggestDetail.textContent = countdown
         ? baseDetail
@@ -604,19 +717,6 @@ export function bootConsentUi(): void {
     else agendaHint.classList.add('hidden');
   };
 
-  const applyAgendaChoice = () => {
-    appliedPreselectId = null;
-    const selected = agendaSelect.selectedOptions[0];
-    if (selected?.dataset.title && titleInput.value.trim() === '') {
-      titleInput.value = selected.dataset.title;
-      lastAutoFilledTitle = selected.dataset.title;
-    }
-    renderSuggestion();
-    syncWindowTitleFill();
-    syncOptionsSummary();
-    syncStartReadiness();
-  };
-
   const selectedMeetingLanguage = (): MeetingLanguage =>
     normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
 
@@ -628,14 +728,14 @@ export function bootConsentUi(): void {
     items: readonly LinkTargetOptionView[] | undefined,
   ): string | null => {
     if (!select || select.value === '') return null;
-    const fromState = items?.find((item) => item.id === select.value)?.name;
-    if (fromState) return fromState;
+    const fromState = Array.isArray(items) ? items.find((item) => isRecord(item) && item.id === select.value)?.name : undefined;
+    if (typeof fromState === 'string' && fromState.length > 0) return fromState;
     const fromDom = select.selectedOptions?.[0]?.textContent;
     return fromDom && fromDom !== 'Không chọn' ? fromDom : null;
   };
 
   const syncOptionsSummary = () => {
-    if (!optionsSummaryEl) return;
+    if (disposed || !optionsSummaryEl) return;
     const summaryText = formatConsentOptionsSummary({
       summaryTemplate: summaryTemplateSelect ? summaryTemplateSelect.value : DEFAULT_SUMMARY_TEMPLATE,
       language: selectedMeetingLanguage(),
@@ -649,25 +749,57 @@ export function bootConsentUi(): void {
     }
   };
 
+  const applyAgendaChoice = () => {
+    if (disposed) return;
+    appliedPreselectId = null;
+    const selected = agendaSelect.selectedOptions[0];
+    if (selected?.dataset.title && titleInput.value.trim() === '') {
+      titleInput.value = selected.dataset.title;
+      lastAutoFilledTitle = selected.dataset.title;
+    }
+    renderSuggestion();
+    syncWindowTitleFill();
+    syncOptionsSummary();
+    syncStartReadiness();
+  };
+
   const renderState = (state: ConsentView) => {
+    if (disposed || !isValidConsentView(state)) return;
     const prevAgendaId = state.clearEventSelection ? undefined : chosenAgendaId();
+    if (state.clearEventSelection) {
+      answeredSuggestions.clear();
+      appliedPreselectId = null;
+      lastAutoFilledTitle = null;
+      copySeq += 1;
+      copyStatus.textContent = '';
+      copyStatus.classList.remove('is-error');
+      copyBtn.removeAttribute?.('aria-busy');
+      summaryTemplateUserChanged = false;
+      agendaSelect.value = '';
+    }
     current = state;
     const prevWin = windowSelect.value;
-    windowSelect.innerHTML = '';
+    clearSelectOptions(windowSelect);
     for (const w of state.windows) {
-      const opt = document.createElement('option');
+      if (!isRecord(w) || !isValidPid(w.pid)) continue;
+      const appName = cleanSingleLine(typeof w.appName === 'string' ? w.appName : '');
+      const title = cleanSingleLine(typeof w.title === 'string' ? w.title : '');
+      const opt = doc.createElement('option');
       opt.value = `pid:${w.pid}`;
-      opt.textContent = w.title && w.title !== w.appName ? `${w.appName}: ${w.title}` : w.appName;
+      opt.textContent = title && title !== appName ? `${appName}: ${title}` : appName;
       windowSelect.appendChild(opt);
     }
-    const micOpt = document.createElement('option');
+    const micOpt = doc.createElement('option');
     micOpt.value = 'mic-only';
     micOpt.textContent = 'Ghi âm trực tiếp (Micro)';
     windowSelect.appendChild(micOpt);
     if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
       windowSelect.value = prevWin;
     } else if (windowSelect.options.length > 0) {
-      windowSelect.value = windowSelect.options[0]!.value;
+      const firstOption = windowSelect.options[0];
+      if (firstOption) {
+        windowSelect.value = firstOption.value;
+      }
     }
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
@@ -714,20 +846,25 @@ export function bootConsentUi(): void {
 
     if (state.agendaEnabled) {
       agendaWrap.classList.remove('hidden');
-      agendaSelect.innerHTML = '';
-      const noneOpt = document.createElement('option');
+      clearSelectOptions(agendaSelect);
+      const noneOpt = doc.createElement('option');
       noneOpt.value = '';
       noneOpt.textContent = 'Không chọn sự kiện lịch';
       agendaSelect.appendChild(noneOpt);
-      state.agendaEvents.forEach((ev, idx) => {
-        const opt = document.createElement('option');
+      const agendaEvents = Array.isArray(state.agendaEvents) ? state.agendaEvents : [];
+      agendaEvents.forEach((ev, idx) => {
+        if (!isRecord(ev)) return;
+        const evTitle = typeof ev.title === 'string' ? ev.title : '';
+        const evStartsAt = typeof ev.startsAt === 'string' ? ev.startsAt : '';
+        const evEndsAt = typeof ev.endsAt === 'string' ? ev.endsAt : '';
+        const opt = doc.createElement('option');
         opt.value = String(idx);
-        const countdown = formatConsentAgendaCountdown(ev.startsAt, ev.endsAt);
-        const startClock = clockOf(ev.startsAt);
-        const baseLabel = startClock ? `${startClock} - ${ev.title}` : ev.title;
+        const countdown = formatConsentAgendaCountdown(evStartsAt, evEndsAt);
+        const startClock = clockOf(evStartsAt);
+        const baseLabel = startClock ? `${startClock} - ${evTitle}` : evTitle;
         opt.textContent = countdown ? `${baseLabel} (${countdown.label})` : baseLabel;
-        opt.dataset.title = ev.title;
-        if (ev.id) opt.dataset.agendaId = ev.id;
+        opt.dataset.title = evTitle;
+        if (typeof ev.id === 'string' && ev.id.length > 0) opt.dataset.agendaId = ev.id;
         agendaSelect.appendChild(opt);
       });
       // Apply a Home-selected upcoming event once per id, else keep the person's pick across refreshes by event id.
@@ -759,41 +896,41 @@ export function bootConsentUi(): void {
     renderSuggestion();
 
     if (linkTargetsWrap && projectWrap && projectSelect && partyWrap && partySelect) {
-      const targets = state.linkTargets;
-      const projects = targets?.projects ?? [];
-      const parties = targets?.parties ?? [];
+      const targets = isRecord(state.linkTargets) ? state.linkTargets : undefined;
+      const projects = Array.isArray(targets?.projects) ? targets.projects : [];
+      const parties = Array.isArray(targets?.parties) ? targets.parties : [];
       const renderTargetSelect = (
         wrap: HTMLElement,
         select: HTMLSelectElement,
         items: readonly LinkTargetOptionView[],
-      ) => {
+      ): boolean => {
         const prev = state.clearLinkSelection ? '' : select.value;
-        if (typeof select.replaceChildren === 'function') {
-          select.replaceChildren();
-        } else {
-          select.textContent = '';
-        }
-        if (items.length === 0) {
+        clearSelectOptions(select);
+        const validItems = items.filter((item): item is LinkTargetOptionView =>
+          isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string',
+        );
+        if (validItems.length === 0) {
           select.value = '';
           wrap.classList.add('hidden');
-          return;
+          return false;
         }
         wrap.classList.remove('hidden');
-        const noneOpt = document.createElement('option');
+        const noneOpt = doc.createElement('option');
         noneOpt.value = '';
         noneOpt.textContent = 'Không chọn';
         select.appendChild(noneOpt);
-        for (const item of items) {
-          const opt = document.createElement('option');
+        for (const item of validItems) {
+          const opt = doc.createElement('option');
           opt.value = item.id;
           opt.textContent = item.name;
           select.appendChild(opt);
         }
-        select.value = prev && items.some((i) => i.id === prev) ? prev : '';
+        select.value = prev && validItems.some((i) => i.id === prev) ? prev : '';
+        return true;
       };
-      renderTargetSelect(projectWrap, projectSelect, projects);
-      renderTargetSelect(partyWrap, partySelect, parties);
-      if (projects.length > 0 || parties.length > 0) {
+      const hasProjects = renderTargetSelect(projectWrap, projectSelect, projects);
+      const hasParties = renderTargetSelect(partyWrap, partySelect, parties);
+      if (hasProjects || hasParties) {
         linkTargetsWrap.classList.remove('hidden');
       } else {
         linkTargetsWrap.classList.add('hidden');
@@ -805,14 +942,15 @@ export function bootConsentUi(): void {
     }
 
     renderNotice();
+    const stateError = typeof state.error === 'string' ? state.error : null;
     if (state.systemFallbackRequired) {
       fallbackBox.classList.remove('hidden');
-      fallbackText.textContent = state.error ?? '';
+      fallbackText.textContent = stateError ?? '';
       showError(null);
     } else {
       fallbackBox.classList.add('hidden');
       fallbackText.textContent = '';
-      showError(state.error);
+      showError(stateError);
     }
     if (macSettingsBtn) {
       if (state.macAudioSettingsAvailable) {
@@ -826,7 +964,8 @@ export function bootConsentUi(): void {
     syncStartReadiness();
   };
 
-  windowSelect.addEventListener('change', () => {
+  const onWindowSelectChange = () => {
+    if (disposed) return;
     if (windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
       lastAudioSource = windowSelect.value;
@@ -837,8 +976,10 @@ export function bootConsentUi(): void {
     }
     syncWindowTitleFill();
     syncStartReadiness();
-  });
+  };
+
   const handleTitleInput = () => {
+    if (disposed) return;
     lastAutoFilledTitle = null;
     setFieldInvalid(titleInput, false);
     if (errorBox.textContent === TITLE_REQUIRED_ERROR) {
@@ -848,13 +989,13 @@ export function bootConsentUi(): void {
     syncOptionsSummary();
     syncStartReadiness();
   };
-  titleInput.addEventListener('input', handleTitleInput);
-  quickTitleBtn?.addEventListener('click', () => {
-    if (submitting || current?.busy) return;
+
+  const onQuickTitleClick = () => {
+    if (disposed || submitting || cancelling || current?.busy) return;
     const lang = resolveQuickTitleLanguage({
       meetingLangEnChecked: meetingLangEn?.checked === true,
       meetingLangViChecked: meetingLangVi?.checked === true,
-      documentLang: document.documentElement?.lang ?? null,
+      documentLang: doc.documentElement?.lang ?? null,
     });
     titleInput.value = quickMeetingTitle(new Date(), lang);
     handleTitleInput();
@@ -862,9 +1003,10 @@ export function bootConsentUi(): void {
       titleInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
     titleInput.focus?.();
-  });
-  windowTitleFillBtn?.addEventListener('click', () => {
-    if (submitting || current?.busy) return;
+  };
+
+  const onWindowTitleFillClick = () => {
+    if (disposed || submitting || cancelling || current?.busy) return;
     if (!pendingWindowTitle) return;
     titleInput.value = pendingWindowTitle;
     handleTitleInput();
@@ -872,41 +1014,43 @@ export function bootConsentUi(): void {
       titleInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
     titleInput.focus?.();
-  });
-  summaryTemplateSelect?.addEventListener('change', () => {
+  };
+
+  const onSummaryTemplateChange = () => {
+    if (disposed) return;
     summaryTemplateUserChanged = true;
     syncOptionsSummary();
-  });
-  meetingLangVi?.addEventListener('change', syncOptionsSummary);
-  meetingLangEn?.addEventListener('change', syncOptionsSummary);
-  meetingVisAttendees?.addEventListener('change', syncOptionsSummary);
-  meetingVisOrg?.addEventListener('change', syncOptionsSummary);
-  projectSelect?.addEventListener('change', syncOptionsSummary);
-  partySelect?.addEventListener('change', syncOptionsSummary);
-  joinUrlInput.addEventListener('input', () => {
+  };
+
+  const onJoinUrlInput = () => {
+    if (disposed) return;
     setFieldInvalid(joinUrlInput, false);
     syncStartReadiness();
-  });
-  consentMethod.addEventListener('change', () => {
+  };
+
+  const onConsentMethodChange = () => {
+    if (disposed) return;
     setFieldInvalid(consentMethod, false);
     syncStartReadiness();
-  });
-  consentAgreed.addEventListener('change', () => {
+  };
+
+  const onConsentAgreedChange = () => {
+    if (disposed) return;
     setFieldInvalid(consentAgreed, false);
     syncStartReadiness();
-  });
-  fallbackConfirm.addEventListener('change', () => {
+  };
+
+  const onFallbackConfirmChange = () => {
+    if (disposed) return;
     setFieldInvalid(fallbackConfirm, false);
     if (errorBox.textContent === SYSTEM_FALLBACK_REQUIRED_ERROR) {
       showError(null);
     }
     syncStartReadiness();
-  });
+  };
 
-  agendaSelect.addEventListener('change', applyAgendaChoice);
-
-  suggestYes.addEventListener('click', () => {
-    if (submitting || current?.busy) return;
+  const onSuggestYesClick = () => {
+    if (disposed || submitting || cancelling || current?.busy) return;
     const id = current?.suggestedEventId;
     const option = id ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === id) : undefined;
     if (id) answeredSuggestions.add(id);
@@ -918,28 +1062,32 @@ export function bootConsentUi(): void {
     }
     // The box that held the focused button is hidden: keyboard focus goes to the drop-down that now holds the choice.
     agendaSelect.focus?.();
-  });
+  };
 
-  suggestNo.addEventListener('click', () => {
-    if (submitting || current?.busy) return;
+  const onSuggestNoClick = () => {
+    if (disposed || submitting || cancelling || current?.busy) return;
     if (current?.suggestedEventId) answeredSuggestions.add(current.suggestedEventId);
     renderSuggestion();
     agendaSelect.focus?.();
-  });
+  };
 
-  langToggle.addEventListener('click', () => {
+  const onLangToggleClick = () => {
+    if (disposed) return;
     noticeLang = noticeLang === 'vi' ? 'en' : 'vi';
     copySeq += 1;
     copyStatus.textContent = '';
     copyStatus.classList.remove('is-error');
+    copyBtn.removeAttribute?.('aria-busy');
     renderNotice();
-  });
+  };
 
-  copyBtn.addEventListener('click', () => {
+  const onCopyClick = () => {
+    if (disposed || current === null || submitting || cancelling || current.busy) return;
     const seq = ++copySeq;
+    copyBtn.setAttribute?.('aria-busy', 'true');
     void callBridgePromise(() => bridge.consentCopyNotice(noticeLang))
       .then(() => {
-        if (seq !== copySeq) return;
+        if (disposed || seq !== copySeq) return;
         copyStatus.classList.remove('is-error');
         copyStatus.textContent =
           consentMethod.value === 'in_call_chat'
@@ -947,14 +1095,18 @@ export function bootConsentUi(): void {
             : 'Đã sao chép thông báo. Sau khi dán vào khung chat, hãy chọn "Đã dán thông báo vào khung chat cuộc họp".';
       })
       .catch(() => {
-        if (seq !== copySeq) return;
+        if (disposed || seq !== copySeq) return;
         copyStatus.classList.add('is-error');
         copyStatus.textContent = 'Không sao chép được thông báo. Hãy thử lại hoặc tự chọn nội dung bên trên.';
+      })
+      .finally(() => {
+        if (disposed || seq !== copySeq) return;
+        copyBtn.removeAttribute?.('aria-busy');
       });
-  });
+  };
 
-  refreshBtn.addEventListener('click', () => {
-    if (submitting || current?.busy) return;
+  const onRefreshClick = () => {
+    if (disposed || submitting || cancelling || current?.busy) return;
     const seq = ++refreshSeq;
     refreshing = true;
     refreshBtn.setAttribute?.('aria-busy', 'true');
@@ -962,14 +1114,14 @@ export function bootConsentUi(): void {
     if (!current) {
       void callBridgePromise(() => bridge.consentInit())
         .then((initial) => {
-          if (seq !== refreshSeq) return;
+          if (disposed || seq !== refreshSeq) return;
           refreshing = false;
           refreshBtn.removeAttribute?.('aria-busy');
-          if (receivedPushedState || submitting) {
+          if (receivedPushedState || submitting || cancelling) {
             syncStartReadiness();
             return;
           }
-          if (!initial) {
+          if (!isValidConsentView(initial)) {
             showError(INIT_FAILED_ERROR);
             syncStartReadiness();
             return;
@@ -977,7 +1129,7 @@ export function bootConsentUi(): void {
           renderState(initial);
         })
         .catch(() => {
-          if (seq !== refreshSeq) return;
+          if (disposed || seq !== refreshSeq) return;
           refreshing = false;
           refreshBtn.removeAttribute?.('aria-busy');
           if (!receivedPushedState) {
@@ -989,16 +1141,18 @@ export function bootConsentUi(): void {
     }
     const windowsPromise = callBridgePromise(() => bridge.consentRefreshWindows());
     const agendaPromise = callBridgePromise(() => bridge.consentRefreshAgenda());
-    const linkTargetsPromise = bridge.consentRefreshLinkTargets
-      ? callBridgePromise(() => bridge.consentRefreshLinkTargets!())
-      : Promise.resolve(undefined);
+    const refreshLinkTargets = bridge.consentRefreshLinkTargets;
+    const linkTargetsPromise =
+      typeof refreshLinkTargets === 'function'
+        ? callBridgePromise(() => refreshLinkTargets.call(bridge))
+        : Promise.resolve(undefined);
 
     void Promise.allSettled([windowsPromise, agendaPromise, linkTargetsPromise]).then(
       ([winsResult, agendaResult, targetsResult]) => {
-        if (seq !== refreshSeq) return;
+        if (disposed || seq !== refreshSeq) return;
         refreshing = false;
         refreshBtn.removeAttribute?.('aria-busy');
-        if (!current || submitting || current.busy) {
+        if (!current || submitting || cancelling || current.busy) {
           syncStartReadiness();
           return;
         }
@@ -1049,13 +1203,19 @@ export function bootConsentUi(): void {
         }
       },
     );
-  });
+  };
 
   const resetPickers = () => {
     refreshSeq += 1;
     refreshing = false;
     copySeq += 1;
+    copyBtn.removeAttribute?.('aria-busy');
     macSettingsSeq += 1;
+    openingMacSettings = false;
+    if (macSettingsBtn) {
+      macSettingsBtn.disabled = false;
+      macSettingsBtn.removeAttribute?.('aria-busy');
+    }
     refreshBtn.removeAttribute?.('aria-busy');
     titleInput.value = '';
     joinUrlInput.value = '';
@@ -1085,13 +1245,21 @@ export function bootConsentUi(): void {
   };
 
   const cancelConsent = () => {
-    if (submitting || current?.busy) return;
+    if (disposed || cancelling || submitting || current?.busy) return;
+    cancelling = true;
+    const seq = ++cancelSeq;
     resetPickers();
-    void callBridgePromise(() => bridge.consentCancel()).catch(() => undefined);
+    void callBridgePromise(() => bridge.consentCancel())
+      .catch(() => undefined)
+      .finally(() => {
+        if (disposed || seq !== cancelSeq) return;
+        cancelling = false;
+        syncStartReadiness();
+      });
   };
 
-  cancelBtn.addEventListener('click', cancelConsent);
-  macSettingsBtn?.addEventListener('click', () => {
+  const onMacSettingsClick = () => {
+    if (disposed || !macSettingsBtn) return;
     const openSettings = bridge.openMacAudioSettings;
     if (openingMacSettings || typeof openSettings !== 'function') return;
     openingMacSettings = true;
@@ -1100,31 +1268,33 @@ export function bootConsentUi(): void {
     macSettingsBtn.setAttribute?.('aria-busy', 'true');
     void callBridgePromise(() => openSettings.call(bridge))
       .then(() => {
-        if (seq !== macSettingsSeq) return;
+        if (disposed || seq !== macSettingsSeq) return;
         if (errorBox.textContent === MAC_SETTINGS_OPEN_ERROR) {
           showError(null);
         }
       })
       .catch(() => {
-        if (seq !== macSettingsSeq) return;
+        if (disposed || seq !== macSettingsSeq) return;
         showError(MAC_SETTINGS_OPEN_ERROR);
       })
       .finally(() => {
+        if (disposed || seq !== macSettingsSeq) return;
         openingMacSettings = false;
         macSettingsBtn.disabled = false;
         macSettingsBtn.removeAttribute?.('aria-busy');
       });
-  });
-  window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (isImeComposing(e) || submitting || current?.busy) return;
+  };
+
+  const onWindowKeydown = (e: KeyboardEvent) => {
+    if (disposed || e.key !== 'Escape') return;
+    if (isImeComposing(e) || submitting || cancelling || current?.busy) return;
     e.preventDefault?.();
     cancelConsent();
-  });
+  };
 
-  form.addEventListener('submit', async (e) => {
+  const onFormSubmit = async (e: Event) => {
     e.preventDefault();
-    if (submitting || current?.busy) return;
+    if (disposed || current === null || submitting || cancelling || current.busy) return;
     clearValidationState();
     showError(null);
 
@@ -1145,7 +1315,7 @@ export function bootConsentUi(): void {
 
     // Standard org (default): 1-click start with `told_at_start`, the hidden controls are ignored (#9907).
     // Strict org: a written method and an explicit tick are required; the server stays the fail-closed authority.
-    const strict = Boolean(current?.strictConsentPolicy);
+    const strict = Boolean(current.strictConsentPolicy);
     if (strict && !(WRITTEN_CONSENT_METHODS as readonly string[]).includes(consentMethod.value)) {
       setFieldInvalid(consentMethod, true);
       showError('Vui lòng chọn cách bạn đã báo cho người tham gia.');
@@ -1162,7 +1332,7 @@ export function bootConsentUi(): void {
 
     const chosen = windowSelect.value;
     const isMicOnly = chosen === 'mic-only';
-    if (current?.systemFallbackRequired && !isMicOnly && !fallbackConfirm.checked) {
+    if (current.systemFallbackRequired && !isMicOnly && !fallbackConfirm.checked) {
       setFieldInvalid(fallbackConfirm, true);
       showError(SYSTEM_FALLBACK_REQUIRED_ERROR);
       fallbackConfirm.focus?.();
@@ -1171,7 +1341,7 @@ export function bootConsentUi(): void {
 
     const submittedConsentMethod = strict ? consentMethod.value : STANDARD_CONSENT_METHOD;
     const submittedConsentAgreed = strict ? consentAgreed.checked : true;
-    const targetPid = !isMicOnly && chosen.startsWith('pid:') ? Number(chosen.slice(4)) : undefined;
+    const targetPid = !isMicOnly ? parseTargetPid(chosen) : undefined;
     // Only an event the person picked (or confirmed with "Đúng") in the drop-down is sent; the suggestion alone never is.
     const agendaId = chosenAgendaId();
     const summaryTemplate = summaryTemplateSelect ? normalizeSummaryTemplate(summaryTemplateSelect.value) : DEFAULT_SUMMARY_TEMPLATE;
@@ -1184,58 +1354,192 @@ export function bootConsentUi(): void {
     refreshBtn.removeAttribute?.('aria-busy');
     syncStartReadiness();
     try {
-      const res = await bridge.consentStart({
-        title: titleInput.value,
-        language: selectedMeetingLanguage(),
-        visibility: selectedMeetingVisibility(),
-        consentMethod: submittedConsentMethod,
-        consentAgreed: submittedConsentAgreed,
-        noticeLanguage: noticeLang,
-        liveNotes: liveNotes.checked,
-        summaryTemplate,
-        source: isMicOnly ? 'microphone' : 'system-audio-and-microphone',
-        ...(targetPid !== undefined && Number.isInteger(targetPid) ? { targetPid } : {}),
-        ...(agendaId ? { agendaId } : {}),
-        ...(rawJoinUrl ? { joinUrl: rawJoinUrl } : {}),
-        ...(projectId ? { projectId } : {}),
-        ...(partyId ? { partyId } : {}),
-        ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
-      });
-      if (res?.ok) {
+      const res = await callBridgePromise(() =>
+        bridge.consentStart({
+          title: titleInput.value,
+          language: selectedMeetingLanguage(),
+          visibility: selectedMeetingVisibility(),
+          consentMethod: submittedConsentMethod,
+          consentAgreed: submittedConsentAgreed,
+          noticeLanguage: noticeLang,
+          liveNotes: liveNotes.checked,
+          summaryTemplate,
+          source: isMicOnly ? 'microphone' : 'system-audio-and-microphone',
+          ...(targetPid !== undefined ? { targetPid } : {}),
+          ...(agendaId ? { agendaId } : {}),
+          ...(rawJoinUrl ? { joinUrl: rawJoinUrl } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(partyId ? { partyId } : {}),
+          ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
+        }),
+      );
+      if (disposed) return;
+      if (isRecord(res) && res.ok === true) {
         resetPickers();
-      } else if (res && !res.ok && !res.systemFallbackRequired) {
-        showError(res.error ?? 'Không thể bắt đầu ghi cuộc họp.');
+      } else if (!(isRecord(res) && res.systemFallbackRequired)) {
+        const errText = isRecord(res) && typeof res.error === 'string' && res.error.length > 0 ? res.error : null;
+        showError(errText ?? 'Không thể bắt đầu ghi cuộc họp.');
       }
     } catch {
+      if (disposed) return;
       showError('Không thể bắt đầu ghi cuộc họp, hãy thử lại.');
     } finally {
-      submitting = false;
-      syncStartReadiness();
+      if (!disposed) {
+        submitting = false;
+        syncStartReadiness();
+      }
     }
-  });
+  };
 
-  bridge.onConsentState((state) => {
-    receivedPushedState = true;
+  windowSelect.addEventListener('change', onWindowSelectChange);
+  titleInput.addEventListener('input', handleTitleInput);
+  quickTitleBtn?.addEventListener('click', onQuickTitleClick);
+  windowTitleFillBtn?.addEventListener('click', onWindowTitleFillClick);
+  summaryTemplateSelect?.addEventListener('change', onSummaryTemplateChange);
+  meetingLangVi?.addEventListener('change', syncOptionsSummary);
+  meetingLangEn?.addEventListener('change', syncOptionsSummary);
+  meetingVisAttendees?.addEventListener('change', syncOptionsSummary);
+  meetingVisOrg?.addEventListener('change', syncOptionsSummary);
+  projectSelect?.addEventListener('change', syncOptionsSummary);
+  partySelect?.addEventListener('change', syncOptionsSummary);
+  joinUrlInput.addEventListener('input', onJoinUrlInput);
+  consentMethod.addEventListener('change', onConsentMethodChange);
+  consentAgreed.addEventListener('change', onConsentAgreedChange);
+  fallbackConfirm.addEventListener('change', onFallbackConfirmChange);
+  agendaSelect.addEventListener('change', applyAgendaChoice);
+  suggestYes.addEventListener('click', onSuggestYesClick);
+  suggestNo.addEventListener('click', onSuggestNoClick);
+  langToggle.addEventListener('click', onLangToggleClick);
+  copyBtn.addEventListener('click', onCopyClick);
+  refreshBtn.addEventListener('click', onRefreshClick);
+  cancelBtn.addEventListener('click', cancelConsent);
+  macSettingsBtn?.addEventListener('click', onMacSettingsClick);
+  form.addEventListener('submit', onFormSubmit);
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     refreshSeq += 1;
     refreshing = false;
-    refreshBtn.removeAttribute?.('aria-busy');
-    renderState(state);
-  });
-  void callBridgePromise(() => bridge.consentInit())
-    .then((initial) => {
-      if (receivedPushedState) return;
-      if (!initial) {
-        showError(INIT_FAILED_ERROR);
-        return;
+    copySeq += 1;
+    macSettingsSeq += 1;
+    openingMacSettings = false;
+    cancelSeq += 1;
+    cancelling = false;
+    submitting = false;
+    if (activeDisposersByWindow.get(winObj) === dispose) {
+      activeDisposersByWindow.delete(winObj);
+    }
+    if (activeDisposersByDocument.get(docObj) === dispose) {
+      activeDisposersByDocument.delete(docObj);
+    }
+    if (typeof unsubscribeConsentState === 'function') {
+      const unsub = unsubscribeConsentState;
+      unsubscribeConsentState = null;
+      try {
+        unsub();
+      } catch {
+        // Ensure a throwing unsubscribe never prevents DOM/window listener cleanup.
       }
-      renderState(initial);
-      heading?.focus?.();
-    })
-    .catch(() => {
-      if (!receivedPushedState) {
-        showError(INIT_FAILED_ERROR);
+    }
+    win.removeEventListener?.('keydown', onWindowKeydown);
+    win.removeEventListener?.('pagehide', dispose);
+    win.removeEventListener?.('beforeunload', dispose);
+    windowSelect.removeEventListener?.('change', onWindowSelectChange);
+    titleInput.removeEventListener?.('input', handleTitleInput);
+    quickTitleBtn?.removeEventListener?.('click', onQuickTitleClick);
+    windowTitleFillBtn?.removeEventListener?.('click', onWindowTitleFillClick);
+    summaryTemplateSelect?.removeEventListener?.('change', onSummaryTemplateChange);
+    meetingLangVi?.removeEventListener?.('change', syncOptionsSummary);
+    meetingLangEn?.removeEventListener?.('change', syncOptionsSummary);
+    meetingVisAttendees?.removeEventListener?.('change', syncOptionsSummary);
+    meetingVisOrg?.removeEventListener?.('change', syncOptionsSummary);
+    projectSelect?.removeEventListener?.('change', syncOptionsSummary);
+    partySelect?.removeEventListener?.('change', syncOptionsSummary);
+    joinUrlInput.removeEventListener?.('input', onJoinUrlInput);
+    consentMethod.removeEventListener?.('change', onConsentMethodChange);
+    consentAgreed.removeEventListener?.('change', onConsentAgreedChange);
+    fallbackConfirm.removeEventListener?.('change', onFallbackConfirmChange);
+    agendaSelect.removeEventListener?.('change', applyAgendaChoice);
+    suggestYes.removeEventListener?.('click', onSuggestYesClick);
+    suggestNo.removeEventListener?.('click', onSuggestNoClick);
+    langToggle.removeEventListener?.('click', onLangToggleClick);
+    copyBtn.removeEventListener?.('click', onCopyClick);
+    refreshBtn.removeEventListener?.('click', onRefreshClick);
+    cancelBtn.removeEventListener?.('click', cancelConsent);
+    macSettingsBtn?.removeEventListener?.('click', onMacSettingsClick);
+    form.removeEventListener?.('submit', onFormSubmit);
+  };
+
+  activeDisposersByWindow.set(winObj, dispose);
+  activeDisposersByDocument.set(docObj, dispose);
+  win.addEventListener?.('keydown', onWindowKeydown);
+  win.addEventListener?.('pagehide', dispose);
+  win.addEventListener?.('beforeunload', dispose);
+
+  // Fail closed before consentInit() resolves so strict policy cannot be bypassed on early submit.
+  syncStartReadiness();
+
+  if (typeof bridge.onConsentState === 'function') {
+    try {
+      const unsub = bridge.onConsentState((state) => {
+        if (disposed) return;
+        if (!isValidConsentView(state)) {
+          if (current === null) {
+            showError(INIT_FAILED_ERROR);
+            syncStartReadiness();
+          }
+          return;
+        }
+        receivedPushedState = true;
+        refreshSeq += 1;
+        refreshing = false;
+        cancelSeq += 1;
+        cancelling = false;
+        refreshBtn.removeAttribute?.('aria-busy');
+        renderState(state);
+      });
+      if (typeof unsub === 'function') {
+        if (disposed) {
+          try {
+            unsub();
+          } catch {
+            // Ignore teardown errors if disposed synchronously during subscribe.
+          }
+        } else {
+          unsubscribeConsentState = unsub;
+        }
       }
-    });
+    } catch {
+      // Keep UI boot resilient if preload subscription throws synchronously.
+    }
+  }
+
+  if (!disposed) {
+    if (typeof bridge.consentInit === 'function') {
+      void callBridgePromise(() => bridge.consentInit())
+        .then((initial) => {
+          if (disposed || receivedPushedState) return;
+          if (!isValidConsentView(initial)) {
+            showError(INIT_FAILED_ERROR);
+            syncStartReadiness();
+            return;
+          }
+          renderState(initial);
+          heading?.focus?.();
+        })
+        .catch(() => {
+          if (disposed || receivedPushedState) return;
+          showError(INIT_FAILED_ERROR);
+          syncStartReadiness();
+        });
+    } else {
+      showError(INIT_FAILED_ERROR);
+      syncStartReadiness();
+    }
+  }
+
+  return dispose;
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

@@ -129,6 +129,9 @@ function mapFailureError(error: unknown): { errorCode: string; retry: boolean } 
   if (error instanceof ExtractServiceError) {
     return { errorCode: 'SIGN_DRIVE_UNAVAILABLE', retry: true };
   }
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return { errorCode: 'SIGN_DRIVE_UNAVAILABLE', retry: true };
+  }
   return { errorCode: 'SIGN_DRIVE_IMPORT_FAILED', retry: false };
 }
 
@@ -188,8 +191,20 @@ export async function runSignDriveImportJob(
       maxPdfBytes: Math.min(GOOGLE_DRIVE_SIGN_MAX_BYTES, EXTRACT_LIMITS.maxFileBytes),
       maxDocxBytes: Math.min(GOOGLE_DRIVE_SIGN_DOCX_MAX_BYTES, EXTRACT_LIMITS.maxSignDocxBytes),
       signal,
-      openStream: async (url, headers, maxBytes) => {
-        const response = await guardedStream(
+      openStream: async (url, headers, maxBytes, streamSignal) => {
+        const effectiveSignal = streamSignal ?? signal;
+        const abortReason = (): Error => {
+          if (timeoutSignal.aborted && !jobSignal?.aborted) {
+            return new EgressError('timeout', 'Google Drive download timed out');
+          }
+          return effectiveSignal.reason instanceof Error
+            ? effectiveSignal.reason
+            : new DOMException('Aborted', 'AbortError');
+        };
+        if (effectiveSignal.aborted) {
+          throw abortReason();
+        }
+        const streamPromise = guardedStream(
           url,
           { headers },
           {
@@ -204,6 +219,36 @@ export async function runSignDriveImportJob(
               host.endsWith(`.${GOOGLE_DRIVE_REDIRECT_SUFFIX}`),
           },
         );
+        const response = await new Promise<Awaited<typeof streamPromise>>((resolve, reject) => {
+          const onAbortBeforeOpen = () => {
+            reject(abortReason());
+          };
+          effectiveSignal.addEventListener('abort', onAbortBeforeOpen, { once: true });
+          streamPromise.then(
+            (res) => {
+              effectiveSignal.removeEventListener('abort', onAbortBeforeOpen);
+              if (effectiveSignal.aborted) {
+                res.destroy();
+                reject(abortReason());
+                return;
+              }
+              resolve(res);
+            },
+            (err) => {
+              effectiveSignal.removeEventListener('abort', onAbortBeforeOpen);
+              reject(err);
+            },
+          );
+        });
+        const onAbortAfterOpen = () => {
+          response.destroy();
+        };
+        effectiveSignal.addEventListener('abort', onAbortAfterOpen, { once: true });
+        if (effectiveSignal.aborted) {
+          effectiveSignal.removeEventListener('abort', onAbortAfterOpen);
+          response.destroy();
+          throw abortReason();
+        }
         const rawLen = response.headers['content-length'];
         const lenStr = Array.isArray(rawLen) ? rawLen[0] : rawLen;
         const parsedLen = typeof lenStr === 'string' && /^\d+$/.test(lenStr.trim()) ? Number(lenStr.trim()) : null;
@@ -212,6 +257,7 @@ export async function runSignDriveImportJob(
           body: response.body,
           contentLength: parsedLen !== null && Number.isSafeInteger(parsedLen) ? parsedLen : null,
           release: () => {
+            effectiveSignal.removeEventListener('abort', onAbortAfterOpen);
             response.destroy();
           },
         };

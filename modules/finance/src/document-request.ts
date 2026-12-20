@@ -574,8 +574,14 @@ export const documentRequestByBankLines = defineQuery({
       .orderBy('item.created_at', 'desc')
       .execute();
 
+    const matchedLineIds = [...new Set(rows.filter((r) => r.item_status === 'matched').map((r) => r.bank_line_id))];
+    const lineStates = matchedLineIds.length > 0 ? await bankLineStates(ctx, matchedLineIds) : new Map();
+    const liveRows = rows.filter(
+      (row) => row.item_status !== 'matched' || lineStates.get(row.bank_line_id)?.status === 'matched',
+    );
+
     const nowMs = Date.now();
-    return rows.map((row) => ({
+    return liveRows.map((row) => ({
       id: row.id,
       request_id: row.request_id,
       bank_line_id: row.bank_line_id,
@@ -899,6 +905,7 @@ export const documentRequestApproveMatch = defineCommand({
         .selectFrom('ludy_finance.cash_voucher')
         .select('party_id')
         .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
         .where('id', '=', voucherId)
         .executeTakeFirst();
       if (!voucher || voucher.party_id !== doc.party_id) {
@@ -1070,6 +1077,13 @@ export const documentRequestQueueDueReminders = defineCommand({
       .executeTakeFirst();
     if (org?.status !== 'active') return { checked: 0, queued: 0 };
 
+    const { rows: lockRows } = await sql<{ locked: boolean }>`
+      SELECT pg_catalog.pg_try_advisory_xact_lock(
+        pg_catalog.hashtextextended(${`finance.document_request_reminders:${ctx.orgId}`}, 0)
+      ) AS locked
+    `.execute(ctx.trx);
+    if (!lockRows[0]?.locked) return { checked: 0, queued: 0 };
+
     const limit = payload.limit ?? 50;
     const now = new Date();
     const today = vietnamToday();
@@ -1106,10 +1120,29 @@ export const documentRequestQueueDueReminders = defineCommand({
 
     if (rows.length === 0) return { checked: 0, queued: 0 };
 
+    // Lock/update selected rows in deterministic id ASC order to prevent AB-BA deadlocks with
+    // autoCloseDocumentRequestsForBankLines and documentRequestCancel.
+    const orderedRows = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const users = await ownersAndAdmins(ctx);
     let queued = 0;
 
-    for (const row of rows) {
+    for (const row of orderedRows) {
+      // Advance next_remind_at by remind_every_days so un-acted cards never starve newer due requests
+      // (last_reminded_at stays untouched until a human approves/executes finance.document_request.remind).
+      // Guard UPDATE with next_remind_at <= now so a concurrent manual remind cannot be overwritten.
+      const remindDays = Math.max(1, row.remind_every_days || 3);
+      const nextCycleAt = new Date(now.getTime() + remindDays * DAY_MS);
+      const updated = await ctx.trx
+        .updateTable('ludy_finance.document_request')
+        .set({ next_remind_at: nextCycleAt, updated_at: now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .where('status', 'in', ['draft', 'sent', 'partially_received'])
+        .where('next_remind_at', '<=', now)
+        .returning('id')
+        .executeTakeFirst();
+      if (!updated) continue;
+
       const cycleDate = toIsoString(row.next_remind_at).slice(0, 10);
       const openItems = Number.parseInt(row.open_items, 10) || 1;
       const overdue = row.due_date < today;
@@ -1127,17 +1160,6 @@ export const documentRequestQueueDueReminders = defineCommand({
           proposalCommand: 'finance.document_request.remind',
         },
       });
-      // Advance next_remind_at by remind_every_days so un-acted cards never starve newer due requests
-      // (last_reminded_at stays untouched until a human approves/executes finance.document_request.remind).
-      const remindDays = Math.max(1, row.remind_every_days || 3);
-      const nextCycleAt = new Date(now.getTime() + remindDays * DAY_MS);
-      await ctx.trx
-        .updateTable('ludy_finance.document_request')
-        .set({ next_remind_at: nextCycleAt, updated_at: now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.id)
-        .where('status', 'in', ['draft', 'sent', 'partially_received'])
-        .execute();
 
       if (sent > 0) {
         queued += 1;
@@ -1241,9 +1263,9 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
 }
 
 /**
- * Hourly zero-egress worker sweep for Finance Document Request 3-day reminders (Wave 6A-1; Refs #10430).
- * Pages through active orgs via ludy_finance.period_close_due and queues human-approved reminder cards via
- * finance.document_request.queue_due_reminders (never auto-sends outbound email without human approval).
+ * Hourly zero-egress worker sweep for Finance Document Request 3-day reminders (Wave 6A-1; Refs #10430, #10569).
+ * Pages through due active orgs via ludy_finance.document_request_reminders_due and queues human-approved
+ * reminder cards via finance.document_request.queue_due_reminders (never auto-sends outbound email without human approval).
  */
 export async function sweepFinanceDocumentRequestReminders(deps: {
   runtime: Runtime;
@@ -1258,7 +1280,7 @@ export async function sweepFinanceDocumentRequestReminders(deps: {
   for (;;) {
     const { rows }: { rows: Array<{ org_id: string }> } = await sql<{ org_id: string }>`
       SELECT org_id
-        FROM ludy_finance.period_close_due(${after}::uuid, ${pageSize}::int)
+        FROM ludy_finance.document_request_reminders_due(${after}::uuid, ${pageSize}::int)
     `.execute(deps.workerDb);
     if (rows.length === 0) break;
 

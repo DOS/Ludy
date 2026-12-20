@@ -63,6 +63,7 @@ export function FieldOverlayLayer({
   const layerRef = useRef<HTMLDivElement | null>(null);
   const lastDragBoxRef = useRef<NormalizedBox | null>(null);
   const [drag, setDrag] = useState<ActivePointerDrag | null>(null);
+  const [dragBox, setDragBox] = useState<NormalizedBox | null>(null);
   const [activeGuides, setActiveGuides] = useState<readonly SnapGuide[]>([]);
   const [proposalDraftBox, setProposalDraftBox] = useState<Record<string, NormalizedBox>>({});
 
@@ -97,6 +98,7 @@ export function FieldOverlayLayer({
     if (kind === 'field' || kind === 'resize') {
       onSelectField(id);
       lastDragBoxRef.current = originBox;
+      setDragBox(originBox);
     }
     setActiveGuides([]);
     setDrag({
@@ -126,11 +128,11 @@ export function FieldOverlayLayer({
         const snapped = snapFieldBoxToPeers(rawNext, peers, drag.kind === 'resize' ? 'resize' : 'move');
         lastDragBoxRef.current = snapped.box;
         setActiveGuides(snapped.guides);
-        onUpdateFieldBox(drag.id, snapped.box);
+        setDragBox(snapped.box);
       } else {
         lastDragBoxRef.current = rawNext;
         setActiveGuides([]);
-        onUpdateFieldBox(drag.id, rawNext);
+        setDragBox(rawNext);
       }
     } else if (drag.kind === 'proposal') {
       const next = nudgeFieldBox(drag.originBox, dx, dy);
@@ -141,7 +143,7 @@ export function FieldOverlayLayer({
   const handlePointerUp = (event: React.PointerEvent<HTMLElement>) => {
     releaseCapture(event);
     if (!drag) return;
-    if ((drag.kind === 'field' || drag.kind === 'resize') && onCommitFieldBox) {
+    if (drag.kind === 'field' || drag.kind === 'resize') {
       const finalBox = lastDragBoxRef.current ?? drag.originBox;
       if (
         finalBox.xNorm !== drag.originBox.xNorm ||
@@ -149,7 +151,8 @@ export function FieldOverlayLayer({
         finalBox.wNorm !== drag.originBox.wNorm ||
         finalBox.hNorm !== drag.originBox.hNorm
       ) {
-        onCommitFieldBox(drag.id, drag.originBox, finalBox);
+        onUpdateFieldBox(drag.id, finalBox);
+        onCommitFieldBox?.(drag.id, drag.originBox, finalBox);
       }
     }
     if (drag.kind === 'proposal' && drag.proposal) {
@@ -165,6 +168,7 @@ export function FieldOverlayLayer({
       });
     }
     lastDragBoxRef.current = null;
+    setDragBox(null);
     setActiveGuides([]);
     setDrag(null);
   };
@@ -179,15 +183,19 @@ export function FieldOverlayLayer({
         delete copy[drag.id];
         return copy;
       });
-    } else {
-      onUpdateFieldBox(drag.id, drag.originBox);
     }
     lastDragBoxRef.current = null;
+    setDragBox(null);
     setActiveGuides([]);
     setDrag(null);
   };
 
   const handleFieldKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, field: DraftFieldPlacement) => {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      onSelectField(field.localId);
+      return;
+    }
     if (!editable) return;
     const step = event.shiftKey ? 0.05 : 0.01;
     const isArrow = event.key.startsWith('Arrow');
@@ -300,6 +308,10 @@ export function FieldOverlayLayer({
         const palette = signerChipStyle(idx);
         const isSelected = field.localId === selectedFieldId;
         const prefillPreview = field.fieldType === 'text' ? (field.prefillValue?.trim() ?? '') : '';
+        const displayBox =
+          drag && (drag.kind === 'field' || drag.kind === 'resize') && drag.id === field.localId && dragBox
+            ? dragBox
+            : field;
         return (
           <div
             key={field.localId}
@@ -317,10 +329,10 @@ export function FieldOverlayLayer({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
             style={{
-              left: `${field.xNorm * 100}%`,
-              top: `${field.yNorm * 100}%`,
-              width: `${field.wNorm * 100}%`,
-              height: `${field.hNorm * 100}%`,
+              left: `${displayBox.xNorm * 100}%`,
+              top: `${displayBox.yNorm * 100}%`,
+              width: `${displayBox.wNorm * 100}%`,
+              height: `${displayBox.hNorm * 100}%`,
             }}
             className={cn(
               'pointer-events-auto absolute flex flex-col justify-between rounded-md border-2 p-1 text-xs select-none focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
@@ -347,8 +359,8 @@ export function FieldOverlayLayer({
                 {prefillPreview}
               </div>
             ) : null}
-            <div className="flex items-center justify-between gap-1 overflow-hidden">
-              <span className="truncate text-xs opacity-90">{signerName}</span>
+            <div className="flex min-w-0 items-center justify-between gap-1">
+              <span className="min-w-0 truncate text-xs opacity-90">{signerName}</span>
               {editable ? (
                 <span
                   data-resize-handle="true"
@@ -356,7 +368,7 @@ export function FieldOverlayLayer({
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                   onPointerCancel={handlePointerCancel}
-                  className="size-3 shrink-0 touch-none cursor-nwse-resize rounded-xs border border-current bg-background/80"
+                  className="relative size-3 shrink-0 touch-none cursor-nwse-resize rounded-xs border border-current bg-background/80 after:absolute after:-inset-3 after:content-[''] [@media(pointer:coarse)]:after:-inset-4"
                   aria-hidden="true"
                 />
               ) : null}

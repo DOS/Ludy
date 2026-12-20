@@ -382,6 +382,304 @@ describe('meeting-handoffs-workbench pure helpers (#9859)', () => {
   });
 });
 
+describe('meeting-handoffs-workbench hardening (#10617)', () => {
+  it('guards non-string inputs, normalizes lone UTF-16 surrogates, and converts vertical/Unicode separators cleanly', () => {
+    expect(sanitizeHandoffInline(null)).toBe('');
+    expect(sanitizeHandoffInline(undefined)).toBe('');
+    expect(sanitizeHandoffInline(123 as unknown as string)).toBe('');
+    expect(sanitizeHandoffInline({} as unknown as string)).toBe('');
+    expect(sanitizeHandoffMultiline(null)).toBe('');
+    expect(sanitizeHandoffMultiline(undefined)).toBe('');
+    expect(sanitizeHandoffMultiline(456 as unknown as string)).toBe('');
+    expect(countPortalDraftStats(null as unknown as string)).toEqual({ lines: 0, words: 0, chars: 0 });
+
+    const surrogateInput = 'Start \uD800 mid \uDC00 rev \uDC00\uD800 ok \uD83D\uDE80 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67';
+    const inlineSurrogate = sanitizeHandoffInline(surrogateInput);
+    expect(inlineSurrogate.isWellFormed()).toBe(true);
+    expect(inlineSurrogate).toBe('Start \uFFFD mid \uFFFD rev \uFFFD\uFFFD ok \uD83D\uDE80 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67');
+
+    const multilineSurrogate = sanitizeHandoffMultiline('LineA\uD800\nLineB\uDC00');
+    expect(multilineSurrogate.isWellFormed()).toBe(true);
+    expect(multilineSurrogate).toBe('LineA\uFFFD\nLineB\uFFFD');
+
+    const withSeparators = 'One\u000BTwo\u000CThree\u0085Four\u2028Five\u2029Six';
+    expect(sanitizeHandoffInline(withSeparators)).toBe('One Two Three Four Five Six');
+    expect(sanitizeHandoffMultiline(withSeparators)).toBe('One\nTwo\nThree\nFour\nFive\nSix');
+    expect(sanitizeHandoffMultiline('Alpha  \u2028Beta\t\u2029Gamma')).toBe('Alpha\nBeta\nGamma');
+  });
+
+  it('validates strict Gregorian calendar dates including year < 100 and treats blank/invalid pausedUntil as null', () => {
+    expect(formatHandoffDay('2024-02-29')).toBe('29/02/2024');
+    expect(formatHandoffDay('2000-02-29')).toBe('29/02/2000');
+    expect(formatHandoffDay('0004-02-29')).toBe('29/02/0004');
+    expect(formatHandoffDay('2026-02-31')).toBe('');
+    expect(formatHandoffDay('2026-02-29')).toBe('');
+    expect(formatHandoffDay('2026-04-31')).toBe('');
+    expect(formatHandoffDay('1900-02-29')).toBe('');
+    expect(formatHandoffDay('0001-02-29')).toBe('');
+    expect(formatHandoffDay('0000-01-01')).toBe('');
+    expect(formatHandoffDay('2026-13-01')).toBe('');
+    expect(formatHandoffDay('2026-00-10')).toBe('');
+    expect(formatHandoffDay('custom\u202Edate')).toBe('customdate');
+
+    expect(describePayPromisePauseEffect({ pausedUntil: '' }, '2026-12-20')).toEqual({
+      kind: 'new_pause',
+      currentPausedUntil: null,
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: '   ' }, '2026-12-20')).toEqual({
+      kind: 'new_pause',
+      currentPausedUntil: null,
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: '2026-02-31' }, '2026-12-20')).toEqual({
+      kind: 'new_pause',
+      currentPausedUntil: null,
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: ' 2026-12-25 ' }, ' 2026-12-20 ')).toEqual({
+      kind: 'already_covered',
+      currentPausedUntil: '2026-12-25',
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: '2026-12-20' }, '2026-12-20')).toEqual({
+      kind: 'already_covered',
+      currentPausedUntil: '2026-12-20',
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: ' 2026-12-15 ' }, ' 2026-12-20 ')).toEqual({
+      kind: 'extends_pause',
+      currentPausedUntil: '2026-12-15',
+      targetPausedUntil: '2026-12-20',
+    });
+    expect(describePayPromisePauseEffect({ pausedUntil: '2026-12-15' }, '2026-02-31')).toEqual({
+      kind: 'already_covered',
+      currentPausedUntil: '2026-12-15',
+      targetPausedUntil: '',
+    });
+    expect(describePayPromisePauseEffect(undefined, '2026-02-31')).toEqual({
+      kind: 'no_customer',
+      currentPausedUntil: null,
+      targetPausedUntil: '',
+    });
+  });
+
+  it('guards non-finite numeric bounds in getCharLimitStatus and summarizeConflictReview', () => {
+    expect(getCharLimitStatus('abc', Number.NaN)).toEqual({
+      used: 3,
+      max: 0,
+      remaining: 0,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('abc', Number.POSITIVE_INFINITY)).toEqual({
+      used: 3,
+      max: 0,
+      remaining: 0,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('abc', Number.NEGATIVE_INFINITY)).toEqual({
+      used: 3,
+      max: 0,
+      remaining: 0,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('a'.repeat(85), 100, Number.NaN)).toEqual({
+      used: 85,
+      max: 100,
+      remaining: 15,
+      nearLimit: true,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('a'.repeat(84), 100, Number.POSITIVE_INFINITY)).toEqual({
+      used: 84,
+      max: 100,
+      remaining: 16,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('', 100, -0.5)).toEqual({
+      used: 0,
+      max: 100,
+      remaining: 100,
+      nearLimit: true,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus('a'.repeat(99), 100, 1.5)).toEqual({
+      used: 99,
+      max: 100,
+      remaining: 1,
+      nearLimit: false,
+      atLimit: false,
+    });
+    expect(getCharLimitStatus(null as unknown as string, 50)).toEqual({
+      used: 0,
+      max: 50,
+      remaining: 50,
+      nearLimit: false,
+      atLimit: false,
+    });
+
+    for (const badTotal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -3]) {
+      expect(summarizeConflictReview(badTotal, new Set([0, 1]))).toEqual({
+        reviewed: 0,
+        total: 0,
+        unreviewed: 0,
+        allReviewed: false,
+      });
+    }
+  });
+
+  it('merges NFC/NFD Vietnamese speakers, filters malformed procedure cites, and skips empty conflict/deal artifacts', () => {
+    const nfcName = 'Nguyễn Văn Anh'.normalize('NFC');
+    const nfdName = 'Nguyễn Văn Anh'.normalize('NFD');
+    const steps = [
+      { text: 'Bước 1.', who: nfcName, cites: [10] },
+      { text: 'Bước 2.', who: `  ${nfdName.replace(' ', '  \u202E ')}  `, cites: [Number.NaN, -5, Number.POSITIVE_INFINITY, 65] },
+      { text: 'Bước 3.', who: null, cites: [120] },
+    ];
+    expect(summarizeProcedureSteps(steps)).toEqual({
+      totalSteps: 3,
+      speakers: [{ who: nfcName, count: 2 }],
+    });
+    expect(filterProcedureSteps(steps, nfdName).map((s) => s.stepNumber)).toEqual([1, 2]);
+    expect(filterProcedureSteps(steps, ` ${nfcName}\u202E `).map((s) => s.stepNumber)).toEqual([1, 2]);
+    expect(filterProcedureSteps(steps, '   \u202E  ')).toEqual([]);
+    expect(filterProcedureSteps(steps, null).map((s) => s.stepNumber)).toEqual([1, 2, 3]);
+
+    const formatTimeSpy = vi.fn((sec: number) => (sec === 120 ? '   \u202E ' : clock(sec)));
+    const procText = formatProcedurePlainText({
+      title: 'SOP kiểm tra',
+      steps: filterProcedureSteps(steps, null),
+      formatTime: formatTimeSpy,
+      labels: { doneBy: (who) => `Người làm: ${who}` },
+    });
+    expect(formatTimeSpy).toHaveBeenCalledTimes(3);
+    expect(formatTimeSpy).not.toHaveBeenCalledWith(Number.NaN);
+    expect(formatTimeSpy).not.toHaveBeenCalledWith(-5);
+    expect(formatTimeSpy).not.toHaveBeenCalledWith(Number.POSITIVE_INFINITY);
+    expect(procText).toBe(
+      `SOP kiểm tra\n\n1. Bước 1. (Người làm: ${nfcName} | [0:10])\n2. Bước 2. (Người làm: ${nfcName} | [1:05])\n3. Bước 3.`,
+    );
+    expect(procText).not.toContain('[]');
+
+    // Empty conflict rows are omitted completely; valid rows renumber starting at 1.
+    expect(
+      formatDecisionConflictsPlainText({
+        conflicts: [
+          { draft: '  \u202E ', earlier: '\u0007', earlierMeetingId: M1, earlierHeldOn: '2026-11-20', why: '   ' },
+        ],
+        labels: { heading: 'Conflicts', draft: 'Draft:', earlier: (d) => `Earlier (${d}):`, reason: 'Reason' },
+      }),
+    ).toBe('');
+    const mixedConflicts = formatDecisionConflictsPlainText({
+      conflicts: [
+        { draft: '   ', earlier: '\u202E', earlierMeetingId: M1, earlierHeldOn: '2026-11-20', why: '' },
+        { draft: 'Net 30', earlier: 'Net 15', earlierMeetingId: M2, earlierHeldOn: '2026-11-25', why: 'Payment term changed' },
+      ],
+      labels: { heading: 'Conflicts', draft: 'Draft:', earlier: (d) => `Earlier (${d}):`, reason: 'Reason' },
+    });
+    expect(mixedConflicts).toBe(
+      'Conflicts\n\n1. Draft: Net 30\n   Earlier (2026-11-25): Net 15\n   Reason: Payment term changed',
+    );
+
+    // Deal update skips fields with empty labels and impossible ISO due dates.
+    const dealPartialLabels = formatDealUpdatePlainText({
+      dealTitle: 'Deal A',
+      step: 'Call buyer',
+      dueOn: '2026-02-31',
+      note: 'Confirm invoice',
+      labels: { heading: 'Deal Update', deal: '   ', step: 'Next step', due: 'Due', note: '\u202E' },
+    });
+    expect(dealPartialLabels).toBe('Deal Update\nNext step: Call buyer');
+    expect(dealPartialLabels).not.toContain(': Deal A');
+    expect(dealPartialLabels).not.toContain('31/02/2026');
+    expect(dealPartialLabels).not.toContain(':\nConfirm invoice');
+
+    expect(
+      formatDealUpdatePlainText({
+        dealTitle: 'Deal A',
+        step: 'Call buyer',
+        note: 'Note',
+        labels: { heading: 'Deal Update', deal: '', step: '', due: '', note: '' },
+      }),
+    ).toBe('');
+
+    const payInvalidDate = formatPayPromisePlainText({
+      customerName: 'Acme',
+      promisedOn: '2026-02-31',
+      citedLine: 'Will pay next week',
+      labels: { heading: 'Promise', customer: '', promisedDate: 'Date', cited: 'Quote' },
+    });
+    expect(payInvalidDate).toBe('Promise\nQuote: Will pay next week');
+    expect(payInvalidDate).not.toContain('31/02/2026');
+    expect(payInvalidDate).not.toContain(': Acme');
+  });
+
+  it('copyHandoffText guards non-string input, restores document.activeElement, cleans up via parentNode, and isolates execCommand errors', async () => {
+    expect(await copyHandoffText(null as unknown as string)).toBe(false);
+    expect(await copyHandoffText(undefined as unknown as string)).toBe(false);
+    expect(await copyHandoffText(123 as unknown as string)).toBe(false);
+
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText } } });
+
+      const prevFocusFn = vi.fn();
+      const previousActive = { focus: prevFocusFn, isConnected: true };
+      const removedFromParent: unknown[] = [];
+      const fakeBody = {
+        appendChild: (node: { parentNode?: unknown }) => {
+          node.parentNode = fakeBody;
+        },
+        removeChild: (node: { parentNode?: unknown }) => {
+          removedFromParent.push(node);
+          node.parentNode = null;
+        },
+      };
+      const fakeArea = {
+        value: '',
+        parentNode: null as typeof fakeBody | null,
+        style: {} as Record<string, string>,
+        setAttribute: vi.fn(),
+        focus: vi.fn(),
+        select: vi.fn(),
+      };
+      const execCommand = vi.fn().mockImplementationOnce(() => true).mockImplementationOnce(() => {
+        throw new Error('execCommand blocked');
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          activeElement: previousActive,
+          createElement: () => fakeArea,
+          body: fakeBody,
+          execCommand,
+        },
+      });
+
+      expect(await copyHandoffText('Memo 1')).toBe(true);
+      expect(removedFromParent).toEqual([fakeArea]);
+      expect(fakeArea.parentNode).toBeNull();
+      expect(prevFocusFn).toHaveBeenCalledTimes(1);
+
+      expect(await copyHandoffText('Memo 2')).toBe(false);
+      expect(removedFromParent).toEqual([fakeArea, fakeArea]);
+      expect(fakeArea.parentNode).toBeNull();
+      expect(prevFocusFn).toHaveBeenCalledTimes(2);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+      if (origDoc) Object.defineProperty(globalThis, 'document', origDoc);
+      else Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
 describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM flows (#9859)', () => {
   const domHarness = createScopedDomHarness(() => {
     rpcState.client.clear();

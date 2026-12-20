@@ -16,6 +16,7 @@ import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
 import { GlossaryCard } from '../../components/glossary-card.tsx';
 import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
+import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
@@ -324,16 +325,21 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
-          {/* Unified organization API keys (ludy_kernel.api_key, #10368): collapsed by default so Connections stays under 1200 px; opens automatically when linked via #org-api-keys. */}
+          {/* Unified organization API keys (#10368) and External Email API v1.1 signed delivery webhooks (#10370): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys or #email-webhooks. */}
           <SettingsSection
             id="org-api-keys"
-            title={t('apiKeys.sectionTitle')}
-            cards={[SETTINGS_CARD.orgApiKeys]}
+            title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
+            cards={modules.includes('email') ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks] : [SETTINGS_CARD.orgApiKeys]}
             defaultOpen={false}
           >
             <Anchor id={SETTINGS_CARD.orgApiKeys}>
               <OrgApiKeysCard key={`org-api-keys:${org.slug}`} slug={org.slug} role={org.role} />
             </Anchor>
+            {modules.includes('email') && (
+              <Anchor id={SETTINGS_CARD.emailWebhooks}>
+                <EmailWebhooksCard key={`email-webhooks:${org.slug}`} slug={org.slug} role={org.role} />
+              </Anchor>
+            )}
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (

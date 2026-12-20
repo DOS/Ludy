@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The popup's two languages (#3008): English has every key Vietnamese has (and no other), no text is empty, the consent step keeps its three confirmations in both, and the
 // language is chosen from the browser's: English for English, Vietnamese for anything else.
-import { describe, expect, it } from 'vitest';
-import { ENGLISH, VIETNAMESE, chooseStrings } from '../src/strings.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { ENGLISH, T, VIETNAMESE, browserLanguage, chooseStrings, type BrowserLanguageEnv } from '../src/strings.ts';
 
 const paths = (value: unknown, prefix = ''): string[] =>
   typeof value === 'string' ? [prefix] : Object.entries(value as Record<string, unknown>).flatMap(([key, inner]) => paths(inner, prefix === '' ? key : `${prefix}.${key}`));
@@ -148,15 +148,284 @@ describe('popup strings', () => {
     ['en-US', ENGLISH],
     ['en-GB', ENGLISH],
     ['EN_us', ENGLISH],
+    ['  en-US  ', ENGLISH],
+    ['en-Latn-US', ENGLISH],
+    ['en-001', ENGLISH],
+    ['en-US-x-twain', ENGLISH],
+    ['en-12345678', ENGLISH],
     ['vi', VIETNAMESE],
     ['vi-VN', VIETNAMESE],
     ['fr', VIETNAMESE],
     ['de-DE', VIETNAMESE],
     ['enx', VIETNAMESE],
     ['', VIETNAMESE],
+    ['   ', VIETNAMESE],
     [undefined, VIETNAMESE],
     [null, VIETNAMESE],
-  ])('the browser language %s gives the right words', (language, expected) => {
+    ['en-', VIETNAMESE],
+    ['en_', VIETNAMESE],
+    ['en--US', VIETNAMESE],
+    ['en-_US', VIETNAMESE],
+    ['en-US-', VIETNAMESE],
+    ['en-!!!', VIETNAMESE],
+    ['en-123456789', VIETNAMESE],
+    ['en-1234567890', VIETNAMESE],
+    ['en US', VIETNAMESE],
+    ['en/US', VIETNAMESE],
+    ['en-\nfoo', VIETNAMESE],
+    ['en\n', VIETNAMESE],
+    ['\ten-US', VIETNAMESE],
+    ['en\r', VIETNAMESE],
+    ['en-US\u0000', VIETNAMESE],
+    ['en-\u007F', VIETNAMESE],
+    ['en-\u0085', VIETNAMESE],
+    ['en-\u202E', VIETNAMESE],
+    ['\u202Een-US', VIETNAMESE],
+    ['en-US\u200E', VIETNAMESE],
+    ['en-US\u200F', VIETNAMESE],
+    ['en-US\u2066', VIETNAMESE],
+    ['en-\u061C', VIETNAMESE],
+    ['\uFEFFen', VIETNAMESE],
+    ['en\u00A0', VIETNAMESE],
+    [`en${'-us'.repeat(50)}`, VIETNAMESE],
+  ])('the browser language %j gives the right words', (language, expected) => {
     expect(chooseStrings(language)).toBe(expected);
+  });
+
+  it('rejects non-string runtime inputs in chooseStrings (#10469)', () => {
+    for (const invalid of [123, true, {}, ['en'], Symbol('en')]) {
+      expect(chooseStrings(invalid as unknown as string)).toBe(VIETNAMESE);
+    }
+  });
+
+  it('uses null-prototype catalogs and nested maps so prototype keys resolve to undefined (#10469)', () => {
+    const nestedMapKeys = [
+      'agendaCountdown',
+      'summaryTemplates',
+      'meetingLanguages',
+      'meetingVisibilities',
+      'consentMethods',
+      'recentStatus',
+      'recentFilters',
+      'recentFilterEmpty',
+      'captureKinds',
+      'lostReasons',
+      'blockers',
+    ] as const;
+    const protoKeys = ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf'] as const;
+
+    const discoveredNested = Object.entries(VIETNAMESE)
+      .filter(([, value]) => typeof value === 'object' && value !== null)
+      .map(([key]) => key)
+      .sort();
+    expect(discoveredNested).toEqual([...nestedMapKeys].sort());
+
+    for (const catalog of [VIETNAMESE, ENGLISH, T]) {
+      expect(Object.getPrototypeOf(catalog)).toBeNull();
+      const rootRecord = catalog as unknown as Record<string, unknown>;
+      for (const key of protoKeys) {
+        expect(rootRecord[key]).toBeUndefined();
+        expect(key in catalog).toBe(false);
+        expect(Object.hasOwn(catalog, key)).toBe(false);
+      }
+      expect(Object.keys(catalog).length).toBeGreaterThan(0);
+      expect(Object.hasOwn(catalog, 'title')).toBe(true);
+
+      for (const mapKey of nestedMapKeys) {
+        const nested = catalog[mapKey];
+        expect(Object.getPrototypeOf(nested)).toBeNull();
+        const nestedRecord = nested as unknown as Record<string, unknown>;
+        for (const key of protoKeys) {
+          expect(nestedRecord[key]).toBeUndefined();
+          expect(key in nested).toBe(false);
+          expect(Object.hasOwn(nested, key)).toBe(false);
+        }
+        expect(Object.keys(nested).length).toBeGreaterThan(0);
+        expect(Object.values(nested).length).toBe(Object.entries(nested).length);
+      }
+    }
+
+    expect((T.blockers as unknown as Record<string, unknown>).toString).toBeUndefined();
+    expect((T.lostReasons as unknown as Record<string, unknown>).constructor).toBeUndefined();
+  });
+
+  it('deep-freezes VIETNAMESE, ENGLISH, T, and every nested lookup map (#10469)', () => {
+    for (const catalog of [VIETNAMESE, ENGLISH, T]) {
+      expect(Object.isFrozen(catalog)).toBe(true);
+      for (const value of Object.values(catalog)) {
+        if (typeof value === 'object' && value !== null) {
+          expect(Object.isFrozen(value)).toBe(true);
+        }
+      }
+      expect(() => {
+        (catalog as unknown as Record<string, unknown>).title = 'mutated';
+      }).toThrow(TypeError);
+      expect(() => {
+        (catalog as unknown as Record<string, unknown>).injected = 'x';
+      }).toThrow(TypeError);
+      expect(() => {
+        (catalog.blockers as unknown as Record<string, unknown>).invalid = 'mutated';
+      }).toThrow(TypeError);
+      expect(() => {
+        (catalog.lostReasons as unknown as Record<string, unknown>).injected = 'x';
+      }).toThrow(TypeError);
+    }
+  });
+
+  it('hardens browserLanguage fallbacks across chrome.i18n, navigator.language, and navigator.languages (#10469)', () => {
+    expect(
+      browserLanguage({
+        chrome: { i18n: { getUILanguage: () => 'vi-VN' } },
+        navigator: { language: 'en-US', languages: ['en-GB'] },
+      }),
+    ).toBe('vi-VN');
+
+    // Preserve `this` binding on chrome.i18n.getUILanguage().
+    expect(
+      browserLanguage({
+        chrome: {
+          i18n: {
+            locale: 'en-GB',
+            getUILanguage(this: { locale: string }) {
+              return this.locale;
+            },
+          },
+        },
+      }),
+    ).toBe('en-GB');
+
+    // Blank, whitespace-only, undefined, non-string, or throwing chrome.i18n falls through to navigator.language.
+    for (const chromeValue of [
+      undefined,
+      null,
+      {},
+      { i18n: null },
+      { i18n: { getUILanguage: 'not-a-fn' } },
+      { i18n: { getUILanguage: () => '' } },
+      { i18n: { getUILanguage: () => '   \t\n ' } },
+      { i18n: { getUILanguage: () => undefined } },
+      { i18n: { getUILanguage: () => null } },
+      { i18n: { getUILanguage: () => 42 } },
+      { i18n: { getUILanguage: () => ({}) } },
+      {
+        i18n: {
+          getUILanguage: () => {
+            throw new Error('i18n blocked');
+          },
+        },
+      },
+      {
+        get i18n() {
+          throw new Error('i18n getter blocked');
+        },
+      },
+    ]) {
+      expect(browserLanguage({ chrome: chromeValue, navigator: { language: 'en-US' } })).toBe('en-US');
+    }
+
+    // Blank, non-string, or throwing navigator.language falls through to first non-empty navigator.languages entry.
+    expect(
+      browserLanguage({
+        chrome: { i18n: { getUILanguage: () => '   ' } },
+        navigator: {
+          language: '  ',
+          languages: ['', '  ', null, undefined, 123, 'en-GB', 'vi'],
+        },
+      }),
+    ).toBe('en-GB');
+
+    expect(
+      browserLanguage({
+        navigator: {
+          get language() {
+            throw new Error('navigator.language blocked');
+          },
+          languages: ['  ', 'en-AU'],
+        },
+      }),
+    ).toBe('en-AU');
+
+    // Sparse arrays and throwing element getters in navigator.languages are skipped safely.
+    const sparse: unknown[] = [];
+    sparse[2] = 'en-CA';
+    expect(browserLanguage({ navigator: { language: '', languages: sparse } })).toBe('en-CA');
+
+    const throwingList: unknown[] = [];
+    Object.defineProperty(throwingList, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('slot blocked');
+      },
+    });
+    throwingList[1] = 'en-NZ';
+    expect(browserLanguage({ navigator: { language: '', languages: throwingList } })).toBe('en-NZ');
+
+    // Throwing chrome/navigator/languages getters and invalid shapes return undefined (VIETNAMESE fallback).
+    const throwingEnv: BrowserLanguageEnv = {
+      get chrome() {
+        throw new Error('chrome getter blocked');
+      },
+      get navigator() {
+        throw new Error('navigator getter blocked');
+      },
+    };
+    expect(browserLanguage(throwingEnv)).toBeUndefined();
+    expect(chooseStrings(browserLanguage(throwingEnv))).toBe(VIETNAMESE);
+
+    expect(
+      browserLanguage({
+        navigator: {
+          language: '',
+          get languages() {
+            throw new Error('languages getter blocked');
+          },
+        },
+      }),
+    ).toBeUndefined();
+
+    expect(browserLanguage({ navigator: { language: 123, languages: 'en-US' } })).toBeUndefined();
+    expect(browserLanguage(null as unknown as BrowserLanguageEnv)).toBeUndefined();
+  });
+
+  it('never crashes module initialization when global chrome or navigator getters throw (#10469)', async () => {
+    const origChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    try {
+      Object.defineProperty(globalThis, 'chrome', {
+        configurable: true,
+        get() {
+          throw new Error('sandboxed chrome');
+        },
+      });
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          get language() {
+            throw new Error('sandboxed navigator.language');
+          },
+          languages: ['', 'en-GB'],
+        },
+      });
+      vi.resetModules();
+      const enMod = await import('../src/strings.ts');
+      expect(enMod.T).toBe(enMod.ENGLISH);
+
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        get() {
+          throw new Error('sandboxed navigator');
+        },
+      });
+      vi.resetModules();
+      const viMod = await import('../src/strings.ts');
+      expect(viMod.T).toBe(viMod.VIETNAMESE);
+    } finally {
+      if (origChrome) Object.defineProperty(globalThis, 'chrome', origChrome);
+      else delete (globalThis as Record<string, unknown>).chrome;
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else delete (globalThis as Record<string, unknown>).navigator;
+      vi.resetModules();
+    }
   });
 });
