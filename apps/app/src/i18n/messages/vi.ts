@@ -1320,7 +1320,7 @@ export const vi = {
       recurringCount: '{count, plural, other {# kỳ dự chi trong 90 ngày}}',
       recurringDue: 'Kỳ {period} · Dự chi {date}',
       recurringDedupNote: 'Tự động lấy từ mẫu chi phí định kỳ đang hoạt động và đã loại trùng với chứng từ đã ghi sổ hoặc khoản bạn tự nhập.',
-      recurringShowMore: 'Xem thêm {count} kỳ khác',
+      recurringShowMore: '{count, plural, other {Xem thêm # kỳ khác}}',
       recurringShowLess: 'Thu gọn',
       payrollTitle: 'Quỹ lương & BHXH dự kiến',
       payrollBaseline: 'Ước tính từ sổ kỳ {period} (dự chi ngày {day} hằng tháng · {monthly}/tháng).',

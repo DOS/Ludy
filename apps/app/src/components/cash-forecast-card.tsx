@@ -62,10 +62,13 @@ function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEnt
 function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?: string | undefined }) {
   const t = useTranslations('financeCashForecast');
   const f = useFormat();
+  const org = useQuery(orpc.org.get.queryOptions());
+  // SupplierPayablePanel (#supplier-payable on /$slug/vendors) is only shown to owners and admins (vendors.tsx).
+  const canManagePayables = org.data === undefined || org.data.role === 'owner' || org.data.role === 'admin';
   const hasObligations = !isZero(alert.obligations.total);
   const hasPayroll = !isZero(alert.obligations.payroll);
   const hasTax = !isZero(alert.obligations.tax);
-  const uniqueLinks = Array.from(new Set(alert.actionLinks));
+  const uniqueLinks = Array.from(new Set(alert.actionLinks)).filter((link) => link !== 'ap_batch' || canManagePayables);
   const showLinks = Boolean(slug) && uniqueLinks.length > 0;
   return (
     <div role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm" data-testid="cash-forecast-dip-alert">
@@ -351,7 +354,7 @@ export function CashForecastView({
           </Table>
         </div>
         <Explanation legalEntityId={data.legalEntityId} version={version} includeTaxEstimates={includeTaxEstimates} />
-        <RecurringExpensesSection items={recurringExpenses} truncated={data.truncated} />
+        <RecurringExpensesSection key={data.legalEntityId} items={recurringExpenses} truncated={data.truncated} />
         <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} />
         {showTaxSection && (
           <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-tax-estimates">

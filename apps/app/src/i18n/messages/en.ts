@@ -1298,7 +1298,7 @@ export const en = {
       recurringCount: '{count, plural, one {# projected item in 90 days} other {# projected items in 90 days}}',
       recurringDue: 'Period {period} · Due {date}',
       recurringDedupNote: 'Automatically projected from active recurring expense templates and deduplicated against posted vouchers, bills, and items you entered.',
-      recurringShowMore: 'Show {count} more items',
+      recurringShowMore: '{count, plural, one {Show # more item} other {Show # more items}}',
       recurringShowLess: 'Show fewer',
       payrollTitle: 'Projected payroll & statutory insurance',
       payrollBaseline: 'Estimated from posted ledger period {period} (projected day {day} monthly · {monthly}/month).',

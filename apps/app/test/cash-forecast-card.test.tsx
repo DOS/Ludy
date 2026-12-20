@@ -82,9 +82,16 @@ const FORECAST: CashForecast = {
   truncated: false,
 };
 
-function card(data: CashForecast, note: CashForecastExplanation | null = null, locale: 'vi' | 'en' = 'en', slug: string | undefined = 'acme'): string {
+function card(
+  data: CashForecast,
+  note: CashForecastExplanation | null = null,
+  locale: 'vi' | 'en' = 'en',
+  slug: string | undefined = 'acme',
+  role?: 'owner' | 'admin' | 'member',
+): string {
   const qc = new QueryClient();
   if (note) qc.setQueryData(['financeCashForecast', 'explain', 7], note);
+  if (role) qc.setQueryData(['org', 'get'], { role });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
@@ -475,6 +482,11 @@ describe('CashForecastView', () => {
     expect(bareHtml).not.toContain('cash-forecast-dip-obligations');
     expect(bareHtml).not.toContain('cash-forecast-dip-link-overdue-ar');
     expect(bareHtml).not.toContain('cash-forecast-dip-link-ap-batch');
+
+    // Non-manager members do not see the manager-only #supplier-payable AP deep-link.
+    const memberHtml = card(dipForecast, null, 'vi', 'acme', 'member');
+    expect(memberHtml).toContain('data-testid="cash-forecast-dip-link-overdue-ar"');
+    expect(memberHtml).not.toContain('cash-forecast-dip-link-ap-batch');
   });
 
   it('keeps Wave 6C-1B VI/EN i18n keys in 1:1 parity and enforces DESIGN.md 1.1 no-Ly-chat rule (#10611, #1210)', () => {
