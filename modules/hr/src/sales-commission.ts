@@ -636,12 +636,13 @@ export const commissionPlanList = defineQuery({
     let legalEntityId: string;
     let selfEmp: Awaited<ReturnType<typeof resolveSelfEmployee>> | undefined;
     if (isOwnerOrAdmin) {
-      legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+      legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
     } else {
       selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
       const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
       if (input.legalEntityId) {
-        assertLegalEntityAllowed(input.legalEntityId, ctx.leScope);
+        await assertLegalEntityAllowed(ctx, input.legalEntityId);
         legalEntityId = input.legalEntityId;
       } else if (selfEmp) {
         legalEntityId = selfEmp.legal_entity_id;
@@ -778,12 +779,15 @@ export const commissionPlanUpsert = defineCommand({
       if (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id) {
         throw planNotFound();
       }
-      assertLegalEntityAllowed(existingById.legal_entity_id, ctx.leScope);
+      await assertLegalEntityAllowed(ctx, existingById.legal_entity_id);
     }
 
     const legalEntityId = existingById
       ? existingById.legal_entity_id
-      : await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+      : await resolveEntity(ctx, input.legalEntityId);
+    if (!existingById) {
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    }
     const departmentId = input.departmentId ?? null;
     const employeeId = input.employeeId ?? null;
 
@@ -971,7 +975,7 @@ export const commissionPlanArchive = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw planNotFound();
-    assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
 
     if (!existing.active) {
       return {
@@ -1039,9 +1043,10 @@ export const commissionStatementList = defineQuery({
 
     let legalEntityId: string;
     if (isOwnerOrAdmin) {
-      legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
+      legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
     } else if (input.legalEntityId) {
-      assertLegalEntityAllowed(input.legalEntityId, ctx.leScope);
+      await assertLegalEntityAllowed(ctx, input.legalEntityId);
       legalEntityId = input.legalEntityId;
     } else {
       const targetDeptId = input.departmentId ?? managedDepts[0]!.id;
@@ -1060,7 +1065,7 @@ export const commissionStatementList = defineQuery({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
-      .where(legalEntityScopeSql(ctx.leScope));
+      .where(legalEntityScopeSql());
 
     if (!isOwnerOrAdmin) {
       query = query.where('department_id', 'in', [...managedDeptIds]);
@@ -1158,7 +1163,7 @@ export const commissionStatementCreateManual = defineCommand({
     if (!emp || emp.erased_at !== null || emp.status !== 'active') {
       throw employeeInactive();
     }
-    assertLegalEntityAllowed(emp.legal_entity_id, ctx.leScope);
+    await assertLegalEntityAllowed(ctx, emp.legal_entity_id);
     if (input.legalEntityId && input.legalEntityId !== emp.legal_entity_id) {
       throw employeeInactive();
     }
@@ -1168,7 +1173,7 @@ export const commissionStatementCreateManual = defineCommand({
     await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, input.periodMonth);
 
     let explicitPlanRow: RawCommissionPlanRow | null = null;
-    if (input.planId !== undefined) {
+    if (input.planId !== undefined && input.planId !== null) {
       const fetched = await ctx.trx
         .selectFrom('ludy_hr.commission_plan')
         .selectAll()
@@ -1450,7 +1455,7 @@ export const commissionStatementApprove = defineCommand({
     if (!existing) throw lineNotFound();
 
     if (isOwnerOrAdmin) {
-      assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+      await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
     } else {
       const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
       const managedSet = new Set(managedDepts.map((d) => d.id));
@@ -1569,7 +1574,7 @@ export const commissionStatementReject = defineCommand({
     if (!existing) throw lineNotFound();
 
     if (isOwnerOrAdmin) {
-      assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+      await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
     } else {
       const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
       const managedSet = new Set(managedDepts.map((d) => d.id));
@@ -1677,7 +1682,7 @@ export const commissionStatementCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
-    assertLegalEntityAllowed(existing.legal_entity_id, ctx.leScope);
+    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');

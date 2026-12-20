@@ -8,7 +8,7 @@ import {
   calculateSalesCommission,
   roundCommissionVnd,
   validateCommissionPlanRule,
-} from '../src/payroll/commission.ts';
+} from '../src/commission.ts';
 
 describe('sales commission calculator (Stage 39C, #10855)', () => {
   it('ships three valid VN SME presets', () => {

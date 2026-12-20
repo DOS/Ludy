@@ -45096,6 +45096,20 @@ export const vi = {
         ocr_authorize: 'Kiểm tra quyền quản trị trước khi đọc nháp chứng từ hoàn ứng công tác',
         reject: 'Từ chối chứng từ hoàn ứng công tác của nhân viên',
       },
+      commission: {
+        plan: {
+          archive: 'Lưu trữ chính sách hoa hồng kinh doanh không còn áp dụng',
+          list: 'Xem danh sách chính sách hoa hồng kinh doanh cùng mẫu SME Việt Nam',
+          upsert: 'Tạo hoặc cập nhật chính sách hoa hồng kinh doanh theo doanh thu và chỉ tiêu',
+        },
+        statement: {
+          approve: 'Duyệt dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả chờ chốt lương',
+          cancel: 'Hủy dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
+          create_manual: 'Tạo dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả thủ công',
+          list: 'Xem hàng đợi duyệt và bảng kê hoa hồng kinh doanh theo kỳ',
+          reject: 'Từ chối dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
+        },
+      },
       staff_expense: {
         approve: 'Duyệt khoản hoàn ứng chi phí vận hành theo phạm vi quản lý chi nhánh hoặc chủ doanh nghiệp/quản trị viên',
         brief: {
@@ -45297,6 +45311,11 @@ export const vi = {
           ocr_authorize: 'Kiểm tra quyền nhân viên tự phục vụ trước khi đọc nháp hóa đơn công tác',
           submit: 'Lưu nháp hoặc gửi duyệt chứng từ hoàn ứng công tác mới của bạn',
           submit_draft: 'Gửi duyệt khoản hoàn ứng công tác đang lưu nháp của bạn',
+        },
+        commission: {
+          statement: {
+            list: 'Xem bảng kê hoa hồng kinh doanh và tiến độ thưởng theo kỳ của chính bạn',
+          },
         },
         staff_expense: {
           cancel: 'Hủy khoản hoàn ứng chi phí vận hành đang ở trạng thái nháp hoặc chờ duyệt của bạn',

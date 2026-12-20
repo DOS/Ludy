@@ -476,6 +476,12 @@ CREATE INDEX IF NOT EXISTS commission_statement_line_period_status_idx
 CREATE INDEX IF NOT EXISTS commission_statement_line_emp_period_idx
   ON ludy_hr.commission_statement_line (org_id, employee_id, period_month);
 
+CREATE INDEX IF NOT EXISTS commission_statement_line_emp_fk_idx
+  ON ludy_hr.commission_statement_line (org_id, legal_entity_id, employee_id);
+
+CREATE INDEX IF NOT EXISTS commission_statement_line_clawback_fk_idx
+  ON ludy_hr.commission_statement_line (org_id, clawback_of_line_id);
+
 CREATE INDEX IF NOT EXISTS commission_statement_line_dept_idx
   ON ludy_hr.commission_statement_line (org_id, legal_entity_id, department_id)
   WHERE department_id IS NOT NULL;

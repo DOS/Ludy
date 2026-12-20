@@ -9,4 +9,3 @@ export * from './leave-carryover.ts';
 export * from './timekeeping-sheet.ts';
 export * from './contractor.ts';
 export * from './attendance-pay.ts';
-export * from './commission.ts';

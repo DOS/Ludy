@@ -45071,6 +45071,20 @@ export const en = {
         ocr_authorize: 'Verify HR admin access before sandboxed receipt OCR autofill',
         reject: 'Reject an employee business trip expense reimbursement claim',
       },
+      commission: {
+        plan: {
+          archive: 'Archive an inactive sales commission plan',
+          list: 'List sales commission plans with Vietnam SME presets',
+          upsert: 'Create or update a sales commission plan by revenue or quota tier',
+        },
+        statement: {
+          approve: 'Approve a draft sales commission or clawback statement line for payroll settlement',
+          cancel: 'Cancel a draft sales commission statement line',
+          create_manual: 'Create a manual sales commission or clawback statement line',
+          list: 'List sales commission statement lines and monthly summary by period',
+          reject: 'Reject a draft sales commission statement line',
+        },
+      },
       staff_expense: {
         approve: 'Approve a staff operating expense claim within branch manager or owner/admin authority',
         brief: {
@@ -45272,6 +45286,11 @@ export const en = {
           ocr_authorize: 'Verify linked self-service access before sandboxed receipt OCR autofill',
           submit: 'Save draft or submit a post-trip business expense reimbursement claim',
           submit_draft: 'Submit a draft business trip expense reimbursement claim for approval',
+        },
+        commission: {
+          statement: {
+            list: 'View your own sales commission statement lines and monthly period summary',
+          },
         },
         staff_expense: {
           cancel: 'Cancel your own draft or submitted staff operating expense claim',

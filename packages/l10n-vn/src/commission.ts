@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Decimal, money, type Money } from '../money.ts';
+import { Decimal, money, type Money } from './money.ts';
 
 type DecimalInstance = ReturnType<typeof money>;
 
