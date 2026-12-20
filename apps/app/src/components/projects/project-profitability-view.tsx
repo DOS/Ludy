@@ -9,7 +9,6 @@ import {
   type ProjectBudgetCurrency,
   type ProjectMarginStatus,
   type ProjectPortfolioProfitabilityInput,
-  type ProjectPortfolioUtilizationStatus,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Link } from '@tanstack/react-router';
@@ -59,6 +58,7 @@ import {
   type ProfitabilitySortKey,
   type ProfitabilityTableMode,
   type ProfitabilityWindowPreset,
+  type ProjectPortfolioUtilizationStatus,
   type UtilizationCsvLabels,
   type UtilizationWindowPreset,
 } from '../../lib/project-profitability.ts';

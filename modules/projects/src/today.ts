@@ -1845,10 +1845,8 @@ export const projectsToday = defineQuery({
         ORDER BY pco.updated_at ASC, pco.id ASC
         LIMIT ${PROJECT_TODAY_CHANGE_ORDER_LIMIT}`.execute(ctx.trx),
       // Strictly caller ludy_tenant RLS & manager-only profitability rows (Wave 34B Slice 2, #10648).
-      // Viewers never see financials so skip the load immediately.
-      ctx.role === 'viewer'
-        ? Promise.resolve(null)
-        : loadPortfolioProfitabilityData(ctx, { status: ['active'] }, todayVn),
+      // Viewers already returned [] above, so ctx.role is narrowed to owner/admin/member here.
+      loadPortfolioProfitabilityData(ctx, { status: ['active'] }, todayVn),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1975,7 +1973,7 @@ export const projectsToday = defineQuery({
         updatedAt: r.updated_at,
       }));
 
-    const profitabilityRows: ProjectTodayProfitabilityRow[] = (profitabilityRes?.projects ?? []).map((p) => ({
+    const profitabilityRows: ProjectTodayProfitabilityRow[] = profitabilityRes.projects.map((p) => ({
       projectId: p.projectId,
       ownerUserId: p.ownerUserId,
       marginHealth: p.marginHealth,

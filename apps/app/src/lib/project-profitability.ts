@@ -3,19 +3,21 @@
 // decimal.js sorting/filtering, stacked utilization bar geometry, badge tones, and formula-safe CSV export (Wave 34B S2, #10648).
 import {
   isCalendarDate,
-  PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS,
-  PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS,
   type ProjectBudgetCurrency,
   type ProjectMarginStatus,
   type ProjectPortfolioProfitabilityResult,
   type ProjectPortfolioUtilizationResult,
-  type ProjectPortfolioUtilizationStatus,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { brandFileName } from '../i18n/brand.ts';
 import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
 import { formatDecimalMoney, formatSignedDecimalMoney } from './projects-time.ts';
 
+const PROFITABILITY_MAX_WINDOW_DAYS = 366;
+const UTILIZATION_MAX_WINDOW_DAYS = 90;
+
+export type ProjectPortfolioUtilizationStatus =
+  ProjectPortfolioUtilizationResult['members'][number]['status'];
 export type ProfitabilityTableMode = 'clients' | 'projects';
 export type ProfitabilityWindowPreset =
   | 'all'
@@ -94,7 +96,7 @@ export function resolveProfitabilityDateWindow(
   customFrom: string,
   customTo: string,
 ): ResolvedOptionalDateWindow {
-  const maxDays = PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS;
+  const maxDays = PROFITABILITY_MAX_WINDOW_DAYS;
   if (preset === 'all') {
     return { fromOn: undefined, toOn: undefined, error: null, maxDays };
   }
@@ -146,7 +148,7 @@ export function resolveUtilizationDateWindow(
   customFrom: string,
   customTo: string,
 ): ResolvedRequiredDateWindow {
-  const maxDays = PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS;
+  const maxDays = UTILIZATION_MAX_WINDOW_DAYS;
   const defaultFrom = shiftIsoDate(todayVn, -29);
   if (preset === 'this_month') {
     return { fromOn: isoMonthStart(todayVn), toOn: todayVn, error: null, maxDays };
