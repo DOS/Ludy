@@ -159,11 +159,14 @@ export function SopOnboardingPacksPanel({
       input: { packId: resolvedPackId ?? '' },
     }),
     enabled: progressOverride === undefined && canRead && Boolean(resolvedPackId),
-    placeholderData: keepOrgPreviousData,
   });
 
   const progress =
-    progressOverride !== undefined ? progressOverride : (progressQuery.data ?? null);
+    progressOverride !== undefined
+      ? progressOverride
+      : progressQuery.data?.pack.id === resolvedPackId
+        ? progressQuery.data
+        : null;
 
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
@@ -176,6 +179,24 @@ export function SopOnboardingPacksPanel({
   }, [membersOverride, orgQuery.data?.members]);
 
   const sopCandidates = useMemo(() => eligibleActiveOrgSops(activeOrgSops), [activeOrgSops]);
+
+  const editorSopOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const options: Array<{ id: string; title: string; inactive: boolean }> = [];
+    for (const sop of sopCandidates) {
+      seen.add(sop.id);
+      options.push({ id: sop.id, title: sop.title, inactive: false });
+    }
+    if (editingPack) {
+      for (const item of editingPack.items) {
+        if (!seen.has(item.noteId)) {
+          seen.add(item.noteId);
+          options.push({ id: item.noteId, title: item.title, inactive: true });
+        }
+      }
+    }
+    return options;
+  }, [sopCandidates, editingPack]);
 
   useEffect(() => {
     setSelectedMemberIds([]);
@@ -820,11 +841,11 @@ export function SopOnboardingPacksPanel({
 
               <div className="space-y-2">
                 <p className="text-sm font-medium text-foreground">{t('selectSopsLabel')}</p>
-                {sopCandidates.length === 0 ? (
+                {editorSopOptions.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t('noActiveSopsHint')}</p>
                 ) : (
                   <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-border p-2">
-                    {sopCandidates.map((sop) => {
+                    {editorSopOptions.map((sop) => {
                       const entry = draftItems.find((item) => item.noteId === sop.id);
                       const checked = Boolean(entry);
                       return (
@@ -839,6 +860,11 @@ export function SopOnboardingPacksPanel({
                               data-testid={`sop-pack-pick-${sop.id}`}
                             />
                             <span className="truncate font-medium">{sop.title}</span>
+                            {sop.inactive && (
+                              <Badge variant="secondary" className="shrink-0">
+                                {t('inactiveBadge')}
+                              </Badge>
+                            )}
                           </label>
                           {checked && (
                             <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground md:min-h-8">
