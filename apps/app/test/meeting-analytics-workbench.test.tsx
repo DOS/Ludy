@@ -25,12 +25,15 @@ import { catalog } from '../src/i18n/runtime.ts';
 import {
   classifyCatchUpUrgency,
   computeChapterSpans,
+  copyAnalyticsText,
   filterChapters,
   formatCatchUpChecklist,
   formatChapterSpan,
   formatChaptersToc,
   formatSpeakingStyleSummary,
   formatTalkTimeSummary,
+  isValidIsoDay,
+  sanitizeInlineText,
   sortSpeakingStyleSpeakers,
   sortTalkTimeSpeakers,
   transcriptDurationSeconds,
@@ -524,6 +527,483 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
     expect(withVy).not.toContain(MEETING_1);
     expect(withVy).not.toContain(ITEM_1);
     expect(withVy).not.toContain('\u202E');
+  });
+
+  it('rejects impossible Gregorian dates and invalid citation indices in catch-up helpers (#10642)', () => {
+    expect(isValidIsoDay('2026-12-18')).toBe(true);
+    expect(isValidIsoDay('2024-02-29')).toBe(true);
+    expect(isValidIsoDay('0052-02-29')).toBe(true);
+    expect(isValidIsoDay('2026-02-29')).toBe(false);
+    expect(isValidIsoDay('2026-02-31')).toBe(false);
+    expect(isValidIsoDay('2026-13-45')).toBe(false);
+    expect(isValidIsoDay('2026-00-00')).toBe(false);
+    expect(isValidIsoDay('0000-01-01')).toBe(false);
+    expect(isValidIsoDay('2026-04-31')).toBe(false);
+
+    // Impossible dates must never be misclassified as overdue or today.
+    expect(classifyCatchUpUrgency({ whenDate: '2026-02-31' }, '2026-12-18')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2026-13-45' }, '2026-12-18')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2026-00-00' }, '2026-12-18')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2026-02-29' }, '2026-12-18')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2026-02-31' }, '2026-02-31')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2026-12-17' }, '2026-02-31')).toBe('none');
+    expect(classifyCatchUpUrgency({ whenDate: '2024-02-29' }, '2026-12-18')).toBe('overdue');
+
+    const viCatalog = catalog('vi');
+    const labels = {
+      title: viCatalog.meetings.catchUp.title,
+      yourItemsTitle: viCatalog.meetings.catchUp.yourItemsTitle,
+      overdue: viCatalog.meetings.catchUp.urgencyOverdue,
+      today: viCatalog.meetings.catchUp.urgencyToday,
+      duePrefix: viCatalog.meetings.catchUp.copyDuePrefix,
+      statusAccepted: viCatalog.meetings.catchUp.itemAccepted,
+      statusSuggested: viCatalog.meetings.catchUp.itemSuggested,
+      vyTitle: viCatalog.meetings.catchUp.copyVyTitle,
+      vyNote: viCatalog.meetings.catchUp.taintedNote,
+      citeDecision: (idx: number) => `Quyết định ${idx}`,
+      citeItem: viCatalog.meetings.catchUp.citeItem,
+    };
+
+    const checklist = formatCatchUpChecklist(
+      [
+        {
+          itemId: ITEM_1,
+          title: 'Kiểm tra ngày sai 1',
+          who: 'Chị Lan',
+          when: '',
+          whenDate: '2026-02-31',
+          status: 'accepted',
+          taskId: null,
+          matchedBy: 'user_id',
+        },
+        {
+          itemId: ITEM_2,
+          title: 'Kiểm tra ngày sai 2',
+          who: 'Chị Lan',
+          when: '2026-13-45',
+          whenDate: '2026-00-00',
+          status: 'suggested',
+          taskId: null,
+          matchedBy: 'name',
+        },
+        {
+          itemId: ITEM_3,
+          title: 'Kiểm tra fallback tự nhiên',
+          who: 'Chị Lan',
+          when: 'thứ sáu',
+          whenDate: '2026-02-31',
+          status: 'suggested',
+          taskId: null,
+          matchedBy: 'user_id',
+        },
+      ],
+      {
+        todayIso: '2026-12-18',
+        vyAnswer: {
+          state: 'written',
+          errorCode: null,
+          dropped: 0,
+          lines: [
+            { text: 'Dòng hợp lệ số 0', cite: { kind: 'decision', index: 0 } },
+            { text: 'Dòng hợp lệ số 2', cite: { kind: 'decision', index: 2 } },
+            { text: 'Dòng chỉ số âm', cite: { kind: 'decision', index: -1 } },
+            { text: 'Dòng chỉ số NaN', cite: { kind: 'decision', index: Number.NaN } },
+            { text: 'Dòng chỉ số Infinity', cite: { kind: 'decision', index: Number.POSITIVE_INFINITY } },
+            { text: 'Dòng chỉ số lẻ', cite: { kind: 'decision', index: 1.5 } },
+          ],
+        },
+        labels,
+      },
+    );
+
+    const checklistLines = checklist.split('\n');
+    expect(checklistLines).toContain('- [ ] Kiểm tra ngày sai 1 (Chị Lan | Đã tạo việc)');
+    expect(checklistLines).toContain('- [ ] Kiểm tra ngày sai 2 (Chị Lan | Chờ tạo việc)');
+    expect(checklistLines).toContain('- [ ] Kiểm tra fallback tự nhiên (Hạn: thứ sáu | Chị Lan | Chờ tạo việc)');
+    expect(checklist).not.toContain('2026-02-31');
+    expect(checklist).not.toContain('2026-13-45');
+    expect(checklist).not.toContain('2026-00-00');
+    expect(checklist).not.toContain(viCatalog.meetings.catchUp.urgencyOverdue);
+    expect(checklist).not.toContain(viCatalog.meetings.catchUp.urgencyToday);
+    expect(checklistLines).toContain('- Dòng hợp lệ số 0 (Quyết định 0)');
+    expect(checklistLines).toContain('- Dòng hợp lệ số 2 (Quyết định 2)');
+    expect(checklistLines).toContain('- Dòng chỉ số âm');
+    expect(checklistLines).toContain('- Dòng chỉ số NaN');
+    expect(checklistLines).toContain('- Dòng chỉ số Infinity');
+    expect(checklistLines).toContain('- Dòng chỉ số lẻ');
+    expect(checklist).not.toContain('Quyết định -1');
+    expect(checklist).not.toContain('Quyết định NaN');
+    expect(checklist).not.toContain('Quyết định Infinity');
+    expect(checklist).not.toContain('Quyết định 1.5');
+  });
+
+  it('strips lone surrogates, Unicode separators, invisible/format/tag chars, and normalizes NFD to NFC (#10642)', () => {
+    const nfdVietnamese = 'Tiếng Việt'.normalize('NFD');
+    const dirty = [
+      '  ',
+      nfdVietnamese,
+      '\uD800',
+      '\u2028',
+      '\uDC00',
+      'họp\u00AD\u034F\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064',
+      '\u2029',
+      '\u2800\u3164\uFFA0\uFEFF\uFFF9\uFFFA\uFFFB',
+      '\u{E0001}\u{E0041}\u{E007F}',
+      'tuần\u202E  này  👍 ',
+      `00000000-0000-\u200B4000-8000-000000009761`,
+    ].join('');
+
+    const cleaned = sanitizeInlineText(dirty);
+    expect(cleaned).toBe('Tiếng Việt họp tuần này 👍');
+    expect(cleaned).toBe(cleaned.normalize('NFC'));
+    expect(cleaned).not.toContain('\uFFFD');
+    expect(cleaned).not.toContain('\u2028');
+    expect(cleaned).not.toContain('\u2029');
+    expect(cleaned).not.toContain('\u200B');
+    expect(cleaned).not.toContain('\u{E0001}');
+    expect(cleaned).not.toContain(MEETING_1);
+
+    // Invisible-only inputs collapse to empty string.
+    expect(sanitizeInlineText('\u2800\u3164\uFFA0\uFEFF\u200B\uD800\u{E007F}\u2028')).toBe('');
+
+    // Chapter filtering ignores invisible characters in both title and query.
+    const hiddenChapters = [makeChapter(CHAP_1, 1, 'Báo\u200B giá\u202E Đợt 1', 0)];
+    expect(filterChapters(hiddenChapters, 'bao\u2060 gia dot 1').map((c) => c.id)).toEqual([CHAP_1]);
+  });
+
+  it('guards non-finite and negative chapter startSeconds without emitting NaN or Infinity spans (#10642)', () => {
+    const mixed: Chapter[] = [
+      makeChapter(CHAP_1, 1, 'NaN start', Number.NaN),
+      makeChapter(CHAP_2, 2, 'Second valid', 300),
+      makeChapter(CHAP_3, 3, 'Infinity start', Number.POSITIVE_INFINITY),
+      makeChapter(CHAP_4, 4, 'First valid', 0),
+      makeChapter(CHAP_5, 5, 'Negative start', -45),
+    ];
+
+    const withTotal = computeChapterSpans(mixed, 600);
+    expect(withTotal.map((c) => [c.id, c.spanSeconds])).toEqual([
+      [CHAP_4, 300],
+      [CHAP_2, 300],
+      [CHAP_1, null],
+      [CHAP_3, null],
+      [CHAP_5, null],
+    ]);
+
+    // Without totalDurationSeconds, valid last chapter followed by Infinity chapter gets null (never Infinity).
+    const withoutTotal = computeChapterSpans(mixed, null);
+    expect(withoutTotal.map((c) => [c.id, c.spanSeconds])).toEqual([
+      [CHAP_4, 300],
+      [CHAP_2, null],
+      [CHAP_1, null],
+      [CHAP_3, null],
+      [CHAP_5, null],
+    ]);
+
+    // Non-finite totalDurationSeconds is ignored safely.
+    const badTotal = computeChapterSpans([makeChapter(CHAP_1, 1, 'Only', 60)], Number.POSITIVE_INFINITY);
+    expect(badTotal[0]?.spanSeconds).toBeNull();
+
+    // Input array is never mutated.
+    expect(mixed.map((c) => c.id)).toEqual([CHAP_1, CHAP_2, CHAP_3, CHAP_4, CHAP_5]);
+
+    const toc = formatChaptersToc(
+      [
+        { title: 'Valid', startSeconds: 65, spanSeconds: Number.POSITIVE_INFINITY },
+        { title: 'Broken', startSeconds: Number.NaN, spanSeconds: Number.NaN },
+      ],
+      { formatSpan: (s) => (s === null ? null : `${s}s`) },
+    );
+    expect(toc).toBe('01:05 Valid\n00:00 Broken');
+    expect(toc).not.toContain('NaN');
+    expect(toc).not.toContain('Infinity');
+  });
+
+  it('guards Talk-Time and Speaking-Style sorting/formatting against non-finite/negative metrics and NFD speaker map keys (#10642)', () => {
+    const nfdLan = 'Chị Lan'.normalize('NFD');
+    const talkSpeakers: SpeakerFigure[] = [
+      {
+        speaker: 'Invalid NaN',
+        seconds: Number.NaN,
+        share: Number.NaN,
+        turns: Number.NaN,
+        longestMonologue: Number.NaN,
+        questions: Number.NaN,
+        questionsPer10Min: Number.NaN,
+      },
+      {
+        speaker: 'Invalid Inf',
+        seconds: Number.POSITIVE_INFINITY,
+        share: Number.POSITIVE_INFINITY,
+        turns: -4,
+        longestMonologue: -20,
+        questions: Number.POSITIVE_INFINITY,
+        questionsPer10Min: Number.POSITIVE_INFINITY,
+      },
+      {
+        speaker: nfdLan,
+        seconds: 120,
+        share: 0.4,
+        turns: 3,
+        longestMonologue: 60,
+        questions: 2,
+        questionsPer10Min: 10,
+      },
+      {
+        speaker: 'Anh Hùng',
+        seconds: 180,
+        share: 1.5,
+        turns: 4,
+        longestMonologue: 90,
+        questions: 5,
+        questionsPer10Min: -2,
+      },
+    ];
+
+    expect(sortTalkTimeSpeakers(talkSpeakers, 'talkMs').map((s) => s.speaker)).toEqual([
+      'Anh Hùng',
+      nfdLan,
+      'Invalid Inf',
+      'Invalid NaN',
+    ]);
+    expect(sortTalkTimeSpeakers(talkSpeakers, 'questions').map((s) => s.speaker)).toEqual([
+      'Anh Hùng',
+      nfdLan,
+      'Invalid Inf',
+      'Invalid NaN',
+    ]);
+    expect(sortTalkTimeSpeakers(talkSpeakers, 'turns').map((s) => s.speaker)).toEqual([
+      'Anh Hùng',
+      nfdLan,
+      'Invalid Inf',
+      'Invalid NaN',
+    ]);
+
+    // Deterministic index tie-breaking when speakers share the same name and invalid metrics.
+    const tiedTalk: SpeakerFigure[] = [
+      { speaker: 'Trùng tên', seconds: Number.NaN, share: 0, turns: 0, longestMonologue: 0, questions: Number.NaN, questionsPer10Min: null },
+      { speaker: 'Trùng tên', seconds: Number.POSITIVE_INFINITY, share: 0, turns: 0, longestMonologue: 0, questions: Number.POSITIVE_INFINITY, questionsPer10Min: null },
+    ];
+    expect(sortTalkTimeSpeakers(tiedTalk, 'talkMs')).toEqual([tiedTalk[0], tiedTalk[1]]);
+    expect(sortTalkTimeSpeakers(tiedTalk, 'questions')).toEqual([tiedTalk[0], tiedTalk[1]]);
+
+    const talkSummary = formatTalkTimeSummary(talkSpeakers, {
+      percentsBySpeaker: new Map([
+        ['Chị Lan', 62],
+        ['Invalid NaN', Number.NaN],
+        ['Invalid Inf', -15],
+      ]),
+      formatTime: (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`,
+      formatRate: (v) => (v === null ? '-' : String(v)),
+      labels: {
+        title: 'Ai đã nói',
+        speakerFallback: 'Người nói',
+        turns: (n) => `${n} lượt`,
+        longest: (t) => `đoạn dài nhất ${t}`,
+        questions: (n) => `${n} câu hỏi`,
+        per10Min: (r) => `${r} mỗi 10 phút`,
+        factualNote: '',
+      },
+    });
+
+    const talkLines = talkSummary.split('\n');
+    // NFD speaker matches NFC percentsBySpeaker entry (62%, not 40% share fallback).
+    expect(talkLines).toContain('- Chị Lan: 62% (2:00), 3 lượt, đoạn dài nhất 1:00, 2 câu hỏi (10 mỗi 10 phút)');
+    // Share > 1 clamps to 100%, negative questionsPer10Min rate is suppressed.
+    expect(talkLines).toContain('- Anh Hùng: 100% (3:00), 4 lượt, đoạn dài nhất 1:30, 5 câu hỏi');
+    expect(talkSummary).not.toContain('-2 mỗi 10 phút');
+    // NaN/Infinity/negative values clamp to 0 without emitting NaN% or Infinity.
+    expect(talkLines).toContain('- Invalid NaN: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
+    expect(talkLines).toContain('- Invalid Inf: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
+    expect(talkSummary).not.toContain('NaN');
+    expect(talkSummary).not.toContain('Infinity');
+
+    // NFC speaker also matches an NFD key in percentsBySpeaker.
+    const reverseNfcSummary = formatTalkTimeSummary(
+      [{ speaker: 'Chị Lan', seconds: 60, share: 0.1, turns: 1, longestMonologue: 30, questions: 0, questionsPer10Min: null }],
+      {
+        percentsBySpeaker: new Map([[nfdLan, 75]]),
+        formatTime: (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`,
+        formatRate: (v) => (v === null ? '-' : String(v)),
+        labels: {
+          title: 'Ai đã nói',
+          speakerFallback: 'Người nói',
+          turns: (n) => `${n} lượt`,
+          longest: (t) => `đoạn dài nhất ${t}`,
+          questions: (n) => `${n} câu hỏi`,
+          per10Min: (r) => `${r} mỗi 10 phút`,
+          factualNote: '',
+        },
+      },
+    );
+    expect(reverseNfcSummary).toContain('- Chị Lan: 75% (1:00)');
+
+    const styleSpeakers: SpeakerStyle[] = [
+      makeStyle('Broken A', {
+        seconds: Number.NaN,
+        wordsPerMinute: Number.NaN,
+        fillerWords: Number.NaN,
+        fillerShare: Number.NaN,
+        fillerTop: [
+          { word: 'ờ', count: Number.NaN },
+          { word: 'à', count: -3 },
+        ],
+        longestStretchSeconds: Number.NaN,
+      }),
+      makeStyle('Broken B', {
+        seconds: Number.POSITIVE_INFINITY,
+        wordsPerMinute: Number.POSITIVE_INFINITY,
+        fillerWords: -5,
+        fillerShare: 1.8,
+        fillerTop: [{ word: 'ừm', count: Number.POSITIVE_INFINITY }],
+        longestStretchSeconds: -10,
+      }),
+      makeStyle('Anh Minh', {
+        seconds: 120,
+        wordsPerMinute: 130,
+        fillerWords: 4,
+        fillerShare: 0.05,
+        fillerTop: [{ word: 'kiểu', count: 4 }],
+        longestStretchSeconds: 50,
+      }),
+      makeStyle('Chị Hoa', {
+        seconds: 100,
+        wordsPerMinute: -20,
+        fillerWords: 2,
+        fillerShare: -0.2,
+        fillerTop: [{ word: 'nha', count: 2 }],
+        longestStretchSeconds: 80,
+      }),
+    ];
+
+    expect(sortSpeakingStyleSpeakers(styleSpeakers, 'wpm').map((s) => s.speaker)).toEqual([
+      'Anh Minh',
+      'Chị Hoa',
+      'Broken A',
+      'Broken B',
+    ]);
+    expect(sortSpeakingStyleSpeakers(styleSpeakers, 'fillerShare').map((s) => s.speaker)).toEqual([
+      'Broken B',
+      'Anh Minh',
+      'Chị Hoa',
+      'Broken A',
+    ]);
+    expect(sortSpeakingStyleSpeakers(styleSpeakers, 'longestStretch').map((s) => s.speaker)).toEqual([
+      'Chị Hoa',
+      'Anh Minh',
+      'Broken A',
+      'Broken B',
+    ]);
+
+    const tiedStyle: SpeakerStyle[] = [
+      makeStyle('Trùng tên', { seconds: Number.NaN, wordsPerMinute: Number.NaN, fillerShare: Number.NaN, fillerWords: Number.NaN, longestStretchSeconds: Number.NaN }),
+      makeStyle('Trùng tên', { seconds: Number.POSITIVE_INFINITY, wordsPerMinute: Number.POSITIVE_INFINITY, fillerShare: Number.POSITIVE_INFINITY, fillerWords: Number.POSITIVE_INFINITY, longestStretchSeconds: Number.POSITIVE_INFINITY }),
+    ];
+    expect(sortSpeakingStyleSpeakers(tiedStyle, 'wpm')).toEqual([tiedStyle[0], tiedStyle[1]]);
+    expect(sortSpeakingStyleSpeakers(tiedStyle, 'fillerShare')).toEqual([tiedStyle[0], tiedStyle[1]]);
+    expect(sortSpeakingStyleSpeakers(tiedStyle, 'longestStretch')).toEqual([tiedStyle[0], tiedStyle[1]]);
+
+    const styleSummary = formatSpeakingStyleSummary(styleSpeakers, {
+      formatPercent: (share) => `${(share * 100).toFixed(1)}%`,
+      formatTime: (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`,
+      labels: {
+        title: 'Cách nói',
+        speakerFallback: 'Người nói',
+        pace: (wpm) => `${wpm} wpm`,
+        paceNone: 'Chưa đủ dữ liệu tốc độ',
+        fillers: (c, p) => `${c} từ đệm (${p})`,
+        topFillers: (list) => `hay dùng: ${list}`,
+        stretch: (t) => `nói liền ${t}`,
+        factualNote: '',
+      },
+    });
+
+    const styleLines = styleSummary.split('\n');
+    expect(styleLines).toContain('- Broken A: Chưa đủ dữ liệu tốc độ, 0 từ đệm (0.0%), nói liền 0:00');
+    expect(styleLines).toContain('- Broken B: Chưa đủ dữ liệu tốc độ, 0 từ đệm (100.0%), nói liền 0:00');
+    expect(styleLines).toContain('- Anh Minh: 130 wpm, 4 từ đệm (5.0%) (hay dùng: kiểu ×4), nói liền 0:50');
+    expect(styleLines).toContain('- Chị Hoa: Chưa đủ dữ liệu tốc độ, 2 từ đệm (0.0%) (hay dùng: nha ×2), nói liền 1:20');
+    expect(styleSummary).not.toContain('NaN');
+    expect(styleSummary).not.toContain('Infinity');
+    expect(styleSummary).not.toContain('-20 wpm');
+  });
+
+  it('rejects whitespace-only clipboard copy and falls back to copyTextWithFallback when Clipboard API rejects (#10642)', async () => {
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const originalDocumentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      const writeText = vi.fn(async () => {
+        throw new Error('NotAllowedError');
+      });
+      const execCommand = vi.fn(() => true);
+      const createdAreas: Array<{ value: string; focused: boolean; selected: boolean; removed: boolean }> = [];
+
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText } },
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: (tag: string) => {
+            expect(tag).toBe('textarea');
+            const area = {
+              value: '',
+              style: {} as Record<string, string>,
+              focused: false,
+              selected: false,
+              removed: false,
+              setAttribute: vi.fn(),
+              focus: () => {
+                area.focused = true;
+              },
+              select: () => {
+                area.selected = true;
+              },
+            };
+            createdAreas.push(area);
+            return area;
+          },
+          body: {
+            appendChild: vi.fn(),
+            removeChild: vi.fn((node: { removed?: boolean }) => {
+              node.removed = true;
+            }),
+          },
+          execCommand,
+        },
+      });
+
+      // Empty and whitespace-only strings return false immediately without touching clipboard or fallback.
+      expect(await copyAnalyticsText('')).toBe(false);
+      expect(await copyAnalyticsText('   \t\n  ')).toBe(false);
+      expect(writeText).not.toHaveBeenCalled();
+      expect(execCommand).not.toHaveBeenCalled();
+
+      // When navigator.clipboard.writeText rejects, falls back to copyTextWithFallback (execCommand).
+      expect(await copyAnalyticsText('00:00 Mở đầu')).toBe(true);
+      expect(writeText).toHaveBeenCalled();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(createdAreas).toHaveLength(1);
+      expect(createdAreas[0]?.value).toBe('00:00 Mở đầu');
+      expect(createdAreas[0]?.focused).toBe(true);
+      expect(createdAreas[0]?.selected).toBe(true);
+      expect(createdAreas[0]?.removed).toBe(true);
+
+      // Returns false cleanly when both clipboard writeText and execCommand fallback fail.
+      execCommand.mockReturnValueOnce(false);
+      expect(await copyAnalyticsText('00:05 Tiếp theo')).toBe(false);
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'navigator');
+      }
+      if (originalDocumentDescriptor) {
+        Object.defineProperty(globalThis, 'document', originalDocumentDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+    }
   });
 });
 
