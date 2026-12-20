@@ -417,3 +417,74 @@ export const zPipelineInsightsResult = z.strictObject({
   tainted: z.literal(true),
 });
 export type PipelineInsightsResult = z.infer<typeof zPipelineInsightsResult>;
+
+// Deals CSV import (#10560): batch import of up to 200 deals in one transaction with optional missing-party creation and
+// duplicate skipping. Per-row validation errors are returned in `rows` so valid rows still commit cleanly.
+export const DEAL_IMPORT_MAX_ROWS = 200;
+export const DEAL_IMPORT_MAX_BYTES = 1 * 1024 * 1024;
+export const DEAL_IMPORT_ERROR_CODES = [
+  'INVALID_TITLE',
+  'INVALID_AMOUNT',
+  'INVALID_CLOSE_DATE',
+  'MISSING_CUSTOMER',
+  'INVALID_COMPANY',
+  'INVALID_CONTACT',
+  'PARTY_NOT_FOUND',
+  'AMBIGUOUS_PARTY',
+  'DUPLICATE_DEAL',
+] as const;
+export type DealImportErrorCode = (typeof DEAL_IMPORT_ERROR_CODES)[number];
+
+export const DEAL_IMPORT_ROW_STATUSES = ['created', 'skipped_duplicate', 'error'] as const;
+export type DealImportRowStatus = (typeof DEAL_IMPORT_ROW_STATUSES)[number];
+
+const zDealImportCell = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((v) => !v.includes('\u0000'), 'NUL character');
+
+export const zDealImportRowInput = z.strictObject({
+  rowNo: z.number().int().min(1).max(10_000),
+  title: zDealImportCell(400),
+  stageName: zDealImportCell(120).nullable().optional(),
+  amount: zDealImportCell(64).nullable().optional(),
+  expectedClose: zDealImportCell(40).nullable().optional(),
+  companyName: zDealImportCell(400).nullable().optional(),
+  contactName: zDealImportCell(400).nullable().optional(),
+  contactEmail: zDealImportCell(320).nullable().optional(),
+  contactPhone: zDealImportCell(60).nullable().optional(),
+  ownerName: zDealImportCell(320).nullable().optional(),
+});
+export type DealImportRowInput = z.infer<typeof zDealImportRowInput>;
+
+export const zDealImportCsvInput = z.strictObject({
+  rows: z.array(zDealImportRowInput).min(1).max(DEAL_IMPORT_MAX_ROWS),
+  createMissingParties: z.boolean().default(true),
+  skipDuplicates: z.boolean().default(true),
+});
+export type DealImportCsvInput = z.infer<typeof zDealImportCsvInput>;
+
+export const zDealImportRowResult = z.strictObject({
+  rowNo: z.number().int().min(1),
+  status: z.enum(DEAL_IMPORT_ROW_STATUSES),
+  dealId: zId.nullable(),
+  partyId: zId.nullable(),
+  stageId: zId.nullable(),
+  stageFallback: z.boolean(),
+  errorCode: z.enum(DEAL_IMPORT_ERROR_CODES).nullable(),
+});
+export type DealImportRowResult = z.infer<typeof zDealImportRowResult>;
+
+export const zDealImportCsvResult = z.strictObject({
+  totalRows: z.number().int().min(0),
+  createdDeals: z.number().int().min(0),
+  createdCompanies: z.number().int().min(0),
+  createdContacts: z.number().int().min(0),
+  linkedContacts: z.number().int().min(0),
+  skippedRows: z.number().int().min(0),
+  duplicateRows: z.number().int().min(0),
+  errorRows: z.number().int().min(0),
+  rows: z.array(zDealImportRowResult),
+});
+export type DealImportCsvResult = z.infer<typeof zDealImportCsvResult>;

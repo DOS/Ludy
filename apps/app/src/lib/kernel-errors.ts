@@ -2332,6 +2332,7 @@ export const KERNEL_ERROR_CODES = [
   'FX_PARTY_MISMATCH',
   'FX_PAID_AMOUNT_MISMATCH',
   'FX_SETTLEMENT_EXISTS',
+  'FEE_SETTLEMENT_EXISTS',
   // The personal-data finder (#923).
   'PERSONAL_DATA_QUERY',
   // A meeting being edited while the erasure ran (#2917).

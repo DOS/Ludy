@@ -116,6 +116,12 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     setSelectedPill(resolvedInitialPill);
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
+  useEffect(() => {
+    if (!canAccessOps || !isActiveTab) {
+      purgePayrollCloseQueries(qc);
+    }
+  }, [canAccessOps, isActiveTab, qc]);
+
   const activePill: HrOpsPill =
     mergedSections[selectedPill] !== undefined ? selectedPill : (availablePills[0]?.id ?? 'pulse');
 

@@ -32,6 +32,7 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
 import {
   loadHrAttendanceList,
   loadHrSelfShifts,
@@ -39,9 +40,11 @@ import {
   submitHrCheckOut,
 } from './attendance-actions.ts';
 import { HrAttendanceCorrectionsSection } from './HrAttendanceCorrectionsSection.tsx';
+import { HrSelfAttendancePayCard } from './HrSelfAttendancePayCard.tsx';
 import { HrSelfKioskPinCard } from './HrSelfKioskPinCard.tsx';
 import { HrSelfTimesheetSection } from './HrSelfTimesheetSection.tsx';
 import { resolveAttendanceQrErrorMessageKey } from './kiosk-model.ts';
+import { hrSelfAttendancePayScopeKey } from './payroll-close-model.ts';
 import {
   attendanceAnomalyMessageKey,
   attendanceMethodMessageKey,
@@ -74,6 +77,8 @@ interface HrAttendanceViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  role: OrgRole;
+  employeeLinked: boolean;
   locale: Locale;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
@@ -207,6 +212,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     serverUrl,
     orgSlug,
     userId,
+    role,
+    employeeLinked,
     locale,
     employeeStatus,
     isActiveTab,
@@ -684,6 +691,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       );
       if (outcome.ok && isTenantScopeCurrent()) {
         await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+        await qc.invalidateQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
       }
       if (!isScopeActive(callScope)) {
         return;
@@ -743,6 +751,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       );
       if (outcome.ok && isTenantScopeCurrent()) {
         await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+        await qc.invalidateQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
       }
       if (!isScopeActive(callScope)) {
         return;
@@ -777,6 +786,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       setMfaFeedback(null);
       await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+      await qc.invalidateQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
       await attendanceQuery.refetch();
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) setVerifyingMfa(false);
@@ -1488,6 +1498,20 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
               ) : null}
             </View>
           ) : null}
+
+          <HrSelfAttendancePayCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            employeeLinked={employeeLinked}
+            locale={locale}
+            month={month}
+            isActive={isActiveTab && section === 'checkin'}
+            isReadOnly={isReadOnly}
+            refreshSignal={kioskPinRefreshSignal}
+            onScopeRevoked={onScopeRevoked}
+          />
 
           <SectionHeading>{t('hr.attendance.logs.heading', { month })}</SectionHeading>
         </>

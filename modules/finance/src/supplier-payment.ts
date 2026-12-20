@@ -16,6 +16,7 @@ import {
   SIGNAL_PARTIAL_VIEW_CODE,
   SUPPLIER_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
+  VOUCHER_COMMAND,
   vietnamDate,
   zSupplierPaymentCancel,
   zSupplierPaymentConfirm,
@@ -114,6 +115,23 @@ async function refuseDuplicate(ctx: CommandContext, invoiceId: string): Promise<
   if (claimed) throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được gắn với đề nghị quyết toán / hoàn chi nhân viên');
 }
 
+async function refusePendingFeeSettlement(ctx: CommandContext, invoiceId: string): Promise<void> {
+  const pending = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', VOUCHER_COMMAND)
+    .where('status', '=', 'pending')
+    .where(sql<boolean>`pg_catalog.jsonb_typeof(payload -> 'feeSettlement') = 'object'`)
+    .where(sql<string>`pg_catalog.lower(payload #>> '{feeSettlement,documentId}')`, '=', invoiceId)
+    .executeTakeFirst();
+  if (pending) {
+    throw new DomainError('INVOICE_FEE_SETTLEMENT_PENDING', 409, 'Hóa đơn này đã có đề xuất tất toán đang chờ duyệt', {
+      proposalId: pending.id,
+    });
+  }
+}
+
 export const supplierPaymentPrepare = defineCommand({
   name: 'finance.supplier_payment.prepare',
   input: zSupplierPaymentPrepare,
@@ -127,6 +145,7 @@ export const supplierPaymentPrepare = defineCommand({
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
+    await refusePendingFeeSettlement(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
     assertVndInvoice(doc.currency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
@@ -178,6 +197,7 @@ export const supplierPaymentRecord = defineCommand({
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
+    await refusePendingFeeSettlement(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
     assertVndInvoice(doc.currency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {

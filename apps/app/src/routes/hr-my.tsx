@@ -61,6 +61,7 @@ import { HrSelfAppraisalCard } from '../components/hr-appraisal-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
+import { HrSelfAttendancePayCard } from '../components/hr-self-attendance-pay-card.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -1429,6 +1430,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
 
+            {linked && <HrSelfAttendancePayCard enabled={linked} />}
             {linked && <HrSelfCompensationCard />}
             {linked && (
               <div id="hr-my-pit" tabIndex={-1} className="rounded-xl outline-none">
