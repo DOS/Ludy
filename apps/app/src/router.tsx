@@ -1313,9 +1313,13 @@ const tasksRoute = createRoute({
   },
   component: TasksPage,
 });
-const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past' } =>
-  search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {};
-// The bookings of the public booking page (#1320, #8185), with the crm module.
+const BOOKING_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types'; booking?: string } => ({
+  ...(search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {}),
+  ...(search.tab === 'bookings' || search.tab === 'event-types' ? { tab: search.tab } : {}),
+  ...(typeof search.booking === 'string' && BOOKING_TARGET_UUID_RE.test(search.booking) ? { booking: search.booking.toLowerCase() } : {}),
+});
+// The bookings of the public booking page (#1320, #8185, #10658), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
 const CONTACT_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string } => ({
