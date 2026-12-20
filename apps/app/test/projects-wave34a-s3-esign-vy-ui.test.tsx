@@ -250,8 +250,10 @@ const {
   ProjectHandoverEsignDialog,
 } = await import('../src/components/projects/project-esign-handoff-dialogs.tsx');
 const {
+  PROJECT_ESIGN_DIALOG_NOTE_MAX,
   ProjectEsignVyBar,
   formatEsignFollowupForClipboard,
+  mergeInsertedClausesNote,
   resolveEsignVyFallbackNoticeKey,
 } = await import('../src/components/projects/project-esign-vy-bar.tsx');
 const { ProjectChangeOrdersPanel } = await import(
@@ -480,6 +482,15 @@ describe('Wave 34A Slice 3 UI: Metered @Vy eSign Handoff Drafter (#10710)', () =
       'Subject: CO-001\n\nPlease review.',
     );
     expect(formatEsignFollowupForClipboard('Subject', '', 'Body only')).toBe('Body only');
+    expect(PROJECT_ESIGN_DIALOG_NOTE_MAX).toBe(2000);
+    // Preserves existing non-empty note and appends whole clauses without mid-sentence truncation
+    expect(mergeInsertedClausesNote('Existing payment term.', '1. Clause A\n2. Clause B')).toBe(
+      'Existing payment term.\n1. Clause A\n2. Clause B',
+    );
+    const longExisting = 'A'.repeat(1985);
+    const merged = mergeInsertedClausesNote(longExisting, '1. Short\n2. This clause would exceed 2000 chars');
+    expect(merged).toBe(`${longExisting}\n1. Short`);
+    expect(merged.length).toBeLessThanOrEqual(PROJECT_ESIGN_DIALOG_NOTE_MAX);
   });
 
   it('mounts addendum_clauses Vy bar in ProjectChangeOrderEsignDialog with explicit insert gate and zero auto-fill', async () => {

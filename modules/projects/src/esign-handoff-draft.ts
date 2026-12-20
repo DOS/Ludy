@@ -387,7 +387,7 @@ export const projectEsignHandoffVyDraftSource = defineQuery({
       if (!co) {
         throw new DomainError('CHANGE_ORDER_NOT_FOUND', 404, 'Không tìm thấy phụ lục thay đổi phạm vi');
       }
-      if (input.envelopeId && co.esign_envelope_id && co.esign_envelope_id !== input.envelopeId) {
+      if (input.envelopeId && co.esign_envelope_id !== input.envelopeId) {
         throw new DomainError(
           'PROJECT_ESIGN_ENVELOPE_MISMATCH',
           422,
@@ -411,7 +411,7 @@ export const projectEsignHandoffVyDraftSource = defineQuery({
         throw new DomainError('HANDOVER_PACK_NOT_FOUND', 404, 'Không tìm thấy gói bàn giao dự án');
       }
       const linkedEnvId = extractStoredHandoverEnvelopeId(pack.snapshot_json);
-      if (input.envelopeId && linkedEnvId && linkedEnvId !== input.envelopeId) {
+      if (input.envelopeId && linkedEnvId !== input.envelopeId) {
         throw new DomainError(
           'PROJECT_ESIGN_ENVELOPE_MISMATCH',
           422,

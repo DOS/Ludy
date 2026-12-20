@@ -34,6 +34,8 @@ import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 
+export const PROJECT_ESIGN_DIALOG_NOTE_MAX = 2000;
+
 export interface ProjectEsignVyBarProps {
   mode: ProjectEsignHandoffDraftMode;
   slug: string;
@@ -80,6 +82,36 @@ export function resolveEsignVyFallbackNoticeKey(
     case 'used':
       return null;
   }
+}
+
+export function mergeInsertedClausesNote(
+  currentNote: string,
+  insertedClauses: string,
+  maxLen: number = PROJECT_ESIGN_DIALOG_NOTE_MAX,
+): string {
+  const trimmedCurrent = currentNote.trim();
+  const clauseLines = insertedClauses
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (clauseLines.length === 0) return trimmedCurrent;
+
+  const fitted: string[] = [];
+  let total = trimmedCurrent.length;
+  for (const line of clauseLines) {
+    const separatorLen = total > 0 ? 1 : 0;
+    if (total + separatorLen + line.length > maxLen) break;
+    fitted.push(line);
+    total += separatorLen + line.length;
+  }
+
+  if (fitted.length === 0) {
+    if (trimmedCurrent.length > 0) return trimmedCurrent.slice(0, maxLen);
+    return (clauseLines[0] ?? '').slice(0, maxLen);
+  }
+  return trimmedCurrent.length > 0
+    ? `${trimmedCurrent}\n${fitted.join('\n')}`
+    : fitted.join('\n');
 }
 
 export function formatEsignFollowupForClipboard(
@@ -284,17 +316,7 @@ export function ProjectEsignVyBar({
 
   const handleInsert = () => {
     if (!result || result.clauses.length === 0 || !onInsertClauses || disabled) return;
-    const maxLen = 2000;
-    const fitted: string[] = [];
-    let total = 0;
-    for (const clause of result.clauses) {
-      const next = fitted.length === 0 ? clause : `\n${clause}`;
-      if (total + next.length > maxLen) break;
-      fitted.push(clause);
-      total += next.length;
-    }
-    const clampedText =
-      fitted.length > 0 ? fitted.join('\n') : (result.clauses[0] ?? '').slice(0, maxLen);
+    const clampedText = mergeInsertedClausesNote('', result.clauses.join('\n'));
     onInsertClauses(clampedText);
     toast(t('insertedToast'), 'success');
   };

@@ -8,7 +8,6 @@ import { useNavigate } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import { z } from 'zod';
 import {
-  PROJECT_ESIGN_HANDOFF_NOTES_MAX,
   isCalendarDate,
   vietnamToday,
   type ProjectBudgetCurrency,
@@ -54,7 +53,11 @@ import {
   formatSignedDaysDelta,
   formatSignedHoursDelta,
 } from './portal-change-orders-card.tsx';
-import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
+import {
+  PROJECT_ESIGN_DIALOG_NOTE_MAX,
+  ProjectEsignVyBar,
+  mergeInsertedClausesNote,
+} from './project-esign-vy-bar.tsx';
 
 const zValidEmail = z.email().max(254);
 
@@ -238,17 +241,6 @@ function parseClausesText(raw: string): string[] | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   return lines.length > 0 ? lines : null;
-}
-
-function mergeInsertedClausesNote(currentNote: string, insertedClauses: string): string {
-  const maxLen = 2000;
-  const trimmedCurrent = currentNote.trim();
-  const trimmedInserted = insertedClauses.trim();
-  if (trimmedCurrent.length > PROJECT_ESIGN_HANDOFF_NOTES_MAX) {
-    const combined = `${trimmedCurrent}\n${trimmedInserted}`;
-    return combined.slice(0, maxLen);
-  }
-  return trimmedInserted.slice(0, maxLen);
 }
 
 function pdfLocaleOf(locale: string): ProjectEsignPdfLocale {
@@ -784,7 +776,7 @@ export function ProjectChangeOrderEsignDialog({
               rows={3}
               value={legalNote}
               disabled={submitting || pdfLocked}
-              maxLength={2000}
+              maxLength={PROJECT_ESIGN_DIALOG_NOTE_MAX}
               placeholder={t('legalNotePlaceholder')}
               onChange={(e) => setLegalNote(e.target.value)}
               data-testid="co-esign-legal-note-input"
@@ -1363,7 +1355,7 @@ export function ProjectHandoverEsignDialog({
               rows={3}
               value={warrantyNote}
               disabled={submitting || pdfLocked}
-              maxLength={2000}
+              maxLength={PROJECT_ESIGN_DIALOG_NOTE_MAX}
               placeholder={t('warrantyNotePlaceholder')}
               onChange={(e) => setWarrantyNote(e.target.value)}
               data-testid="handover-esign-warranty-note-input"
