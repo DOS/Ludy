@@ -39,6 +39,10 @@ import {
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
 import {
+  zProjectPortalCashCsatVyDraftInput,
+  zProjectPortalCashCsatVyDraftResult,
+} from './projects-portal-cash-csat.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -1932,6 +1936,9 @@ export const projectsContract = {
         .input(zProjectPortalCsatResolveInput.extend({ idempotencyKey: zId }))
         .output(zProjectPortalCsatResolveResult),
     },
+    vyCashCsatDraft: oc
+      .input(zProjectPortalCashCsatVyDraftInput)
+      .output(zProjectPortalCashCsatVyDraftResult),
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),

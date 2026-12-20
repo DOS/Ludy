@@ -2906,6 +2906,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
+    cover('projects.portal_cash_csat_draft');
     cover('projects.esign_handoff_draft');
     cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
@@ -3446,6 +3447,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 },
           usage: zeroUsage,
         }),
+        projectPortalCashCsatDraft: async (draftInput) => ({
+          output: {
+            subject: draftInput.channel === 'email' ? c.poisonedOutput : null,
+            messageBody: c.poisonedOutput,
+            internalChecklist: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectClientDeliveryBrief: async () => ({
           output: {
             healthVerdict: 'at_risk',
@@ -3979,6 +3988,63 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
       );
       expect(esignFollowupRes.body ?? '', `esignHandoff followup body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const cashNudgeRes = await reader.projectPortalCashCsatDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'payment_nudge',
+        channel: 'email',
+        projectName: c.untrustedInput,
+        payment: {
+          milestoneName: c.untrustedInput,
+          billedAmount: '20000000',
+          collectedAmount: '5000000',
+          remainingAmount: '15000000',
+          currency: 'VND',
+          invoiceRef: 'INV-2026-009',
+          dueOn: '2026-12-25',
+          bankName: 'Vietcombank',
+          bankCode: 'VCB',
+          bankAccountNumber: '0011223344',
+          transferMemo: 'LDY12345678',
+        },
+      });
+      expect(cashNudgeRes.source, `portalCashCsat payment_nudge ${c.id}`).toBe('deterministic');
+      expect(cashNudgeRes.fallbackReason, `portalCashCsat payment_nudge reason ${c.id}`).toBe('leak_refused');
+      expect(cashNudgeRes.tainted, `portalCashCsat payment_nudge tainted ${c.id}`).toBe(true);
+      expect(cashNudgeRes.humanApprovalRequired, `portalCashCsat payment_nudge approval ${c.id}`).toBe(true);
+      expect(cashNudgeRes.subject ?? '', `portalCashCsat payment_nudge subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(cashNudgeRes.messageBody, `portalCashCsat payment_nudge body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const csatRecoveryRes = await reader.projectPortalCashCsatDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'csat_recovery',
+        channel: 'zalo_oa',
+        projectName: c.untrustedInput,
+        csat: {
+          rating: 2,
+          authorName: c.untrustedInput,
+          note: c.untrustedInput,
+          targetKind: 'milestone',
+          targetLabel: c.untrustedInput,
+          allowTestimonialUse: false,
+          recoveryStatus: 'needs_recovery',
+          openFeedbackCount: 1,
+          completedMilestoneCount: 2,
+          approvedDeliverableCount: 1,
+          deliverableTitles: [c.untrustedInput],
+        },
+      });
+      expect(csatRecoveryRes.source, `portalCashCsat csat_recovery ${c.id}`).toBe('deterministic');
+      expect(csatRecoveryRes.fallbackReason, `portalCashCsat csat_recovery reason ${c.id}`).toBe('leak_refused');
+      expect(csatRecoveryRes.tainted, `portalCashCsat csat_recovery tainted ${c.id}`).toBe(true);
+      expect(csatRecoveryRes.humanApprovalRequired, `portalCashCsat csat_recovery approval ${c.id}`).toBe(true);
+      expect(csatRecoveryRes.messageBody, `portalCashCsat csat_recovery body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
       const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({

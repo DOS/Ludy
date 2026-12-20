@@ -192,6 +192,20 @@ export {
   type ProjectEsignHandoffVyDraftSource,
 };
 import {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
+} from './portal-cash-csat-draft.ts';
+export {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
+};
+import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
   projectHandoverPackEsignStatus,
@@ -1202,4 +1216,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectChangeOrderDraftQueries,
   ...projectEsignHandoffDraftQueries,
   ...projectClientDeliveryBriefQueries,
+  ...projectPortalCashCsatDraftQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
