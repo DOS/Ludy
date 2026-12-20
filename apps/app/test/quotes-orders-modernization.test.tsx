@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and mounted DOM tests for #10656 (CRM UX Wave 2 Slice 1A):
+// - summarizeDealQuotes Decimal aggregation and i18n EN/VI copy parity + guardrails
+// - DealQuotes KPI micro-strip, Empty state without duplicate CTA, 2-column QuoteEditor mounted above DealOrders
+// - ?quote=<uuid> deep link (initialQuoteId) auto-opening and resetting cleanly on prop changes
+// - OrderRow mutually exclusive single-active-panel switching and >= 44px mobile touch targets
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Deal, Quote, QuoteSummary, SalesOrderSummary } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const DEAL_ID = '00000000-0000-4000-8000-000000000010';
+const PARTY_ID = '00000000-0000-4000-8000-000000000011';
+const QUOTE_1_ID = '00000000-0000-4000-8000-000000000110';
+const QUOTE_2_ID = '00000000-0000-4000-8000-000000000120';
+const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  modules: ['finance'] as string[],
+  quotesById: {} as Record<string, Quote>,
+  quotesByDeal: [] as QuoteSummary[],
+  ordersByDeal: [] as SalesOrderSummary[],
+  orderLinesById: {} as Record<string, Array<{ lineNo: number; state: 'draft' | 'issued' }>>,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ aiEnabled: false, modules: testState.modules }),
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => testState.modules,
+  useModulesVersion: () => 0,
+}));
+
+vi.mock('../src/components/linked-meetings.tsx', () => ({
+  meetingsInstalled: () => false,
+}));
+
+vi.mock('../src/components/order-shipping-card.tsx', () => ({
+  OrderShippingPanel: ({ orderNumber }: { orderNumber: string }) => (
+    <div data-testid="order-shipping-panel">shipping:{orderNumber}</div>
+  ),
+}));
+
+vi.mock('../src/components/order-zns-card.tsx', () => ({
+  OrderZnsPanel: ({ orderNumber }: { orderNumber: string }) => (
+    <div data-testid="order-zns-panel">zns:{orderNumber}</div>
+  ),
+}));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    useParams: () => ({ slug: 'acme' }),
+    Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) =>
+      h('a', { href: to ?? '#', ...rest }, children),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.queryClient = new QC({
+    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+  });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: Record<string, unknown> }) => {
+            const route = path.join('.');
+            const input = args?.input;
+            return {
+              queryKey: input === undefined ? path : [...path, input],
+              queryFn: async () => {
+                if (route === 'org.get') return { role: 'owner', members: [] };
+                if (route === 'crm.deals.get') return sampleDeal;
+                if (route === 'crm.pipeline.stages') return [];
+                if (route === 'crm.contacts.hygiene') return null;
+                if (route === 'crm.quotes.byDeal') return testState.quotesByDeal;
+                if (route === 'crm.quotes.get') {
+                  const id = typeof input?.quoteId === 'string' ? input.quoteId : '';
+                  return testState.quotesById[id] ?? null;
+                }
+                if (route === 'crm.quotes.defaults') return { defaultVat: '10%', hints: [] };
+                if (route === 'crm.quotes.list') return { items: [], nextCursor: null };
+                if (route === 'crm.quotes.setting') return { logoFileId: 'logo-1', phone: '0901234567', email: 'sales@acme.vn' };
+                if (route === 'crm.quotes.presets.list') return [];
+                if (route === 'financeSalesOrders.settlement') return { items: [] };
+                if (route === 'sign.envelope.by_source') return { items: [] };
+                if (route === 'projects.byCrmSource') return { projects: [] };
+                if (route === 'crm.salesOrders.byDeal') return testState.ordersByDeal;
+                if (route === 'crm.salesOrders.get') {
+                  const id = typeof input?.orderId === 'string' ? input.orderId : ORDER_1_ID;
+                  return {
+                    id,
+                    number: 'DH-2026-0001',
+                    status: 'confirmed',
+                    lines: [
+                      {
+                        lineNo: 1,
+                        kind: 'item',
+                        description: 'Gói kế toán năm',
+                        unit: 'gói',
+                        quantity: '1',
+                        unitPrice: '3000000',
+                        discountPercent: '0',
+                        discountAmount: '0',
+                        vatRate: '10%',
+                        amount: '3000000',
+                        vatAmount: '300000',
+                        stockItemId: null,
+                      },
+                    ],
+                    deliveries: [],
+                  };
+                }
+                if (route === 'crm.salesOrders.handoff') {
+                  const id = typeof input?.orderId === 'string' ? input.orderId : ORDER_1_ID;
+                  return {
+                    orderId: id,
+                    lines: [
+                      {
+                        lineNo: 1,
+                        kind: 'item',
+                        description: 'Gói kế toán năm',
+                        unit: 'gói',
+                        quantity: '1',
+                        unitPrice: '3000000',
+                        discountPercent: '0',
+                        discountAmount: '0',
+                        vatRate: '10%',
+                        amount: '3000000',
+                        vatAmount: '300000',
+                        stockItemId: null,
+                      },
+                    ],
+                  };
+                }
+                if (route === 'einvoice.drafts.orderLines') {
+                  return {
+                    orders: Object.entries(testState.orderLinesById).map(([orderId, lines]) => ({ orderId, lines })),
+                  };
+                }
+                if (route === 'crm.reviewAsks.list') return { items: [], reviewLinks: [] };
+                if (route === 'crm.deals.offers') return { items: [] };
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: async () => ({}) });
+        if (prop === 'key' || prop === 'queryKey') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: testState.queryClient,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    apiFetch: () => Promise.reject(new Error('not fetched')),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { DealQuotes, summarizeDealQuotes } = await import('../src/components/deal-quotes.tsx');
+const { DealOrders } = await import('../src/components/deal-orders.tsx');
+
+const sampleDeal = {
+  id: DEAL_ID,
+  actorOrigin: 'ui',
+  tainted: false,
+  partyId: PARTY_ID,
+  partyName: 'Công ty ABC',
+  title: 'Gói kế toán năm',
+  amount: '15000000',
+  currency: 'VND',
+  stageId: 'stage-quote',
+  stageKind: 'open',
+  expectedClose: '2026-12-31',
+  ownerUserId: null,
+  lostReason: null,
+  closedAt: null,
+  version: 1,
+  canDelete: true,
+  followUp: null,
+  partyDuplicateOf: null,
+  referredByPartyId: null,
+  referredByPartyName: null,
+  referredByOrigin: 'ui',
+  createdAt: '2026-11-10T02:00:00.000Z',
+  updatedAt: '2026-11-10T02:00:00.000Z',
+} as unknown as Deal;
+
+function makeQuoteSummary(id: string, over: Partial<QuoteSummary> = {}): QuoteSummary {
+  return {
+    id,
+    dealId: DEAL_ID,
+    dealTitle: 'Gói kế toán năm',
+    partyId: PARTY_ID,
+    partyName: 'Công ty ABC',
+    number: null,
+    revision: 1,
+    revisesId: null,
+    status: 'draft',
+    expired: false,
+    validUntil: '2026-12-31',
+    subtotal: '3000000',
+    vatAmount: '300000',
+    total: '3300000',
+    lineCount: 1,
+    sentAt: null,
+    sentVia: null,
+    firstViewedAt: null,
+    version: 1,
+    createdBy: '00000000-0000-4000-8000-000000000001',
+    createdAt: '2026-11-15T02:00:00.000Z',
+    updatedAt: '2026-11-15T02:00:00.000Z',
+    actorOrigin: 'ui',
+    tainted: false,
+    ...over,
+  };
+}
+
+function makeQuoteDetail(id: string, over: Partial<Quote> = {}): Quote {
+  return {
+    ...makeQuoteSummary(id),
+    notes: null,
+    terms: null,
+    buyer: null,
+    lines: [
+      {
+        lineNo: 1,
+        kind: 'item',
+        description: 'Gói kế toán năm',
+        unit: 'gói',
+        quantity: '1',
+        unitPrice: '3000000',
+        discountPercent: '0',
+        vatRate: '10%',
+        amount: '3000000',
+        vatAmount: '300000',
+        stockItemId: null,
+        optional: false,
+        selected: true,
+      },
+    ],
+    links: [],
+    ...over,
+  };
+}
+
+function makeOrderSummary(id: string, over: Partial<SalesOrderSummary> = {}): SalesOrderSummary {
+  return {
+    id,
+    number: 'DH-2026-0001',
+    status: 'confirmed',
+    orderDate: '2026-11-16',
+    lineCount: 1,
+    total: '3300000',
+    quoteId: QUOTE_2_ID,
+    quoteNumber: 'BG-2026-0002',
+    acceptedVia: null,
+    acceptedEnvelopeId: null,
+    version: 1,
+    ...over,
+  } as SalesOrderSummary;
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    setActiveLocale('vi');
+    testState.queryClient.clear();
+    testState.modules = ['finance'];
+    testState.quotesById = {};
+    testState.quotesByDeal = [];
+    testState.ordersByDeal = [];
+    testState.orderLinesById = {};
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  it('aggregates quote counts and accepted total accurately using Decimal arithmetic', () => {
+    const empty = summarizeDealQuotes([]);
+    expect(empty).toEqual({
+      totalCount: 0,
+      draftCount: 0,
+      sentCount: 0,
+      acceptedCount: 0,
+      acceptedTotal: '0',
+    });
+
+    const summary = summarizeDealQuotes([
+      makeQuoteSummary(QUOTE_1_ID, { status: 'draft', total: '9999999' }),
+      makeQuoteSummary(QUOTE_2_ID, { status: 'sent', number: 'BG-2026-0002', total: '5000000' }),
+      makeQuoteSummary('00000000-0000-4000-8000-000000000130', { status: 'accepted', number: 'BG-2026-0003', total: '1000000.10' }),
+      makeQuoteSummary('00000000-0000-4000-8000-000000000140', { status: 'accepted', number: 'BG-2026-0004', total: '2000000.20' }),
+      makeQuoteSummary('00000000-0000-4000-8000-000000000150', { status: 'declined', number: 'BG-2026-0005', total: '4000000' }),
+    ]);
+
+    expect(summary).toEqual({
+      totalCount: 5,
+      draftCount: 1,
+      sentCount: 1,
+      acceptedCount: 2,
+      acceptedTotal: '3000000.3',
+    });
+  });
+
+  it('keeps EN/VI parity with zero jargon, zero em dashes, and zero coworker chat copy', () => {
+    const pairs: Array<[string, string]> = [
+      [viMessages.quotes.kpi.label, en.quotes.kpi.label],
+      [viMessages.quotes.kpi.draft, en.quotes.kpi.draft],
+      [viMessages.quotes.kpi.sent, en.quotes.kpi.sent],
+      [viMessages.quotes.kpi.accepted, en.quotes.kpi.accepted],
+      [viMessages.quotes.kpi.acceptedTotal, en.quotes.kpi.acceptedTotal],
+      [viMessages.quotes.row.validAndLines, en.quotes.row.validAndLines],
+      [viMessages.quotes.editor.linesSection, en.quotes.editor.linesSection],
+      [viMessages.quotes.editor.linesCount, en.quotes.editor.linesCount],
+      [viMessages.quotes.editor.summaryTitle, en.quotes.editor.summaryTitle],
+      [viMessages.quotes.editor.detailsTitle, en.quotes.editor.detailsTitle],
+      [viMessages.quotes.editor.notesSection, en.quotes.editor.notesSection],
+      [viMessages.quotes.editor.loading, en.quotes.editor.loading],
+      [viMessages.quotes.orders.dateAndLines, en.quotes.orders.dateAndLines],
+      [viMessages.quotes.orders.tabsLabel, en.quotes.orders.tabsLabel],
+      [viMessages.quotes.orders.invoiceTab, en.quotes.orders.invoiceTab],
+      [viMessages.quotes.orders.invoicePanelTitle, en.quotes.orders.invoicePanelTitle],
+    ];
+    for (const [viText, enText] of pairs) {
+      expect(viText.trim().length).toBeGreaterThan(0);
+      expect(enText.trim().length).toBeGreaterThan(0);
+      expect(viText).not.toMatch(/—|máy chủ|hàng đợi|Hỏi Dy/i);
+      expect(enText).not.toMatch(/—|\bserver\b|\bqueued\b|Ask Dy/i);
+    }
+  });
+
+  it('renders KPI micro-strip, 2-column QuoteEditor above DealOrders when initialQuoteId is passed, and zero hex colors or Hỏi Dy', () => {
+    const q1 = makeQuoteSummary(QUOTE_1_ID, { status: 'draft', total: '3300000' });
+    const q2 = makeQuoteSummary(QUOTE_2_ID, { status: 'accepted', number: 'BG-2026-0002', total: '5500000' });
+    const q1Detail = makeQuoteDetail(QUOTE_1_ID);
+
+    testState.queryClient.setQueryData(['crm', 'quotes', 'byDeal', { dealId: DEAL_ID }], [q1, q2]);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_1_ID }], q1Detail);
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'byDeal', { dealId: DEAL_ID }], [makeOrderSummary(ORDER_1_ID)]);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={sampleDeal} canEdit initialQuoteId={QUOTE_1_ID} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="deal-quotes-kpi"');
+    expect(html).toContain('data-testid="deal-quotes-kpi-accepted-total"');
+    expect(html).toContain('data-testid="quote-row-total"');
+    expect(html).toContain('data-active="true"');
+    expect(html).toContain('data-testid="quote-editor"');
+    expect(html).toContain('data-testid="quote-editor-main"');
+    expect(html).toContain('data-testid="quote-editor-sidebar"');
+    expect(html).toContain('data-testid="quote-totals"');
+    expect(html).toContain('data-testid="quote-send"');
+    expect(html).toContain('data-testid="quote-suggest"');
+    expect(html).toContain('data-testid="quote-suggest-ask"');
+
+    // QuoteEditor mounts directly beneath the quotes list and ABOVE DealOrders.
+    const editorIdx = html.indexOf('data-testid="quote-editor"');
+    const ordersIdx = html.indexOf('data-testid="deal-orders"');
+    expect(editorIdx).toBeGreaterThan(-1);
+    expect(ordersIdx).toBeGreaterThan(editorIdx);
+
+    // No raw hex colors or coworker chat triggers.
+    expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+    expect(html).not.toContain('Hỏi Dy');
+  });
+
+  it('ignores non-UUID initialQuoteId and keeps strictly one Tạo báo giá button in Empty state', () => {
+    testState.queryClient.setQueryData(['crm', 'quotes', 'byDeal', { dealId: DEAL_ID }], []);
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'byDeal', { dealId: DEAL_ID }], []);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={sampleDeal} canEdit initialQuoteId="not-a-uuid" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).not.toContain('data-testid="quote-editor"');
+    expect(html).not.toContain('data-testid="deal-quotes-kpi"');
+    expect(html).toContain(viMessages.quotes.empty);
+    expect(html.split('>Tạo báo giá<').length - 1).toBe(1);
+  });
+
+  it('updates opened QuoteEditor when initialQuoteId prop changes and closes cleanly', async () => {
+    const q1 = makeQuoteSummary(QUOTE_1_ID, { status: 'draft', number: null });
+    const q2 = makeQuoteSummary(QUOTE_2_ID, { status: 'sent', number: 'BG-2026-0002' });
+    testState.quotesByDeal = [q1, q2];
+    testState.quotesById = {
+      [QUOTE_1_ID]: makeQuoteDetail(QUOTE_1_ID, { status: 'draft', number: null }),
+      [QUOTE_2_ID]: makeQuoteDetail(QUOTE_2_ID, { status: 'sent', number: 'BG-2026-0002', version: 2 }),
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderWith = (initialQuoteId: string | null) =>
+      act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <DealQuotes deal={sampleDeal} canEdit initialQuoteId={initialQuoteId} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+    await renderWith(QUOTE_1_ID);
+    await waitUntil(() => container.querySelector('[data-testid="quote-editor"]') !== null, 'first deep-linked quote opened');
+    expect(container.querySelector('[data-testid="quote-editor"]')?.textContent).toContain(viMessages.quotes.editor.title);
+
+    // Switching initialQuoteId opens the new quote cleanly.
+    await renderWith(QUOTE_2_ID);
+    await waitUntil(
+      () => container.querySelector('[data-testid="quote-editor"]')?.textContent.includes('BG-2026-0002') ?? false,
+      'second deep-linked quote opened',
+    );
+
+    // Clicking Close button unmounts QuoteEditor.
+    const closeBtn = container
+      .querySelector('[data-testid="quote-editor-sidebar"]')
+      ?.querySelectorAll('button')
+      .find((b) => b.textContent.trim() === viMessages.quotes.editor.close);
+    expect(closeBtn).toBeDefined();
+    await act(async () => {
+      clickNode(closeBtn!);
+    });
+    expect(container.querySelector('[data-testid="quote-editor"]')).toBeNull();
+  });
+
+  it('enforces mutually exclusive single-active-panel switching in OrderRow with >= 44px mobile targets', async () => {
+    testState.modules = ['finance'];
+    testState.ordersByDeal = [makeOrderSummary(ORDER_1_ID)];
+    testState.orderLinesById = { [ORDER_1_ID]: [] };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <DealOrders dealId={DEAL_ID} canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => container.querySelector('[data-testid="order-row"]') !== null, 'order row mounted');
+
+    // Defaults to invoice panel open when Finance is active; all other panels are closed.
+    expect(container.querySelector('[data-testid="order-invoice-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-shipping-panel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-zns-panel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-cancel"]')).toBeNull();
+
+    // Every tab trigger carries mobile >= 44px touch target class.
+    for (const id of ['order-invoice-tab', 'order-delivery-open', 'order-shipping-open', 'order-zns-open']) {
+      const btn = container.querySelector(`[data-testid="${id}"]`);
+      expect(btn).not.toBeNull();
+      expect(btn!.getAttribute('class') ?? '').toContain('max-md:min-h-11');
+    }
+
+    // Switching to Delivery closes Invoice.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-delivery"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-invoice-panel"]')).toBeNull();
+
+    // Switching to Shipping closes Delivery.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-shipping-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-shipping-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+
+    // Switching to ZNS closes Shipping.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-zns-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-zns-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-shipping-panel"]')).toBeNull();
+
+    // Switching to Cancel closes ZNS.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-cancel-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-cancel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-zns-panel"]')).toBeNull();
+
+    // Clicking active Cancel tab again collapses it so zero panels remain open.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-cancel-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-cancel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-invoice-panel"]')).toBeNull();
+  });
+
+  it('omits invoice tab and panel when Finance module is off while keeping operational tabs mutually exclusive', async () => {
+    testState.modules = [];
+    testState.ordersByDeal = [makeOrderSummary(ORDER_1_ID)];
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <DealOrders dealId={DEAL_ID} canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => container.querySelector('[data-testid="order-row"]') !== null, 'order row without finance mounted');
+
+    expect(container.querySelector('[data-testid="order-invoice-tab"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-invoice-panel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-delivery"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-shipping-open"]')!);
+    });
+    expect(container.querySelector('[data-testid="order-shipping-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+  });
+});

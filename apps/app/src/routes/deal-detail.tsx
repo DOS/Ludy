@@ -708,7 +708,7 @@ export function DealDetailPage() {
             <TabsContent value="quotes" className="space-y-4 pt-4">
               <h2 className="sr-only">{t('detail.tabQuotes')}</h2>
               <Card className="p-4">
-                <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} />
+                <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} initialQuoteId={search?.quote ?? null} />
               </Card>
             </TabsContent>
 
