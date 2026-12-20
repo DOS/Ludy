@@ -177,6 +177,11 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_triage_item.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.priority).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_channel).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.sla_due_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_by).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.conditions).toBe('internal');
@@ -454,6 +459,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.accept',
       'projects.triage.create',
       'projects.triage.decline',
+      'projects.triage.mark_client_notified',
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
@@ -604,6 +610,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.time.weekly_grid',
       'projects.timeline',
       'projects.today',
+      'projects.triage.by_conversation',
       'projects.triage.list',
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
@@ -666,6 +673,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
         command.name === 'projects.triage.accept' ||
+        command.name === 'projects.triage.create' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||

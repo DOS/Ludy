@@ -2,44 +2,58 @@
 // Projects Triage Inbox (#4493, ADR-0058): collects internal and external signals into ludy_projects.project_triage_item
 // with canonical lock ordering (triage item FOR UPDATE -> roadmap_item FOR UPDATE -> kernel.task.create_from_triage (position) -> project FOR SHARE),
 // #2604 private-project isolation, cross-module read verification via ctxQueryFn, and Vy AI assist source assembly.
+import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { allocateProjectTaskNumber } from './github.ts';
 import {
+  DEFAULT_TIME_ZONE,
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
+  PROJECT_TRIAGE_BY_CONVERSATION_LIMIT,
   PROJECT_TRIAGE_DECLINE_REASON_MAX,
   PROJECT_TRIAGE_DESCRIPTION_MAX,
   PROJECT_TRIAGE_INTAKE_CATEGORIES,
   PROJECT_TRIAGE_LIST_DEFAULT_LIMIT,
   PROJECT_TRIAGE_OPEN_TASKS_LIMIT,
   PROJECT_TRIAGE_PRIORITIES,
+  PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE,
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
   PROJECT_TRIAGE_TITLE_MAX,
   PROJECT_TRIAGE_VY_MILESTONES_LIMIT,
   PROJECT_TRIAGE_VY_TASKS_LIMIT,
   auditValue,
   tableWrite,
+  todoDueInstant,
+  validProjectTriageSourceMessage,
   validProjectTriageSourcePair,
   zId,
   zProjectIntakeCustomAnswer,
   zProjectTriageAcceptInput,
+  zProjectTriageByConversationInput,
   zProjectTriageCreateInput,
   zProjectTriageDeclineInput,
   zProjectTriageListInput,
+  zProjectTriageMarkClientNotifiedInput,
   zProjectTriageMergeInput,
   zProjectTriageReopenInput,
   zProjectTriageSnoozeInput,
+  type ConversationDetail,
   type ProjectIntakeCustomAnswer,
   type ProjectStatus,
   type ProjectTriageAcceptResult,
+  type ProjectTriageByConversationResult,
   type ProjectTriageCounts,
   type ProjectTriageCycleOption,
   type ProjectTriageIntakeCategory,
   type ProjectTriageItem,
+  type ProjectTriageLinkedTask,
+  type ProjectTriageLinkedTaskStatus,
   type ProjectTriageListResult,
+  type ProjectTriageMarkClientNotifiedResult,
   type ProjectTriagePriority,
   type ProjectTriageProjectOption,
   type ProjectTriageSeatOption,
+  type ProjectTriageSourceChannel,
   type ProjectTriageSourceType,
   type ProjectTriageStatus,
   type ProjectTriageTaskOption,
@@ -83,6 +97,11 @@ interface RawTriageRow {
   project_visibility: string;
   source_type: string;
   source_id: string | null;
+  source_channel: string;
+  source_message_id: string | null;
+  sla_due_at: Date | string | null;
+  client_notified_at: Date | string | null;
+  client_notified_by: string | null;
   status: string;
   priority: string;
   title: string;
@@ -162,6 +181,36 @@ function isoOf(value: Date | string | null | undefined): string | null {
   return new Date(value).toISOString();
 }
 
+export function mapConversationProviderToTriageChannel(
+  provider: string | null | undefined,
+): ProjectTriageSourceChannel {
+  switch (provider) {
+    case 'zalo_oa':
+      return 'zalo';
+    case 'facebook_page':
+      return 'messenger';
+    case 'email':
+      return 'email';
+    case 'whatsapp':
+      return 'whatsapp';
+    default:
+      return 'other';
+  }
+}
+
+const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function resolveDueDateIso(dueDate: string | null | undefined): string | null {
+  if (dueDate === null || dueDate === undefined) return null;
+  const dt = LOCAL_DATE_RE.test(dueDate)
+    ? todoDueInstant(dueDate, '23:59', DEFAULT_TIME_ZONE)
+    : new Date(dueDate);
+  if (Number.isNaN(dt.getTime())) {
+    throw new DomainError('VALIDATION', 422, 'Ngày hết hạn không hợp lệ');
+  }
+  return dt.toISOString();
+}
+
 function normalizeOptionalText(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   const trimmed = value.trim();
@@ -199,6 +248,11 @@ async function lockTriageItem(trx: CommandContext['trx'], orgId: string, itemId:
       'project_id',
       'source_type',
       'source_id',
+      'source_channel',
+      'source_message_id',
+      'sla_due_at',
+      'client_notified_at',
+      'client_notified_by',
       'status',
       'priority',
       'title',
@@ -249,6 +303,11 @@ async function loadTriageItemView(trx: QueryContext['trx'], orgId: string, itemI
         'p.visibility as project_visibility',
         'pti.source_type',
         'pti.source_id',
+        'pti.source_channel',
+        'pti.source_message_id',
+        'pti.sla_due_at',
+        'pti.client_notified_at',
+        'pti.client_notified_by',
         'pti.status',
         'pti.priority',
         'pti.title',
@@ -269,11 +328,19 @@ async function loadTriageItemView(trx: QueryContext['trx'], orgId: string, itemI
       .where('p.is_template', '=', false)
       .execute(),
     now,
-    false,
+    { includeCustomAnswers: false, includeLiveDetails: false },
   );
   const item = rows[0];
   if (!item) throw triageNotFound();
   return item;
+}
+
+interface HydrateTriageOptions {
+  includeCustomAnswers?: boolean;
+  // Write command responses are cached in ludy_kernel.idempotency_key.response; omit live conversation
+  // contact labels and linked task titles/assignees on writes so PDPL erasure or revoked thread access
+  // can never be replayed from idempotency_key.response (list and by_conversation hydrate live under RLS).
+  includeLiveDetails?: boolean;
 }
 
 async function hydrateTriageItems(
@@ -281,14 +348,108 @@ async function hydrateTriageItems(
   orgId: string,
   rows: readonly RawTriageRow[],
   now: Date,
-  includeCustomAnswers = true,
+  options: HydrateTriageOptions = {},
 ): Promise<ProjectTriageItem[]> {
   if (rows.length === 0) return [];
+  const includeCustomAnswers = options.includeCustomAnswers ?? true;
+  const includeLiveDetails = options.includeLiveDetails ?? true;
 
-  const userIds = rows
-    .flatMap((r) => [r.created_by, r.triaged_by])
-    .filter((id): id is string => id !== null);
+  const linkedTaskIds = includeLiveDetails
+    ? [
+        ...new Set(
+          rows
+            .map((r) => r.accepted_task_id ?? r.merged_into_task_id)
+            .filter((id): id is string => id !== null),
+        ),
+      ]
+    : [];
+  const linkedTaskRows =
+    linkedTaskIds.length > 0
+      ? await trx
+          .selectFrom('ludy_kernel.task as t')
+          .leftJoin('ludy_kernel.position as pos', (join) =>
+            join.onRef('pos.org_id', '=', 't.org_id').onRef('pos.id', '=', 't.assignee_position_id'),
+          )
+          .select([
+            't.id',
+            't.title',
+            't.status',
+            't.due',
+            't.done_at',
+            'pos.holder_user_id',
+            'pos.title as position_title',
+          ])
+          .where('t.org_id', '=', orgId)
+          .where('t.id', 'in', linkedTaskIds)
+          .execute()
+      : [];
+
+  const userIds = [
+    ...rows.flatMap((r) => [r.created_by, r.triaged_by]),
+    ...linkedTaskRows.map((t) => t.holder_user_id),
+  ].filter((id): id is string => id !== null);
   const profiles = await memberProfilesMap(trx, userIds);
+
+  const linkedTasksById = new Map<string, ProjectTriageLinkedTask>();
+  for (const t of linkedTaskRows) {
+    const holderProfile = t.holder_user_id ? profiles.get(t.holder_user_id) : undefined;
+    const assigneeName =
+      holderProfile?.displayName ?? holderProfile?.email ?? normalizeOptionalText(t.position_title) ?? null;
+    linkedTasksById.set(t.id, {
+      id: t.id,
+      title: t.title,
+      status: t.status as ProjectTriageLinkedTaskStatus,
+      due: isoOf(t.due),
+      doneAt: isoOf(t.done_at),
+      assigneeName,
+    });
+  }
+
+  const conversationIds = includeLiveDetails
+    ? [
+        ...new Set(
+          rows
+            .filter((r) => r.source_type === 'kernel.conversation' && r.source_id !== null)
+            .map((r) => r.source_id as string),
+        ),
+      ]
+    : [];
+  const visibleConversationIds = new Set<string>();
+  const sourceContactLabels = new Map<string, string | null>();
+  if (conversationIds.length > 0) {
+    // Hydrated live under caller RLS (never persisted on project_triage_item); PDPL erasure clears label immediately.
+    const contactRows = await trx
+      .selectFrom('ludy_kernel.conversation as c')
+      .leftJoin('ludy_kernel.conversation_identity as i', (join) =>
+        join.onRef('i.org_id', '=', 'c.org_id').onRef('i.id', '=', 'c.identity_id'),
+      )
+      .leftJoin('ludy_kernel.party as p', (join) =>
+        join
+          .onRef('p.org_id', '=', 'c.org_id')
+          .on(sql<boolean>`p.id = COALESCE(c.party_id, i.party_id)`),
+      )
+      .select([
+        'c.id as conversation_id',
+        'i.display_name as identity_display_name',
+        'i.erased_at as identity_erased_at',
+        'p.name as party_name',
+        'p.erased_at as party_erased_at',
+      ])
+      .where('c.org_id', '=', orgId)
+      .where('c.id', 'in', conversationIds)
+      .execute();
+    for (const c of contactRows) {
+      visibleConversationIds.add(c.conversation_id);
+      if (c.identity_erased_at !== null || c.party_erased_at !== null) {
+        sourceContactLabels.set(c.conversation_id, null);
+      } else {
+        sourceContactLabels.set(
+          c.conversation_id,
+          normalizeOptionalText(c.identity_display_name) ?? normalizeOptionalText(c.party_name) ?? null,
+        );
+      }
+    }
+  }
 
   const roadmapIds = [
     ...new Set(
@@ -345,6 +506,21 @@ async function hydrateTriageItems(
           ? (intakeFormTitles.get(r.source_id) ?? null)
           : null;
 
+    const sourceContactLabel =
+      r.source_type === 'kernel.conversation' && r.source_id
+        ? (sourceContactLabels.get(r.source_id) ?? null)
+        : null;
+
+    const linkedTaskId = r.accepted_task_id ?? r.merged_into_task_id;
+    const linkedTask = linkedTaskId ? (linkedTasksById.get(linkedTaskId) ?? null) : null;
+    const readyToNotifyClient =
+      r.source_type === 'kernel.conversation' &&
+      r.source_id !== null &&
+      visibleConversationIds.has(r.source_id) &&
+      r.client_notified_at === null &&
+      linkedTask !== null &&
+      linkedTask.status === 'done';
+
     const triagedProfile = r.triaged_by ? profiles.get(r.triaged_by) : undefined;
     const createdProfile = r.created_by ? profiles.get(r.created_by) : undefined;
 
@@ -355,7 +531,15 @@ async function hydrateTriageItems(
       projectVisibility: r.project_visibility as ProjectVisibility,
       sourceType: r.source_type as ProjectTriageSourceType,
       sourceId: r.source_id,
+      sourceChannel: r.source_channel as ProjectTriageSourceChannel,
+      sourceMessageId: r.source_message_id,
+      sourceContactLabel,
       sourceLabel,
+      slaDueAt: isoOf(r.sla_due_at),
+      clientNotifiedAt: isoOf(r.client_notified_at),
+      clientNotifiedBy: r.client_notified_by,
+      linkedTask,
+      readyToNotifyClient,
       status: r.status as ProjectTriageStatus,
       priority: r.priority as ProjectTriagePriority,
       title: r.title,
@@ -436,36 +620,33 @@ export const projectTriageCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_triage_item', [
-      'project_id',
-      'source_type',
-      'source_id',
-      'priority',
-      'title',
-      'description',
-      'tainted',
-      'created_by',
-    ]),
-  ],
+  // Intentionally omits `writes`: when `acceptImmediately === true`, calls `ctx.run('kernel.task.create_from_triage', ...)`
+  // and inserts into `ludy_projects.project_task` atomically in the same transaction (matching `projects.triage.accept`).
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<{ item: ProjectTriageItem }> => {
     const userId = userOf(ctx.actor);
     if (!validProjectTriageSourcePair(input)) {
       throw new DomainError('VALIDATION', 422, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE.message);
     }
+    if (!validProjectTriageSourceMessage(input)) {
+      throw new DomainError('VALIDATION', 422, PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE.message);
+    }
 
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
-    assertNotArchived(project);
+    const previewProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(previewProject);
 
     let sourceId: string | null = null;
+    let sourceChannel: ProjectTriageSourceChannel = 'other';
+    let sourceMessageId: string | null = null;
     let tainted = false;
 
     if (input.sourceType === 'manual') {
       sourceId = null;
+      sourceChannel = 'manual';
       tainted = input.tainted ?? false;
     } else if (input.sourceType === 'roadmap.item') {
       sourceId = input.sourceId!;
+      sourceChannel = 'other';
       const roadmapItem = await ctx.trx
         .selectFrom('ludy_projects.roadmap_item as i')
         .innerJoin('ludy_projects.roadmap_board as b', (join) =>
@@ -481,19 +662,47 @@ export const projectTriageCreate = defineCommand({
       tainted = Boolean(roadmapItem.tainted) || roadmapItem.source === 'public_submission';
     } else if (input.sourceType === 'projects.intake_form') {
       sourceId = input.sourceId!;
+      sourceChannel = 'portal';
       const intakeForm = await ctx.trx
         .selectFrom('ludy_projects.project_intake_form')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
+        .where('project_id', '=', previewProject.id)
         .where('id', '=', sourceId)
         .executeTakeFirst();
       if (!intakeForm) {
         throw new DomainError('PROJECT_INTAKE_FORM_NOT_FOUND', 404, 'Không tìm thấy biểu mẫu tiếp nhận yêu cầu này');
       }
       tainted = true;
+    } else if (input.sourceType === 'kernel.conversation') {
+      sourceId = input.sourceId!;
+      const convRes = await ctxQueryFn(ctx)<ConversationDetail>('kernel.conversation.get', {
+        conversationId: sourceId,
+      });
+      if (convRes.status !== 'ok') {
+        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
+      }
+      const detail = convRes.value;
+      sourceChannel = mapConversationProviderToTriageChannel(detail.conversation.channel.provider);
+      if (input.sourceMessageId !== undefined && input.sourceMessageId !== null) {
+        // Query conversation_message directly under caller RLS so older messages beyond
+        // kernel.conversation.get's newest-500 window still validate cleanly.
+        const msgRow = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_message')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('conversation_id', '=', sourceId)
+          .where('id', '=', input.sourceMessageId)
+          .executeTakeFirst();
+        if (!msgRow) {
+          throw new DomainError('INVALID_SOURCE_MESSAGE', 400, 'Tin nhắn nguồn không thuộc hội thoại này');
+        }
+        sourceMessageId = input.sourceMessageId;
+      }
+      tainted = true;
     } else {
       sourceId = input.sourceId!;
+      sourceChannel = 'other';
       await readTasksFromSourceData(ctxQueryFn(ctx), {
         sourceType: input.sourceType,
         sourceId,
@@ -508,25 +717,169 @@ export const projectTriageCreate = defineCommand({
       throw new DomainError('VALIDATION', 422, 'Mô tả vượt quá độ dài cho phép');
     }
     const priority: ProjectTriagePriority = input.priority ?? 'none';
+    const slaDueAt = input.slaDueAt ? new Date(input.slaDueAt).toISOString() : null;
+
+    if (input.acceptImmediately !== true) {
+      const project = await loadProject(ctx.trx, ctx.orgId, previewProject.id, 'share');
+      assertNotArchived(project);
+
+      const inserted = await ctx.trx
+        .insertInto('ludy_projects.project_triage_item')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          source_type: input.sourceType,
+          source_id: sourceId,
+          source_channel: sourceChannel,
+          source_message_id: sourceMessageId,
+          sla_due_at: slaDueAt,
+          client_notified_at: null,
+          client_notified_by: null,
+          status: 'pending',
+          priority,
+          title,
+          description,
+          tainted,
+          snoozed_until: null,
+          accepted_task_id: null,
+          merged_into_task_id: null,
+          decline_reason: null,
+          triaged_by: null,
+          triaged_at: null,
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      const item = await loadTriageItemView(ctx.trx, ctx.orgId, inserted.id, ctx.now);
+
+      ctx.audit({
+        triageItemId: item.id,
+        projectId: project.id,
+        sourceType: input.sourceType,
+        sourceId,
+        sourceChannel,
+        sourceMessageId,
+        slaDueAt,
+        priority,
+        tainted,
+        title: auditValue(TRIAGE_TABLE, 'title', title),
+      });
+      await ctx.emit('projects.triage.created', {
+        projectId: project.id,
+        triageItemId: item.id,
+        sourceType: input.sourceType,
+        sourceId,
+        sourceChannel,
+        tainted,
+      });
+      await ctx.activity('projects.project', project.id, 'projects.triage.created', 'Thêm mục mới vào hộp phân loại dự án');
+
+      return { item };
+    }
+
+    // Atomic acceptImmediately path: preserve canonical lock order
+    // (roadmap_item FOR UPDATE -> kernel.task.create_from_triage (position) -> project FOR SHARE).
+    const preAllocatedItemId = randomUUID();
+    const dueIso = resolveDueDateIso(input.dueDate);
+    const positionId = input.assigneePositionId ?? null;
+
+    const sourceRefType =
+      input.sourceType === 'manual' || input.sourceType === 'projects.intake_form'
+        ? 'projects.project_triage_item'
+        : input.sourceType === 'roadmap.item'
+          ? 'projects.roadmap_item'
+          : (input.sourceType as 'kernel.conversation' | 'meetings.meeting');
+    const sourceRefId =
+      input.sourceType === 'manual' || input.sourceType === 'projects.intake_form'
+        ? preAllocatedItemId
+        : sourceId!;
+
+    if (input.sourceType === 'roadmap.item' && sourceId !== null) {
+      await ctx.trx
+        .selectFrom('ludy_projects.roadmap_item')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', sourceId)
+        .forUpdate()
+        .executeTakeFirst();
+    }
+
+    const meetingSignal =
+      input.sourceType === 'roadmap.item' && sourceId !== null
+        ? await ctx.trx
+            .selectFrom('ludy_projects.roadmap_signal')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('roadmap_item_id', '=', sourceId)
+            .where('source_type', '=', 'meetings.meeting')
+            .limit(1)
+            .executeTakeFirst()
+        : undefined;
+
+    const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_triage', {
+      sourceType: sourceRefType,
+      sourceId: sourceRefId,
+      title,
+      description,
+      positionId,
+      due: dueIso,
+      tainted,
+      ...(meetingSignal === undefined ? {} : { via: 'meetings.meeting' as const }),
+    });
+
+    const lockedProject = await loadProject(ctx.trx, ctx.orgId, previewProject.id, 'share');
+    assertNotArchived(lockedProject);
+    const freshColumns = await loadProjectColumns(ctx.trx, ctx.orgId, lockedProject.id, false);
+    const chosenColumnId = resolveTaskColumnId(freshColumns, null, 'todo');
+    if (positionId !== null) {
+      await assertSeatsAllowed(ctx.trx, ctx.orgId, lockedProject.id, [positionId]);
+    }
+
+    const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, lockedProject.id, ctx.now);
+
+    await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: lockedProject.id,
+        task_id: created.taskId,
+        task_number: taskNumber,
+        column_id: chosenColumnId,
+        cycle_id: null,
+        milestone_id: null,
+        priority,
+        added_by: userId,
+        created_at: ctx.now,
+      })
+      .execute();
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.project_triage_item')
       .values({
+        id: preAllocatedItemId,
         org_id: ctx.orgId,
-        project_id: project.id,
+        project_id: lockedProject.id,
         source_type: input.sourceType,
         source_id: sourceId,
-        status: 'pending',
+        source_channel: sourceChannel,
+        source_message_id: sourceMessageId,
+        sla_due_at: slaDueAt,
+        client_notified_at: null,
+        client_notified_by: null,
+        status: 'accepted',
         priority,
         title,
         description,
         tainted,
         snoozed_until: null,
-        accepted_task_id: null,
+        accepted_task_id: created.taskId,
         merged_into_task_id: null,
         decline_reason: null,
-        triaged_by: null,
-        triaged_at: null,
+        triaged_by: userId,
+        triaged_at: ctx.now,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -534,25 +887,51 @@ export const projectTriageCreate = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    if (input.sourceType === 'roadmap.item' && sourceId && lockedProject.visibility === 'org') {
+      await ctx.trx
+        .updateTable('ludy_projects.roadmap_item')
+        .set({
+          linked_task_id: created.taskId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', sourceId)
+        .where('linked_task_id', 'is', null)
+        .where('moderation_status', 'not in', ['merged', 'archived'])
+        .execute();
+    }
+
     const item = await loadTriageItemView(ctx.trx, ctx.orgId, inserted.id, ctx.now);
 
     ctx.audit({
       triageItemId: item.id,
-      projectId: project.id,
+      projectId: lockedProject.id,
+      taskId: created.taskId,
+      acceptImmediately: true,
       sourceType: input.sourceType,
       sourceId,
+      sourceChannel,
+      sourceMessageId,
+      slaDueAt,
       priority,
       tainted,
       title: auditValue(TRIAGE_TABLE, 'title', title),
     });
-    await ctx.emit('projects.triage.created', {
-      projectId: project.id,
+    // Omit projects.triage.created on acceptImmediately so triage.received automations (such as
+    // vy_triage_suggest) do not fire on an item that bypassed the pending triage queue.
+    await ctx.emit('projects.triage.accepted', {
+      projectId: lockedProject.id,
       triageItemId: item.id,
+      taskId: created.taskId,
       sourceType: input.sourceType,
       sourceId,
-      tainted,
     });
-    await ctx.activity('projects.project', project.id, 'projects.triage.created', 'Thêm mục mới vào hộp phân loại dự án');
+    await ctx.emit('projects.task.created', {
+      projectId: lockedProject.id,
+      taskId: created.taskId,
+      via: 'projects.triage',
+    });
+    await ctx.activity('projects.project', lockedProject.id, 'projects.triage.accepted', 'Tạo và chuyển ngay mục phân loại thành công việc dự án');
 
     return { item };
   },
@@ -604,6 +983,11 @@ export const projectTriageList = defineQuery({
         'p.visibility as project_visibility',
         'pti.source_type',
         'pti.source_id',
+        'pti.source_channel',
+        'pti.source_message_id',
+        'pti.sla_due_at',
+        'pti.client_notified_at',
+        'pti.client_notified_by',
         'pti.status',
         'pti.priority',
         'pti.title',
@@ -630,6 +1014,33 @@ export const projectTriageList = defineQuery({
     }
     if (input.statuses !== undefined && input.statuses.length > 0) {
       itemQuery = itemQuery.where('pti.status', 'in', [...input.statuses]);
+    }
+    if (input.sourceChannels !== undefined && input.sourceChannels.length > 0) {
+      itemQuery = itemQuery.where('pti.source_channel', 'in', [...input.sourceChannels]);
+    }
+    if (input.clientNotifyPending === true) {
+      itemQuery = itemQuery
+        .where('pti.source_type', '=', 'kernel.conversation')
+        .where('pti.source_id', 'is not', null)
+        .where('pti.client_notified_at', 'is', null)
+        .where(sql<boolean>`(pti.accepted_task_id IS NOT NULL OR pti.merged_into_task_id IS NOT NULL)`)
+        .where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+            FROM ludy_kernel.task t
+            WHERE t.org_id = pti.org_id
+              AND t.id = COALESCE(pti.accepted_task_id, pti.merged_into_task_id)
+              AND t.status = 'done'
+          )`,
+        )
+        .where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+            FROM ludy_kernel.conversation c
+            WHERE c.org_id = pti.org_id
+              AND c.id = pti.source_id
+          )`,
+        );
     }
     if (input.cursor !== undefined) {
       const cursorAt = input.cursor.createdAt;
@@ -1433,6 +1844,183 @@ export const projectTriageVyInputs = defineQuery({
   },
 });
 
+export const projectTriageByConversation = defineQuery({
+  name: 'projects.triage.by_conversation',
+  input: zProjectTriageByConversationInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTriageByConversationResult> => {
+    userOf(ctx.actor);
+
+    const convRes = await ctxQueryFn(ctx)<ConversationDetail>('kernel.conversation.get', {
+      conversationId: input.conversationId,
+    });
+    if (convRes.status !== 'ok') {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
+    }
+
+    const rawRows = await ctx.trx
+      .selectFrom('ludy_projects.project_triage_item as pti')
+      .innerJoin('ludy_projects.project as p', (join) =>
+        join.onRef('p.org_id', '=', 'pti.org_id').onRef('p.id', '=', 'pti.project_id'),
+      )
+      .select([
+        'pti.id',
+        'pti.project_id',
+        'p.name as project_name',
+        'p.visibility as project_visibility',
+        'pti.source_type',
+        'pti.source_id',
+        'pti.source_channel',
+        'pti.source_message_id',
+        'pti.sla_due_at',
+        'pti.client_notified_at',
+        'pti.client_notified_by',
+        'pti.status',
+        'pti.priority',
+        'pti.title',
+        'pti.description',
+        'pti.custom_answers',
+        'pti.tainted',
+        'pti.snoozed_until',
+        'pti.accepted_task_id',
+        'pti.merged_into_task_id',
+        'pti.decline_reason',
+        'pti.triaged_by',
+        'pti.triaged_at',
+        'pti.created_by',
+        'pti.created_at',
+        'pti.updated_at',
+      ])
+      .where('pti.org_id', '=', ctx.orgId)
+      .where('pti.source_type', '=', 'kernel.conversation')
+      .where('pti.source_id', '=', input.conversationId)
+      .where('p.is_template', '=', false)
+      .orderBy('pti.created_at', 'desc')
+      .orderBy('pti.id', 'desc')
+      .limit(PROJECT_TRIAGE_BY_CONVERSATION_LIMIT)
+      .execute();
+
+    const items = await hydrateTriageItems(ctx.trx, ctx.orgId, rawRows, new Date());
+    return { items };
+  },
+});
+
+export const projectTriageMarkClientNotified = defineCommand({
+  name: 'projects.triage.mark_client_notified',
+  input: zProjectTriageMarkClientNotifiedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_triage_item', [
+      'client_notified_at',
+      'client_notified_by',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_triage_item', id: input.triageItemId }),
+  handler: async (ctx, input): Promise<ProjectTriageMarkClientNotifiedResult> => {
+    const userId = userOf(ctx.actor);
+    const item = await lockTriageItem(ctx.trx, ctx.orgId, input.triageItemId);
+
+    const project = await loadProject(ctx.trx, ctx.orgId, item.project_id, 'share');
+    assertNotArchived(project);
+
+    if (item.source_type !== 'kernel.conversation' || item.source_id === null) {
+      throw new DomainError(
+        'TRIAGE_NOT_CONVERSATION',
+        409,
+        'Mục phân loại này không gắn với hội thoại khách hàng',
+      );
+    }
+
+    const convRes = await ctxQueryFn(ctx)<ConversationDetail>('kernel.conversation.get', {
+      conversationId: item.source_id,
+    });
+    if (convRes.status !== 'ok') {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
+    }
+
+    const linkedTaskId = item.accepted_task_id ?? item.merged_into_task_id;
+    const alreadyNotified = item.client_notified_at !== null;
+    if (!alreadyNotified) {
+      if (!linkedTaskId) {
+        throw new DomainError(
+          'TRIAGE_TASK_NOT_DONE',
+          409,
+          'Công việc liên kết chưa hoàn thành nên chưa thể đánh dấu đã báo khách',
+        );
+      }
+
+      // Lock the linked task FOR SHARE so a concurrent task reopen cannot race with marking notified.
+      const linkedTask = await ctx.trx
+        .selectFrom('ludy_kernel.task')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', linkedTaskId)
+        .forShare()
+        .executeTakeFirst();
+      if (!linkedTask || linkedTask.status !== 'done') {
+        throw new DomainError(
+          'TRIAGE_TASK_NOT_DONE',
+          409,
+          'Công việc liên kết chưa hoàn thành nên chưa thể đánh dấu đã báo khách',
+        );
+      }
+
+      await ctx.trx
+        .updateTable('ludy_projects.project_triage_item')
+        .set({
+          client_notified_at: ctx.now,
+          client_notified_by: userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', item.id)
+        .execute();
+    }
+
+    const clientNotifiedAt = alreadyNotified
+      ? new Date(item.client_notified_at!).toISOString()
+      : ctx.now.toISOString();
+    const clientNotifiedBy = alreadyNotified ? (item.client_notified_by ?? userId) : userId;
+
+    ctx.audit({
+      triageItemId: item.id,
+      projectId: project.id,
+      sourceId: item.source_id,
+      linkedTaskId,
+      alreadyNotified,
+      clientNotifiedAt,
+    });
+
+    if (!alreadyNotified) {
+      await ctx.emit('projects.triage.client_notified', {
+        projectId: project.id,
+        triageItemId: item.id,
+        sourceId: item.source_id,
+        linkedTaskId,
+      });
+      await ctx.activity(
+        'projects.project',
+        project.id,
+        'projects.triage.client_notified',
+        'Đánh dấu đã thông báo khách hàng sau khi hoàn thành công việc từ hộp phân loại',
+      );
+    }
+
+    // Return strictly PII-free fields so idempotency_key.response never caches triage title,
+    // description, contact names, or task titles across PDPL erasure or permission changes.
+    return {
+      triageItemId: item.id,
+      projectId: project.id,
+      clientNotifiedAt,
+      clientNotifiedBy,
+      alreadyNotified,
+    };
+  },
+});
+
 export const projectTriageCommands = [
   projectTriageCreate,
   projectTriageAccept,
@@ -1440,10 +2028,12 @@ export const projectTriageCommands = [
   projectTriageSnooze,
   projectTriageDecline,
   projectTriageReopen,
+  projectTriageMarkClientNotified,
 ];
 
 export const projectTriageQueries = [
   projectTriageList,
+  projectTriageByConversation,
   projectTriageAssistSource,
   projectTriageVyInputs,
 ];

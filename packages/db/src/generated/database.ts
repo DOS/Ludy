@@ -8957,6 +8957,11 @@ export interface ProjectsProjectTriageItemTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   custom_answers: ColumnType<unknown, string | null | undefined, string | null>;
+  source_channel: Generated<string>;
+  source_message_id: string | null;
+  sla_due_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  client_notified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  client_notified_by: string | null;
 }
 
 /** ludy_projects.roadmap_announcement */

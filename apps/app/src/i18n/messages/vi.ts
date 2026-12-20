@@ -817,6 +817,7 @@ export const vi = {
         timeUnbilledStale: '{count, plural, other {# lượt giờ công tính phí đã duyệt}} quá 7 ngày chưa lập hóa đơn',
         changeOrdersPendingClient: '{count, plural, other {# đề nghị phát sinh}} đã gửi khách hàng quá 3 ngày chưa phản hồi',
         esignUnsignedOverdue: '{count, plural, other {# hồ sơ eSign dự án}} đã gửi quá 3 ngày chưa hoàn tất ký',
+        triageReadyToNotify: '{count, plural, other {# yêu cầu từ hội thoại khách hàng}} đã hoàn thành công việc, sẵn sàng báo khách',
         more: '{count, plural, other {# việc dự án khác}} cần bạn xem',
       },
       sign: {
@@ -47614,9 +47615,11 @@ export const vi = {
       today: 'Xem việc dự án cần bạn hôm nay',
       triage: {
         accept: 'Duyệt mục phân loại thành công việc dự án',
+        by_conversation: 'Xem các mục phân loại dự án gắn với một hội thoại khách hàng',
         create: 'Thêm mục vào hộp phân loại dự án',
         decline: 'Từ chối mục trong hộp phân loại dự án',
         list: 'Xem hộp phân loại dự án',
+        mark_client_notified: 'Đánh dấu đã báo khách hàng cho mục phân loại đã hoàn thành công việc',
         merge: 'Gộp mục phân loại vào công việc hiện có',
         reopen: 'Mở lại mục phân loại đã tạm ẩn hoặc từ chối',
         snooze: 'Tạm ẩn mục phân loại dự án để xem sau',

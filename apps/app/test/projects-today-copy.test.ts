@@ -37,6 +37,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.timeUnbilledStale', params: { count: 4 } },
   { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
   { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
+  { key: 'projects.triageReadyToNotify', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -205,6 +206,15 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.esignUnsignedOverdue', { count: 3 })).toBe(
       '3 hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
+    );
+    expect(enSay('today.items.projects.triageReadyToNotify', { count: 1 })).toBe(
+      '1 client conversation request has finished work and can now be reported back to the client',
+    );
+    expect(enSay('today.items.projects.triageReadyToNotify', { count: 3 })).toBe(
+      '3 client conversation requests have finished work and can now be reported back to the client',
+    );
+    expect(viSay('today.items.projects.triageReadyToNotify', { count: 3 })).toBe(
+      '3 yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
     );
   });
 });

@@ -658,7 +658,9 @@ import {
   zRoadmapSignalRollupResult,
 } from './projects-roadmap.ts';
 import {
+  PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE,
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
+  validProjectTriageSourceMessage,
   validProjectTriageSourcePair,
   zProjectIntakeReplyDraftInput,
   zProjectIntakeReplyDraftResult,
@@ -666,12 +668,16 @@ import {
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
+  zProjectTriageByConversationInput,
+  zProjectTriageByConversationResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
   zProjectTriageIntakeAssistInput,
   zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
+  zProjectTriageMarkClientNotifiedInput,
+  zProjectTriageMarkClientNotifiedResult,
   zProjectTriageMergeInput,
   zProjectTriageMutateResult,
   zProjectTriageReopenInput,
@@ -1747,10 +1753,15 @@ export const projectsContract = {
       .input(
         zProjectTriageCreateFields
           .extend({ idempotencyKey: zId })
-          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE),
+          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE)
+          .refine(validProjectTriageSourceMessage, PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE),
       )
       .output(zProjectTriageMutateResult),
     list: oc.input(zProjectTriageListInput).output(zProjectTriageListResult),
+    byConversation: oc.input(zProjectTriageByConversationInput).output(zProjectTriageByConversationResult),
+    markClientNotified: oc
+      .input(zProjectTriageMarkClientNotifiedInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMarkClientNotifiedResult),
     accept: oc
       .input(zProjectTriageAcceptInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageAcceptResult),

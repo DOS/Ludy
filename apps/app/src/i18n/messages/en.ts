@@ -795,6 +795,7 @@ export const en = {
         timeUnbilledStale: '{count, plural, one {# approved billable time entry is} other {# approved billable time entries are}} over 7 days old and still unbilled',
         changeOrdersPendingClient: '{count, plural, one {# change order has} other {# change orders have}} been awaiting client approval for over 3 days',
         esignUnsignedOverdue: '{count, plural, one {# project eSign envelope has} other {# project eSign envelopes have}} been awaiting signature for over 3 days',
+        triageReadyToNotify: '{count, plural, one {# client conversation request has} other {# client conversation requests have}} finished work and can now be reported back to the client',
         more: '{count, plural, one {# more project task needs} other {# more project tasks need}} your attention',
       },
       sign: {
@@ -47589,9 +47590,11 @@ export const en = {
       today: 'Read the project tasks that need you today',
       triage: {
         accept: 'Accept a triage item and create a project task',
+        by_conversation: 'List project triage items linked to a customer conversation',
         create: 'Create an item in a project triage inbox',
         decline: 'Decline a project triage item',
         list: 'List project triage inbox items',
+        mark_client_notified: 'Mark a completed conversation triage item as client notified',
         merge: 'Merge a triage item into an existing project task',
         reopen: 'Reopen a snoozed or declined triage item',
         snooze: 'Snooze a project triage item until later',

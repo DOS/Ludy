@@ -182,6 +182,7 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.timeUnbilledStale': 'teamwork.alerts.today.timeUnbilledStale',
   'projects.changeOrdersPendingClient': 'teamwork.alerts.today.changeOrdersPendingClient',
   'projects.esignUnsignedOverdue': 'teamwork.alerts.today.esignUnsignedOverdue',
+  'projects.triageReadyToNotify': 'teamwork.alerts.today.triageReadyToNotify',
   'projects.more': 'teamwork.alerts.today.more',
 };
 

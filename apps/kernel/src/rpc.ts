@@ -13450,6 +13450,10 @@ export function createRpcHandler(
       triage: {
         create: os.projects.triage.create.handler(projectsCommand('projects.triage.create')),
         list: os.projects.triage.list.handler(projectsQuery('projects.triage.list')),
+        byConversation: os.projects.triage.byConversation.handler(projectsQuery('projects.triage.by_conversation')),
+        markClientNotified: os.projects.triage.markClientNotified.handler(
+          projectsCommand('projects.triage.mark_client_notified'),
+        ),
         accept: os.projects.triage.accept.handler(projectsCommand('projects.triage.accept')),
         merge: os.projects.triage.merge.handler(projectsCommand('projects.triage.merge')),
         snooze: os.projects.triage.snooze.handler(projectsCommand('projects.triage.snooze')),
