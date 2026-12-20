@@ -28943,7 +28943,7 @@ export const vi = {
       searchLabel: 'Tìm khách hàng hoặc dự án',
       searchPlaceholder: 'Tìm khách hàng, dự án...',
       unassignedClient: 'Chưa gắn khách hàng',
-      truncatedHint: 'Danh sách đang hiển thị giới hạn dự án mới nhất; hãy lọc thêm theo thời gian hoặc tìm kiếm.',
+      truncatedHint: 'Danh sách đang hiển thị giới hạn dự án mới nhất; hãy lọc thêm theo tiền tệ hoặc thời gian.',
       emptyTitle: 'Chưa có dữ liệu lợi nhuận phù hợp',
       emptyHint: 'Thử đổi khoảng thời gian, bộ lọc tiền tệ hoặc bật hiển thị dự án đã lưu trữ.',
       clientsTableAria: 'Bảng lợi nhuận theo khách hàng',

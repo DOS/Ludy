@@ -433,7 +433,7 @@ function makeSampleUtilization(
     hrSyncStatus: 'synced',
     workingDaysInRange: 22,
     holidayDays: 1,
-    holidays: [{ date: '2026-11-20', name: 'Test Holiday', kind: 'holiday' }],
+    holidays: [{ date: '2026-11-20', name: 'Test Holiday', kind: 'holiday', source: 'vietnam_statutory' }],
     teamTotals: {
       memberCount: 2,
       grossCapacityMinutes: 21120,

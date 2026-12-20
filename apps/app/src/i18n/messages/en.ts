@@ -28920,7 +28920,7 @@ export const en = {
       searchLabel: 'Search clients or projects',
       searchPlaceholder: 'Search clients, projects...',
       unassignedClient: 'Unassigned client',
-      truncatedHint: 'Showing the latest project slice; narrow by date window or search to inspect more.',
+      truncatedHint: 'Showing the latest project slice; narrow by currency or date window to inspect more.',
       emptyTitle: 'No matching profitability records',
       emptyHint: 'Try adjusting the date window, currency filter, or include archived projects.',
       clientsTableAria: 'Client profitability table',

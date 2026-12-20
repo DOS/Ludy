@@ -159,8 +159,6 @@ export function ProjectProfitabilityView({
     [queryClient, slug],
   );
 
-  const trimmedSearch = search.trim();
-
   const profitabilityInput: ProjectPortfolioProfitabilityInput = useMemo(
     () => ({
       ...(profWindow.fromOn !== undefined && profWindow.toOn !== undefined
@@ -168,9 +166,8 @@ export function ProjectProfitabilityView({
         : {}),
       ...(includeArchived ? { includeArchived: true } : {}),
       ...(currencyFilter !== 'all' ? { currency: currencyFilter } : {}),
-      ...(tableMode === 'projects' && trimmedSearch.length > 0 ? { search: trimmedSearch } : {}),
     }),
-    [profWindow.fromOn, profWindow.toOn, includeArchived, currencyFilter, tableMode, trimmedSearch],
+    [profWindow.fromOn, profWindow.toOn, includeArchived, currencyFilter],
   );
 
   const utilizationInput = useMemo(
@@ -674,6 +671,7 @@ export function ProjectProfitabilityView({
                         <Input
                           type="search"
                           value={search}
+                          maxLength={120}
                           onChange={(e) => setSearch(e.target.value)}
                           aria-label={t('profitability.searchLabel')}
                           placeholder={t('profitability.searchPlaceholder')}
@@ -1047,6 +1045,12 @@ export function ProjectProfitabilityView({
                     </span>
                   </div>
                 </div>
+
+                {utilData.truncated && (
+                  <p className="text-xs text-muted-foreground" data-testid="utilization-truncated-hint">
+                    {t('profitability.truncatedHint')}
+                  </p>
+                )}
 
                 <div
                   className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
