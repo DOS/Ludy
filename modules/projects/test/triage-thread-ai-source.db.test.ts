@@ -328,6 +328,11 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
     orgLinkedTaskId = createdOrgItem.item.acceptedTaskId!;
 
     await adminPool.query(
+      `UPDATE ludy_kernel.task SET status = 'done', done_at = now() WHERE org_id = $1 AND id = $2`,
+      [orgId, orgLinkedTaskId],
+    );
+
+    await adminPool.query(
       `INSERT INTO ludy_kernel.task_comment (org_id, task_id, body, author_type, author_id, tainted)
        VALUES
          ($1, $2, 'Da kiem tra va cap nhat lai thong tin don hang thanh cong.', 'user', $3, false),
@@ -349,6 +354,10 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
       { actor: asUser(ownerUserId), orgId, idempotencyKey: randomUUID() },
     );
     privateDoneTriageId = createdPrivateItem.item.id;
+    await adminPool.query(
+      `UPDATE ludy_kernel.task SET status = 'done', done_at = now() WHERE org_id = $1 AND id = $2`,
+      [orgId, createdPrivateItem.item.acceptedTaskId!],
+    );
 
     // Manual triage item (non-conversation).
     const createdManual = await runtime.execute<{ item: ProjectTriageItem }>(
@@ -526,11 +535,23 @@ suite('Wave 35B Slice 3: projects.triage thread_extract_source & resolution_draf
     expect(fbRes.conversationKind).toBe('direct');
     expect(fbRes.replyMaxLength).toBe(CONVERSATION_FACEBOOK_DIRECT_MAX);
 
-    // 9. Accept the email triage item and verify email replyMaxLength (8000).
+    // 9. Accept the email triage item: reject with 409 while task is not done, then succeed once done with email replyMaxLength (8000).
     const acceptedEmail = await runtime.execute<{ item: ProjectTriageItem }>(
       'projects.triage.accept',
       { itemId: pendingConvTriageId },
       { actor: asUser(ownerUserId), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      runtime.query<ProjectTriageResolutionDraftSource>(
+        'projects.triage.resolution_draft_source',
+        { triageItemId: acceptedEmail.item.id },
+        { actor: asUser(ownerUserId), orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+
+    await adminPool!.query(
+      `UPDATE ludy_kernel.task SET status = 'done', done_at = now() WHERE org_id = $1 AND id = $2`,
+      [orgId, acceptedEmail.item.acceptedTaskId!],
     );
     const emailRes = await runtime.query<ProjectTriageResolutionDraftSource>(
       'projects.triage.resolution_draft_source',

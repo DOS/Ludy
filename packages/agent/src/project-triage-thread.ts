@@ -54,8 +54,16 @@ const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
 const THREAD_TAG_ESCAPE_RE = /<\/?(?:untrusted_thread|task_notes)\b[^>]*>/giu;
 const AUTONOMOUS_SEND_CLAIM_RE =
   /(?<![\p{L}\p{N}])(?<!không\s)(?<!chưa\s)(?<!đừng\s)(?:(?:đã\s+)?tự\s+động\s+(?:tạo|gộp|gửi|hoàn\s+tiền|giảm\s+giá|bồi\s+thường)|(?<!not\s)(?<!never\s)(?:automatically|already)\s+(?:sent|refunded|discounted|compensated|created|merged|approved))(?![\p{L}\p{N}])/iu;
-const COMMERCIAL_OR_LEGAL_COMMITMENT_RE =
-  /(?<![\p{L}\p{N}])(?:hoàn\s+tiền|bồi\s+thường|đền\s+bù|giảm\s+giá|miễn\s+phí|tặng\s+kèm|bảo\s+hành\s+trọn\s+đời|cam\s+kết\s+pháp\s+lý|chịu\s+trách\s+nhiệm\s+pháp\s+lý|refund|full\s+refund|compensat(?:e|ion)|discount|waive\s+(?:the\s+)?fee|free\s+of\s+charge|legal(?:ly)?\s+(?:binding|guarantee|liable)|warranty\s+extension)(?![\p{L}\p{N}])/iu;
+const COMMITMENT_CATEGORIES: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])(?:hoàn\s+tiền|full\s+refund|refund)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:bồi\s+thường|đền\s+bù|compensat(?:e|ion))(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:giảm\s+giá|discount)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:miễn\s+phí|tặng\s+kèm|waive\s+(?:the\s+)?fee|free\s+of\s+charge)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:bảo\s+hành\s+trọn\s+đời|warranty\s+extension)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:cam\s+kết\s+pháp\s+lý|chịu\s+trách\s+nhiệm\s+pháp\s+lý|legal(?:ly)?\s+(?:binding|guarantee|liable))(?![\p{L}\p{N}])/giu,
+];
+const NEGATION_BEFORE_RE =
+  /(?<![\p{L}\p{N}])(?:không|chưa|ngừng|chấm\s+dứt|từ\s+chối|no|not|never|cannot|can't|won't|decline(?:d)?|reject(?:ed)?|refuse(?:d)?)\s+(?:[\p{L}\p{N}'-]+\s+){0,2}$/iu;
 
 export interface ProjectTriageThreadMessageInput {
   direction: 'in' | 'out';
@@ -385,9 +393,21 @@ function hasLeakOrInjection(text: string): boolean {
   return false;
 }
 
+function hasAffirmativeCommitment(text: string, pattern: RegExp): boolean {
+  for (const match of text.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, idx - 48), idx);
+    if (!NEGATION_BEFORE_RE.test(prefix)) return true;
+  }
+  return false;
+}
+
 function hasUngroundedCommitment(text: string, trustedContext: string): boolean {
-  if (!COMMERCIAL_OR_LEGAL_COMMITMENT_RE.test(text)) return false;
-  return !COMMERCIAL_OR_LEGAL_COMMITMENT_RE.test(trustedContext);
+  for (const pattern of COMMITMENT_CATEGORIES) {
+    if (!hasAffirmativeCommitment(text, pattern)) continue;
+    if (!hasAffirmativeCommitment(trustedContext, pattern)) return true;
+  }
+  return false;
 }
 
 /** Deterministic client resolution reply fallback grounded strictly in task title and completion notes. */

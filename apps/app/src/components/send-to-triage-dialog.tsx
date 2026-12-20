@@ -135,9 +135,11 @@ export function SendToTriageDialog({
   const [customSlaLocal, setCustomSlaLocal] = useState('');
   const [createdResult, setCreatedResult] = useState<{ projectId: string; taskId: string | null } | null>(null);
   const [vyExtractResult, setVyExtractResult] = useState<ProjectTriageExtractFromThreadResult | null>(null);
+  const [vyExtractFailed, setVyExtractFailed] = useState(false);
   const initializedOnOpenRef = useRef(false);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const slaDueAtByKeyRef = useRef<{ key: string; value: string | null } | null>(null);
+  const extractSessionSeqRef = useRef(0);
 
   const wasOpenRef = useRef(false);
   const resolvedChannel = useMemo(() => {
@@ -176,33 +178,53 @@ export function SendToTriageDialog({
     }),
   );
 
+  const writableProjectsRef = useRef(writableProjects);
+  writableProjectsRef.current = writableProjects;
+
   const extractMutation = useMutation(
-    orpc.projects.triage.extractFromThread.mutationOptions({
-      onSuccess: (res) => {
-        setVyExtractResult(res);
-        setTitle(res.title);
-        setDescription(res.description);
-        setPriority(res.priority);
-        if (res.suggestedProjectId && writableProjects.some((p) => p.id === res.suggestedProjectId)) {
-          setProjectId(res.suggestedProjectId);
-        }
-        if (res.suggestedSlaHours === 4) {
-          setSlaPreset('4h');
-        } else if (res.suggestedSlaHours === 24) {
-          setSlaPreset('24h');
-        } else if (res.suggestedSlaHours === 48) {
-          setSlaPreset('48h');
-        } else if (res.suggestedSlaHours !== null && res.suggestedSlaHours > 0) {
-          setSlaPreset('custom');
-          setCustomSlaLocal(
-            toDatetimeLocalValue(new Date(Date.now() + res.suggestedSlaHours * 3_600_000).toISOString()),
-          );
-        }
-        idempotencyKeyRef.current = crypto.randomUUID();
-        slaDueAtByKeyRef.current = null;
-      },
-    }),
+    orpc.projects.triage.extractFromThread.mutationOptions({}),
   );
+
+  const handleVyExtract = () => {
+    const seq = ++extractSessionSeqRef.current;
+    setVyExtractFailed(false);
+    extractMutation.mutate(
+      {
+        conversationId: sourceId,
+        language: appLocale.startsWith('en') ? 'en' : 'vi',
+      },
+      {
+        onSuccess: (res) => {
+          if (extractSessionSeqRef.current !== seq) return;
+          setVyExtractResult(res);
+          setTitle(res.title);
+          setDescription(res.description);
+          setPriority(res.priority);
+          if (res.suggestedProjectId && writableProjectsRef.current.some((p) => p.id === res.suggestedProjectId)) {
+            setProjectId(res.suggestedProjectId);
+          }
+          if (res.suggestedSlaHours === 4) {
+            setSlaPreset('4h');
+          } else if (res.suggestedSlaHours === 24) {
+            setSlaPreset('24h');
+          } else if (res.suggestedSlaHours === 48) {
+            setSlaPreset('48h');
+          } else if (res.suggestedSlaHours !== null && res.suggestedSlaHours > 0) {
+            setSlaPreset('custom');
+            setCustomSlaLocal(
+              toDatetimeLocalValue(new Date(Date.now() + res.suggestedSlaHours * 3_600_000).toISOString()),
+            );
+          }
+          idempotencyKeyRef.current = crypto.randomUUID();
+          slaDueAtByKeyRef.current = null;
+        },
+        onError: () => {
+          if (extractSessionSeqRef.current !== seq) return;
+          setVyExtractFailed(true);
+        },
+      },
+    );
+  };
 
   const resetCreateMutationRef = useRef(createMutation.reset);
   resetCreateMutationRef.current = createMutation.reset;
@@ -210,9 +232,11 @@ export function SendToTriageDialog({
   resetExtractMutationRef.current = extractMutation.reset;
 
   useEffect(() => {
+    extractSessionSeqRef.current += 1;
     setOpen(false);
     setCreatedResult(null);
     setVyExtractResult(null);
+    setVyExtractFailed(false);
     wasOpenRef.current = false;
     initializedOnOpenRef.current = false;
     idempotencyKeyRef.current = crypto.randomUUID();
@@ -223,6 +247,7 @@ export function SendToTriageDialog({
 
   useEffect(() => {
     if (!open) {
+      extractSessionSeqRef.current += 1;
       wasOpenRef.current = false;
       initializedOnOpenRef.current = false;
       return;
@@ -238,6 +263,7 @@ export function SendToTriageDialog({
     setCustomSlaLocal(toDatetimeLocalValue(computeSlaPresetIso('24h')));
     setCreatedResult(null);
     setVyExtractResult(null);
+    setVyExtractFailed(false);
     idempotencyKeyRef.current = crypto.randomUUID();
     slaDueAtByKeyRef.current = null;
     resetCreateMutationRef.current();
@@ -395,12 +421,7 @@ export function SendToTriageDialog({
                       className="min-h-11"
                       loading={extractMutation.isPending}
                       disabled={writableProjects.length === 0}
-                      onClick={() =>
-                        extractMutation.mutate({
-                          conversationId: sourceId,
-                          language: appLocale.startsWith('en') ? 'en' : 'vi',
-                        })
-                      }
+                      onClick={handleVyExtract}
                       data-testid="send-to-triage-vy-extract-btn"
                     >
                       {extractMutation.isPending
@@ -421,12 +442,7 @@ export function SendToTriageDialog({
                     className="min-h-11"
                     loading={extractMutation.isPending}
                     disabled={writableProjects.length === 0}
-                    onClick={() =>
-                      extractMutation.mutate({
-                        conversationId: sourceId,
-                        language: appLocale.startsWith('en') ? 'en' : 'vi',
-                      })
-                    }
+                    onClick={handleVyExtract}
                     data-testid="send-to-triage-vy-extract-btn"
                   >
                     {extractMutation.isPending
@@ -459,7 +475,7 @@ export function SendToTriageDialog({
                 </Alert>
               )}
 
-              {extractMutation.isError && (
+              {vyExtractFailed && (
                 <ErrorText>{t('ticketLoop.vyExtract.failed')}</ErrorText>
               )}
 

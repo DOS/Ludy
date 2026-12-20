@@ -291,16 +291,27 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
     expect(spent.aiState).toBe('budget');
     expect(draftResolutionReply).not.toHaveBeenCalled();
 
-    // Generic error degrades cleanly to deterministic fallback ('unavailable').
+    // Generic error degrades cleanly to deterministic fallback ('unavailable') and refunds the rate-limit slot.
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
+      let attempt = 0;
       const failingAi = projectTriageThreadAi(
         {
           draftResolutionReply: async () => {
-            throw new Error('upstream timeout');
+            attempt += 1;
+            if (attempt === 1) throw new Error('upstream timeout');
+            return {
+              aiState: 'used',
+              usedAi: true,
+              tainted: true,
+              subject: null,
+              body: 'Recovered after transient error.',
+              truncated: false,
+              humanApprovalRequired: true,
+            };
           },
         },
-        new DraftBudget(),
+        new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 5 }),
       );
       const degraded = await prepareProjectTriageDraftResolutionReply(
         failingAi,
@@ -313,6 +324,14 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
       expect(degraded.tainted).toBe(true);
       expect(degraded.humanApprovalRequired).toBe(true);
       expect(degraded.body.length).toBeGreaterThan(0);
+
+      const recovered = await prepareProjectTriageDraftResolutionReply(
+        failingAi,
+        ORG_ID,
+        USER_ID,
+        makeResolutionSource(),
+      );
+      expect(recovered.aiState).toBe('used');
     } finally {
       errSpy.mockRestore();
     }

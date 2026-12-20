@@ -149,7 +149,9 @@ export async function prepareProjectTriageExtractFromThread(
 
   try {
     const out = await ai.port.extractFromThread(agentInput);
-    if (out.aiState === 'budget' || out.aiState === 'off') ticket.refund?.();
+    if (out.aiState === 'budget' || out.aiState === 'off' || out.aiState === 'unavailable') {
+      ticket.refund?.();
+    }
     return buildExtractResult(source, {
       aiState: out.aiState,
       usedAi: out.usedAi,
@@ -172,6 +174,7 @@ export async function prepareProjectTriageExtractFromThread(
       ticket.refund?.();
       return fallback('budget');
     }
+    ticket.refund?.();
     console.error(
       '[project-triage-thread-ai] extractFromThread failed',
       error instanceof Error ? error.name : typeof error,
@@ -234,7 +237,9 @@ export async function prepareProjectTriageDraftResolutionReply(
 
   try {
     const out = await ai.port.draftResolutionReply(agentInput);
-    if (out.aiState === 'budget' || out.aiState === 'off') ticket.refund?.();
+    if (out.aiState === 'budget' || out.aiState === 'off' || out.aiState === 'unavailable') {
+      ticket.refund?.();
+    }
     return buildResolutionResult(source, locale, tone, {
       aiState: out.aiState,
       usedAi: out.usedAi,
@@ -251,6 +256,7 @@ export async function prepareProjectTriageDraftResolutionReply(
       ticket.refund?.();
       return fallback('budget');
     }
+    ticket.refund?.();
     console.error(
       '[project-triage-thread-ai] draftResolutionReply failed',
       error instanceof Error ? error.name : typeof error,

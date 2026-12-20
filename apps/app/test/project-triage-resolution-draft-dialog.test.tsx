@@ -272,10 +272,12 @@ const { ConversationProjectTaskPill } = await import(
 const harness = createScopedDomHarness();
 
 function wrap(el: ReactElement, locale: 'vi' | 'en' = 'vi'): ReactElement {
-  return createElement(
-    QueryClientProvider,
-    { client: state.qc },
-    createElement(IntlProvider, { locale, timeZone: 'Asia/Ho_Chi_Minh', messages: catalog(locale) }, el),
+  return (
+    <QueryClientProvider client={state.qc}>
+      <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+        {el}
+      </IntlProvider>
+    </QueryClientProvider>
   );
 }
 
@@ -293,11 +295,17 @@ function textOf(node: FakeDomNode): string {
   return node.childNodes.map(textOf).join('');
 }
 
-function clickNode(node: FakeDomNode): void {
+function clickNode(
+  node: FakeDomNode,
+  event?: { preventDefault?: () => void; stopPropagation?: () => void },
+): void {
   const propKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
   const props = propKey ? (node as unknown as Record<string, Record<string, unknown>>)[propKey] : null;
   if (props && typeof props.onClick === 'function') {
-    (props.onClick as (e: unknown) => void)({ preventDefault: () => undefined, stopPropagation: () => undefined });
+    (props.onClick as (e: unknown) => void)({
+      preventDefault: event?.preventDefault ?? (() => undefined),
+      stopPropagation: event?.stopPropagation ?? (() => undefined),
+    });
   }
 }
 
@@ -539,6 +547,93 @@ describe('Wave 35B Slice 3: Resolution Draft Dialog & Vy Thread Extractor UI (#1
     });
     expect(takeReplyHandoff(CONV_1)).toBe('Chào chị Lan, đơn hàng đã xong rồi ạ.');
     expect(state.outboundReplyCalls).toBe(0);
+
+    await act(async () => {
+      root.unmount();
+    });
+    harness.setMountedRoot(null);
+  });
+
+  it('triage-panel mode: prevents navigation and keeps dialog open when sessionStorage handoff fails', async () => {
+    const { container, root } = mountContainer();
+    let openState = true;
+
+    await act(async () => {
+      root.render(
+        wrap(
+          createElement(ProjectTriageResolutionDraftDialog, {
+            open: openState,
+            onOpenChange: (next) => {
+              openState = next;
+            },
+            orgSlug: 'demo-org',
+            triageItem: makeReadyItem(),
+            mode: 'triage-panel',
+            canWrite: true,
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    vi.stubGlobal('sessionStorage', {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => undefined,
+    });
+
+    let prevented = false;
+    const handoffLink = findByTestId(container, 'resolution-draft-open-inbox-btn')!;
+    await act(async () => {
+      clickNode(handoffLink, {
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+    });
+
+    expect(prevented).toBe(true);
+    expect(openState).toBe(true);
+    expect(state.toasts.some((item) => item.kind === 'error')).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+    harness.setMountedRoot(null);
+  });
+
+  it('shows server error without fabricating a local completed draft when task is not done', async () => {
+    state.draftResponder = () => {
+      throw new Error('Linked task is not done yet');
+    };
+
+    const { container, root } = mountContainer();
+
+    await act(async () => {
+      root.render(
+        wrap(
+          createElement(ProjectTriageResolutionDraftDialog, {
+            open: true,
+            onOpenChange: () => undefined,
+            orgSlug: 'demo-org',
+            triageItem: makeReadyItem({ readyToNotifyClient: false }),
+            mode: 'triage-panel',
+            canWrite: true,
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const errNotice = findByTestId(container, 'resolution-draft-error-notice');
+    expect(errNotice).not.toBeNull();
+    expect(textOf(errNotice!)).toContain('Linked task is not done yet');
+    const textarea = findByTestId(container, 'resolution-draft-body-textarea')!;
+    expect(textarea.value).toBe('');
 
     await act(async () => {
       root.unmount();

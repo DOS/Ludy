@@ -2188,7 +2188,7 @@ export const projectTriageThreadExtractSource = defineQuery({
     const writableProjects = projectRows.filter((p) => canWriteProject(ctx.role, p.status as ProjectStatus));
     if (writableProjects.length === 0) {
       throw new DomainError(
-        'PROJECT_FORBIDDEN',
+        'FORBIDDEN',
         403,
         'Bạn không có dự án đang hoạt động nào mà bạn có quyền ghi',
       );
@@ -2281,7 +2281,7 @@ export const projectTriageResolutionDraftSource = defineQuery({
     }
     if (row.source_type !== 'kernel.conversation' || !row.source_id) {
       throw new DomainError(
-        'TRIAGE_NOT_CONVERSATION_SOURCE',
+        'TRIAGE_NOT_CONVERSATION',
         409,
         'Mục phân loại này không gắn với hội thoại khách hàng',
       );
@@ -2290,9 +2290,9 @@ export const projectTriageResolutionDraftSource = defineQuery({
     const linkedTaskId = row.accepted_task_id ?? row.merged_into_task_id;
     if (!linkedTaskId) {
       throw new DomainError(
-        'TRIAGE_TASK_NOT_LINKED',
+        'TRIAGE_TASK_NOT_DONE',
         409,
-        'Mục phân loại này chưa gắn với công việc dự án',
+        'Công việc liên kết chưa hoàn thành nên chưa thể soạn tin báo khách',
       );
     }
 
@@ -2324,8 +2324,12 @@ export const projectTriageResolutionDraftSource = defineQuery({
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
 
-    if (!taskRow) {
-      throw new DomainError('TRIAGE_TASK_NOT_LINKED', 409, 'Không tìm thấy công việc gắn với mục phân loại này');
+    if (!taskRow || taskRow.status !== 'done') {
+      throw new DomainError(
+        'TRIAGE_TASK_NOT_DONE',
+        409,
+        'Công việc liên kết chưa hoàn thành nên chưa thể soạn tin báo khách',
+      );
     }
 
     const conv = convRes.value.conversation;

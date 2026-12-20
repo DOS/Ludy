@@ -329,6 +329,62 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
     expect(injected.body).not.toContain('hoàn tiền');
   });
 
+  it('checks commitment grounding per category and rejects negated commitments in trusted notes', async () => {
+    const crossCategory = await draftClientResolutionReply(
+      makeResolutionInput({
+        taskNotes: ['Nhóm xác nhận chương trình giảm giá 10% áp dụng cho đơn tiếp theo.'],
+      }),
+      {
+        generate: async () => ({
+          output: {
+            subject: null,
+            body: 'Chào chị Lan, nhóm xác nhận sẽ hoàn tiền đầy đủ cho đơn hàng này ạ.',
+          },
+        }),
+      },
+    );
+
+    expect(crossCategory.aiState).toBe('refused');
+    expect(crossCategory.usedAi).toBe(false);
+    expect(crossCategory.body).not.toContain('hoàn tiền');
+
+    const negated = await draftClientResolutionReply(
+      makeResolutionInput({
+        taskNotes: ['Chính sách đơn hàng này không hoàn tiền sau khi đã xuất kho.'],
+      }),
+      {
+        generate: async () => ({
+          output: {
+            subject: null,
+            body: 'Chào chị Lan, nhóm sẽ tiến hành hoàn tiền lại cho chị trong hôm nay ạ.',
+          },
+        }),
+      },
+    );
+
+    expect(negated.aiState).toBe('refused');
+    expect(negated.usedAi).toBe(false);
+    expect(negated.body).not.toContain('hoàn tiền');
+
+    const grounded = await draftClientResolutionReply(
+      makeResolutionInput({
+        taskNotes: ['Quản lý đã duyệt hoàn tiền cho đơn hàng theo chính sách.'],
+      }),
+      {
+        generate: async () => ({
+          output: {
+            subject: null,
+            body: 'Chào chị Lan, nhóm đã hoàn tất xử lý và duyệt hoàn tiền theo chính sách ạ.',
+          },
+        }),
+      },
+    );
+
+    expect(grounded.aiState).toBe('used');
+    expect(grounded.usedAi).toBe(true);
+    expect(grounded.body).toContain('hoàn tiền');
+  });
+
   it('provides clean deterministic templates for VI/EN polite/concise when AI is off or over budget', async () => {
     const offVi = await draftClientResolutionReply(makeResolutionInput({ locale: 'vi', tone: 'polite' }));
     expect(offVi.aiState).toBe('off');

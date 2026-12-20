@@ -8,7 +8,7 @@
 // Always offers a Copy fallback and manual "Mark client notified". NEVER sends any customer message automatically.
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_TRIAGE_RESOLUTION_BODY_MAX,
@@ -66,38 +66,6 @@ export interface ProjectTriageResolutionDraftDialogProps {
   onMarkedNotified?: (() => void) | undefined;
 }
 
-/** Local deterministic fallback template used immediately before or if the server draft call fails. */
-export function buildLocalFallbackResolutionDraft(args: {
-  item: ResolutionDraftTriageItem;
-  locale: 'vi' | 'en';
-  tone: 'polite' | 'concise';
-}): { subject: string | null; body: string } {
-  const taskTitle = (args.item.linkedTask?.title ?? args.item.title).trim();
-  const safeTitle = taskTitle || (args.locale === 'en' ? 'your request' : 'yêu cầu của anh/chị');
-  const projectName = args.item.projectName.trim() || (args.locale === 'en' ? 'Our team' : 'Đội ngũ hỗ trợ');
-  const isEmail = args.item.sourceChannel === 'email';
-
-  if (args.locale === 'en') {
-    const body =
-      args.tone === 'concise'
-        ? `Hello,\n\nYour request "${safeTitle}" has been completed by ${projectName}. Please let us know if you need any further help.`
-        : `Hello,\n\nThank you for waiting. We would like to let you know that your request "${safeTitle}" has been completed.\n\nPlease check and reply if anything else is needed.\nBest regards,\n${projectName}`;
-    return {
-      subject: isEmail ? `Update: ${safeTitle}`.slice(0, PROJECT_TRIAGE_RESOLUTION_SUBJECT_MAX) : null,
-      body,
-    };
-  }
-
-  const body =
-    args.tone === 'concise'
-      ? `Chào anh/chị,\n\nYêu cầu "${safeTitle}" đã được hoàn tất. Anh/chị kiểm tra giúp và phản hồi lại nếu cần hỗ trợ thêm nhé.`
-      : `Chào anh/chị,\n\nCảm ơn anh/chị đã chờ đợi. Nhóm xin thông báo yêu cầu "${safeTitle}" đã được hoàn thành.\n\nAnh/chị vui lòng kiểm tra lại và nhắn cho nhóm nếu cần hỗ trợ thêm.\nTrân trọng,\n${projectName}`;
-  return {
-    subject: isEmail ? `Cập nhật hoàn tất: ${safeTitle}`.slice(0, PROJECT_TRIAGE_RESOLUTION_SUBJECT_MAX) : null,
-    body,
-  };
-}
-
 export function ProjectTriageResolutionDraftDialog({
   open,
   onOpenChange,
@@ -120,11 +88,7 @@ export function ProjectTriageResolutionDraftDialog({
   const [copiedNotice, setCopiedNotice] = useState<'copied' | 'failed' | null>(null);
   const notifyKeyRef = useRef<{ itemId: string; key: string } | null>(null);
   const requestSeqRef = useRef(0);
-
-  const localFallback = useMemo(
-    () => buildLocalFallbackResolutionDraft({ item: triageItem, locale, tone }),
-    [triageItem, locale, tone],
-  );
+  const userEditedRef = useRef(false);
 
   const draftMutation = useMutation(
     orpc.projects.triage.draftResolutionReply.mutationOptions({}),
@@ -155,19 +119,14 @@ export function ProjectTriageResolutionDraftDialog({
         onSuccess: (res) => {
           if (requestSeqRef.current !== seq) return;
           setDraftResult(res);
-          setEditedSubject(res.subject ?? '');
-          setEditedBody(res.body);
+          if (!userEditedRef.current) {
+            setEditedSubject(res.subject ?? '');
+            setEditedBody(res.body);
+          }
         },
         onError: () => {
           if (requestSeqRef.current !== seq) return;
-          const fb = buildLocalFallbackResolutionDraft({
-            item: triageItem,
-            locale: nextLocale,
-            tone: nextTone,
-          });
           setDraftResult(null);
-          setEditedSubject(fb.subject ?? '');
-          setEditedBody(fb.body);
         },
       },
     );
@@ -175,8 +134,6 @@ export function ProjectTriageResolutionDraftDialog({
 
   const runDraftRef = useRef(runDraft);
   runDraftRef.current = runDraft;
-  const triageItemRef = useRef(triageItem);
-  triageItemRef.current = triageItem;
   const resetMarkRef = useRef(markNotifiedMutation.reset);
   resetMarkRef.current = markNotifiedMutation.reset;
   const resetDraftRef = useRef(draftMutation.reset);
@@ -188,20 +145,16 @@ export function ProjectTriageResolutionDraftDialog({
       return;
     }
     const startLocale: 'vi' | 'en' = appLocale.startsWith('en') ? 'en' : 'vi';
+    userEditedRef.current = false;
     setLocale(startLocale);
     setTone('polite');
     setDraftResult(null);
+    setEditedSubject('');
+    setEditedBody('');
     setCopiedNotice(null);
     notifyKeyRef.current = null;
     resetMarkRef.current();
     resetDraftRef.current();
-    const initialFallback = buildLocalFallbackResolutionDraft({
-      item: triageItemRef.current,
-      locale: startLocale,
-      tone: 'polite',
-    });
-    setEditedSubject(initialFallback.subject ?? '');
-    setEditedBody(initialFallback.body);
     runDraftRef.current(startLocale, 'polite');
   }, [open, triageItem.id, appLocale]);
 
@@ -225,12 +178,14 @@ export function ProjectTriageResolutionDraftDialog({
 
   const handleToggleLocale = (nextLocale: 'vi' | 'en') => {
     if (nextLocale === locale) return;
+    userEditedRef.current = false;
     setLocale(nextLocale);
     runDraft(nextLocale, tone);
   };
 
   const handleToggleTone = (nextTone: 'polite' | 'concise') => {
     if (nextTone === tone) return;
+    userEditedRef.current = false;
     setTone(nextTone);
     runDraft(locale, nextTone);
   };
@@ -249,9 +204,17 @@ export function ProjectTriageResolutionDraftDialog({
     onOpenChange(false);
   };
 
-  const handlePrepareInboxHandoff = () => {
-    if (!resolvedConversationId || !trimmedBody) return;
-    putReplyHandoff(resolvedConversationId, trimmedBody);
+  const handlePrepareInboxHandoff = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!resolvedConversationId || !trimmedBody) {
+      e.preventDefault();
+      return;
+    }
+    const saved = putReplyHandoff(resolvedConversationId, trimmedBody);
+    if (!saved) {
+      e.preventDefault();
+      toast(t('ticketLoop.resolutionDraft.copyFailedToast'), 'error');
+      return;
+    }
     toast(t('ticketLoop.resolutionDraft.handoffToast'), 'success');
     onOpenChange(false);
   };
@@ -260,7 +223,8 @@ export function ProjectTriageResolutionDraftDialog({
     const textToCopy =
       isEmail && editedSubject.trim()
         ? `${editedSubject.trim()}\n\n${trimmedBody}`
-        : trimmedBody || localFallback.body;
+        : trimmedBody;
+    if (!textToCopy) return;
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         setCopiedNotice('failed');
@@ -376,7 +340,10 @@ export function ProjectTriageResolutionDraftDialog({
               variant="outline"
               className="min-h-11"
               loading={draftMutation.isPending}
-              onClick={() => runDraft(locale, tone)}
+              onClick={() => {
+                userEditedRef.current = false;
+                runDraft(locale, tone);
+              }}
               data-testid="resolution-draft-refresh-btn"
             >
               {draftMutation.isPending
@@ -403,7 +370,9 @@ export function ProjectTriageResolutionDraftDialog({
 
           {draftMutation.isError && (
             <Alert data-testid="resolution-draft-error-notice">
-              <AlertDescription>{t('ticketLoop.resolutionDraft.failed')}</AlertDescription>
+              <AlertDescription>
+                {errorMessage(draftMutation.error) || t('ticketLoop.resolutionDraft.failed')}
+              </AlertDescription>
             </Alert>
           )}
 
@@ -416,7 +385,10 @@ export function ProjectTriageResolutionDraftDialog({
                 id={`resolution-draft-subject-${triageItem.id}`}
                 maxLength={PROJECT_TRIAGE_RESOLUTION_SUBJECT_MAX}
                 value={editedSubject}
-                onChange={(e) => setEditedSubject(e.target.value)}
+                onChange={(e) => {
+                  userEditedRef.current = true;
+                  setEditedSubject(e.target.value);
+                }}
                 className="min-h-11"
                 data-testid="resolution-draft-subject-input"
               />
@@ -446,7 +418,10 @@ export function ProjectTriageResolutionDraftDialog({
               id={`resolution-draft-body-${triageItem.id}`}
               rows={6}
               value={editedBody}
-              onChange={(e) => setEditedBody(e.target.value)}
+              onChange={(e) => {
+                userEditedRef.current = true;
+                setEditedBody(e.target.value);
+              }}
               data-testid="resolution-draft-body-textarea"
             />
             {isOverLimit && (
