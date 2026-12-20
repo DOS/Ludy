@@ -204,7 +204,7 @@ export async function requestPublicWikiShareOtp(
 ): Promise<PublicWikiShareOtpRequestResult> {
   const token = rawToken.trim();
   if (!NOTEBOOK_SHARE_TOKEN_PATTERN.test(token)) return { kind: 'invalidLink' };
-  const email = zNotebookShareEmail.safeParse(rawEmail);
+  const email = zNotebookShareEmail.safeParse(typeof rawEmail === 'string' ? rawEmail.trim() : rawEmail);
   if (!email.success) {
     return { kind: 'validationError', message: email.error.issues[0]?.message ?? 'Email không hợp lệ' };
   }
@@ -239,7 +239,7 @@ export async function verifyPublicWikiShareOtp(
 ): Promise<PublicWikiShareOtpVerifyResult> {
   const token = rawToken.trim();
   if (!NOTEBOOK_SHARE_TOKEN_PATTERN.test(token)) return { kind: 'invalidLink' };
-  const email = zNotebookShareEmail.safeParse(rawEmail);
+  const email = zNotebookShareEmail.safeParse(typeof rawEmail === 'string' ? rawEmail.trim() : rawEmail);
   if (!email.success) {
     return { kind: 'validationError', message: email.error.issues[0]?.message ?? 'Email không hợp lệ' };
   }

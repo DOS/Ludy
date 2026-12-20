@@ -571,6 +571,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return outcome;
       }
       if (orgId && userId && isScopeStillActive()) {
+        const isPermanentOnboardingError =
+          !onboardingOutcome.ok &&
+          (onboardingOutcome.kind === 'forbidden' ||
+            onboardingOutcome.kind === 'module-disabled' ||
+            onboardingOutcome.kind === 'auth');
+        const prevScopedSnapshot =
+          cachedSnapshotRef.current &&
+          cachedSnapshotRef.current.serverUrl === serverUrl &&
+          cachedSnapshotRef.current.orgId === orgId &&
+          cachedSnapshotRef.current.userId === userId
+            ? cachedSnapshotRef.current
+            : null;
+        const resolvedOnboardingPacks = onboardingOutcome.ok
+          ? onboardingOutcome.value
+          : !isPermanentOnboardingError
+            ? prevScopedSnapshot?.onboardingPacks
+            : undefined;
         const snapshotData = toCachedMyWorkSnapshot({
           serverUrl,
           orgId,
@@ -579,7 +596,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           timeZone,
           savedAt: Date.now(),
           data: outcome.value,
-          ...(onboardingOutcome.ok ? { onboardingPacks: onboardingOutcome.value } : {}),
+          ...(resolvedOnboardingPacks !== undefined ? { onboardingPacks: resolvedOnboardingPacks } : {}),
         });
         setCachedSnapshot({ v: 1, ...snapshotData });
         setTodayIso(todayIsoInTimeZone(timeZone));
@@ -625,7 +642,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return outcome;
       }
       if (isScopeStillActive()) {
-        setCachedAlerts(outcome.value);
+        const prevScopedAlerts =
+          cachedAlertsRef.current &&
+          cachedAlertsRef.current.serverUrl === serverUrl &&
+          cachedAlertsRef.current.orgId === orgId &&
+          cachedAlertsRef.current.userId === userId
+            ? cachedAlertsRef.current
+            : null;
+        const mergedAlerts =
+          outcome.partial &&
+          outcome.value.onboardingSopAlerts === undefined &&
+          prevScopedAlerts?.onboardingSopAlerts !== undefined
+            ? {
+                ...outcome.value,
+                onboardingSopAlerts: prevScopedAlerts.onboardingSopAlerts,
+              }
+            : outcome.value;
+        setCachedAlerts(mergedAlerts);
         if (!outcome.partial) {
           const { v: _version, ...withoutVersion } = outcome.value;
           try {

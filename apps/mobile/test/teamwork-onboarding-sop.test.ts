@@ -3,7 +3,6 @@
 // model wrappers, optimistic acknowledgement, member-visible onboarding alerts,
 // encrypted cache scoping & wipe, touch-target/screen wiring, and VI/EN i18n parity.
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { disconnectDeviceAndWipe, wipeLocalMobileData } from '../src/screens/account/model.ts';
 import {
@@ -346,11 +345,19 @@ describe('mobile Teamwork encrypted cache scoping & wipe for Onboarding SOPs (#1
 
 describe('mobile Teamwork Onboarding SOP screen wiring & i18n parity (#10692)', () => {
   it('wires 1-tap acknowledge in MyWorkMobileView, ProjectsAlertsView, and TeamworkWorkspaceScreen with >=48px targets', () => {
-    const baseDir = join(process.cwd(), 'src/screens/teamwork');
-    const myWorkSrc = readFileSync(join(baseDir, 'MyWorkMobileView.tsx'), 'utf8');
-    const alertsSrc = readFileSync(join(baseDir, 'ProjectsAlertsView.tsx'), 'utf8');
-    const workspaceSrc = readFileSync(join(baseDir, 'TeamworkWorkspaceScreen.tsx'), 'utf8');
-    const themeSrc = readFileSync(join(process.cwd(), 'src/ui/theme.ts'), 'utf8');
+    const myWorkSrc = readFileSync(
+      new URL('../src/screens/teamwork/MyWorkMobileView.tsx', import.meta.url),
+      'utf8',
+    );
+    const alertsSrc = readFileSync(
+      new URL('../src/screens/teamwork/ProjectsAlertsView.tsx', import.meta.url),
+      'utf8',
+    );
+    const workspaceSrc = readFileSync(
+      new URL('../src/screens/teamwork/TeamworkWorkspaceScreen.tsx', import.meta.url),
+      'utf8',
+    );
+    const themeSrc = readFileSync(new URL('../src/ui/theme.ts', import.meta.url), 'utf8');
 
     expect(myWorkSrc).toContain('onAcknowledgeSop');
     expect(myWorkSrc).toContain("t('teamwork.onboarding.ackButton'");

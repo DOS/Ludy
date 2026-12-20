@@ -345,7 +345,9 @@ describe('note-wiki-share helpers (#10692)', () => {
   });
 
   it('transmits wiki token in X-Ludy-Wiki-Token header and never in query string', async () => {
-    const fetchMock = vi.fn(async () => ({
+    const fetchMock = vi.fn<
+      () => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>
+    >(async () => ({
       ok: true,
       status: 200,
       json: async () => makeFiveLevelWikiView(),
@@ -451,7 +453,7 @@ describe('PublicWikiView (#10692)', () => {
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('rel="noopener noreferrer nofollow"');
-    expect(html).toContain('referrerPolicy="no-referrer"'.toLowerCase());
+    expect(html).toMatch(/referrerpolicy="no-referrer"/i);
     expect(html).not.toContain('/acme/notes');
   });
 

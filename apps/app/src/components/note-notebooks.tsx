@@ -486,7 +486,7 @@ export function NotebooksSidebar({
               data-testid="notebook-org-wiki-header"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="truncate text-xs font-medium text-foreground">{activeOrgNb.name}</span>
+                <span className="truncate text-xs font-medium text-foreground">{t('wikiShare.title')}</span>
                 {activeOrgNb.editable && (
                   <Button
                     type="button"

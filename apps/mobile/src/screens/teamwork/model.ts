@@ -1016,6 +1016,19 @@ export async function loadProjectAlertsFromServer(params: {
     }
   }
 
+  let onboardingPartial = false;
+  if (onboardingEndpoint && onboardingRes.status === 'rejected') {
+    const onboardingErrKind = classifyTeamworkError(onboardingRes.reason);
+    if (
+      onboardingErrKind !== 'forbidden' &&
+      onboardingErrKind !== 'module-disabled' &&
+      onboardingErrKind !== 'auth' &&
+      onboardingErrKind !== 'mfa'
+    ) {
+      onboardingPartial = true;
+    }
+  }
+
   const onboardingSopAlerts =
     onboardingEndpoint && onboardingRes.status === 'fulfilled'
       ? buildOnboardingSopAlertsFromPacks(toCachedOnboardingSopPacks(onboardingRes.value.packs))
@@ -1040,5 +1053,5 @@ export async function loadProjectAlertsFromServer(params: {
     ...(onboardingSopAlerts !== undefined ? { onboardingSopAlerts } : {}),
   });
 
-  return { ok: true, value: snapshot, partial: portalPartial };
+  return { ok: true, value: snapshot, partial: portalPartial || onboardingPartial };
 }

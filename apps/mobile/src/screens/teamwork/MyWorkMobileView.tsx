@@ -529,7 +529,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
                       key={`sop-item:${pack.packId}:${item.noteId}`}
                       style={[
                         styles.card,
-                        { backgroundColor: palette.bg, borderColor: palette.border, padding: 10 },
+                        { backgroundColor: palette.background, borderColor: palette.border, padding: 10 },
                       ]}
                     >
                       <View style={styles.actionsRow}>

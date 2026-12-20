@@ -80,7 +80,7 @@ function eligibleActiveOrgSops(notes: readonly NoteSummary[]): NoteSummary[] {
         n.docKind === 'sop' &&
         n.sopStatus === 'active',
     )
-    .toSorted((a, b) => a.title.localeCompare(b.title));
+    .sort((a, b) => a.title.localeCompare(b.title));
 }
 
 export function SopOnboardingPacksPanel({
@@ -124,6 +124,7 @@ export function SopOnboardingPacksPanel({
   const [draftDescription, setDraftDescription] = useState('');
   const [draftActive, setDraftActive] = useState(true);
   const [draftItems, setDraftItems] = useState<DraftPackItem[]>([]);
+  const [draftItemsDirty, setDraftItemsDirty] = useState(false);
 
   // Delete dialog state.
   const [deleteTarget, setDeleteTarget] = useState<SopOnboardingPackSummary | null>(null);
@@ -242,16 +243,18 @@ export function SopOnboardingPacksPanel({
 
   const updatePack = useMutation({
     mutationFn: async (packId: string) => {
-      const items: SopOnboardingPackItemInput[] = draftItems
-        .slice(0, SOP_ONBOARDING_PACK_ITEMS_MAX)
-        .map((item) => ({ noteId: item.noteId, required: item.required }));
+      const itemsPayload: SopOnboardingPackItemInput[] | undefined = draftItemsDirty
+        ? draftItems
+            .slice(0, SOP_ONBOARDING_PACK_ITEMS_MAX)
+            .map((item) => ({ noteId: item.noteId, required: item.required }))
+        : undefined;
       return api.notes.onboardingPacks.update({
         packId,
         title: draftTitle.trim(),
         roleLabel: draftRoleLabel.trim() ? draftRoleLabel.trim() : null,
         description: draftDescription.trim() ? draftDescription.trim() : null,
         active: draftActive,
-        items,
+        ...(itemsPayload !== undefined ? { items: itemsPayload } : {}),
       });
     },
     onMutate: () => captureContext(),
@@ -314,6 +317,7 @@ export function SopOnboardingPacksPanel({
     setDraftDescription('');
     setDraftActive(true);
     setDraftItems([]);
+    setDraftItemsDirty(false);
     setEditorOpen(true);
   };
 
@@ -326,10 +330,12 @@ export function SopOnboardingPacksPanel({
     setDraftDescription(pack.description ?? '');
     setDraftActive(pack.active);
     setDraftItems(pack.items.map((item) => ({ noteId: item.noteId, required: item.required })));
+    setDraftItemsDirty(false);
     setEditorOpen(true);
   };
 
   const toggleDraftSop = (noteId: string, checked: boolean) => {
+    setDraftItemsDirty(true);
     setDraftItems((prev) => {
       if (!checked) return prev.filter((item) => item.noteId !== noteId);
       if (prev.some((item) => item.noteId === noteId)) return prev;
@@ -339,6 +345,7 @@ export function SopOnboardingPacksPanel({
   };
 
   const toggleDraftSopRequired = (noteId: string, required: boolean) => {
+    setDraftItemsDirty(true);
     setDraftItems((prev) =>
       prev.map((item) => (item.noteId === noteId ? { ...item, required } : item)),
     );

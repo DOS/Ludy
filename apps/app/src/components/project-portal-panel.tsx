@@ -163,7 +163,9 @@ export function ProjectPortalPanelView({
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
   const [newWikiNotebookId, setNewWikiNotebookId] = useState('');
   const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
-  const [wikiNotebookDraft, setWikiNotebookDraft] = useState('');
+  const [wikiNotebookDraft, setWikiNotebookDraft] = useState(
+    () => data?.links[0]?.wikiNotebookId ?? '',
+  );
 
   const [allowedEmailsDraft, setAllowedEmailsDraft] = useState('');
   const [allowedEmailsError, setAllowedEmailsError] = useState<string | null>(initialAllowedEmailsError);
@@ -1038,7 +1040,7 @@ export function ProjectPortalPanelView({
                     )}
                   </form>
 
-                  {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0) || activeLink.wikiNotebookId !== null) && (
+                  {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0) || Boolean(activeLink?.wikiNotebookId)) && (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();

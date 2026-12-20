@@ -733,7 +733,6 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
           tasks: [],
           updates: [],
           feedback: [],
-          approvals: [],
           docRequests: [],
         },
       ],
