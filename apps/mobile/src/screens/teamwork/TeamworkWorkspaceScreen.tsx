@@ -1475,7 +1475,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     draft: StartTimerDraft,
     options?: { stopExisting?: boolean },
   ): Promise<boolean> {
-    if (!allowed || !queueScope || startingTimerRef.current) return false;
+    if (!allowed || !queueScope || hydratingLocal || startingTimerRef.current) return false;
     startingTimerRef.current = true;
     setStartingTimer(true);
     setTimeFeedback(null);
@@ -1483,7 +1483,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
     try {
       const startOfflineLocal = async (): Promise<boolean> => {
-        if (activeTimerRef.current && !options?.stopExisting) {
+        if (options?.stopExisting) {
+          setTimeFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
+          return false;
+        }
+        if (activeTimerRef.current) {
           setTimeFeedback({ tone: 'warn', text: t('teamwork.time.timer.conflictTitle') });
           return false;
         }
@@ -1596,7 +1600,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   async function handleStopTimer(): Promise<boolean> {
     const current = activeTimerRef.current;
-    if (!allowed || !queueScope || !current || stoppingTimerRef.current) return false;
+    if (!allowed || !queueScope || hydratingLocal || !current || stoppingTimerRef.current) {
+      return false;
+    }
     stoppingTimerRef.current = true;
     setStoppingTimer(true);
     setTimeFeedback(null);
@@ -1890,7 +1896,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleSubmitQuickLog(draft: QuickTimeLogDraft): Promise<boolean> {
-    if (!allowed || !queueScope || submittingTimeLogRef.current) return false;
+    if (!allowed || !queueScope || hydratingLocal || submittingTimeLogRef.current) return false;
     submittingTimeLogRef.current = true;
     setSubmittingTimeLog(true);
     setTimeFeedback(null);
