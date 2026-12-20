@@ -2,7 +2,7 @@
 // Read-only collapsible Wiki / Reference Guide section inside the public Client Portal
 // (Wave 34D Slice 2, Refs #10692). Zero internal /$slug/* links, zero raw HTML, safe React Markdown,
 // 5-level page switcher, Auto-ToC, Vietnamese diacritic-folded client-side search, and prev/next navigation.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   ProjectPortalPublicWikiGuide,
@@ -63,6 +63,12 @@ export function PortalWikiGuideCard({
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setSelectedPageId(null);
+    setCollapsedNodes({});
+    setSearchQuery('');
+  }, [wikiGuide?.notebookId]);
 
   const tree = useMemo(
     () => buildWikiPageTree<ProjectPortalPublicWikiGuidePage>(wikiGuide?.pages ?? []),
@@ -127,7 +133,7 @@ export function PortalWikiGuideCard({
   };
 
   const renderTreeNodes = (nodes: readonly WikiTreeNode<ProjectPortalPublicWikiGuidePage>[]) => (
-    <ul className="space-y-0.5" role="group">
+    <ul className="space-y-0.5">
       {nodes.map((node) => {
         const hasChildren = node.children.length > 0;
         const isCollapsed = collapsedNodes[node.page.id] === true;

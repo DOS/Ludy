@@ -31642,6 +31642,7 @@ export const en = {
         wikiGuideLabel: 'Client wiki guide (optional)',
         wikiGuideHint: 'Attach an organization-shared notebook as a read-only reference guide inside this client portal.',
         wikiGuideNoneOption: 'No wiki guide attached',
+        wikiGuideUnavailableOption: 'Attached notebook (unavailable)',
         wikiGuideSaveBtn: 'Save wiki guide',
         wikiGuideUpdatedToast: 'Client portal wiki guide updated.',
         wikiGuideNoSharedNotebooks: 'No organization-shared notebooks found in Notes yet.',

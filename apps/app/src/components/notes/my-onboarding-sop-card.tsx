@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Member Onboarding SOP Checklist card for Work (my-work) and Global Home Today (Wave 34D Slice 2, Refs #10692).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SopOnboardingItemProgress, SopOnboardingMyPendingPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -71,23 +71,6 @@ interface AckMutationContext {
   originEpoch: number;
 }
 
-function buildPendingQueryOptions() {
-  const endpoint = (
-    orpc.notes as {
-      onboardingPacks?: {
-        myPending?: {
-          queryOptions: (opts: { input: Record<string, never> }) => {
-            queryKey: readonly unknown[];
-            queryFn?: (...args: never[]) => unknown;
-          };
-        };
-      };
-    }
-  )?.onboardingPacks?.myPending;
-  if (!endpoint) return null;
-  return endpoint.queryOptions({ input: {} });
-}
-
 export function MyOnboardingSopCard({
   slug,
   role,
@@ -116,20 +99,15 @@ export function MyOnboardingSopCard({
     role !== 'viewer' &&
     notesInstalled();
 
-  const myPendingOptions = buildPendingQueryOptions();
   const pendingQuery = useQuery({
-    ...(myPendingOptions ?? {
-      queryKey: ['notes', 'onboardingPacks', 'myPending', slug] as const,
-      queryFn: async () => ({ packs: [] as SopOnboardingMyPendingPack[] }),
-    }),
-    enabled: canQuery && myPendingOptions !== null,
+    ...orpc.notes.onboardingPacks.myPending.queryOptions({ input: {} }),
+    enabled: canQuery,
     placeholderData: keepOrgPreviousData,
   });
 
   const rawPacks: readonly SopOnboardingMyPendingPack[] = useMemo(() => {
     if (packsOverride !== undefined) return packsOverride;
-    const data = pendingQuery.data as { packs?: readonly SopOnboardingMyPendingPack[] } | undefined;
-    return data?.packs ?? [];
+    return pendingQuery.data?.packs ?? [];
   }, [packsOverride, pendingQuery.data]);
 
   const effectivePacks = useMemo(() => {
@@ -218,6 +196,13 @@ export function MyOnboardingSopCard({
       setAckingKey(null);
     },
   });
+
+  const { reset: resetAckMutation } = ackMutation;
+  useEffect(() => {
+    setLocallyAckedKeys(new Set());
+    setAckingKey(null);
+    resetAckMutation();
+  }, [slug, resetAckMutation]);
 
   if (role === 'viewer') return null;
   if (counts.totalCount === 0 || packsWithPending.length === 0) return null;

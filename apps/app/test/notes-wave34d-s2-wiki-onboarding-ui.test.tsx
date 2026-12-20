@@ -197,37 +197,46 @@ function makeFiveLevelWikiView(): Extract<NotebookSharePublicView, { requiresEma
       {
         id: '01950000-0000-7000-8000-000000000101',
         parentNoteId: null,
+        depth: 0,
         title: 'Trang chủ hướng dẫn',
-        bodyMd:
-          '# Giới thiệu\n\nXem [[Chính sách hoàn tiền]] và [tài liệu ngoài](https://docs.example.com/guide).\n\n<script>alert(1)</script>',
+        body: '# Giới thiệu\n\nXem [[Chính sách hoàn tiền]] và [tài liệu ngoài](https://docs.example.com/guide).\n\n<script>alert(1)</script>',
+        tags: ['guide'],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
       {
         id: '01950000-0000-7000-8000-000000000102',
         parentNoteId: '01950000-0000-7000-8000-000000000101',
+        depth: 1,
         title: 'Chính sách hoàn tiền',
-        bodyMd: '## Quy trình hoàn tiền\n\nKiểm tra hóa đơn trong 7 ngày.',
+        body: '## Quy trình hoàn tiền\n\nKiểm tra hóa đơn trong 7 ngày.',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
       {
         id: '01950000-0000-7000-8000-000000000103',
         parentNoteId: '01950000-0000-7000-8000-000000000102',
+        depth: 2,
         title: 'Bước 3 Xác nhận',
-        bodyMd: 'Nội dung cấp 3',
+        body: 'Nội dung cấp 3',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
       {
         id: '01950000-0000-7000-8000-000000000104',
         parentNoteId: '01950000-0000-7000-8000-000000000103',
+        depth: 3,
         title: 'Bước 4 Phê duyệt',
-        bodyMd: 'Nội dung cấp 4',
+        body: 'Nội dung cấp 4',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
       {
         id: '01950000-0000-7000-8000-000000000105',
         parentNoteId: '01950000-0000-7000-8000-000000000104',
+        depth: 4,
         title: 'Bước 5 Lưu trữ',
-        bodyMd: 'Nội dung cấp 5',
+        body: 'Nội dung cấp 5',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
     ],
@@ -236,20 +245,25 @@ function makeFiveLevelWikiView(): Extract<NotebookSharePublicView, { requiresEma
 
 function makePortalWikiGuide(): ProjectPortalPublicWikiGuide {
   return {
+    notebookId: '01950000-0000-7000-8000-000000000200',
     notebookName: 'Client Onboarding Guide',
     pages: [
       {
         id: '01950000-0000-7000-8000-000000000201',
         parentNoteId: null,
+        depth: 0,
         title: 'Bắt đầu triển khai',
-        bodyMd: '## Chuẩn bị\n\nGửi danh sách tài khoản trong tuần đầu tiên.',
+        body: '## Chuẩn bị\n\nGửi danh sách tài khoản trong tuần đầu tiên.',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
       {
         id: '01950000-0000-7000-8000-000000000202',
         parentNoteId: '01950000-0000-7000-8000-000000000201',
+        depth: 1,
         title: 'Nghiệm thu bàn giao',
-        bodyMd: '## Tiêu chí nghiệm thu\n\nXác nhận trong vòng 3 ngày làm việc.',
+        body: '## Tiêu chí nghiệm thu\n\nXác nhận trong vòng 3 ngày làm việc.',
+        tags: [],
         updatedAt: '2026-12-20T00:00:00.000Z',
       },
     ],
@@ -353,7 +367,13 @@ describe('note-wiki-share helpers (#10692)', () => {
         VALID_TOKEN,
       );
 
-      await requestPublicWikiShareOtp(VALID_TOKEN, 'client@example.com');
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ sent: true }),
+      });
+      const otpReq = await requestPublicWikiShareOtp(VALID_TOKEN, 'client@example.com');
+      expect(otpReq.kind).toBe('sent');
       const [otpReqUrl, otpReqInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
       expect(otpReqUrl).toBe('/api/notes/wiki/otp/request');
       expect(otpReqUrl).not.toContain(VALID_TOKEN);
@@ -364,10 +384,10 @@ describe('note-wiki-share helpers (#10692)', () => {
       fetchMock.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ sessionToken: 'ws1.test' }),
+        json: async () => ({ verified: true, sessionToken: 'ws1.valid-session-token-123456' }),
       });
       const verify = await verifyPublicWikiShareOtp(VALID_TOKEN, 'client@example.com', '123456');
-      expect(verify.ok).toBe(true);
+      expect(verify.kind).toBe('verified');
       const [otpVerUrl] = fetchMock.mock.calls[2] as unknown as [string, RequestInit];
       expect(otpVerUrl).toBe('/api/notes/wiki/otp/verify');
       expect(otpVerUrl).not.toContain(VALID_TOKEN);
@@ -378,18 +398,18 @@ describe('note-wiki-share helpers (#10692)', () => {
 
   it('builds a 5-level tree, supports Vietnamese diacritic-folded search, and computes prev/next neighbors', () => {
     const view = makeFiveLevelWikiView();
-    const { roots, flat } = buildWikiPageTree(view.pages);
+    const { roots, flatOrder } = buildWikiPageTree(view.pages);
     expect(roots).toHaveLength(1);
-    expect(flat).toHaveLength(5);
-    expect(flat.map((n) => n.depth)).toEqual([0, 1, 2, 3, 4]);
+    expect(flatOrder).toHaveLength(5);
+    expect(flatOrder.map((n) => n.depth)).toEqual([0, 1, 2, 3, 4]);
 
     expect(foldVietnameseText('Chính sách hoàn tiền ĐẶC BIỆT')).toBe('chinh sach hoan tien dac biet');
     const hits = searchWikiPages(view.pages, 'hoan tien');
-    expect(hits.map((h) => h.title)).toContain('Chính sách hoàn tiền');
+    expect(hits.map((h) => h.page.title)).toContain('Chính sách hoàn tiền');
 
-    const nav = resolveWikiPageNeighbors(flat, flat[2]!.page.id);
-    expect(nav.prev?.page.id).toBe(flat[1]!.page.id);
-    expect(nav.next?.page.id).toBe(flat[3]!.page.id);
+    const nav = resolveWikiPageNeighbors(flatOrder, flatOrder[2]!.id);
+    expect(nav.prev?.id).toBe(flatOrder[1]!.id);
+    expect(nav.next?.id).toBe(flatOrder[3]!.id);
   });
 });
 
@@ -407,7 +427,6 @@ describe('PublicWikiView (#10692)', () => {
           view: {
             requiresEmailOtp: true,
             org: 'Acme Corp',
-            notebookName: 'Company Handbook',
             expiresAt: '2027-06-01T00:00:00.000Z',
           },
         }}
@@ -431,7 +450,7 @@ describe('PublicWikiView (#10692)', () => {
     expect(html).toContain('Bước 5 Lưu trữ');
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('rel="noopener noreferrer nofollow"');
     expect(html).toContain('referrerPolicy="no-referrer"'.toLowerCase());
     expect(html).not.toContain('/acme/notes');
   });
@@ -479,7 +498,7 @@ describe('PublicWikiView (#10692)', () => {
 
       const leafBtn = findByTestId(
         container,
-        `public-wiki-tree-item-${view.pages[4]!.id}`,
+        `public-wiki-page-btn-${view.pages[4]!.id}`,
       );
       expect(leafBtn).toBeDefined();
       await act(async () => {
@@ -499,11 +518,13 @@ describe('NotebookWikiShareDialog (#10692)', () => {
   const sampleLink: NotebookShareLinkItem = {
     id: '01950000-0000-7000-8000-000000000501',
     notebookId: '01950000-0000-7000-8000-000000000100',
-    requireEmailOtp: true,
-    allowedEmailsCount: 2,
+    requireOtp: true,
+    allowedEmails: ['client@example.com', 'ops@example.com'],
     expiresAt: '2027-06-01T00:00:00.000Z',
     revokedAt: null,
+    createdBy: '01950000-0000-7000-8000-000000000011',
     createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
     active: true,
   };
 
@@ -516,7 +537,7 @@ describe('NotebookWikiShareDialog (#10692)', () => {
         slug="acme"
         notebookId="01950000-0000-7000-8000-000000000100"
         notebookName="Private Notes"
-        visibility="private"
+        notebookVisibility="private"
       />,
     );
     expect(privateHtml).toContain('data-testid="notebook-wiki-share-private-blocked"');
@@ -530,7 +551,7 @@ describe('NotebookWikiShareDialog (#10692)', () => {
         slug="acme"
         notebookId="01950000-0000-7000-8000-000000000100"
         notebookName="Company Handbook"
-        visibility="org"
+        notebookVisibility="org"
         linksOverride={[sampleLink]}
         advisorSlot={<div data-testid="wave34d-s3-slot">Freshness Slot</div>}
       />,
@@ -551,7 +572,7 @@ describe('PortalWikiGuideCard (#10692)', () => {
         publicWikiUrl={`/-/wiki#${VALID_TOKEN}`}
       />,
     );
-    expect(safeHtml).toContain('data-testid="portal-wiki-guide-card"');
+    expect(safeHtml).toContain('data-testid="client-portal-wiki-guide-section"');
     expect(safeHtml).toContain('Client Onboarding Guide');
     expect(safeHtml).toContain('Bắt đầu triển khai');
     expect(safeHtml).toContain(`/-/wiki#${VALID_TOKEN}`);
@@ -789,10 +810,10 @@ describe('SopOnboardingPacksPanel & MyOnboardingSopCard (#10692)', () => {
 
 describe('Wave 34D Slice 2 i18n copy & guardrails (#10692)', () => {
   it('fixes SOP_ONBOARDING_PACKS_LIMIT copy to 100 in both EN and VI', () => {
-    expect(en.errors.SOP_ONBOARDING_PACKS_LIMIT).toContain('100');
-    expect(en.errors.SOP_ONBOARDING_PACKS_LIMIT).not.toContain('50');
-    expect(viMessages.errors.SOP_ONBOARDING_PACKS_LIMIT).toContain('100');
-    expect(viMessages.errors.SOP_ONBOARDING_PACKS_LIMIT).not.toContain('50');
+    expect(en.kernelErrors.codes.SOP_ONBOARDING_PACKS_LIMIT).toContain('100');
+    expect(en.kernelErrors.codes.SOP_ONBOARDING_PACKS_LIMIT).not.toContain('50');
+    expect(viMessages.kernelErrors.codes.SOP_ONBOARDING_PACKS_LIMIT).toContain('100');
+    expect(viMessages.kernelErrors.codes.SOP_ONBOARDING_PACKS_LIMIT).not.toContain('50');
   });
 
   it('keeps EN/VI keys in parity with zero em/en dashes and zero hardcoded coworker names', () => {

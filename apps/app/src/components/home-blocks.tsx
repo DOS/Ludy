@@ -4,7 +4,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { HomeBlockId, SopOnboardingMyPendingPack } from '@ludy/kernel-contract';
+import type { HomeBlockId } from '@ludy/kernel-contract';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
@@ -179,30 +179,11 @@ export function TeamworkMyWorkBlock({
 }) {
   const t = useTranslations('overview.blocks.teamwork_my_work');
 
-  const onboardingEndpoint = (
-    orpc.notes as {
-      onboardingPacks?: {
-        myPending?: {
-          queryOptions: (opts: { input: Record<string, never> }) => {
-            queryKey: readonly unknown[];
-            queryFn?: (...args: never[]) => unknown;
-          };
-        };
-      };
-    }
-  )?.onboardingPacks?.myPending;
   const onboardingQuery = useQuery({
-    ...(onboardingEndpoint
-      ? onboardingEndpoint.queryOptions({ input: {} })
-      : {
-          queryKey: ['notes', 'onboardingPacks', 'myPending', slug] as const,
-          queryFn: async () => ({ packs: [] as SopOnboardingMyPendingPack[] }),
-        }),
-    enabled: notesOn && role !== undefined && role !== 'viewer' && Boolean(onboardingEndpoint),
+    ...orpc.notes.onboardingPacks.myPending.queryOptions({ input: {} }),
+    enabled: notesOn && role !== undefined && role !== 'viewer',
   });
-  const onboardingPacks: readonly SopOnboardingMyPendingPack[] =
-    (onboardingQuery.data as { packs?: readonly SopOnboardingMyPendingPack[] } | undefined)
-      ?.packs ?? [];
+  const onboardingPacks = onboardingQuery.data?.packs ?? [];
   const pendingOnboardingSopCount =
     notesOn && role !== 'viewer'
       ? countPendingOnboardingSopItems(onboardingPacks).totalCount

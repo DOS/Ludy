@@ -323,10 +323,12 @@ export function SopOnboardingPacksPanel({
     );
   };
 
+  const SOP_ONBOARDING_ASSIGN_BATCH_MAX = 50;
   const toggleAssignMember = (userId: string, checked: boolean) => {
     setSelectedMemberIds((prev) => {
       if (!checked) return prev.filter((id) => id !== userId);
       if (prev.includes(userId)) return prev;
+      if (prev.length >= SOP_ONBOARDING_ASSIGN_BATCH_MAX) return prev;
       return [...prev, userId];
     });
   };
@@ -575,6 +577,7 @@ export function SopOnboardingPacksPanel({
                               >
                                 <Checkbox
                                   checked={checked}
+                                  disabled={!checked && selectedMemberIds.length >= SOP_ONBOARDING_ASSIGN_BATCH_MAX}
                                   onCheckedChange={(next) =>
                                     toggleAssignMember(member.userId, next === true)
                                   }

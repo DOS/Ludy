@@ -81,16 +81,18 @@ export function NotebookWikiShareDialog({
   const isShared = notebookVisibility === 'org';
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
+  const activeNotebookIdRef = useRef(notebookId);
+  activeNotebookIdRef.current = notebookId;
 
   const [expiryPreset, setExpiryPreset] = useState<NotebookWikiExpiryPreset>('30');
   const [requireOtp, setRequireOtp] = useState(false);
   const [allowedEmailsRaw, setAllowedEmailsRaw] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const [createdUrl, setCreatedUrl] = useState<string | null>(null);
+  const [createdLink, setCreatedLink] = useState<{ id: string; url: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    setCreatedUrl(null);
+    setCreatedLink(null);
     setCopied(false);
     setFormError(null);
     setAllowedEmailsRaw('');
@@ -108,9 +110,13 @@ export function NotebookWikiShareDialog({
   const links = linksOverride ?? listQuery.data ?? [];
 
   const createMutation = useMutation({
+    onMutate: () => ({
+      originSlug: slug,
+      originNotebookId: notebookId,
+      originEpoch: getCacheEpoch(queryClient),
+    }),
     mutationFn: async () => {
       const originSlug = slug;
-      const originEpoch = getCacheEpoch(queryClient);
       setFormError(null);
       const parsedEmails = requireOtp
         ? parseWikiShareAllowedEmailsInput(allowedEmailsRaw)
@@ -129,17 +135,24 @@ export function NotebookWikiShareDialog({
         allowedEmails: parsedEmails.emails,
         expiresInDays,
       };
-      const created = onCreateOverride
+      return onCreateOverride
         ? await onCreateOverride(payload)
         : await clientForOrg(originSlug).notes.wikiLinks.create(payload);
-      return { created, originSlug, originEpoch };
     },
-    onSuccess: ({ created, originSlug, originEpoch }) => {
-      if (!isSameOrgContext(originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== originEpoch) {
+    onSuccess: (created, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameOrgContext(ctx.originSlug, activeSlugRef) ||
+        activeNotebookIdRef.current !== ctx.originNotebookId ||
+        getCacheEpoch(queryClient) !== ctx.originEpoch
+      ) {
         return;
       }
       const origin = typeof window === 'undefined' ? '' : window.location.origin;
-      setCreatedUrl(buildPublicWikiShareUrl(origin, created.token));
+      setCreatedLink({
+        id: created.link.id,
+        url: buildPublicWikiShareUrl(origin, created.token),
+      });
       setCopied(false);
       setAllowedEmailsRaw('');
       toast(t('wikiShare.createdToast'));
@@ -149,26 +162,45 @@ export function NotebookWikiShareDialog({
         });
       }
     },
-    onError: (err) => {
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameOrgContext(ctx.originSlug, activeSlugRef) ||
+        activeNotebookIdRef.current !== ctx.originNotebookId ||
+        getCacheEpoch(queryClient) !== ctx.originEpoch
+      ) {
+        return;
+      }
       setFormError(err instanceof Error && !('code' in err) ? err.message : errorMessage(err));
     },
   });
 
   const revokeMutation = useMutation({
+    onMutate: () => ({
+      originSlug: slug,
+      originNotebookId: notebookId,
+      originEpoch: getCacheEpoch(queryClient),
+    }),
     mutationFn: async (shareLinkId: string) => {
       const originSlug = slug;
-      const originEpoch = getCacheEpoch(queryClient);
       if (onRevokeOverride) {
         await onRevokeOverride({ shareLinkId });
       } else {
         await clientForOrg(originSlug).notes.wikiLinks.revoke({ shareLinkId });
       }
-      return { originSlug, originEpoch };
+      return shareLinkId;
     },
-    onSuccess: ({ originSlug, originEpoch }) => {
-      if (!isSameOrgContext(originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== originEpoch) {
+    onSuccess: (revokedId, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameOrgContext(ctx.originSlug, activeSlugRef) ||
+        activeNotebookIdRef.current !== ctx.originNotebookId ||
+        getCacheEpoch(queryClient) !== ctx.originEpoch
+      ) {
         return;
       }
+      setCreatedLink((prev) => (prev?.id === revokedId ? null : prev));
+      setCopied(false);
       toast(t('wikiShare.revokedToast'));
       if (linksOverride === undefined) {
         void queryClient.invalidateQueries({
@@ -179,9 +211,9 @@ export function NotebookWikiShareDialog({
   });
 
   const handleCopy = async () => {
-    if (!createdUrl) return;
+    if (!createdLink) return;
     try {
-      await navigator.clipboard.writeText(createdUrl);
+      await navigator.clipboard.writeText(createdLink.url);
       setCopied(true);
       toast(t('wikiShare.copiedToast'));
     } catch {
@@ -194,7 +226,7 @@ export function NotebookWikiShareDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next) {
-          setCreatedUrl(null);
+          setCreatedLink(null);
           setCopied(false);
           setFormError(null);
         }
@@ -227,7 +259,7 @@ export function NotebookWikiShareDialog({
           </div>
         ) : (
           <div className="space-y-5">
-            {createdUrl && (
+            {createdLink && (
               <div
                 role="status"
                 data-testid="notebook-wiki-share-created-banner"
@@ -237,7 +269,7 @@ export function NotebookWikiShareDialog({
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     readOnly
-                    value={createdUrl}
+                    value={createdLink.url}
                     aria-label={t('wikiShare.urlLabel')}
                     className="min-h-11 flex-1 font-mono text-xs md:min-h-9"
                     data-testid="notebook-wiki-share-created-url"

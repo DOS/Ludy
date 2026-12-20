@@ -6,7 +6,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type NotebookSharePublicPage, type NotebookSharePublicView } from '@ludy/kernel-contract';
+import {
+  NOTEBOOK_SHARE_PAGE_PREFIX,
+  NOTEBOOK_SHARE_TOKEN_PATTERN,
+  vietnamToday,
+  type NotebookSharePublicPage,
+  type NotebookSharePublicView,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -107,6 +113,20 @@ export function PublicWikiView({
     [openView?.pages],
   );
 
+  const visibleOrder = useMemo<NotebookSharePublicPage[]>(() => {
+    const out: NotebookSharePublicPage[] = [];
+    const walk = (nodes: readonly WikiTreeNode<NotebookSharePublicPage>[]) => {
+      for (const node of nodes) {
+        out.push(node.page);
+        if (node.children.length > 0 && collapsedNodes[node.page.id] !== true) {
+          walk(node.children);
+        }
+      }
+    };
+    walk(tree.roots);
+    return out;
+  }, [tree.roots, collapsedNodes]);
+
   const activePage = useMemo<NotebookSharePublicPage | null>(() => {
     if (tree.flatOrder.length === 0) return null;
     if (selectedPageId && tree.byId.has(selectedPageId)) {
@@ -182,13 +202,14 @@ export function PublicWikiView({
       e.preventDefault();
       toggleNodeExpanded(node.page.id);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      const currentIdx = tree.flatOrder.findIndex((p) => p.id === node.page.id);
+      const currentIdx = visibleOrder.findIndex((p) => p.id === node.page.id);
       if (currentIdx < 0) return;
       const nextIdx = e.key === 'ArrowDown' ? currentIdx + 1 : currentIdx - 1;
-      const targetPage = tree.flatOrder[nextIdx];
-      if (!targetPage || typeof document === 'undefined') return;
+      const targetPage = visibleOrder[nextIdx];
+      if (!targetPage) return;
       e.preventDefault();
-      const targetEl = document.querySelector<HTMLButtonElement>(
+      const navScope = e.currentTarget.closest('nav');
+      const targetEl = navScope?.querySelector<HTMLButtonElement>(
         `[data-wiki-tree-page="${targetPage.id}"]`,
       );
       targetEl?.focus();
@@ -247,15 +268,18 @@ export function PublicWikiView({
     }
   };
 
-  const renderTreeNodes = (nodes: readonly WikiTreeNode<NotebookSharePublicPage>[]) => (
-    <ul className="space-y-0.5" role="group">
+  const renderTreeNodes = (
+    nodes: readonly WikiTreeNode<NotebookSharePublicPage>[],
+    instancePrefix: 'mobile' | 'desktop',
+  ) => (
+    <ul className="space-y-0.5">
       {nodes.map((node) => {
         const hasChildren = node.children.length > 0;
         const isCollapsed = collapsedNodes[node.page.id] === true;
         const isActive = activePage?.id === node.page.id;
         const label = node.page.title.trim() || t('untitled');
         const indentClass = TREE_INDENT_CLASS[node.effectiveDepth] ?? TREE_INDENT_CLASS[4];
-        const subtreeId = `wiki-subtree-${node.page.id}`;
+        const subtreeId = `${instancePrefix}-wiki-subtree-${node.page.id}`;
 
         return (
           <li key={node.page.id} data-testid={`public-wiki-tree-item-${node.page.id}`} data-depth={node.effectiveDepth}>
@@ -293,7 +317,7 @@ export function PublicWikiView({
               </button>
             </div>
             {hasChildren && !isCollapsed && (
-              <div id={subtreeId}>{renderTreeNodes(node.children)}</div>
+              <div id={subtreeId}>{renderTreeNodes(node.children, instancePrefix)}</div>
             )}
           </li>
         );
@@ -301,76 +325,79 @@ export function PublicWikiView({
     </ul>
   );
 
-  const renderSidebarBody = () => (
-    <div className="space-y-3">
-      <div className="space-y-1.5">
-        <Label htmlFor="public-wiki-search" className="sr-only">
-          {t('searchLabel')}
-        </Label>
-        <div className="flex items-center gap-1.5">
-          <Input
-            id="public-wiki-search"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t('searchPlaceholder')}
-            className="min-h-11 flex-1 text-sm md:min-h-9 md:text-xs"
-            data-testid="public-wiki-search-input"
-          />
-          {isSearching && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setSearchQuery('')}
-              className="min-h-11 shrink-0 md:min-h-9"
-              data-testid="public-wiki-search-clear"
-            >
-              {t('searchClear')}
-            </Button>
-          )}
+  const renderSidebarBody = (instancePrefix: 'mobile' | 'desktop') => {
+    const searchInputId = `${instancePrefix}-public-wiki-search`;
+    return (
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor={searchInputId} className="sr-only">
+            {t('searchLabel')}
+          </Label>
+          <div className="flex items-center gap-1.5">
+            <Input
+              id={searchInputId}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('searchPlaceholder')}
+              className="min-h-11 flex-1 text-sm md:min-h-9 md:text-xs"
+              data-testid="public-wiki-search-input"
+            />
+            {isSearching && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSearchQuery('')}
+                className="min-h-11 shrink-0 md:min-h-9"
+                data-testid="public-wiki-search-clear"
+              >
+                {t('searchClear')}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
 
-      {isSearching ? (
-        <div className="space-y-2" data-testid="public-wiki-search-results">
-          <p className="text-xs font-medium text-muted-foreground">
-            {searchMatches.length === 0
-              ? t('searchEmpty')
-              : t('searchResultsCount', { count: searchMatches.length })}
-          </p>
-          {searchMatches.length > 0 && (
-            <ul className="space-y-1.5">
-              {searchMatches.map(({ page, snippet }) => (
-                <li key={page.id}>
-                  <button
-                    type="button"
-                    onClick={() => selectPage(page.id)}
-                    data-testid={`public-wiki-search-hit-${page.id}`}
-                    className="flex min-h-11 w-full flex-col gap-0.5 rounded-md border border-border bg-card px-2.5 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    <span className="truncate text-xs font-semibold text-foreground">
-                      {page.title.trim() || t('untitled')}
-                    </span>
-                    {snippet && (
-                      <span className="line-clamp-2 text-xs text-muted-foreground">{snippet}</span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ) : (
-        <nav aria-label={t('sidebarTitle', { count: tree.flatOrder.length })} data-testid="public-wiki-tree">
-          <p className="mb-1.5 text-xs font-semibold text-muted-foreground">
-            {t('sidebarTitle', { count: tree.flatOrder.length })}
-          </p>
-          {renderTreeNodes(tree.roots)}
-        </nav>
-      )}
-    </div>
-  );
+        {isSearching ? (
+          <div className="space-y-2" data-testid="public-wiki-search-results">
+            <p className="text-xs font-medium text-muted-foreground">
+              {searchMatches.length === 0
+                ? t('searchEmpty')
+                : t('searchResultsCount', { count: searchMatches.length })}
+            </p>
+            {searchMatches.length > 0 && (
+              <ul className="space-y-1.5">
+                {searchMatches.map(({ page, snippet }) => (
+                  <li key={page.id}>
+                    <button
+                      type="button"
+                      onClick={() => selectPage(page.id)}
+                      data-testid={`public-wiki-search-hit-${page.id}`}
+                      className="flex min-h-11 w-full flex-col gap-0.5 rounded-md border border-border bg-card px-2.5 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <span className="truncate text-xs font-semibold text-foreground">
+                        {page.title.trim() || t('untitled')}
+                      </span>
+                      {snippet && (
+                        <span className="line-clamp-2 text-xs text-muted-foreground">{snippet}</span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <nav aria-label={t('sidebarTitle', { count: tree.flatOrder.length })} data-testid="public-wiki-tree">
+            <p className="mb-1.5 text-xs font-semibold text-muted-foreground">
+              {t('sidebarTitle', { count: tree.flatOrder.length })}
+            </p>
+            {renderTreeNodes(tree.roots, instancePrefix)}
+          </nav>
+        )}
+      </div>
+    );
+  };
 
   const pageTitle = openView
     ? activePage
@@ -591,14 +618,14 @@ export function PublicWikiView({
                   }
                 }}
               >
-                {renderSidebarBody()}
+                {renderSidebarBody('mobile')}
               </aside>
             )}
 
             <div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_220px]">
               <aside className="hidden lg:block print:hidden" data-testid="public-wiki-sidebar">
                 <div className="sticky top-6 rounded-lg border border-border bg-card p-3.5">
-                  {renderSidebarBody()}
+                  {renderSidebarBody('desktop')}
                 </div>
               </aside>
 
@@ -779,6 +806,21 @@ export function PublicWikiView({
 export function PublicWikiPage({ token }: { token: string }) {
   usePrintInLight();
   useEffect(() => addNoindexMeta(document), []);
+  useEffect(() => {
+    const trimmed = token.trim();
+    if (
+      typeof window === 'undefined' ||
+      !NOTEBOOK_SHARE_TOKEN_PATTERN.test(trimmed) ||
+      !window.location.pathname.startsWith(`${NOTEBOOK_SHARE_PAGE_PREFIX}/`)
+    ) {
+      return;
+    }
+    try {
+      window.history.replaceState(null, '', `${NOTEBOOK_SHARE_PAGE_PREFIX}#${trimmed}`);
+    } catch {
+      // Ignore History API restrictions in sandboxed frames.
+    }
+  }, [token]);
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: ['public-wiki-share', token],

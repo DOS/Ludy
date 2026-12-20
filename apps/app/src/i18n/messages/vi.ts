@@ -31665,6 +31665,7 @@ export const vi = {
         wikiGuideLabel: 'Wiki / Tài liệu hướng dẫn khách hàng (không bắt buộc)',
         wikiGuideHint: 'Gắn một sổ tay dùng chung với tổ chức để hiển thị mục tài liệu hướng dẫn chỉ đọc ngay trên cổng khách hàng.',
         wikiGuideNoneOption: 'Không gắn tài liệu hướng dẫn',
+        wikiGuideUnavailableOption: 'Sổ tay đang gắn (không còn khả dụng)',
         wikiGuideSaveBtn: 'Lưu tài liệu hướng dẫn',
         wikiGuideUpdatedToast: 'Đã cập nhật tài liệu hướng dẫn cho cổng khách hàng.',
         wikiGuideNoSharedNotebooks: 'Chưa có sổ tay dùng chung với tổ chức nào trong Ghi chú.',

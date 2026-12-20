@@ -194,6 +194,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [activeProjectFilterId, setActiveProjectFilterId] = useState<string | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMyWorkSnapshot | null>(null);
   const [cachedAlerts, setCachedAlerts] = useState<CachedProjectAlertsSnapshot | null>(null);
+  const cachedSnapshotRef = useRef<CachedMyWorkSnapshot | null>(null);
+  cachedSnapshotRef.current = cachedSnapshot;
+  const cachedAlertsRef = useRef<CachedProjectAlertsSnapshot | null>(null);
+  cachedAlertsRef.current = cachedAlerts;
   const [projectsSnapshot, setProjectsSnapshot] = useState<CachedTeamworkProjectsSnapshot | null>(
     null,
   );
@@ -314,6 +318,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setLoadingCommentsTaskIds(new Set());
       setCommentsErrorByTaskId({});
       setProjectsFeedback(null);
+      setMyWorkFeedback(null);
+      setAlertsFeedback(null);
+      setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
       setTimerConflict(null);
@@ -1511,22 +1518,26 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
 
       const ackedRev = outcome.value.acknowledgedRevision;
-      if (cachedSnapshot) {
+      const latestSnapshot = cachedSnapshotRef.current;
+      if (latestSnapshot) {
         const nextSnap = applyOnboardingSopAcknowledgedToMyWorkSnapshot(
-          cachedSnapshot,
+          latestSnapshot,
           item.noteId,
           ackedRev,
         );
+        cachedSnapshotRef.current = nextSnap;
         setCachedSnapshot(nextSnap);
         const { v: _version, ...withoutVersion } = nextSnap;
         void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch }).catch(() => undefined);
       }
-      if (cachedAlerts) {
+      const latestAlerts = cachedAlertsRef.current;
+      if (latestAlerts) {
         const nextAlerts = applyOnboardingSopAcknowledgedToAlertsSnapshot(
-          cachedAlerts,
+          latestAlerts,
           item.noteId,
           ackedRev,
         );
+        cachedAlertsRef.current = nextAlerts;
         setCachedAlerts(nextAlerts);
         const { v: _version, ...withoutVersion } = nextAlerts;
         void teamworkCache
@@ -1543,7 +1554,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       void myWorkQuery.refetch();
       void alertsQuery.refetch();
     } finally {
-      setAcknowledgingSopKey(null);
+      setAcknowledgingSopKey((cur) => (cur === key ? null : cur));
     }
   }
 

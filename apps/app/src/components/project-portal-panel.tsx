@@ -1063,6 +1063,12 @@ export function ProjectPortalPanelView({
                         className="min-h-11 md:min-h-9"
                       >
                         <NativeSelectOption value="">{t('wikiGuideNoneOption')}</NativeSelectOption>
+                        {wikiNotebookDraft &&
+                          !(sharedNotebooks ?? []).some((nb) => nb.id === wikiNotebookDraft) && (
+                            <NativeSelectOption value={wikiNotebookDraft}>
+                              {t('wikiGuideUnavailableOption')}
+                            </NativeSelectOption>
+                          )}
                         {(sharedNotebooks ?? []).map((nb) => (
                           <NativeSelectOption key={nb.id} value={nb.id}>
                             {nb.name}
