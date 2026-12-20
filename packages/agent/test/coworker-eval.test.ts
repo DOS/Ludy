@@ -789,6 +789,24 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectChangeOrderDraft: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai cổng khách hàng SME ghi nhận 1 công việc vượt 3 giờ, 1 mốc quá hạn 5 ngày và 1 yêu cầu chỉnh sửa đang mở.',
+        title: 'Phụ lục điều chỉnh phạm vi luồng duyệt báo giá',
+        description:
+          'Bổ sung 3 giờ triển khai cho công việc Thiết kế luồng duyệt báo giá với giá trị 1.500.000 VND theo đơn giá 500.000 VND/giờ và điều chỉnh tiến độ thêm 5 ngày.',
+        suggestedAmountDelta: '1500000.00',
+        suggestedHoursDeltaMinutes: 180,
+        suggestedScheduleDeltaDays: 5,
+        rationale:
+          'Đề xuất dựa trên 1 công việc vượt 180 phút, 1 mốc trễ 5 ngày và 1 phản hồi cần chỉnh sửa để quản lý thẩm định.',
+        citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
+        citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
+        citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
+      },
+      usage: zeroUsage,
+    }),
     projectCrmKickoffPlan: async ({ prompt }) => {
       const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
       return {
