@@ -236,12 +236,15 @@ export function isExcludedByPriorReclassification(
   const sourceIdLower = line.sourceId ? line.sourceId.toLowerCase() : null;
   const invoiceRef = normalizeInvoiceRef(line.invoiceNumber);
 
+  const lineWholeNet = line.netAmount.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+
   for (const prior of priorReclassifications) {
     if (prior.entryId.toLowerCase() === entryIdLower) continue;
     if (!prior.hasAssetDebit) continue;
     if (prior.entryDate < line.entryDate) continue;
     if (prior.creditAccountCode !== line.accountCode) continue;
-    if (!money(prior.creditAmount).equals(line.netAmount)) continue;
+    const priorCredit = money(prior.creditAmount);
+    if (!priorCredit.equals(line.netAmount) && !priorCredit.equals(lineWholeNet)) continue;
 
     const combined = `${prior.description} ${prior.memo ?? ''}`;
     const combinedLower = combined.toLowerCase();

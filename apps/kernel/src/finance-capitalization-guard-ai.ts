@@ -89,7 +89,7 @@ function applyAiSuggestions(
   return {
     ...report,
     ai: 'used',
-    fallback: false,
+    fallback: boundedCount < report.candidates.length,
     candidates,
   };
 }

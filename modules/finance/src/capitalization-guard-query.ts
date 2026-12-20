@@ -13,6 +13,7 @@ import {
   type CapitalizationGuardReport,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksFromRows, dayAfter, entityBooksRows } from './books.ts';
 import {
@@ -371,22 +372,41 @@ export async function financeCapitalizationGuard(
     if (r.bucket === 'tscd') tscdScanned += 1;
     else prepaidScanned += 1;
   }
-  const scanCapped = tscdScanned >= TSCD_SCAN_CAP || prepaidScanned >= PREPAID_SCAN_CAP;
 
-  // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) that credit one of the
-  // candidate accounts with a matching candidate debit amount (or carry a canonical [cap-reclass: tag),
-  // driven by journal_line_entity_acct_pat_idx.
+  // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) dated >= fromDate that credit
+  // one of the candidate accounts with a matching exact or whole-VND-rounded candidate amount (or carry a
+  // canonical [cap-reclass: tag), driven by journal_entry_entity_date_idx + journal_line_entity_acct_pat_idx.
   const matchedAccounts = [...new Set(expenseRows.map((r) => r.account_code))];
-  const matchedAmounts = [...new Set(expenseRows.map((r) => r.debit))];
+  const matchedAmounts = [
+    ...new Set(
+      expenseRows.flatMap((r) => {
+        const whole = money(r.debit).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+        return whole === r.debit ? [r.debit] : [r.debit, whole];
+      }),
+    ),
+  ];
   const reclassTagLike = `%${CAPITALIZATION_RECLASS_TAG_PREFIX}%`;
   const { rows: reclassRows } = await sql<ReclassCreditRow>`
-    WITH asset_debits AS MATERIALIZED (
-      SELECT DISTINCT al.org_id, al.entry_id
-      FROM ludy_finance.journal_line al
-      WHERE al.org_id = ${ctx.orgId}::uuid
+    WITH dated_asset_entries AS (
+      SELECT DISTINCT re.org_id, re.id, re.entry_date, re.description
+      FROM ludy_finance.journal_entry re
+      JOIN ludy_finance.journal_line al
+        ON al.org_id = re.org_id
         AND al.legal_entity_id = ${legalEntityId}::uuid
+        AND al.entry_id = re.id
         AND al.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
         AND ${assetPrefixPredicate(sql.ref('al.account_code'))}
+      WHERE re.org_id = ${ctx.orgId}::uuid
+        AND re.legal_entity_id = ${legalEntityId}::uuid
+        AND re.entry_date >= ${fromDate}::date
+        AND re.reverses_entry_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_finance.journal_entry rv
+          WHERE rv.org_id = re.org_id
+            AND rv.legal_entity_id = ${legalEntityId}::uuid
+            AND rv.reverses_entry_id = re.id
+        )
     )
     SELECT
       re.id AS entry_id,
@@ -395,20 +415,7 @@ export async function financeCapitalizationGuard(
       rc.credit::text AS credit_amount,
       re.description,
       rc.memo
-    FROM asset_debits ad
-    JOIN ludy_finance.journal_entry re
-      ON re.org_id = ad.org_id
-      AND re.id = ad.entry_id
-      AND re.legal_entity_id = ${legalEntityId}::uuid
-      AND re.entry_date >= ${fromDate}::date
-      AND re.reverses_entry_id IS NULL
-      AND NOT EXISTS (
-        SELECT 1
-        FROM ludy_finance.journal_entry rv
-        WHERE rv.org_id = re.org_id
-          AND rv.legal_entity_id = ${legalEntityId}::uuid
-          AND rv.reverses_entry_id = re.id
-      )
+    FROM dated_asset_entries re
     JOIN ludy_finance.journal_line rc
       ON rc.org_id = re.org_id
       AND rc.legal_entity_id = ${legalEntityId}::uuid
@@ -422,6 +429,11 @@ export async function financeCapitalizationGuard(
     ORDER BY re.entry_date DESC, re.id, rc.line_no
     LIMIT ${RECLASS_SCAN_CAP}
   `.execute(ctx.trx);
+
+  const scanCapped =
+    tscdScanned >= TSCD_SCAN_CAP ||
+    prepaidScanned >= PREPAID_SCAN_CAP ||
+    reclassRows.length >= RECLASS_SCAN_CAP;
 
   // Query 3: single batched read of counterparty names and tax codes (tax codes are used strictly
   // inside PiiShield registration so they are masked out of AI payloads and never leave the server).

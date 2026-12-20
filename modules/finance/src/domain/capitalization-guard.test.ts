@@ -303,6 +303,32 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
     });
     expect(siblingReport.candidates).toHaveLength(1);
     expect(siblingReport.candidates[0]?.lineNo).toBe(2);
+
+    // Fractional net amount (42500000.40) whose approved whole-VND reclassification posted 42500000 must be excluded.
+    expect(
+      isExcludedByPriorReclassification(
+        {
+          entryId: ENTRY_A,
+          lineNo: 2,
+          entryDate: '2026-03-15',
+          accountCode: '6422',
+          sourceId: DOC_A,
+          invoiceNumber: '0000456',
+          netAmount: money('42500000.40'),
+        },
+        [
+          {
+            entryId: ENTRY_RECLASS,
+            entryDate: '2026-03-20',
+            creditAccountCode: '6422',
+            creditAmount: '42500000',
+            hasAssetDebit: true,
+            description: `Kết chuyển TSCĐ ${buildReclassificationTag(ENTRY_A, 2)}`,
+            memo: null,
+          },
+        ],
+      ),
+    ).toBe(true);
   });
 
   it('resolves proposal accounts per proposal date across TT133 -> TT99 regime switch and strips reserved voucher tags', () => {
