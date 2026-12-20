@@ -230,6 +230,7 @@ function keyDownNode(node: FakeDomNode, key: string): void {
 }
 
 function setInputValue(input: FakeDomNode, nextValue: string): void {
+  if (input.tagName === 'INPUT' && input.type === '') input.type = 'text';
   fakeValueSetter?.call(input, nextValue);
   input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
@@ -794,6 +795,8 @@ describe('Wave 35A Slice 2: Public Portal opt-in cards (VietQR, Retainer, CSAT)'
 
     await act(async () => {
       submitForm(form);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
     });
 
     expect(fetchCalls).toHaveLength(1);
