@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -830,10 +830,10 @@ suite('finance document request', () => {
       ),
     );
 
-    // 1. ludy_app must NOT be allowed to execute ludy_finance.document_request_reminders_due
+    // 1. ludy_app must NOT be allowed to execute ludy_finance.document_request_reminders_due (PG 42501)
     await expect(
       pool.query('SELECT * FROM ludy_finance.document_request_reminders_due($1::uuid, $2::int)', [null, 10]),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: '42501' });
 
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
@@ -875,18 +875,20 @@ suite('finance document request', () => {
       // 4. sweepFinanceDocumentRequestReminders only invokes Runtime.execute for due orgs (never idleOrg)
       const executedOrgs: string[] = [];
       const origExecute = workerRt.execute.bind(workerRt);
-      const trackedRuntime = Object.create(workerRt) as Runtime;
-      trackedRuntime.execute = (async (command: string, input: unknown, opts: { actor: unknown; orgId: string }) => {
-        if (command === 'finance.document_request.queue_due_reminders') {
+      const executeSpy = vi.spyOn(workerRt, 'execute').mockImplementation(async (command, input, opts) => {
+        if (command === 'finance.document_request.queue_due_reminders' && opts?.orgId) {
           executedOrgs.push(opts.orgId);
         }
-        return origExecute(command, input, opts as Parameters<Runtime['execute']>[2]);
-      }) as Runtime['execute'];
-
-      const swept = await sweepFinanceDocumentRequestReminders({ runtime: trackedRuntime, workerDb });
-      expect(swept.queued).toBeGreaterThanOrEqual(1);
-      expect(executedOrgs).toContain(dueOrg.orgId);
-      expect(executedOrgs).not.toContain(idleOrg.orgId);
+        return origExecute(command, input, opts);
+      });
+      try {
+        const swept = await sweepFinanceDocumentRequestReminders({ runtime: workerRt, workerDb });
+        expect(swept.queued).toBeGreaterThanOrEqual(1);
+        expect(executedOrgs).toContain(dueOrg.orgId);
+        expect(executedOrgs).not.toContain(idleOrg.orgId);
+      } finally {
+        executeSpy.mockRestore();
+      }
     } finally {
       await workerPool.end();
     }

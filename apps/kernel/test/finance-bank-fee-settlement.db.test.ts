@@ -781,7 +781,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
         recipientName: 'NCC R10',
         channel: 'link',
       },
-      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(o.member), orgId: o.orgId },
     );
 
     const pendingApFee = await rt.execute<BankMatchWithFeeResult>(
@@ -833,6 +833,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
           kind: 'direct_reimbursement',
           claimDate: '2026-10-15',
           title: 'Hoan chi R10 khi chua dao',
+          payoutAccount: '1121',
           lines: [
             {
               expenseDate: '2026-10-05',
@@ -868,6 +869,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
         kind: 'direct_reimbursement',
         claimDate: '2026-10-17',
         title: 'Hoan chi R10 sau khi dao',
+        payoutAccount: '1121',
         lines: [
           {
             expenseDate: '2026-10-05',

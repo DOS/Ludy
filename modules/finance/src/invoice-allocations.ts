@@ -8,7 +8,7 @@ import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { layOpenInvoices, type MultiMatchInvoiceRow } from './domain/bank-multi-match.ts';
-import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { lockFxDocument, settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
 
 const INVOICE_PAGE_SIZE = 500;
@@ -61,7 +61,12 @@ export async function validateVoucherInvoiceAllocations(
     });
   }
 
-  const requestedIds = [...seen];
+  const requestedIds = [...seen].sort();
+  // Lock target invoices in deterministic sorted order before checking pending feeSettlement proposals
+  // so concurrent prepare calls cannot both observe no conflict and deadlock each other at approval.
+  for (const docId of requestedIds) {
+    await lockFxDocument(ctx, docId);
+  }
   let pendingFeeQuery = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
