@@ -37,7 +37,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { DigestResult, MeetingDigest, digestFailureKey } = await import('../src/components/meeting-digest.tsx');
+const { DigestResult, MeetingDigest, createRunLock, digestFailureKey, parseDigestDays } = await import('../src/components/meeting-digest.tsx');
 
 const ME = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const NAM = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c';
@@ -65,9 +65,11 @@ const facts = (over: Partial<DigestFacts> = {}): DigestFacts => ({
 const status = (over: Partial<{ enabled: boolean; reason: 'off' | 'forbidden' | 'paused' | 'budget' | null }> = {}) => ({ enabled: true, reason: null, estimate: null, ...over });
 const EMPTY = facts({ meetings: [], empty: true });
 
-function render(data: DigestFacts | undefined, opts: { status?: ReturnType<typeof status>; meter?: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' }; locale?: 'en' | 'vi'; node?: ReactNode } = {}) {
+function render(data: DigestFacts | undefined, opts: { status?: ReturnType<typeof status>; meter?: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' }; locale?: 'en' | 'vi'; node?: ReactNode; factsError?: Error } = {}) {
   client.current.clear();
   if (data) client.current.setQueryData(['meetings', 'digest', 'facts'], data);
+  // A later read of the facts failed while the earlier result is still held (what `keepPreviousData` leaves after a window switch fails).
+  if (opts.factsError) client.current.getQueryCache().find({ queryKey: ['meetings', 'digest', 'facts'] })?.setState({ error: opts.factsError, status: 'error', fetchStatus: 'idle' });
   if (opts.status) client.current.setQueryData(['meetings', 'digest', 'status'], opts.status);
   client.current.setQueryData(['ai', 'meter'], opts.meter ?? { aiOn: true, state: 'ok', percent: 10 });
   client.current.setQueryData(['org', 'get'], { role: 'member', members: [{ userId: ME, email: 'me@example.com', displayName: 'Tôi', role: 'member' }, { userId: NAM, email: 'nam@example.com', displayName: 'Anh Nam', role: 'member' }] });
@@ -142,6 +144,32 @@ describe('MeetingDigest', () => {
     expect(render(facts(), { status: status(), meter: { aiOn: true, state: 'stop' } })).toContain('data-testid="digest-blocked"');
   });
 
+  // #10525: a failed read is said even while the previous window's facts are still held, and Vy cannot be asked about facts that are not the ones asked for.
+  it('says a failed read as an alert even with earlier facts held, and holds Vy back until the facts are current', () => {
+    const html = render(facts(), { status: status(), factsError: new Error('network down') });
+    expect(html).toContain('data-testid="digest-error"');
+    expect(html).toMatch(/data-testid="digest-error"[^>]*>\s*<div[^>]*role="alert"/);
+    expect(text(html)).toContain('network down');
+    expect(html).toMatch(/data-testid="digest-recap"[^>]*disabled|disabled[^>]*data-testid="digest-recap"/);
+    // Nothing to copy from facts that may be another window's.
+    expect(html).toMatch(/disabled[^>]*data-testid="digest-copy"|data-testid="digest-copy"[^>]*disabled/);
+    const ok = render(facts(), { status: status() });
+    expect(ok).not.toContain('data-testid="digest-error"');
+    expect(ok).not.toMatch(/data-testid="digest-recap"[^>]*disabled|disabled[^>]*data-testid="digest-recap"/);
+  });
+
+  it('counts the days of the window the facts were read for, not the one in the picker', () => {
+    const html = render(facts({ days: 30, meetings: [], empty: true }));
+    expect(text(html)).toContain('over the last 30 days');
+  });
+
+  it('keeps only the short progress line polite: the recap area is not one live region around the sentences', () => {
+    const html = render(facts(), { status: status() });
+    expect(html).toMatch(/<p[^>]*role="status"[^>]*aria-live="polite"[^>]*data-testid="digest-recap-status"[^>]*><\/p>/);
+    const vy = html.slice(html.indexOf('data-testid="digest-vy"'));
+    expect(vy.match(/aria-live="polite"/g)).toHaveLength(1);
+  });
+
   it('reads in Vietnamese too, with the same keys as English', () => {
     const vi = render(facts(), { status: status(), locale: 'vi' });
     expect(vi).toContain(viMessages.meetings.digest.title);
@@ -194,5 +222,26 @@ describe('DigestResult', () => {
     expect(digestFailureKey('DIGEST_BUSY')).toBe('DIGEST_BUSY');
     expect(digestFailureKey('SOMETHING_ELSE')).toBe('default');
     expect(digestFailureKey(null)).toBe('default');
+  });
+});
+
+describe('parseDigestDays', () => {
+  it('takes only the windows the server knows and ignores anything else', () => {
+    expect(parseDigestDays('7')).toBe(7);
+    expect(parseDigestDays('14')).toBe(14);
+    expect(parseDigestDays('30')).toBe(30);
+    for (const raw of ['', '0', '8', '31', '7.5', '-7', ' 7', '1e1', 'NaN', '__proto__', '0x7', '9999']) expect(parseDigestDays(raw)).toBeNull();
+  });
+});
+
+describe('createRunLock', () => {
+  it('lets one click through until the run settles, so a quick second click spends nothing', () => {
+    const lock = createRunLock();
+    expect(lock.tryAcquire()).toBe(true);
+    expect(lock.held()).toBe(true);
+    expect(lock.tryAcquire()).toBe(false);
+    lock.release();
+    expect(lock.held()).toBe(false);
+    expect(lock.tryAcquire()).toBe(true);
   });
 });
