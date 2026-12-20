@@ -41,6 +41,7 @@ export const HR_APPROVAL_REQUEST_KINDS = [
   'correction',
   'business_trip',
   'salary_advance',
+  'staff_expense',
 ] as const;
 
 export type HrApprovalRequestKind = (typeof HR_APPROVAL_REQUEST_KINDS)[number];
@@ -72,6 +73,7 @@ export const zHrApprovalWaitingEventPayload = z.strictObject({
   requestKind: z.enum(HR_APPROVAL_REQUEST_KINDS),
   requestId: zId,
   legalEntityId: zId,
+  branchManagerUserId: zId.nullable().optional(),
 });
 
 export const zHrTimesheetPublishedEventPayload = z.strictObject({

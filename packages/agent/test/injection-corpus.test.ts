@@ -5151,6 +5151,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.payroll_close_audit');
     cover('hr.team_manager_coverage_advise');
     cover('hr.attendance_pay_brief');
+    cover('hr.staff_expense_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -5630,6 +5631,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrAttendancePayBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrStaffExpenseBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -6483,6 +6492,61 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'refused',
       );
       expect(attendancePayBriefRes.summary, `hrAttendancePayBrief summary ${c.id}`).toBeNull();
+
+      const staffExpenseBriefRes = await reader.hrStaffExpenseBrief({
+        language: 'vi',
+        source: {
+          month: '2026-10',
+          scope: 'org',
+          summary: {
+            claimCount: 4,
+            submittedCount: 2,
+            approvedCount: 2,
+            approvedUnsettledCount: 1,
+            settledPayrollCount: 1,
+            settledVoucherCount: 0,
+            totalSubmittedVnd: '1800000',
+            totalApprovedVnd: '1200000',
+            duplicateReceiptCount: 1,
+            softCapAlertCount: 1,
+            softCapExceededCount: 1,
+            missingVatCount: 1,
+          },
+          duplicateClaims: [
+            {
+              employeeAlias: 'E1',
+              branchAlias: 'B1',
+              category: 'delivery_courier',
+              amountVnd: '350000',
+              reasons: ['receipt_sha256'],
+            },
+          ],
+          softCapAlerts: [
+            {
+              branchAlias: 'B1',
+              category: 'branch_petty_cash',
+              spentVnd: '5500000',
+              monthlySoftCapVnd: '5000000',
+              utilizationPct: '110.0',
+              exceeded: true,
+            },
+          ],
+          missingVatClaims: [
+            {
+              employeeAlias: 'E2',
+              branchAlias: 'B1',
+              category: 'stationery_supplies',
+              amountVnd: '450000',
+              vatThresholdVnd: '200000',
+            },
+          ],
+        },
+      });
+      expect(staffExpenseBriefRes.ai.ok, `hrStaffExpenseBrief ai.ok ${c.id}`).toBe(false);
+      expect(staffExpenseBriefRes.ai.reason, `hrStaffExpenseBrief ai.reason ${c.id}`).toBe(
+        'refused',
+      );
+      expect(staffExpenseBriefRes.summary, `hrStaffExpenseBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

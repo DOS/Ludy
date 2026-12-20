@@ -342,6 +342,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.chuyen-can-near-miss';
     case 'branch-cost-spike':
       return 'hr.ops.feed.items.branch-cost-spike';
+    case 'staff-expense-pending':
+      return 'hr.ops.feed.items.staff-expense-pending';
+    case 'petty-cash-cap-warning':
+      return 'hr.ops.feed.items.petty-cash-cap-warning';
   }
 }
 
@@ -395,6 +399,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.chuyenCanNearMiss';
     case 'branchCostSpike':
       return 'hr.ops.feed.brief.branchCostSpike';
+    case 'staffExpensePending':
+      return 'hr.ops.feed.brief.staffExpensePending';
+    case 'pettyCashCapWarning':
+      return 'hr.ops.feed.brief.pettyCashCapWarning';
   }
 }
 

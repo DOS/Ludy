@@ -7789,6 +7789,8 @@ export const en = {
         'kiosk-anomaly-review': 'Kiosk attendance anomalies needing review',
         'chuyen-can-near-miss': 'Employees near attendance bonus threshold',
         'branch-cost-spike': 'Branches with payroll cost up over 20% MoM',
+        'staff-expense-pending': 'Staff expense reimbursement claims awaiting approval',
+        'petty-cash-cap-warning': 'Branch petty-cash monthly caps approaching or exceeded',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -7815,6 +7817,8 @@ export const en = {
         kioskAnomalyReview: '{count, plural, one {# kiosk attendance anomaly was} other {# kiosk attendance anomalies were}} flagged (PIN lockouts, clock skew, or burst punches) for review.',
         chuyenCanNearMiss: '{count, plural, one {# employee is} other {# employees are}} near the monthly attendance bonus threshold and need review before payroll close.',
         branchCostSpike: '{count, plural, one {# branch increased} other {# branches increased}} payroll cost by more than 20% month-over-month and need review.',
+        staffExpensePending: '{count, plural, one {# staff expense claim is} other {# staff expense claims are}} waiting for review and approval.',
+        pettyCashCapWarning: '{count, plural, one {# branch petty-cash cap bucket has} other {# branch petty-cash cap buckets have}} reached at least 80% or exceeded the monthly warning threshold.',
       },
     },
   },
@@ -28917,6 +28921,7 @@ export const en = {
       hr_payroll_close_audit: 'Having {finance} audit monthly payroll close and pre-disbursement readiness gates using aggregate status flags and counts only (zero PII, zero VND)',
       hr_team_manager_coverage_advise: 'Having {finance} advise L1 department managers on coverage risk and queue triage using anonymized counts and D1..D14 / M1..Mk aliases only (zero PII, zero salary)',
       hr_attendance_pay_brief: 'Summarize attendance bonus, per-day allowances, and branch labor cost shifts (aliases E1..En, B1..Bn only)',
+      hr_staff_expense_brief: 'Summarize staff expense duplicate receipts, monthly soft caps, and VAT invoice flags (aliases E1..En, B1..Bn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -40557,6 +40562,9 @@ export const en = {
       HR_STAFF_EXPENSE_EXCEEDS_BRANCH_CAP: 'This claim exceeds the branch manager approval cap and must be approved by an owner or admin',
       HR_STAFF_EXPENSE_BRANCH_FORBIDDEN: 'Branch managers can only review and approve expense claims from branches they manage',
       HR_STAFF_EXPENSE_EMPLOYEE_INACTIVE: 'This employee is inactive or erased and cannot submit or receive staff expense reimbursements',
+      HR_STAFF_EXPENSE_ALREADY_SETTLED: 'This expense claim is already linked to another settlement channel and cannot be paid twice',
+      HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE: 'Accounting is disabled for this organization, so a cash or bank payment voucher cannot be requested',
+      HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED: 'Could not sync this reimbursement into the open draft payroll run because the employee has no pay line or the reimbursement field was manually overridden',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
@@ -44641,6 +44649,12 @@ export const en = {
       },
       staff_expense: {
         approve: 'Approve a staff operating expense claim within branch manager or owner/admin authority',
+        brief: {
+          ai_status: 'Check AI kill-switch status before generating a staff expense review brief',
+          audit: 'Record a staff expense review brief run (pseudonymized metadata only, zero PII)',
+          read: 'Read pseudonymized monthly staff expense data for duplicate, soft-cap, and VAT checks',
+        },
+        export_xlsx: 'Export the formula-safe staff operating expense register workbook in XLSX format',
         list: 'List staff operating expense claims in the review queue',
         policy: {
           archive: 'Archive a staff expense category policy override',
@@ -44648,6 +44662,8 @@ export const en = {
           upsert: 'Create or update a staff expense category policy override',
         },
         reject: 'Reject a submitted staff operating expense claim',
+        settle_payroll: 'Settle an approved staff expense claim into a draft payroll run as non-taxable reimbursement',
+        settle_voucher: 'Settle an approved staff expense claim by creating a human-approved Finance payment voucher proposal',
       },
       chat: {
         channel_remove: 'Remove an HR chat notification channel',

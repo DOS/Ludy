@@ -430,6 +430,8 @@ export const AI_FEATURES = {
   'hr.team_manager_coverage_advise': 'hr',
   // Ly's pseudonymized attendance-driven payroll & multi-branch labor cost brief (#10360 Stage 39A S39A-2): reads E1..En employee aliases, B1..Bn branch aliases, decimal totals, and closed check codes only (0 names, 0 codes/IDs/CCCD/bank PII); tainted output, human approval required, deterministic AI-off fallback.
   'hr.attendance_pay_brief': 'hr',
+  // Ly's pseudonymized staff daily operating expense & branch petty-cash brief (#10651 Stage 39B S39B-2): reads E1..En employee aliases, B1..Bn branch aliases, decimal totals, and closed category/check codes only (0 names, 0 vendor/invoice/ID/salary PII); tainted output, human approval required, deterministic AI-off fallback.
+  'hr.staff_expense_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

@@ -139,6 +139,7 @@ export * from './hr-pit-annual.ts';
 export * from './hr-bhxh-reconcile.ts';
 export * from './hr-offboarding-blocker.ts';
 export * from './hr-attendance-pay-coworker.ts';
+export * from './hr-staff-expense-coworker.ts';
 export * from './meter.ts';
 export * from './pii-shield.ts';
 export * from './ly-action-draft.ts';

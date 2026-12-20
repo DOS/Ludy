@@ -40,6 +40,8 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'kiosk_anomaly_review',
   'chuyen_can_near_miss',
   'branch_cost_spike',
+  'staff_expense_pending',
+  'petty_cash_cap_warning',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -68,6 +70,8 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'kiosk-anomaly-review',
   'chuyen-can-near-miss',
   'branch-cost-spike',
+  'staff-expense-pending',
+  'petty-cash-cap-warning',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -96,6 +100,8 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'kioskAnomalyReview',
   'chuyenCanNearMiss',
   'branchCostSpike',
+  'staffExpensePending',
+  'pettyCashCapWarning',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

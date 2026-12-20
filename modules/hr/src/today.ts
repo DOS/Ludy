@@ -45,6 +45,7 @@ import { isoDate } from './payroll-dates.ts';
 import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
 import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
+import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1610,6 +1611,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'kiosk-anomaly-review': 'kioskAnomalyReview',
   'chuyen-can-near-miss': 'chuyenCanNearMiss',
   'branch-cost-spike': 'branchCostSpike',
+  'staff-expense-pending': 'staffExpensePending',
+  'petty-cash-cap-warning': 'pettyCashCapWarning',
 };
 
 function buildActionFeedBrief(
@@ -2308,6 +2311,12 @@ async function hrActionFeedForManager(
     }),
     // Stage 39A S39A-2 (#10360): Owner/admin-only deterministic attendance bonus near-miss & branch payroll cost spike watches (llmCost: 0).
     appendAttendancePayAndBranchCostWatches(ctx, items, todayVn, legalEntityId),
+    // Stage 39B S39B-2 (#10651): Deterministic staff expense pending & branch petty-cash soft-cap watches (llmCost: 0).
+    appendStaffExpenseWatches(ctx, items, todayVn, {
+      isAdmin: true,
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
   ]);
 
   return { items, pliPeriod };
@@ -2755,6 +2764,48 @@ async function appendAttendancePayAndBranchCostWatches(
   }
 }
 
+async function appendStaffExpenseWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  const watches = await loadStaffExpenseWatchesForScope(ctx, todayVn, opts);
+  const href = opts.isAdmin ? '/hr/employees' : '/hr/my';
+
+  if (watches.pendingCount > 0) {
+    items.push({
+      id: 'staff-expense-pending',
+      category: 'staff_expense_pending',
+      bucket: 'attention',
+      count: watches.pendingCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'staff_expenses',
+      severity: 'warn',
+    });
+  }
+
+  if (watches.softCapAlertCount > 0) {
+    items.push({
+      id: 'petty-cash-cap-warning',
+      category: 'petty_cash_cap_warning',
+      bucket: 'attention',
+      count: watches.softCapAlertCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'staff_expenses',
+      severity: watches.softCapExceededCount > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
@@ -2880,6 +2931,12 @@ async function hrActionFeedForL1Manager(
         legalEntityId,
       }),
       appendKioskOperationalWatches(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+      // Stage 39B S39B-2 (#10651): Branch managers see expense pending & petty-cash cap watches strictly for their managed branches (zero salary/payroll watches).
+      appendStaffExpenseWatches(ctx, items, todayVn, {
         isAdmin: false,
         managedLocationIds,
         legalEntityId,
