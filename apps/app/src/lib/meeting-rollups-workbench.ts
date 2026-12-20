@@ -24,6 +24,10 @@ const LINE_BREAK_PATTERN = /[\t\n\r\v\f\u0085\u2028\u2029]/g;
 const UNSAFE_UNICODE_PATTERN = /[\p{Cc}\p{Cf}\p{Cs}\u{E0000}-\u{E007F}]/gu;
 const INVALID_DATE_OUTPUT_PATTERN = /^(?:invalid date|nan)$/i;
 
+function asReadonlyArray<T>(value: readonly T[] | null | undefined): readonly T[] {
+  return Array.isArray(value) ? (value as readonly T[]) : [];
+}
+
 function safeNonNegInt(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
   return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value));
@@ -107,14 +111,15 @@ export function filterCustomerVoiceThemes(
   themes: readonly CustomerVoiceTheme[],
   query: string,
 ): CustomerVoiceTheme[] {
-  if (!Array.isArray(themes)) return [];
-  const valid = themes.filter((theme): theme is CustomerVoiceTheme => Boolean(theme && typeof theme === 'object'));
+  const valid = asReadonlyArray(themes).filter((theme): theme is CustomerVoiceTheme =>
+    Boolean(theme && typeof theme === 'object'),
+  );
   const words = queryWordsOf(query);
   if (words.length === 0) return valid;
   return valid.filter((theme) => {
-    const meetingTitles = Array.isArray(theme.meetings)
-      ? theme.meetings.map((m) => (m && typeof m === 'object' ? foldSafeText(m.title) : '')).join(' ')
-      : '';
+    const meetingTitles = asReadonlyArray(theme.meetings)
+      .map((m) => (m && typeof m === 'object' ? foldSafeText(m.title) : ''))
+      .join(' ');
     const hay = `${foldSafeText(theme.text)} ${meetingTitles}`;
     return words.every((word) => hay.includes(word));
   });
@@ -124,13 +129,12 @@ export function filterCustomerVoiceThemes(
 export function customerVoiceTermSummary(
   rows: readonly CustomerVoiceTermsRow[],
 ): Array<{ term: string; totalHits: number; meetingCount: number }> {
-  if (!Array.isArray(rows)) return [];
   const byTerm = new Map<string, { term: string; totalHits: number; meetingCount: number; firstSeen: number }>();
   let order = 0;
-  for (const row of rows) {
-    if (!row || typeof row !== 'object' || !Array.isArray(row.hits)) continue;
+  for (const row of asReadonlyArray(rows)) {
+    if (!row || typeof row !== 'object') continue;
     const seenInRow = new Set<string>();
-    for (const hit of row.hits) {
+    for (const hit of asReadonlyArray(row.hits)) {
       if (!hit || typeof hit !== 'object') continue;
       const term = sanitizeRollupText(hit.term);
       if (term === '') continue;
@@ -165,25 +169,24 @@ export function filterCustomerVoiceTermRows(
   query: string,
   selectedTerm: string | null,
 ): CustomerVoiceTermsRow[] {
-  if (!Array.isArray(rows)) return [];
-  const validRows = rows.filter((row): row is CustomerVoiceTermsRow => Boolean(row && typeof row === 'object'));
+  const validRows = asReadonlyArray(rows).filter((row): row is CustomerVoiceTermsRow =>
+    Boolean(row && typeof row === 'object'),
+  );
   const normalizedSelected = typeof selectedTerm === 'string' ? sanitizeRollupText(selectedTerm) : '';
   const scoped =
     normalizedSelected === ''
       ? validRows
-      : validRows.filter(
-          (row) =>
-            Array.isArray(row.hits) &&
-            row.hits.some(
-              (hit) => Boolean(hit && typeof hit === 'object') && sanitizeRollupText(hit.term) === normalizedSelected,
-            ),
+      : validRows.filter((row) =>
+          asReadonlyArray(row.hits).some(
+            (hit) => Boolean(hit && typeof hit === 'object') && sanitizeRollupText(hit.term) === normalizedSelected,
+          ),
         );
   const words = queryWordsOf(query);
   if (words.length === 0) return scoped;
   return scoped.filter((row) => {
-    const hitTerms = Array.isArray(row.hits)
-      ? row.hits.map((hit) => (hit && typeof hit === 'object' ? foldSafeText(hit.term) : '')).join(' ')
-      : '';
+    const hitTerms = asReadonlyArray(row.hits)
+      .map((hit) => (hit && typeof hit === 'object' ? foldSafeText(hit.term) : ''))
+      .join(' ');
     const hay = `${foldSafeText(row.title)} ${hitTerms}`;
     return words.every((word) => hay.includes(word));
   });
@@ -191,11 +194,10 @@ export function filterCustomerVoiceTermRows(
 
 /** Counts total keyword hits across the given Customer Voice Rules rows. */
 export function customerVoiceTotalHits(rows: readonly CustomerVoiceTermsRow[]): number {
-  if (!Array.isArray(rows)) return 0;
   let total = 0;
-  for (const row of rows) {
-    if (!row || typeof row !== 'object' || !Array.isArray(row.hits)) continue;
-    for (const hit of row.hits) {
+  for (const row of asReadonlyArray(rows)) {
+    if (!row || typeof row !== 'object') continue;
+    for (const hit of asReadonlyArray(row.hits)) {
       if (!hit || typeof hit !== 'object') continue;
       if (sanitizeRollupText(hit.term) === '') continue;
       total = safeAddNonNegInt(total, hit.count);
@@ -234,15 +236,13 @@ export function formatCustomerVoiceReport(
 
   if (answer.by === 'vy') {
     let number = 0;
-    const themes = Array.isArray(visibleThemes) ? visibleThemes : [];
-    for (const theme of themes) {
+    for (const theme of asReadonlyArray(visibleThemes)) {
       if (!theme || typeof theme !== 'object') continue;
       const text = sanitizeRollupText(theme.text);
       if (text === '') continue;
       number += 1;
       const countLabel = safeLabelText(labels.meetingsCount, safeNonNegInt(theme.count));
-      const meetings = Array.isArray(theme.meetings) ? theme.meetings : [];
-      const titles = meetings
+      const titles = asReadonlyArray(theme.meetings)
         .map((m) => (m && typeof m === 'object' ? sanitizeRollupText(m.title) : ''))
         .filter((t) => t !== '');
       const meta =
@@ -254,13 +254,11 @@ export function formatCustomerVoiceReport(
       bodyLines.push(meta !== '' ? `${number}. ${text}\n  ${meta}` : `${number}. ${text}`);
     }
   } else {
-    const terms = Array.isArray(visibleTerms) ? visibleTerms : [];
-    for (const row of terms) {
+    for (const row of asReadonlyArray(visibleTerms)) {
       if (!row || typeof row !== 'object') continue;
       const title = sanitizeRollupText(row.title);
       const date = safeFormatDate(formatDate, row.heldAt);
-      const rawHits = Array.isArray(row.hits) ? row.hits : [];
-      const hits = rawHits
+      const hits = asReadonlyArray(row.hits)
         .map((hit) => {
           if (!hit || typeof hit !== 'object') return '';
           const term = sanitizeRollupText(hit.term);
@@ -315,9 +313,8 @@ function countValidTexts(texts: unknown): number {
 
 /** Counts total items in Project Status code-only rows (shown texts plus `more` overflow). */
 export function countProjectStatusRowItems(rows: readonly ProjectStatusRow[]): number {
-  if (!Array.isArray(rows)) return 0;
   let total = 0;
-  for (const row of rows) {
+  for (const row of asReadonlyArray(rows)) {
     if (!row || typeof row !== 'object') continue;
     total = safeAddNonNegInt(total, countValidTexts(row.texts));
     total = safeAddNonNegInt(total, row.more);
@@ -325,10 +322,9 @@ export function countProjectStatusRowItems(rows: readonly ProjectStatusRow[]): n
   return total;
 }
 
-function countSearchableRows(rows: unknown): number {
-  if (!Array.isArray(rows)) return 0;
+function countSearchableRows(rows: readonly ProjectStatusRow[] | null | undefined): number {
   let total = 0;
-  for (const row of rows) {
+  for (const row of asReadonlyArray(rows)) {
     if (!row || typeof row !== 'object') continue;
     total = safeAddNonNegInt(total, Math.max(1, countValidTexts(row.texts)));
   }
@@ -340,12 +336,8 @@ export function projectStatusSearchableCount(answer: ProjectStatusAnswer): numbe
   if (!answer || typeof answer !== 'object') return 0;
   const openCount = countSearchableRows(answer.open);
   if (answer.by === 'vy') {
-    const decidedCount = Array.isArray(answer.decided)
-      ? answer.decided.filter((point) => Boolean(point && typeof point === 'object')).length
-      : 0;
-    const risksCount = Array.isArray(answer.risks)
-      ? answer.risks.filter((point) => Boolean(point && typeof point === 'object')).length
-      : 0;
+    const decidedCount = asReadonlyArray(answer.decided).filter((point) => Boolean(point && typeof point === 'object')).length;
+    const risksCount = asReadonlyArray(answer.risks).filter((point) => Boolean(point && typeof point === 'object')).length;
     return safeAddNonNegInt(safeAddNonNegInt(decidedCount, risksCount), openCount);
   }
   const timelineCount = countSearchableRows(answer.timeline);
@@ -357,14 +349,15 @@ export function filterProjectStatusPoints(
   points: readonly ProjectStatusPoint[],
   query: string,
 ): ProjectStatusPoint[] {
-  if (!Array.isArray(points)) return [];
-  const valid = points.filter((point): point is ProjectStatusPoint => Boolean(point && typeof point === 'object'));
+  const valid = asReadonlyArray(points).filter((point): point is ProjectStatusPoint =>
+    Boolean(point && typeof point === 'object'),
+  );
   const words = queryWordsOf(query);
   if (words.length === 0) return valid;
   return valid.filter((point) => {
-    const meetingTitles = Array.isArray(point.meetings)
-      ? point.meetings.map((m) => (m && typeof m === 'object' ? foldSafeText(m.title) : '')).join(' ')
-      : '';
+    const meetingTitles = asReadonlyArray(point.meetings)
+      .map((m) => (m && typeof m === 'object' ? foldSafeText(m.title) : ''))
+      .join(' ');
     const hay = `${foldSafeText(point.text)} ${meetingTitles}`;
     return words.every((word) => hay.includes(word));
   });
@@ -379,8 +372,7 @@ export function filterProjectStatusRows(
   rows: readonly ProjectStatusRow[],
   query: string,
 ): ProjectStatusRow[] {
-  if (!Array.isArray(rows)) return [];
-  const valid = rows.filter((row): row is ProjectStatusRow => Boolean(row && typeof row === 'object'));
+  const valid = asReadonlyArray(rows).filter((row): row is ProjectStatusRow => Boolean(row && typeof row === 'object'));
   const words = queryWordsOf(query);
   if (words.length === 0) return valid;
   const matched: ProjectStatusRow[] = [];
@@ -390,8 +382,7 @@ export function filterProjectStatusRows(
       matched.push(row);
       continue;
     }
-    const texts = Array.isArray(row.texts) ? row.texts : [];
-    const matchingTexts = texts.filter((text) => {
+    const matchingTexts = asReadonlyArray(row.texts).filter((text) => {
       if (typeof text !== 'string') return false;
       const hay = `${titleFolded} ${foldSafeText(text)}`;
       return words.every((word) => hay.includes(word));
@@ -430,17 +421,17 @@ function formatPointsSection(
   formatDate: (iso: string) => string,
   meetingsCount: (count: number) => string,
 ): string | null {
-  if (!Array.isArray(points) || points.length === 0) return null;
+  const safePoints = asReadonlyArray(points);
+  if (safePoints.length === 0) return null;
   const lines: string[] = [];
   let number = 0;
-  for (const point of points) {
+  for (const point of safePoints) {
     if (!point || typeof point !== 'object') continue;
     const text = sanitizeRollupText(point.text);
     if (text === '') continue;
     number += 1;
     const countLabel = safeLabelText(meetingsCount, safeNonNegInt(point.count));
-    const meetings = Array.isArray(point.meetings) ? point.meetings : [];
-    const meetingLabels = meetings
+    const meetingLabels = asReadonlyArray(point.meetings)
       .map((meeting) => {
         if (!meeting || typeof meeting !== 'object') return '';
         const title = sanitizeRollupText(meeting.title);
@@ -468,14 +459,16 @@ function formatRowsSection(
   formatDate: (iso: string) => string,
   moreLabel: (count: number) => string,
 ): string | null {
-  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const safeRows = asReadonlyArray(rows);
+  if (safeRows.length === 0) return null;
   const lines: string[] = [];
-  for (const row of rows) {
+  for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue;
     const title = sanitizeRollupText(row.title);
     const date = safeFormatDate(formatDate, row.heldAt);
-    const texts = Array.isArray(row.texts) ? row.texts : [];
-    const bullets = texts.map((text) => sanitizeRollupText(text)).filter((text) => text !== '');
+    const bullets = asReadonlyArray(row.texts)
+      .map((text) => sanitizeRollupText(text))
+      .filter((text) => text !== '');
     const moreCount = safeNonNegInt(row.more);
     const more = moreCount > 0 ? safeLabelText(moreLabel, moreCount) : '';
     if (title === '' && bullets.length === 0 && more === '') continue;
