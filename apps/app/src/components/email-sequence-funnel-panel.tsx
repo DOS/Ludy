@@ -146,7 +146,7 @@ export function EmailSequenceFunnelPanel({ sequenceId }: { sequenceId: string })
       </div>
 
       {funnelQuery.isPending ? (
-        <CardSkeleton rows={3} />
+        <CardSkeleton />
       ) : funnelQuery.error ? (
         <ErrorText>{errorMessage(funnelQuery.error)}</ErrorText>
       ) : !funnel ? null : (

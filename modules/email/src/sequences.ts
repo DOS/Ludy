@@ -1900,13 +1900,14 @@ export const emailSequenceFunnel = defineQuery({
       }));
 
     // Query 2: bounded enrollments (LIMIT 5001 to detect truncation) using sequence_enrollment_sequence_status_idx.
+    const nowMs = Date.now();
     const cutoff =
       input.dateRange === '7d'
-        ? new Date(ctx.now.getTime() - 7 * 86_400_000)
+        ? new Date(nowMs - 7 * 86_400_000)
         : input.dateRange === '30d'
-          ? new Date(ctx.now.getTime() - 30 * 86_400_000)
+          ? new Date(nowMs - 30 * 86_400_000)
           : input.dateRange === '90d'
-            ? new Date(ctx.now.getTime() - 90 * 86_400_000)
+            ? new Date(nowMs - 90 * 86_400_000)
             : null;
 
     let enrQuery = ctx.trx
