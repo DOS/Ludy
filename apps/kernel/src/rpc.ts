@@ -13030,6 +13030,15 @@ export function createRpcHandler(
         emailEnrollOptions: os.projects.handoverPack.emailEnrollOptions.handler(
           projectsQuery('projects.handover.email_enroll_options'),
         ),
+        linkEsign: os.projects.handoverPack.linkEsign.handler(
+          projectsCommand('projects.handover_pack.link_esign'),
+        ),
+        syncEsign: os.projects.handoverPack.syncEsign.handler(
+          projectsCommand('projects.handover_pack.sync_esign'),
+        ),
+        esignStatus: os.projects.handoverPack.esignStatus.handler(
+          projectsQuery('projects.handover_pack.esign_status'),
+        ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
@@ -14291,6 +14300,15 @@ export function createRpcHandler(
               input.locale ?? 'vi',
             );
           }),
+        ),
+        linkEsign: os.projects.changeOrders.linkEsign.handler(
+          projectsCommand('projects.change_order.link_esign'),
+        ),
+        syncEsign: os.projects.changeOrders.syncEsign.handler(
+          projectsCommand('projects.change_order.sync_esign'),
+        ),
+        esignStatus: os.projects.changeOrders.esignStatus.handler(
+          projectsQuery('projects.change_order.esign_status'),
         ),
       },
     },

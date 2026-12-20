@@ -17,13 +17,19 @@ import {
   zProjectChangeOrderApplyResult,
   zProjectChangeOrderCancelInput,
   zProjectChangeOrderCreateInput,
+  zProjectChangeOrderEsignStatusInput,
+  zProjectChangeOrderEsignStatusResult,
   zProjectChangeOrderGetInput,
   zProjectChangeOrderGetResult,
+  zProjectChangeOrderLinkEsignInput,
+  zProjectChangeOrderLinkEsignResult,
   zProjectChangeOrderListInput,
   zProjectChangeOrderListResult,
   zProjectChangeOrderMutateResult,
   zProjectChangeOrderRecordInternalDecisionInput,
   zProjectChangeOrderSendToPortalInput,
+  zProjectChangeOrderSyncEsignInput,
+  zProjectChangeOrderSyncEsignResult,
   zProjectChangeOrderUpdateInput,
   zProjectChangeOrderVyDraftInput,
   zProjectChangeOrderVyDraftResult,
@@ -287,8 +293,12 @@ import {
   zProjectHandoverEmailEnrollOptionsInput,
   zProjectHandoverEmailEnrollOptionsResult,
   zProjectHandoverPackApproveInput,
+  zProjectHandoverPackEsignStatusInput,
+  zProjectHandoverPackEsignStatusResult,
   zProjectHandoverPackGenerateDraftInput,
   zProjectHandoverPackGetInput,
+  zProjectHandoverPackLinkEsignInput,
+  zProjectHandoverPackLinkEsignResult,
   zProjectHandoverPackListInput,
   zProjectHandoverPackListResult,
   zProjectHandoverPackMutateResult,
@@ -296,6 +306,8 @@ import {
   zProjectHandoverPackPublishToPortalResult,
   zProjectHandoverPackSaveRetroToWikiInput,
   zProjectHandoverPackSaveRetroToWikiResult,
+  zProjectHandoverPackSyncEsignInput,
+  zProjectHandoverPackSyncEsignResult,
   zProjectHandoverPackVyDraftClientSummaryInput,
   zProjectHandoverPackVyDraftClientSummaryResult,
   zProjectHandoverPackVyDraftRetrospectiveInput,
@@ -1699,6 +1711,15 @@ export const projectsContract = {
     emailEnrollOptions: oc
       .input(zProjectHandoverEmailEnrollOptionsInput)
       .output(zProjectHandoverEmailEnrollOptionsResult),
+    linkEsign: oc
+      .input(zProjectHandoverPackLinkEsignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackLinkEsignResult),
+    syncEsign: oc
+      .input(zProjectHandoverPackSyncEsignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackSyncEsignResult),
+    esignStatus: oc
+      .input(zProjectHandoverPackEsignStatusInput)
+      .output(zProjectHandoverPackEsignStatusResult),
   },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
@@ -1924,6 +1945,15 @@ export const projectsContract = {
     vyDraft: oc
       .input(zProjectChangeOrderVyDraftInput)
       .output(zProjectChangeOrderVyDraftResult),
+    linkEsign: oc
+      .input(zProjectChangeOrderLinkEsignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderLinkEsignResult),
+    syncEsign: oc
+      .input(zProjectChangeOrderSyncEsignInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderSyncEsignResult),
+    esignStatus: oc
+      .input(zProjectChangeOrderEsignStatusInput)
+      .output(zProjectChangeOrderEsignStatusResult),
   },
 };
 
