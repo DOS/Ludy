@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
   type FinanceRiskControlSummary,
+  type SupplierRiskScanOut,
+  type SupplierRiskSummaryOut,
   type TaxRiskAuditOut,
 } from '@ludy/kernel-contract';
 
@@ -72,10 +74,20 @@ const CLEAN_AUDIT: TaxRiskAuditOut = {
   findings: [],
 };
 
-async function renderRiskControl(summary: FinanceRiskControlSummary, locale: 'vi' | 'en' = 'vi'): Promise<string> {
+async function renderRiskControl(
+  summary: FinanceRiskControlSummary,
+  locale: 'vi' | 'en' = 'vi',
+  options?: {
+    audit?: TaxRiskAuditOut;
+    supplierRiskSummary?: SupplierRiskSummaryOut;
+  },
+): Promise<string> {
   cache.current.clear();
   cache.current.setQueryData(['financeRiskControl', 'summary'], summary);
-  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], CLEAN_AUDIT);
+  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], options?.audit ?? CLEAN_AUDIT);
+  if (options?.supplierRiskSummary) {
+    cache.current.setQueryData(['financeMonthEnd', 'supplierRiskSummary'], options.supplierRiskSummary);
+  }
 
   const root = createRootRoute({
     component: () => (
@@ -195,5 +207,330 @@ describe('RiskControlView (#8259)', () => {
     expect(html).toContain('Quy đổi:');
     expect(html).toContain('No Rate Vendor');
     expect(html).toContain('Thiếu tỷ giá quy đổi VND');
+  });
+
+  it('renders all 4 supplier-risk finding groups, VND exposures, legal citations on supplier & tax-risk findings, deep links, and AI-off deterministic Ly card with zero Hoi Ly buttons (#10816)', async () => {
+    const cleanSummary: FinanceRiskControlSummary = {
+      legalEntityId: ENTITY_ID,
+      month: '2026-08',
+      staleDays: 7,
+      highValueThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+      status: 'attention',
+      severityCounts: { high: 0, medium: 0, low: 0 },
+      totalFindings: 0,
+      truncated: false,
+      purchaseInvoicesTruncated: false,
+      scannedPurchaseInvoices: 12,
+      totalPurchaseInvoices: 12,
+      staleProposalsTruncated: false,
+      scannedStaleProposals: 0,
+      totalStaleProposals: 0,
+      duplicateInvoices: [],
+      highValueMissingTaxCode: [],
+      stalePendingProposals: [],
+    };
+
+    const supplierRisk: SupplierRiskScanOut = {
+      asOfDate: '2026-08-31',
+      findings: [
+        {
+          code: 'split_5m_cluster',
+          severity: 'high',
+          legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+          asOfDate: '2026-08-18',
+          vatExposure: '820000',
+          citExposure: '1640000',
+          totalExposure: '2460000',
+          affectedDocumentIds: ['doc-1', 'doc-2'],
+          sellerKey: 'mst:0101234567',
+          sellerTaxCode: '0101234567',
+          partyId: 'party-1',
+          remediationVi: 'Bổ sung UNC chuyển khoản cho cụm hóa đơn 4-5 triệu trong 7 ngày.',
+          remediationEn: 'Attach bank transfer proof for the 4M-5M rolling 7-day cluster.',
+          metrics: {
+            invoiceCount: 2,
+            clusterTotal: '9020000',
+            windowFrom: '2026-08-12',
+            windowTo: '2026-08-18',
+          },
+        },
+        {
+          code: 'round_service_undocumented',
+          severity: 'medium',
+          legalRefId: 'vn/tt/96-2015-btc/art-4',
+          asOfDate: '2026-08-20',
+          vatExposure: '2000000',
+          citExposure: '4000000',
+          totalExposure: '6000000',
+          affectedDocumentIds: ['doc-3'],
+          sellerKey: 'mst:0309876543',
+          sellerTaxCode: '0309876543',
+          partyId: 'party-2',
+          remediationVi: 'Đính kèm hợp đồng dịch vụ và biên bản nghiệm thu.',
+          remediationEn: 'Attach service contract and acceptance minutes.',
+          metrics: {
+            invoiceCount: 1,
+            flaggedTotal: '22000000',
+            monthlyTotal: '22000000',
+            month: '2026-08',
+            triggerKind: 'single_10m',
+          },
+        },
+        {
+          code: 'deferred_5m_overdue_or_no_contract',
+          severity: 'high',
+          legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+          asOfDate: '2026-08-22',
+          vatExposure: '1000000',
+          citExposure: '2000000',
+          totalExposure: '3000000',
+          affectedDocumentIds: ['doc-4'],
+          sellerKey: 'mst:0105556667',
+          sellerTaxCode: '0105556667',
+          partyId: 'party-3',
+          remediationVi: 'Hoàn tất chuyển khoản cho hóa đơn trả chậm quá hạn.',
+          remediationEn: 'Complete bank transfer for overdue deferred invoice.',
+          metrics: {
+            invoiceCount: 1,
+            unsettledTotal: '11000000',
+            overdueCount: 1,
+            missingContractCount: 1,
+            maxDaysOverdue: 14,
+            evaluatedAsOfDate: '2026-08-31',
+          },
+        },
+        {
+          code: 'risky_seller_mst',
+          severity: 'high',
+          legalRefId: 'vn/nd/123-2020-cp/art-10',
+          asOfDate: '2026-08-25',
+          vatExposure: '500000',
+          citExposure: '1000000',
+          totalExposure: '1500000',
+          affectedDocumentIds: ['doc-5'],
+          sellerKey: 'mst:0109998887',
+          sellerTaxCode: '0109998887',
+          partyId: 'party-4',
+          remediationVi: 'Kiểm tra trạng thái bỏ địa chỉ kinh doanh của người bán trên cổng thuế.',
+          remediationEn: 'Verify seller absconded status on the tax portal.',
+          metrics: {
+            invoiceCount: 1,
+            invoiceTotal: '5500000',
+            mstStatus: 'abandoned',
+          },
+        },
+      ],
+      summary: {
+        totalFindings: 4,
+        highCount: 3,
+        mediumCount: 1,
+        lowCount: 0,
+        byCode: {
+          split_5m_cluster: 1,
+          round_service_undocumented: 1,
+          deferred_5m_overdue_or_no_contract: 1,
+          risky_seller_mst: 1,
+        },
+        totalVatExposure: '4320000',
+        totalCitExposure: '8640000',
+        totalExposure: '12960000',
+        affectedDocumentCount: 5,
+        scannedDocumentCount: 12,
+        truncated: false,
+      },
+    };
+
+    const auditWithFindings: TaxRiskAuditOut = {
+      ...CLEAN_AUDIT,
+      score: 60,
+      riskBand: 'needs_review',
+      counts: { high: 1, medium: 0, low: 0, hardBlockers: 1 },
+      pairs: [
+        {
+          key: 'cash_threshold_unusual',
+          status: 'finding',
+          highestSeverity: 'high',
+          findings: [
+            {
+              pair: 'cash_threshold_unusual',
+              code: 'cash_voucher_above_threshold',
+              severity: 'high',
+              hardBlocker: true,
+              count: 2,
+              amount: '12000000',
+              legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+              asOfDate: '2026-08-31',
+            },
+          ],
+        },
+        ...CLEAN_AUDIT.pairs.filter((p) => p.key !== 'cash_threshold_unusual'),
+      ],
+      findings: [
+        {
+          pair: 'cash_threshold_unusual',
+          code: 'cash_voucher_above_threshold',
+          severity: 'high',
+          hardBlocker: true,
+          count: 2,
+          amount: '12000000',
+          legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+          asOfDate: '2026-08-31',
+        },
+      ],
+      supplierRisk,
+    };
+
+    const htmlVi = await renderRiskControl(cleanSummary, 'vi', {
+      audit: auditWithFindings,
+      supplierRiskSummary: {
+        ai: 'off',
+        summary: 'Tóm tắt quy tắc: cần ưu tiên xử lý 3 cảnh báo mức cao trước khi khóa kỳ.',
+        fallback: true,
+      },
+    });
+
+    // All 4 finding groups + KPI exposure strip render cleanly
+    expect(htmlVi).toContain('data-testid="supplier-risk-panel"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-group-split_5m_cluster"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-group-round_service_undocumented"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-group-deferred_5m_overdue_or_no_contract"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-group-risky_seller_mst"');
+    expect(htmlVi).toContain('4.320.000');
+    expect(htmlVi).toContain('8.640.000');
+    expect(htmlVi).toContain('12.960.000');
+
+    // Interactive <LegalCitationBadge> appears on supplier-risk, existing tax-risk, and threshold sections
+    expect(htmlVi).toContain('data-testid="supplier-risk-legal-badge-split_5m_cluster-0"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-legal-badge-round_service_undocumented-0"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-legal-badge-deferred_5m_overdue_or_no_contract-0"');
+    expect(htmlVi).toContain('data-testid="supplier-risk-legal-badge-risky_seller_mst-0"');
+    expect(htmlVi).toContain('data-testid="risk-control-finding-legal-badge-cash_voucher_above_threshold"');
+    expect(htmlVi).toContain('data-testid="risk-control-threshold-legal-badge"');
+    expect(htmlVi).toContain('NĐ 181/2025/NĐ-CP Điều 26');
+    expect(htmlVi).toContain('TT 96/2015/TT-BTC Điều 4');
+    expect(htmlVi).toContain('NĐ 123/2020/NĐ-CP Điều 10');
+
+    // Deep-links to purchase docs (filtered by period), vendors (filtered by MST), and Closed-Loop Document Requests
+    expect(htmlVi).toContain('/demo/documents?q=');
+    expect(htmlVi).toContain('/demo/vendors?q=0101234567');
+    expect(htmlVi).toContain('/demo/bank?');
+    expect(htmlVi).toContain('docRequests=open');
+
+    // Autonomous Ly card in deterministic fallback mode; ZERO "Hỏi Ly" / "Ask Ly" chat buttons
+    expect(htmlVi).toContain('data-testid="supplier-risk-ly-summary"');
+    expect(htmlVi).toContain('data-ai-mode="fallback"');
+    expect(htmlVi).toContain('Tóm tắt quy tắc: cần ưu tiên xử lý 3 cảnh báo mức cao trước khi khóa kỳ.');
+    expect(htmlVi).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+
+    // AI-used mode renders with proposal attribution and English locale parity
+    const htmlEn = await renderRiskControl(cleanSummary, 'en', {
+      audit: auditWithFindings,
+      supplierRiskSummary: {
+        ai: 'used',
+        summary: 'Prioritize reviewing 3 high-severity supplier risk alerts totaling 12,960,000 VND exposure.',
+        fallback: false,
+      },
+    });
+    expect(htmlEn).toContain('data-ai-mode="ai"');
+    expect(htmlEn).toContain('Prioritize reviewing 3 high-severity supplier risk alerts');
+    expect(htmlEn).toContain('AI summary');
+    expect(htmlEn).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+  });
+
+  it('never renders internal Postgres UUID sellerKey fallbacks when sellerTaxCode is null (#10816)', async () => {
+    const cleanSummary: FinanceRiskControlSummary = {
+      legalEntityId: ENTITY_ID,
+      month: '2026-08',
+      staleDays: 7,
+      highValueThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+      status: 'attention',
+      severityCounts: { high: 0, medium: 0, low: 0 },
+      totalFindings: 0,
+      truncated: false,
+      purchaseInvoicesTruncated: false,
+      scannedPurchaseInvoices: 2,
+      totalPurchaseInvoices: 2,
+      staleProposalsTruncated: false,
+      scannedStaleProposals: 0,
+      totalStaleProposals: 0,
+      duplicateInvoices: [],
+      highValueMissingTaxCode: [],
+      stalePendingProposals: [],
+    };
+
+    const partyUuid = '550e8400-e29b-41d4-a716-446655440000';
+    const docUuid = '660e8400-e29b-41d4-a716-446655440000';
+    const uuidAudit: TaxRiskAuditOut = {
+      ...CLEAN_AUDIT,
+      supplierRisk: {
+        asOfDate: '2026-08-31',
+        findings: [
+          {
+            code: 'round_service_undocumented',
+            severity: 'medium',
+            legalRefId: 'vn/tt/96-2015-btc/art-4',
+            asOfDate: '2026-08-20',
+            vatExposure: '1000000',
+            citExposure: '2000000',
+            totalExposure: '3000000',
+            affectedDocumentIds: ['doc-a'],
+            sellerKey: `party:${partyUuid}`,
+            sellerTaxCode: null,
+            partyId: partyUuid,
+            remediationVi: 'Đính kèm hợp đồng dịch vụ.',
+            remediationEn: 'Attach service contract.',
+            metrics: { invoiceCount: 1, monthlyTotal: '11000000' },
+          },
+          {
+            code: 'deferred_5m_overdue_or_no_contract',
+            severity: 'high',
+            legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+            asOfDate: '2026-08-22',
+            vatExposure: '500000',
+            citExposure: '1000000',
+            totalExposure: '1500000',
+            affectedDocumentIds: [docUuid],
+            sellerKey: `doc:${docUuid}`,
+            sellerTaxCode: null,
+            partyId: null,
+            remediationVi: 'Bổ sung hợp đồng trả chậm.',
+            remediationEn: 'Attach deferred payment contract.',
+            metrics: { invoiceCount: 1, overdueCount: 1, maxDaysOverdue: 5 },
+          },
+        ],
+        summary: {
+          totalFindings: 2,
+          highCount: 1,
+          mediumCount: 1,
+          lowCount: 0,
+          byCode: {
+            split_5m_cluster: 0,
+            round_service_undocumented: 1,
+            deferred_5m_overdue_or_no_contract: 1,
+            risky_seller_mst: 0,
+          },
+          totalVatExposure: '1500000',
+          totalCitExposure: '3000000',
+          totalExposure: '4500000',
+          affectedDocumentCount: 2,
+          scannedDocumentCount: 2,
+          truncated: false,
+        },
+      },
+    };
+
+    const htmlVi = await renderRiskControl(cleanSummary, 'vi', { audit: uuidAudit });
+    expect(htmlVi).not.toContain(partyUuid);
+    expect(htmlVi).not.toContain(docUuid);
+    expect(htmlVi).toContain('Nhà cung cấp chưa có MST');
+    expect(htmlVi).toContain('Chứng từ chưa gắn nhà cung cấp');
+
+    const htmlEn = await renderRiskControl(cleanSummary, 'en', { audit: uuidAudit });
+    expect(htmlEn).not.toContain(partyUuid);
+    expect(htmlEn).not.toContain(docUuid);
+    expect(htmlEn).toContain('Supplier missing tax ID');
+    expect(htmlEn).toContain('Unlinked purchase document');
   });
 });

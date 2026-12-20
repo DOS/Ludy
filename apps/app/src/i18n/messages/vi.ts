@@ -55660,6 +55660,133 @@ export const vi = {
       inspectPair: 'Kiểm tra ngay',
     },
   },
+  legalCitation: {
+    badgePrefix: 'Căn cứ pháp lý',
+    closeDrawer: 'Đóng ngăn căn cứ pháp lý',
+    evaluatedAsOf: 'Hiệu lực tại ngày {date}',
+    summaryHeading: 'Tóm tắt quy định áp dụng',
+    effectiveRangeHeading: 'Thời hạn hiệu lực văn bản',
+    effectiveFromLabel: 'Hiệu lực từ',
+    effectiveToLabel: 'Hiệu lực đến',
+    effectiveOngoing: 'Đang hiện hành',
+    vatTransitionHeading: 'Mốc chuyển tiếp ngưỡng thanh toán không tiền mặt 01/07/2025',
+    vatTransitionPost20250701:
+      'Từ 01/07/2025, ngưỡng không tiền mặt giảm từ 20 triệu xuống 5 triệu đồng theo Luật GTGT 48/2024 và NĐ 181/2025.',
+    vatTransitionPre20250701:
+      'Trước 01/07/2025 áp dụng ngưỡng 20 triệu đồng theo TT 219/2013 Điều 15; từ 01/07/2025 giảm xuống 5 triệu đồng.',
+    amendmentHeading: 'Ghi chú sửa đổi, thay thế',
+    activeReplacementHeading: 'Văn bản thay thế hoặc sửa đổi đang có hiệu lực',
+    activePredecessorHeading: 'Văn bản áp dụng tại ngày chứng từ này',
+    viewActiveCitation: 'Xem {code}',
+    officialSourceHeading: 'Nguồn văn bản chính thức',
+    referenceCodeLabel: 'Mã tham chiếu',
+    offlineNote: 'Tra cứu trực tiếp từ bảng pháp lý thuế Việt Nam tích hợp sẵn (hoạt động ngay cả khi ngoại tuyến).',
+    status: {
+      effective: 'Còn hiệu lực',
+      amended: 'Đã sửa đổi',
+      superseded: 'Hết hiệu lực',
+      not_yet_effective: 'Chưa có hiệu lực',
+    },
+  },
+  supplierRisk: {
+    title: 'Rủi ro nhà cung cấp và tách nhỏ hóa đơn 5 triệu',
+    subtitle:
+      'Quét 4 nhóm rủi ro thuế: cụm tách nhỏ 4-5 triệu, dịch vụ tròn triệu thiếu hồ sơ, công nợ trả chậm và MST rủi ro.',
+    cleanBadge: 'Không phát hiện rủi ro',
+    truncatedBadge: 'Quét chưa đủ',
+    groupCleanBadge: 'An toàn',
+    groupEmptyTruncated: 'Chưa thấy phát hiện trong phần đã quét; cần rà soát thêm do dữ liệu kỳ vượt giới hạn quét.',
+    groupCappedHidden: 'Có {count} cảnh báo thuộc nhóm này đang bị ẩn do vượt giới hạn hiển thị của kỳ.',
+    findingCountBadge: '{count} cảnh báo',
+    emptyTitle: 'Chưa có dữ liệu quét rủi ro nhà cung cấp',
+    emptyBody: 'Chọn kỳ kế toán có phát sinh hóa đơn mua vào để kiểm tra 4 nhóm rủi ro nhà cung cấp.',
+    sellerTaxCodeLabel: 'MST: {mst}',
+    sellerMissingTaxCodeLabel: 'Nhà cung cấp chưa có MST',
+    sellerUnlinkedDocumentLabel: 'Chứng từ chưa gắn nhà cung cấp',
+    affectedDocsChip: '{count} chứng từ',
+    asOfDateChip: 'Ngày đánh giá: {date}',
+    severity: {
+      high: 'Cao',
+      medium: 'Trung bình',
+      low: 'Thấp',
+    },
+    mstStatus: {
+      inactive: 'MST ngừng hoạt động',
+      abandoned: 'MST bỏ địa chỉ kinh doanh',
+      suspended: 'MST tạm ngừng kinh doanh',
+      not_found: 'Không tìm thấy MST',
+      unknown: 'MST cần xác minh',
+    },
+    kpi: {
+      totalVatExposure: 'Thuế GTGT có nguy cơ bị loại',
+      totalCitExposure: 'Thuế TNDN có nguy cơ bị loại',
+      totalExposure: 'Tổng ước tính rủi ro thuế',
+      affectedDocuments: 'Chứng từ bị ảnh hưởng',
+      affectedOutOfScanned: '{affected}/{scanned} chứng từ',
+    },
+    exposure: {
+      vatBadge: 'Rủi ro GTGT',
+      citBadge: 'Rủi ro TNDN',
+      totalBadge: 'Tổng rủi ro',
+    },
+    truncation: {
+      title: 'Kết quả quét rủi ro nhà cung cấp đã đạt giới hạn hiển thị',
+      description:
+        'Đã quét {scanned} chứng từ mua và đang hiển thị {shown}/{total} cảnh báo. Không thể kết luận kỳ hoàn toàn sạch khi dữ liệu bị cắt bớt.',
+    },
+    lySummary: {
+      title: 'Tóm tắt rủi ro nhà cung cấp và thứ tự xử lý',
+      aiBadge: 'Tóm tắt AI',
+      fallbackBadge: 'Tóm tắt theo quy tắc',
+      aiSource: 'Chỉ tổng hợp số lượng cảnh báo và tổng tiền thuế rủi ro, không gửi tên nhà cung cấp hay mã số thuế.',
+      fallbackSource: 'Tóm tắt tự động từ bộ quy tắc kiểm soát (hoạt động đầy đủ ngay cả khi tắt AI).',
+      fallbackClean:
+        'Kỳ {month} đã quét {scanned} chứng từ mua vào, chưa phát hiện cảnh báo rủi ro nhà cung cấp nào.',
+      fallbackCleanTruncated:
+        'Kỳ {month} đã quét {scanned} chứng từ (vượt giới hạn quét), chưa thấy cảnh báo trong phần đã quét; cần rà soát phần còn lại.',
+      fallbackFindings:
+        'Kỳ {month}: {total} cảnh báo ({high} mức cao, {docs} chứng từ), rủi ro GTGT {vat} và TNDN {cit}. Cần xử lý mức cao trước khi khóa kỳ.',
+    },
+    groups: {
+      split_5m_cluster: {
+        title: '1. Cụm hóa đơn chia nhỏ 4-5 triệu trong 7 ngày',
+        description:
+          'Từ 2 hóa đơn 4 đến dưới 5 triệu cùng người bán trong 7 ngày, cộng dồn từ 5 triệu nhưng chưa chuyển khoản (từ 01/07/2025).',
+        empty: 'Không phát hiện cụm hóa đơn nghi tách nhỏ dưới ngưỡng 5 triệu đồng trong kỳ này.',
+      },
+      round_service_undocumented: {
+        title: '2. Hóa đơn dịch vụ số tròn triệu thiếu hồ sơ chứng minh',
+        description:
+          'Hóa đơn dịch vụ tròn triệu (từ 10 triệu/tờ hoặc 50 triệu/tháng mỗi NCC) chưa có hợp đồng hoặc biên bản nghiệm thu.',
+        empty: 'Không phát hiện hóa đơn dịch vụ số tròn triệu thiếu hồ sơ chứng minh trong kỳ này.',
+      },
+      deferred_5m_overdue_or_no_contract: {
+        title: '3. Hóa đơn trả chậm từ ngưỡng quá hạn hoặc thiếu hợp đồng',
+        description:
+          'Hóa đơn trả chậm từ ngưỡng không tiền mặt (5 triệu từ 01/07/2025; 20 triệu trước đó) đã quá hạn hoặc thiếu hợp đồng.',
+        empty: 'Tất cả hóa đơn trả chậm từ ngưỡng trong kỳ đều trong hạn và có đủ căn cứ hợp đồng.',
+      },
+      risky_seller_mst: {
+        title: '4. Mã số thuế nhà cung cấp rủi ro',
+        description:
+          'Hóa đơn mua từ người bán có MST ngừng hoạt động, tạm ngừng, bỏ địa chỉ hoặc không tìm thấy.',
+        empty: 'Chưa phát hiện hóa đơn nào từ nhà cung cấp có trạng thái mã số thuế rủi ro.',
+      },
+    },
+    metrics: {
+      splitWindow: 'Cửa sổ 7 ngày: {from} - {to}',
+      clusterTotal: 'Tổng cụm hóa đơn: {amount}',
+      monthlyTotal: 'Tổng dịch vụ tháng của NCC: {amount}',
+      overdueSummary: '{count} hóa đơn quá hạn (tối đa {days} ngày)',
+      missingContract: '{count} hóa đơn thiếu hợp đồng hoặc PO',
+    },
+    actions: {
+      openDocumentRequests: 'Yêu cầu bổ sung chứng từ',
+      inspectDocuments: 'Xem chứng từ mua',
+      openVendor: 'Mở nhà cung cấp',
+      requestDocuments: 'Tạo yêu cầu chứng từ',
+    },
+  },
   analyticsPage: {
     title: 'Phân tích',
     subtitle: 'Tổng quan KPI Tài chính, Marketing và Bán hàng, nguồn dữ liệu và nhập chỉ số hàng ngày từ CSV.',
