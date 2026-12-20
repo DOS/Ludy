@@ -114,7 +114,8 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
   const asUser = (userId: string) => ({
     type: 'user' as const,
     userId,
-    aal: 'aal1' as const,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
     sessionId: randomUUID(),
   });
 
@@ -661,6 +662,17 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
       },
     );
 
+    // Staff A cannot spoof workLocationId to Branch B on self-service submit
+    await expect(
+      o.exec(o.staffA, 'hr.self.staff_expense.submit', {
+        category: 'transport_grab',
+        workLocationId: o.locB.id,
+        expenseOn: '2026-10-12',
+        amount: '150000',
+        vendorName: 'Grab Spoof',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN', status: 403 });
+
     // Branch Manager A sees ONLY Branch A claims, NEVER Branch B, and ZERO salary/payroll fields
     const queueA = await o.query<HrStaffExpenseListResult>(o.branchMgrA, 'hr.staff_expense.list', {});
     expect(queueA.scope).toBe('branch');
@@ -782,6 +794,13 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
     );
 
     // 1. Direct SQL double-payout mutual exclusion & immutability
+    const seededProposalId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
+       VALUES ($1, $2, 'finance.cash_voucher.post', 'finance.cash_voucher.post', 'pending', 'Petty cash voucher test', '{}'::jsonb)`,
+      [o1.orgId, seededProposalId],
+    );
+
     await withTenantUser(o1.orgId, o1.owner, 'owner', async (client) => {
       // Setting both payroll_run_id and finance_proposal_id violates CHECK/trigger
       await expectSqlError(
@@ -792,19 +811,18 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
                 finance_proposal_id = $3,
                 settled_at = now()
           WHERE org_id = $1 AND id = $2`,
-        [o1.orgId, approvedClaim.claimId, randomUUID()],
+        [o1.orgId, approvedClaim.claimId, seededProposalId],
         { code: '42501' },
       );
 
       // Single-shot finance_voucher settlement succeeds once
-      const proposalId = randomUUID();
       await client.query(
         `UPDATE ludy_hr.staff_expense_claim
             SET settlement_mode = 'finance_voucher',
                 finance_proposal_id = $3,
                 settled_at = now()
           WHERE org_id = $1 AND id = $2`,
-        [o1.orgId, approvedClaim.claimId, proposalId],
+        [o1.orgId, approvedClaim.claimId, seededProposalId],
       );
 
       // Second settlement attempt (switching to payroll_reimbursement) fails closed

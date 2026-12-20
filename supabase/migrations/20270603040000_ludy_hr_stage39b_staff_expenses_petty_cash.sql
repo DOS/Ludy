@@ -463,6 +463,8 @@ DECLARE
   v_emp_user_id uuid;
   v_emp_status text;
   v_emp_erased_at timestamptz;
+  v_emp_home_location_id uuid;
+  v_emp_active_home_loc uuid;
   v_loc_entity uuid;
   v_loc_archived timestamptz;
   v_dept_entity uuid;
@@ -480,14 +482,30 @@ BEGIN
     IF v_actor IS DISTINCT FROM 'user' OR NEW.org_id IS DISTINCT FROM v_org THEN
       RETURN NEW;
     END IF;
-    SELECT e.user_id, e.status, e.erased_at
-      INTO v_emp_user_id, v_emp_status, v_emp_erased_at
+    SELECT m.role INTO v_role
+      FROM ludy_kernel.tenant_member m
+     WHERE m.org_id = v_org AND m.user_id = v_user;
+    SELECT e.user_id, e.status, e.erased_at, e.home_location_id
+      INTO v_emp_user_id, v_emp_status, v_emp_erased_at, v_emp_home_location_id
       FROM ludy_hr.payroll_employee e
      WHERE e.org_id = NEW.org_id
        AND e.legal_entity_id = NEW.legal_entity_id
        AND e.id = NEW.employee_id;
     IF NOT FOUND OR v_emp_erased_at IS NOT NULL OR v_emp_status IS DISTINCT FROM 'active' THEN
       RAISE EXCEPTION 'HR_STAFF_EXPENSE_EMPLOYEE_INACTIVE' USING ERRCODE = '42501';
+    END IF;
+    IF v_emp_home_location_id IS NOT NULL THEN
+      SELECT wl.id
+        INTO v_emp_active_home_loc
+        FROM ludy_hr.work_location wl
+       WHERE wl.org_id = NEW.org_id
+         AND wl.legal_entity_id = NEW.legal_entity_id
+         AND wl.id = v_emp_home_location_id
+         AND wl.archived_at IS NULL;
+    END IF;
+    IF COALESCE(v_role, '') NOT IN ('owner', 'admin')
+       AND NEW.work_location_id IS DISTINCT FROM v_emp_active_home_loc THEN
+      RAISE EXCEPTION 'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.work_location_id IS NOT NULL THEN
       SELECT wl.legal_entity_id, wl.archived_at
@@ -556,8 +574,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  SELECT e.user_id, e.status, e.erased_at
-    INTO v_emp_user_id, v_emp_status, v_emp_erased_at
+  SELECT e.user_id, e.status, e.erased_at, e.home_location_id
+    INTO v_emp_user_id, v_emp_status, v_emp_erased_at, v_emp_home_location_id
     FROM ludy_hr.payroll_employee e
    WHERE e.org_id = v_org AND e.id = OLD.employee_id;
 
@@ -708,14 +726,29 @@ BEGIN
        OR NEW.settled_at IS NOT NULL THEN
       RAISE EXCEPTION 'HR_STAFF_EXPENSE_DRAFT_REVIEW_COLUMNS_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    IF NEW.work_location_id IS NOT NULL AND NEW.work_location_id IS DISTINCT FROM OLD.work_location_id THEN
-      SELECT wl.legal_entity_id, wl.archived_at
-        INTO v_loc_entity, v_loc_archived
-        FROM ludy_hr.work_location wl
-       WHERE wl.org_id = OLD.org_id
-         AND wl.id = NEW.work_location_id;
-      IF NOT FOUND OR v_loc_entity IS DISTINCT FROM OLD.legal_entity_id OR v_loc_archived IS NOT NULL THEN
-        RAISE EXCEPTION 'HR_STAFF_EXPENSE_LOCATION_INVALID' USING ERRCODE = '23514';
+    IF NEW.work_location_id IS DISTINCT FROM OLD.work_location_id THEN
+      IF v_emp_home_location_id IS NOT NULL THEN
+        SELECT wl.id
+          INTO v_emp_active_home_loc
+          FROM ludy_hr.work_location wl
+         WHERE wl.org_id = OLD.org_id
+           AND wl.legal_entity_id = OLD.legal_entity_id
+           AND wl.id = v_emp_home_location_id
+           AND wl.archived_at IS NULL;
+      END IF;
+      IF v_role NOT IN ('owner', 'admin')
+         AND NEW.work_location_id IS DISTINCT FROM v_emp_active_home_loc THEN
+        RAISE EXCEPTION 'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN' USING ERRCODE = '42501';
+      END IF;
+      IF NEW.work_location_id IS NOT NULL THEN
+        SELECT wl.legal_entity_id, wl.archived_at
+          INTO v_loc_entity, v_loc_archived
+          FROM ludy_hr.work_location wl
+         WHERE wl.org_id = OLD.org_id
+           AND wl.id = NEW.work_location_id;
+        IF NOT FOUND OR v_loc_entity IS DISTINCT FROM OLD.legal_entity_id OR v_loc_archived IS NOT NULL THEN
+          RAISE EXCEPTION 'HR_STAFF_EXPENSE_LOCATION_INVALID' USING ERRCODE = '23514';
+        END IF;
       END IF;
     END IF;
     RETURN NEW;
@@ -801,6 +834,7 @@ BEGIN
          AND p.legal_entity_id = OLD.legal_entity_id
          AND p.category = OLD.category
          AND p.active = true
+         AND p.branch_manager_max_approve_vnd IS NOT NULL
          AND (p.work_location_id = OLD.work_location_id OR p.work_location_id IS NULL)
        ORDER BY (p.work_location_id IS NOT NULL) DESC
        LIMIT 1;

@@ -240,6 +240,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/hr/src/recruiting-offers.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR recruiting offers/JD audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/recruiting-screen.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR candidate screening audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/shifts.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR shift coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/staff-expenses.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR staff expense receipt OCR audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/stage8c-compensation.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR raise impact audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/team-directory.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR absence coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
 };

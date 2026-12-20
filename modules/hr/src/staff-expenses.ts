@@ -506,10 +506,95 @@ async function readHrReceiptAiGates(ctx: QueryContext): Promise<{
   };
 }
 
+function monthDateRange(ym: string): { start: string; nextStart: string } {
+  const [yearStr, monthStr] = ym.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return {
+    start: `${ym}-01`,
+    nextStart: `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`,
+  };
+}
+
+async function resolveActiveHomeLocationId(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  legalEntityId: string,
+): Promise<string | null> {
+  const empLoc = await trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(['home_location_id'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', employeeId)
+    .executeTakeFirst();
+  if (!empLoc?.home_location_id) return null;
+  const activeLoc = await trx
+    .selectFrom('ludy_hr.work_location')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('id', '=', empLoc.home_location_id)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst();
+  return activeLoc?.id ?? null;
+}
+
+async function loadShiftVisibleEmployeeNames(
+  trx: Trx,
+  orgId: string,
+  legalEntityIds: readonly string[],
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const uniqueLes = [...new Set(legalEntityIds)];
+  for (const leId of uniqueLes) {
+    const res = await sql<{ id: string; display_name: string }>`
+      SELECT id, display_name
+        FROM ludy_hr.shift_visible_employees(${orgId}::uuid, ${leId}::uuid)
+    `.execute(trx);
+    for (const row of res.rows) {
+      map.set(row.id, row.display_name);
+    }
+  }
+  return map;
+}
+
+async function lockAndVerifyActiveEmployeeForReviewer(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  isOwnerOrAdmin: boolean,
+): Promise<void> {
+  if (isOwnerOrAdmin) {
+    const empRecord = await loadActiveEmployeeStatus(trx, orgId, employeeId);
+    if (!empRecord || empRecord.erased_at !== null || empRecord.status !== 'active') {
+      throw employeeInactive();
+    }
+    return;
+  }
+  // Branch managers (member role) cannot SELECT other employees from ludy_hr.payroll_employee directly;
+  // reuse the whitelisted branch-aware definer ludy_hr.lock_shift_employee_active (zero salary exposure).
+  const res = await sql<{ status: string; is_erased: boolean }>`
+    SELECT status, is_erased
+      FROM ludy_hr.lock_shift_employee_active(${orgId}::uuid, ${employeeId}::uuid)
+  `.execute(trx);
+  const row = res.rows[0];
+  if (!row || row.is_erased || row.status !== 'active') {
+    throw employeeInactive();
+  }
+}
+
 function toPolicyView(
   row: RawPolicyRow,
   locationLabels: Map<string, { code: string; name: string }>,
+  entityCapByCategory?: Map<HrStaffExpenseCategoryValue, string>,
 ): HrStaffExpensePolicyView {
+  const effectiveBranchCap =
+    row.branch_manager_max_approve_vnd !== null
+      ? normalizeStage6bMoney(row.branch_manager_max_approve_vnd)
+      : (entityCapByCategory?.get(row.category) ?? HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND);
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
@@ -518,10 +603,7 @@ function toPolicyView(
     category: row.category,
     monthlySoftCapVnd:
       row.monthly_soft_cap_vnd !== null ? normalizeStage6bMoney(row.monthly_soft_cap_vnd) : null,
-    branchManagerMaxApproveVnd:
-      row.branch_manager_max_approve_vnd !== null
-        ? normalizeStage6bMoney(row.branch_manager_max_approve_vnd)
-        : HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND,
+    branchManagerMaxApproveVnd: effectiveBranchCap,
     vatInvoiceThresholdVnd: normalizeStage6bMoney(row.vat_invoice_threshold_vnd),
     requireReceipt: row.require_receipt,
     active: row.active,
@@ -537,7 +619,13 @@ function buildEffectivePolicyListForScope(
   locationLabels: Map<string, { code: string; name: string }>,
   options: { workLocationId?: string | null | undefined; includeInactive: boolean },
 ): { usingDefaults: boolean; items: HrStaffExpensePolicyView[] } {
-  const configuredViews = rows.map((r) => toPolicyView(r, locationLabels));
+  const entityCapByCategory = new Map<HrStaffExpenseCategoryValue, string>();
+  for (const r of rows) {
+    if (r.active && r.work_location_id === null && r.branch_manager_max_approve_vnd !== null) {
+      entityCapByCategory.set(r.category, normalizeStage6bMoney(r.branch_manager_max_approve_vnd));
+    }
+  }
+  const configuredViews = rows.map((r) => toPolicyView(r, locationLabels, entityCapByCategory));
   if (configuredViews.length === 0) {
     return {
       usingDefaults: true,
@@ -575,7 +663,7 @@ function toClaimView(
     isOwnerOrAdmin: boolean;
     soleOwner: boolean;
     managedLocationIds: ReadonlySet<string>;
-    deptNames: Map<string, string>;
+    deptNames: Map<string, { name: string; active: boolean; managerUserId: string | null }>;
     locationLabels: Map<string, { code: string; name: string }>;
     policyRows: readonly RawPolicyRow[];
     dupMap: Map<string, DuplicateInfo>;
@@ -603,7 +691,7 @@ function toClaimView(
   const canReject = row.status === 'submitted' && canReviewScope;
   const canEditDraft = row.status === 'draft' && isSelf;
   const canSubmitDraft = row.status === 'draft' && isSelf;
-  const canCancel = (row.status === 'draft' || row.status === 'submitted') && (isSelf || params.isOwnerOrAdmin);
+  const canCancel = (row.status === 'draft' || row.status === 'submitted') && isSelf;
   const missingVatInvoiceWarning =
     !row.has_vat_invoice && money(amountNorm).gte(money(effectivePolicy.vatInvoiceThresholdVnd));
   const dup = params.dupMap.get(row.id) ?? NO_DUPLICATE_INFO;
@@ -615,7 +703,7 @@ function toClaimView(
     employeeName:
       row.employee_erased_at !== null || !row.employee_name ? HR_ERASED_NAME : row.employee_name,
     departmentId: row.department_id,
-    departmentName: row.department_id ? (params.deptNames.get(row.department_id) ?? null) : null,
+    departmentName: row.department_id ? (params.deptNames.get(row.department_id)?.name ?? null) : null,
     workLocationId: row.work_location_id,
     workLocationName: row.work_location_id
       ? (params.locationLabels.get(row.work_location_id)?.name ?? null)
@@ -1009,7 +1097,7 @@ export const selfStaffExpenseList = defineQuery({
     const deptNames = await loadDepartmentNameMap(
       ctx.trx,
       ctx.orgId,
-      rawClaims.map((r) => r.department_id),
+      [...new Set(rawClaims.map((r) => r.department_id).filter((id): id is string => id !== null))],
     );
     const locationLabels = await loadWorkLocationLabels(ctx.trx, ctx.orgId, [
       ...rawClaims.map((r) => r.work_location_id),
@@ -1141,30 +1229,28 @@ export const selfStaffExpenseSubmit = defineCommand({
       throw employeeInactive();
     }
 
-    let workLocationId: string | null = null;
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+    const activeHomeLocationId = await resolveActiveHomeLocationId(
+      ctx.trx,
+      ctx.orgId,
+      emp.id,
+      record.legal_entity_id,
+    );
+
+    let workLocationId: string | null = activeHomeLocationId;
     if (input.workLocationId !== undefined) {
+      if (!isOwnerOrAdmin && input.workLocationId !== activeHomeLocationId) {
+        throw new DomainError(
+          'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN',
+          403,
+          'Chỉ được tạo đề nghị hoàn ứng cho chi nhánh làm việc của mình',
+        );
+      }
       if (input.workLocationId !== null) {
         await resolveWorkLocation(ctx.trx, ctx.orgId, input.workLocationId, record.legal_entity_id);
-        workLocationId = input.workLocationId;
       }
-    } else {
-      const empLoc = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employee')
-        .select(['home_location_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', emp.id)
-        .executeTakeFirst();
-      if (empLoc?.home_location_id) {
-        const activeLoc = await ctx.trx
-          .selectFrom('ludy_hr.work_location')
-          .select(['id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', record.legal_entity_id)
-          .where('id', '=', empLoc.home_location_id)
-          .where('archived_at', 'is', null)
-          .executeTakeFirst();
-        workLocationId = activeLoc?.id ?? null;
-      }
+      workLocationId = input.workLocationId;
     }
 
     const policyRows = await loadActivePolicyRows(ctx.trx, ctx.orgId, [record.legal_entity_id]);
@@ -1209,8 +1295,6 @@ export const selfStaffExpenseSubmit = defineCommand({
       .returning(['id', 'status'])
       .executeTakeFirstOrThrow();
 
-    const role = requireStage6bRole(ctx.role);
-    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
     const dupMap = await loadCrossTableDuplicateInfos(
       ctx.trx,
       ctx.orgId,
@@ -1324,8 +1408,28 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
       throw invalidClaimState('Chỉ có thể chỉnh sửa đề nghị hoàn ứng ở trạng thái nháp');
     }
 
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+    const activeHomeLocationId = await resolveActiveHomeLocationId(
+      ctx.trx,
+      ctx.orgId,
+      emp.id,
+      existing.legal_entity_id,
+    );
+
     let nextWorkLocationId = existing.work_location_id;
     if (input.workLocationId !== undefined) {
+      if (
+        !isOwnerOrAdmin &&
+        input.workLocationId !== activeHomeLocationId &&
+        input.workLocationId !== existing.work_location_id
+      ) {
+        throw new DomainError(
+          'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN',
+          403,
+          'Chỉ được gán đề nghị hoàn ứng vào chi nhánh làm việc của mình',
+        );
+      }
       if (input.workLocationId !== null) {
         await resolveWorkLocation(ctx.trx, ctx.orgId, input.workLocationId, existing.legal_entity_id);
       }
@@ -1386,8 +1490,6 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
       .where('status', '=', 'draft')
       .execute();
 
-    const role = requireStage6bRole(ctx.role);
-    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
     const dupMap = await loadCrossTableDuplicateInfos(
       ctx.trx,
       ctx.orgId,
@@ -1553,6 +1655,8 @@ export const selfStaffExpenseCancel = defineCommand({
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
 
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, emp.id);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim')
       .select(['id', 'category', 'status'])
@@ -1659,70 +1763,147 @@ export const staffExpenseList = defineQuery({
       await assertLegalEntityAllowed(ctx, input.legalEntityId);
     }
 
-    let query = ctx.trx
-      .selectFrom('ludy_hr.staff_expense_claim as c')
-      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-        j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
-      )
-      .select([
-        'c.id',
-        'c.legal_entity_id',
-        'c.employee_id',
-        'e.display_name as employee_name',
-        'e.erased_at as employee_erased_at',
-        'c.department_id',
-        'c.work_location_id',
-        'c.category',
-        'c.expense_on',
-        'c.amount',
-        'c.vendor_name',
-        'c.invoice_number',
-        'c.has_vat_invoice',
-        'c.description',
-        'c.receipt_filename',
-        'c.receipt_mime_type',
-        'c.receipt_size_bytes',
-        'c.receipt_sha256',
-        'c.ocr_suggested',
-        'c.status',
-        'c.settlement_mode',
-        'c.settlement_month',
-        'c.payroll_run_id',
-        'c.finance_proposal_id',
-        'c.settled_at',
-        'c.reviewed_by',
-        'c.reviewed_at',
-        'c.decision_note',
-        'c.created_by',
-        'c.created_at',
-        'c.updated_at',
-      ])
-      .where('c.org_id', '=', ctx.orgId)
-      .orderBy('c.expense_on', 'desc')
-      .orderBy('c.created_at', 'desc')
-      .limit(input.limit);
-
-    if (!isOwnerOrAdmin) {
-      query = query.where('c.work_location_id', 'in', managedLocationIds);
-    }
-    if (input.legalEntityId !== undefined) {
-      query = query.where('c.legal_entity_id', '=', input.legalEntityId);
-    }
-    if (input.workLocationId !== undefined) {
-      query = query.where('c.work_location_id', '=', input.workLocationId);
-    }
-    if (input.category !== undefined) {
-      query = query.where('c.category', '=', input.category);
-    }
-    if (input.status !== undefined) {
-      query = query.where('c.status', '=', input.status);
-    }
-    if (input.month !== undefined) {
-      query = query.where(sql<boolean>`pg_catalog.to_char(c.expense_on, 'YYYY-MM') = ${input.month}`);
-    }
-
-    const rawClaims = (await query.execute()) as unknown as RawClaimRow[];
     const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    let rawClaims: RawClaimRow[];
+
+    if (isOwnerOrAdmin) {
+      let query = ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim as c')
+        .leftJoin('ludy_hr.payroll_employee as e', (j) =>
+          j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+        )
+        .select([
+          'c.id',
+          'c.legal_entity_id',
+          'c.employee_id',
+          'e.display_name as employee_name',
+          'e.erased_at as employee_erased_at',
+          'c.department_id',
+          'c.work_location_id',
+          'c.category',
+          'c.expense_on',
+          'c.amount',
+          'c.vendor_name',
+          'c.invoice_number',
+          'c.has_vat_invoice',
+          'c.description',
+          'c.receipt_filename',
+          'c.receipt_mime_type',
+          'c.receipt_size_bytes',
+          'c.receipt_sha256',
+          'c.ocr_suggested',
+          'c.status',
+          'c.settlement_mode',
+          'c.settlement_month',
+          'c.payroll_run_id',
+          'c.finance_proposal_id',
+          'c.settled_at',
+          'c.reviewed_by',
+          'c.reviewed_at',
+          'c.decision_note',
+          'c.created_by',
+          'c.created_at',
+          'c.updated_at',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .orderBy('c.expense_on', 'desc')
+        .orderBy('c.created_at', 'desc')
+        .limit(input.limit);
+
+      if (input.legalEntityId !== undefined) {
+        query = query.where('c.legal_entity_id', '=', input.legalEntityId);
+      }
+      if (input.workLocationId !== undefined) {
+        query = query.where('c.work_location_id', '=', input.workLocationId);
+      }
+      if (input.category !== undefined) {
+        query = query.where('c.category', '=', input.category);
+      }
+      if (input.status !== undefined) {
+        query = query.where('c.status', '=', input.status);
+      }
+      if (input.month !== undefined) {
+        const range = monthDateRange(input.month);
+        query = query.where('c.expense_on', '>=', range.start).where('c.expense_on', '<', range.nextStart);
+      }
+      rawClaims = (await query.execute()) as unknown as RawClaimRow[];
+    } else {
+      // Branch managers (member role) cannot read other employees from ludy_hr.payroll_employee;
+      // query claims directly under branch-manager RLS and enrich display names via shift_visible_employees.
+      let query = ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim as c')
+        .select([
+          'c.id',
+          'c.legal_entity_id',
+          'c.employee_id',
+          'c.department_id',
+          'c.work_location_id',
+          'c.category',
+          'c.expense_on',
+          'c.amount',
+          'c.vendor_name',
+          'c.invoice_number',
+          'c.has_vat_invoice',
+          'c.description',
+          'c.receipt_filename',
+          'c.receipt_mime_type',
+          'c.receipt_size_bytes',
+          'c.receipt_sha256',
+          'c.ocr_suggested',
+          'c.status',
+          'c.settlement_mode',
+          'c.settlement_month',
+          'c.payroll_run_id',
+          'c.finance_proposal_id',
+          'c.settled_at',
+          'c.reviewed_by',
+          'c.reviewed_at',
+          'c.decision_note',
+          'c.created_by',
+          'c.created_at',
+          'c.updated_at',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.work_location_id', 'in', managedLocationIds)
+        .orderBy('c.expense_on', 'desc')
+        .orderBy('c.created_at', 'desc')
+        .limit(input.limit);
+
+      if (input.legalEntityId !== undefined) {
+        query = query.where('c.legal_entity_id', '=', input.legalEntityId);
+      }
+      if (input.workLocationId !== undefined) {
+        query = query.where('c.work_location_id', '=', input.workLocationId);
+      }
+      if (input.category !== undefined) {
+        query = query.where('c.category', '=', input.category);
+      }
+      if (input.status !== undefined) {
+        query = query.where('c.status', '=', input.status);
+      }
+      if (input.month !== undefined) {
+        const range = monthDateRange(input.month);
+        query = query.where('c.expense_on', '>=', range.start).where('c.expense_on', '<', range.nextStart);
+      }
+      const claimOnlyRows = (await query.execute()) as unknown as Omit<
+        RawClaimRow,
+        'employee_name' | 'employee_erased_at'
+      >[];
+      const nameMap = await loadShiftVisibleEmployeeNames(
+        ctx.trx,
+        ctx.orgId,
+        claimOnlyRows.map((r) => r.legal_entity_id),
+      );
+      if (selfEmp) {
+        nameMap.set(selfEmp.id, selfEmp.display_name);
+      }
+      rawClaims = claimOnlyRows.map((r) => ({
+        ...r,
+        employee_name: nameMap.get(r.employee_id) ?? null,
+        employee_erased_at: null,
+      }));
+    }
+
     const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, role);
 
     const policyRows = await loadActivePolicyRows(
@@ -1733,7 +1914,7 @@ export const staffExpenseList = defineQuery({
     const deptNames = await loadDepartmentNameMap(
       ctx.trx,
       ctx.orgId,
-      rawClaims.map((r) => r.department_id),
+      [...new Set(rawClaims.map((r) => r.department_id).filter((id): id is string => id !== null))],
     );
     const locationLabels = await loadWorkLocationLabels(
       ctx.trx,
@@ -1810,6 +1991,24 @@ export const staffExpenseApprove = defineCommand({
       throw reviewQueueForbidden();
     }
 
+    // Non-locking pre-read to acquire lockEmployeeErasure BEFORE claim FOR UPDATE (prevents AB-BA deadlock with erasure).
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['id', 'employee_id', 'work_location_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+
+    if (!preRead) throw claimNotFound();
+    if (!isOwnerOrAdmin) {
+      if (preRead.work_location_id === null || !managedSet.has(preRead.work_location_id)) {
+        throw branchForbidden();
+      }
+    }
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+    await lockAndVerifyActiveEmployeeForReviewer(ctx.trx, ctx.orgId, preRead.employee_id, isOwnerOrAdmin);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim')
       .select([
@@ -1835,12 +2034,6 @@ export const staffExpenseApprove = defineCommand({
     }
     if (existing.status !== 'submitted') {
       throw invalidClaimState('Chỉ có thể duyệt đề nghị hoàn ứng đang ở trạng thái chờ duyệt');
-    }
-
-    await lockEmployeeErasure(ctx.trx, ctx.orgId, existing.employee_id);
-    const empRecord = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, existing.employee_id);
-    if (!empRecord || empRecord.erased_at !== null || empRecord.status !== 'active') {
-      throw employeeInactive();
     }
 
     const selfApproved = await assertStage6bNotSelfApprover(
@@ -1934,6 +2127,23 @@ export const staffExpenseReject = defineCommand({
     if (!isOwnerOrAdmin && managedSet.size === 0) {
       throw reviewQueueForbidden();
     }
+
+    // Non-locking pre-read to acquire lockEmployeeErasure BEFORE claim FOR UPDATE (consistent lock ordering).
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['id', 'employee_id', 'work_location_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+
+    if (!preRead) throw claimNotFound();
+    if (!isOwnerOrAdmin) {
+      if (preRead.work_location_id === null || !managedSet.has(preRead.work_location_id)) {
+        throw branchForbidden();
+      }
+    }
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim')
