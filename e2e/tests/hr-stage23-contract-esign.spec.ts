@@ -528,7 +528,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       const adminPage = await adminCtx.newPage();
       adminPage.on('pageerror', (err) => pageErrors.push(`adminPage: ${err.message}`));
       await signIn(adminPage, adminEmail);
-      await expect(adminPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+      await expect(adminPage).toHaveURL(new RegExp(`/${slug}/vy$`));
       const adminToken = await requireAccessToken(adminPage);
 
       await adminPage.goto(`/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);

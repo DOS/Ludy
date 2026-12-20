@@ -14,7 +14,7 @@ async function inboxWithProposal(page: import('@playwright/test').Page, name: st
   await page.goto('/');
   await signUp(page, newEmail(name));
   const slug = await createOrg(page, 'Công ty E2E');
-  await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
   await page.locator('input[type=file]').setInputFiles(INVOICE);
   await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
   return slug;

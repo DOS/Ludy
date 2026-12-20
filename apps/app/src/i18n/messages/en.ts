@@ -56456,10 +56456,42 @@ export const en = {
   },
   vyWorkspace: {
     title: '{name} Workspace',
-    activeStatus: '{name} (AI-Native Workspace) is active.',
     today: 'Today',
+    briefCard: {
+      greeting: {
+        morning: 'Good morning',
+        morningNamed: 'Good morning, {name}',
+        afternoon: 'Good afternoon',
+        afternoonNamed: 'Good afternoon, {name}',
+        evening: 'Good evening',
+        eveningNamed: 'Good evening, {name}',
+      },
+      detailedDashboard: 'Detailed dashboard',
+      collapse: 'Collapse today brief',
+      expand: 'Expand today brief',
+      loading: 'Loading today brief',
+      loadError: 'Could not load today items.',
+      day1Empty: 'Nothing waiting for you today.',
+      day1GuideLink: 'Open quick start guide',
+      day1TasksLink: 'Create your first task',
+      clearTodayWithTasks: 'No new items need your attention today. You have {count} open tasks.',
+      deterministicSummary: '{count} items need your review today.',
+    },
     tasksRail: {
       title: 'Tasks & Activity',
+      filterLabel: 'Filter tasks and activity',
+      tabs: {
+        all: 'All',
+        important: 'Important',
+        suggested: 'Suggested',
+        inProgress: 'In progress',
+      },
+      sections: {
+        important: 'Important',
+        inProgress: 'In progress',
+        suggested: 'Suggested',
+        tracking: 'Tracking',
+      },
       filters: {
         all: 'All',
         needsInput: 'Needs input',
