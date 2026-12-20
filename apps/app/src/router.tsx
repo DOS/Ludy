@@ -12,6 +12,7 @@ import { ScreenTitle } from './components/ui.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
+import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -1323,10 +1324,14 @@ const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcom
 // The bookings of the public booking page (#1320, #8185, #10658), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
 const CONTACT_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string } => ({
-  ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
-  ...(typeof search.contact === 'string' && CONTACT_TARGET_UUID_RE.test(search.contact) ? { contact: search.contact.toLowerCase() } : {}),
-});
+const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string; view?: string } => {
+  const view = normalizeCrmViewId(search.view);
+  return {
+    ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
+    ...(typeof search.contact === 'string' && CONTACT_TARGET_UUID_RE.test(search.contact) ? { contact: search.contact.toLowerCase() } : {}),
+    ...(view ? { view } : {}),
+  };
+};
 // The contacts of the CRM (#2228, #10565): the org's parties with search, filters and saved views.
 // Legacy ?c=<uuid> and ?contact=<uuid> links redirect to the dedicated Contact Detail page.
 const contactsRoute = createRoute({
@@ -1362,10 +1367,14 @@ const contactDetailRoute = createRoute({
   },
   component: ContactDetailPage,
 });
-const parseCompanyTargetSearch = (search: Record<string, unknown>): { c?: string; company?: string } => ({
-  ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
-  ...(typeof search.company === 'string' && CONTACT_TARGET_UUID_RE.test(search.company) ? { company: search.company.toLowerCase() } : {}),
-});
+const parseCompanyTargetSearch = (search: Record<string, unknown>): { c?: string; company?: string; view?: string } => {
+  const view = normalizeCrmViewId(search.view);
+  return {
+    ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
+    ...(typeof search.company === 'string' && CONTACT_TARGET_UUID_RE.test(search.company) ? { company: search.company.toLowerCase() } : {}),
+    ...(view ? { view } : {}),
+  };
+};
 // The companies, apart from the people (#2438, #10566): the same list with the kind fixed.
 // Legacy ?c=<uuid> and ?company=<uuid> links redirect to the dedicated Company Detail page.
 const companiesRoute = createRoute({
@@ -1408,11 +1417,15 @@ const DEAL_BOARD_TABS = new Set(['board', 'list', 'next', 'reports']);
 const dealsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'deals',
-  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports' } => ({
-    ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
-    ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
-    ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports'; view?: string } => {
+    const view = normalizeCrmViewId(search.view);
+    return {
+      ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
+      ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
+      ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
+      ...(view ? { view } : {}),
+    };
+  },
   loader: ({ params }) => {
     // Pipeline stages are bounded and shared by both board and list views on desktop and mobile.
     prefetchActiveOrg(params.slug, orpc.crm.pipeline.stages.queryOptions({ input: {} }));

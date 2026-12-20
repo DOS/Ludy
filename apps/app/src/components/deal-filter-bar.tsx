@@ -54,6 +54,7 @@ export function DealFilterBar({
   view,
   leading,
   extra,
+  onClearAll,
 }: {
   bar: DealFilterState;
   setBar: (next: DealFilterState) => void;
@@ -66,6 +67,8 @@ export function DealFilterBar({
   leading?: ReactNode;
   // Sits at the end of the unified toolbar strip ("Sửa giai đoạn" link, primary Add button).
   extra?: ReactNode;
+  // Optional override when clearing all filters should also reset sort and active saved view.
+  onClearAll?: () => void;
 }) {
   const t = useTranslations('deals');
   const filtered = dealFilterToAst(bar).all.length > 0;
@@ -117,7 +120,7 @@ export function DealFilterBar({
       role="search"
       aria-label={t('filters.label')}
       hasActiveFilters={filtered}
-      onClearAll={() => setBar(EMPTY_DEAL_FILTER)}
+      onClearAll={onClearAll ?? (() => setBar(EMPTY_DEAL_FILTER))}
       clearLabel={t('filters.clear')}
       search={
         <>
