@@ -758,7 +758,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
             <Body tone="muted">{t('meetings.detail.labels.offlineNote')}</Body>
           ) : null}
 
-          {labelsQuery.isPending && !isReadOnly && hasLiveDetail && displayLabels.length === 0 ? (
+          {labelsQuery.isPending && !isReadOnly && hasLiveDetail && hasValidUserId && displayLabels.length === 0 ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.detail.labels.loading')} />
               <Body tone="muted">{t('meetings.detail.labels.loading')}</Body>

@@ -668,14 +668,14 @@ describe('MeetingLabelsCard hardening (#11023)', () => {
     runtimeHarness.boundUserId = null;
     const driver = createCardDriver();
     activeDriver = driver;
-    let tree = driver.render(makeProps());
+    const tree = driver.render(makeProps());
     const chip = findPressableByA11yLabel(
       tree,
       t('meetings.detail.labels.quickPickA11y', { label: 'Họp tuần' }),
     );
     expect(chip).toBeDefined();
     (chip!.props['onPress'] as () => void)();
-    tree = await driver.settle();
+    await driver.settle();
     expect(actionsMock.addMeetingLabel).not.toHaveBeenCalled();
   });
 
