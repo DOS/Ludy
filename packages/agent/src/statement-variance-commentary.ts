@@ -79,9 +79,9 @@ const VI_HEDGE =
 const EN_HEDGE =
   /(?<![\p{L}])(?:suggest|suggested|consider|may|should|review|recommend|recommended|prioritize|verify|please\s+(?:review|verify)|worth)(?![\p{L}])/iu;
 
-const CURRENCY_NUMBER_RE = /(?<![A-Za-z0-9])(-)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
+const CURRENCY_NUMBER_RE = /(?<![A-Za-z0-9])([+-])?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
 const PREFIX_CURRENCY_NUMBER_RE =
-  /(?<![\p{L}\p{N}])(-)?(?:vnđ|vnd|₫)\s*(-)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
+  /(?<![\p{L}\p{N}])([+-])?(?:vnđ|vnd|₫)\s*(?:([+-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 const PERCENT_NUMBER_RE = /(?<![A-Za-z0-9])(-)?(\d+(?:[.,]\d+)?)\s*%/gu;
 const MOVER_CITATION_RE = /\b(b0[123])\s+(?:mã|code)\s+([0-9a-zA-Z]+)\b/giu;
 const SAYS_UP_RE = /(?<![\p{L}])(?:tăng|up|rose|rise|increased?|higher|grew)(?![\p{L}])/iu;

@@ -99,7 +99,7 @@ const ENGLISH_COMPANY_PREP_RE =
 const ENGLISH_COMPANY_SEGMENT_RE =
   /[,;|\n(:-]\s*[^,;|\n():/-]{1,80}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])\s*\)?/giu;
 const ENGLISH_COMPANY_TITLE_RE =
-  /(?<![\p{L}\p{N}])(?:[\p{Lu}][\p{L}\p{N}&.'-]{0,30}\s+){1,4}(?:[Cc][Oo]\.?\s*,?\s*[Ll][Tt][Dd]\.?|[Ll][Tt][Dd]\.?|[Ll]\.?[Ll]\.?[Cc]\.?|[Jj]\.?[Ss]\.?[Cc]\.?|[Cc][Oo][Rr][Pp]\.?|[Ii][Nn][Cc]\.?)(?![\p{L}\p{N}])/gu;
+  /(?<![\p{L}\p{N}])(?:[\p{Lu}][\p{L}\p{N}&.'-]{0,30}(?:,\s*|\s+)){1,4}(?:[Cc][Oo]\.?\s*,?\s*[Ll][Tt][Dd]\.?|[Ll][Tt][Dd]\.?|[Ll]\.?[Ll]\.?[Cc]\.?|[Jj]\.?[Ss]\.?[Cc]\.?|[Cc][Oo][Rr][Pp]\.?|[Ii][Nn][Cc]\.?)(?![\p{L}\p{N}])/gu;
 const ENGLISH_COMPANY_SUFFIX_RE =
   /(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])/giu;
 const INVOICE_REF_RE =
@@ -195,16 +195,16 @@ export function sanitizeCapitalizationDescription(
     .replace(CAP_RECLASS_TAG_RE, ' ')
     .replace(UUID_STRIP_RE, ' ')
     .replace(PLACEHOLDER_RE, ' ')
-    .replace(COMPANY_FRAGMENT_RE, ' ')
-    .replace(ENGLISH_COMPANY_START_RE, ' ')
-    .replace(ENGLISH_COMPANY_PREP_RE, ' ')
-    .replace(ENGLISH_COMPANY_SEGMENT_RE, ' ')
-    .replace(ENGLISH_COMPANY_TITLE_RE, ' ')
-    .replace(ENGLISH_COMPANY_SUFFIX_RE, ' ')
     .replace(INVOICE_REF_RE, ' ')
     .replace(TAX_LABEL_RE, ' ')
     .replace(BANK_LABEL_RE, ' ')
     .replace(ID_DOC_RE, ' ')
+    .replace(COMPANY_FRAGMENT_RE, ' ')
+    .replace(ENGLISH_COMPANY_PREP_RE, ' ')
+    .replace(ENGLISH_COMPANY_START_RE, ' ')
+    .replace(ENGLISH_COMPANY_SEGMENT_RE, ' ')
+    .replace(ENGLISH_COMPANY_TITLE_RE, ' ')
+    .replace(ENGLISH_COMPANY_SUFFIX_RE, ' ')
     .replace(FORMATTED_MONEY_RE, ' ')
     .replace(CURRENCY_AMOUNT_RE, ' ')
     .replace(LONG_DIGIT_RUN_RE, ' ')
@@ -302,7 +302,8 @@ function validateReason(
   if (
     HIDDEN.test(normalized) ||
     COMBINING_MARK.test(trimmed.normalize('NFC')) ||
-    FOREIGN_SCRIPT.test(trimmed)
+    FOREIGN_SCRIPT.test(trimmed) ||
+    MARKDOWN_FORMAT.test(normalized)
   ) {
     return 'FORMAT';
   }

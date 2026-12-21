@@ -135,6 +135,18 @@ describe('finance.supplier_risk_summary (#10814)', () => {
 
     expect(
       checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro VND +3 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tổng rủi ro ₫-2026 trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
         summary: 'Cần rà soát tổng rủi ro VND 7.200.000 trong kỳ 2026-07.',
       }).kind,
     ).toBe('summary');

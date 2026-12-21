@@ -89,6 +89,22 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     const safeWords = sanitizeCapitalizationDescription('Incorporation and Corporate registration fee');
     expect(safeWords).toContain('Incorporation');
     expect(safeWords).toContain('Corporate');
+
+    // Invoice numbers containing INC/JSC/LLC/LTD prefixes must be stripped completely (never leak digits).
+    const invInc = sanitizeCapitalizationDescription('Invoice INC-12345 - Purchase server');
+    expect(invInc).toBe('Purchase server');
+    expect(invInc).not.toContain('12345');
+
+    // Preposition-introduced vendor before a delimiter must preserve the leading asset description.
+    const prepBeforeDash = sanitizeCapitalizationDescription('Mua máy tính từ TechVision LLC - 50.000.000 VND');
+    expect(prepBeforeDash).toContain('Mua máy tính');
+    expect(prepBeforeDash).not.toContain('TechVision');
+    expect(prepBeforeDash).not.toContain('50.000.000');
+
+    // Trailing comma before English corporate suffix ("Acme, Inc.") must strip vendor name cleanly.
+    const commaInc = sanitizeCapitalizationDescription('Mua máy tính Acme, Inc.');
+    expect(commaInc).toBe('Mua máy tính');
+    expect(commaInc).not.toContain('Acme');
   });
 
   it('validates verdicts, TT45/TT96 useful-life month bounds, and advisory wording strictly', () => {
@@ -299,10 +315,14 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
       kind: 'none',
       code: 'CURRENCY',
     });
-    // Fullwidth dollar sign caught via NFKC normalization.
+    // Fullwidth dollar sign and fullwidth markdown caught via NFKC normalization.
     expect(checkReason('Gợi ý vốn hóa tài sản ký hiệu ＄ vào TK 211.')).toEqual({
       kind: 'none',
       code: 'CURRENCY',
+    });
+    expect(checkReason('Gợi ý ＊＊vốn hóa＊＊ tài sản vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'FORMAT',
     });
   });
 

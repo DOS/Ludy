@@ -891,8 +891,12 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     truncated = true;
     warnings.push(`Input exceeded ${GNT_MAX_LINES} lines and was truncated`);
   }
-  const lines = rawLines
-    .slice(0, GNT_MAX_LINES)
+  const boundedRawLines = rawLines.slice(0, GNT_MAX_LINES);
+  if (boundedRawLines.some((line) => line.length > GNT_MAX_LINE_CHARS)) {
+    truncated = true;
+    warnings.push(`One or more lines exceeded ${GNT_MAX_LINE_CHARS} characters and were truncated`);
+  }
+  const lines = boundedRawLines
     .map((line) => line.slice(0, GNT_MAX_LINE_CHARS).trim())
     .filter(Boolean);
 

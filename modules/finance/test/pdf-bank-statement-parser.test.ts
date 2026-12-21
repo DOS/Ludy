@@ -475,6 +475,60 @@ describe('pdf-bank-statement-parser', () => {
     expect(leadingRes.rows).toHaveLength(1);
     expect(leadingRes.rows[0]).toMatchObject({ credit: '35', debit: '', balance: '85' });
     expect(leadingRes.balanceVerified).toBe(true);
+
+    // Dated opening-balance header above the table must still be extracted so first-row mismatches are caught.
+    const datedOpeningMismatch = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      '01/09/2026 Opening Balance: 10,000',
+      'Date | Description | Debit | Credit | Balance',
+      '02/09/2026 | Deposit | 0 | 500 | 12,000',
+      '03/09/2026 | Deposit 2 | 0 | 500 | 12,500',
+    ].join('\n');
+    const datedOpenRes = parseBankStatementText(datedOpeningMismatch);
+    expect(datedOpenRes.openingBalance).toBe('10000');
+    expect(datedOpenRes.balanceVerified).toBe(false);
+    expect(datedOpenRes.balanceMismatchCount).toBe(1);
+
+    // Single-Amount column with detached minus sign ("- 45") must parse as DEBIT 45, never reversed as credit 45.
+    const singleAmountDetached = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Details  Amount  Balance',
+      '01/09/2026 Fee - 45 955',
+      'Closing Balance: 955',
+    ].join('\n');
+    const singleDetRes = parseBankStatementText(singleAmountDetached);
+    expect(singleDetRes.rows).toHaveLength(1);
+    expect(singleDetRes.rows[0]).toMatchObject({ debit: '45', credit: '', balance: '955' });
+    expect(singleDetRes.balanceVerified).toBe(true);
+
+    // Newest-first small-balance statement (< 100 VND) must keep both rows and verify chronologically.
+    const newestFirstSmall = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 50',
+      'Date  Details  Debit  Credit  Balance',
+      '02/09/2026 Interest 2 0 10 95',
+      '01/09/2026 Interest 1 0 35 85',
+      'Closing Balance: 95',
+    ].join('\n');
+    const smallRevRes = parseBankStatementText(newestFirstSmall);
+    expect(smallRevRes.rows).toHaveLength(2);
+    expect(smallRevRes.skippedRowCount).toBe(0);
+    expect(smallRevRes.balanceVerified).toBe(true);
+
+    // Balance header mentioning a day ("ngay 01 thang 09") with no amount must not extract "1" as balance.
+    const dayPhraseHeader = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky ngay 01 thang 09',
+      'Ngay GD | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 0 | 500.000 | 1.500.000 | Thu tien',
+      '02/09/2026 | 200.000 | 0 | 1.300.000 | Chi tien',
+    ].join('\n');
+    expect(parseBankStatementText(dayPhraseHeader).openingBalance).toBeNull();
   });
 
   it('gates balanceVerified strictly on non-truncated, zero skipped rows, non-null balances, and full transition coverage (#11043)', () => {

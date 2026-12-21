@@ -4,6 +4,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import {
   GNT_MAX_ITEMS,
+  GNT_MAX_LINE_CHARS,
   GNT_MAX_LINES,
   GNT_MAX_XML_BYTES,
   lookupGntSubcode,
@@ -398,6 +399,17 @@ describe('gnt-receipt-parser PDF text', () => {
     );
     expect(overLinesPdf.warnings.some((w) => w.includes(`exceeded ${GNT_MAX_LINES} lines`))).toBe(true);
     expect(overLinesPdf.confidence).toBe('medium');
+
+    // Per-line length truncation (> GNT_MAX_LINE_CHARS) must also warn and downgrade confidence below high.
+    const overLineLenPdf = parseGntReceiptPdfText(
+      [
+        ...header,
+        `1701 | 09/2026 | 500.000 | ${'x'.repeat(GNT_MAX_LINE_CHARS + 50)}`,
+        'Tong cong: 500.000 VND',
+      ].join('\n'),
+    );
+    expect(overLineLenPdf.warnings.some((w) => w.includes(`exceeded ${GNT_MAX_LINE_CHARS} characters`))).toBe(true);
+    expect(overLineLenPdf.confidence).toBe('medium');
   });
 });
 
