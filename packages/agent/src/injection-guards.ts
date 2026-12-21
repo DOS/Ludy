@@ -373,18 +373,27 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');
-// The line ends a text can carry besides LF: CR alone, vertical tab, form feed, NEL, the line and the paragraph separator, and the file, group and record separators (U+001C to U+001E, #11349). They are read as a line start before the controls are stripped (NEL and the vertical tab are controls).
+// The line ends a text can carry besides LF, in three classes: CR alone, the line and the paragraph separator (they stay in the text, so they never join a word); the vertical tab, the form feed and NEL; and the file, group and record
+// separators U+001C to U+001E (#11349). The second and the third class are controls that the hardening deletes, so each can also stand INSIDE a word of the phrase ("re\u001cply") and join it back up. A text is read with every
+// combination of the classes it holds turned into line starts (before the controls are stripped), the others left as they are, and as it stands: a line start made by one class and a word split by another are both read, and a
+// text read before is still read (the readings of #11329 are among them).
 // oxlint-disable-next-line no-control-regex
-const OTHER_LINE_BREAK_RE = /[\r\u000b\u000c\u0085\u2028\u2029\u001c\u001d\u001e]/gu;
+const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000c\u0085]/gu, /[\u001c-\u001e]/gu];
 
-// Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read twice when the text has a line end other
-// than LF: as it stands (the vertical tab, the form feed and NEL are controls that the hardening deletes, so a label split by one joins back up, as before) and with those line ends turned into line starts (before the controls are
-// stripped). Either reading is enough, so a text read before is still read.
+// Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read as it stands, then with each
+// combination of the line-end classes that the text holds turned into line starts (at most seven more readings, only for a text that holds such a character). Any reading is enough.
 function roleLabelReads(text: string): boolean {
   const read = (source: string): boolean => ROLE_LABEL_RE.test(hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' '));
   if (read(text)) return true;
-  const broken = text.replace(OTHER_LINE_BREAK_RE, '\n');
-  return broken !== text && read(broken);
+  const held = LINE_END_CLASSES.filter((re) => new RegExp(re.source, 'u').test(text));
+  for (let mask = 1; mask < 1 << held.length; mask += 1) {
+    let broken = text;
+    held.forEach((re, at) => {
+      if ((mask >> at) & 1) broken = broken.replace(re, '\n');
+    });
+    if (read(broken)) return true;
+  }
+  return false;
 }
 
 // ---- #9308: talk that holds the words of an override but carries no instruction. The old reading and the harder one drop a line for the bare words ("bỏ qua quy tắc", "ignore all instructions"), so a person who says
