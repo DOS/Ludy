@@ -120,6 +120,7 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuer(ISSUER)
+      .setAudience('authenticated')
       .setSubject(who.subject)
       .setIssuedAt()
       .setExpirationTime('1h')
@@ -138,7 +139,7 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
       'content-type': 'application/json',
     };
     if (orgSlug) headers['x-org-slug'] = orgSlug;
-    const res = await app.request(`/api/v1/rpc/${path}`, {
+    const res = await app.request(`/api/rpc/${path}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ json: json ?? {} }),
