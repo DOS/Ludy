@@ -24,6 +24,7 @@ import { checkPartyFields, memberProfiles } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { ensureStages } from './deals.ts';
+import { loadOrgBaseCurrency } from './org-currency.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -778,6 +779,8 @@ export const dealImportCsv = defineCommand({
         }
       }
 
+      const baseCurrency = await loadOrgBaseCurrency(ctx);
+
       await ctx.trx
         .insertInto('ludy_crm.deal')
         .values(
@@ -787,6 +790,7 @@ export const dealImportCsv = defineCommand({
             party_id: d.partyId,
             title: d.title,
             amount: d.amount,
+            currency: baseCurrency,
             stage_id: d.stage.id,
             sort_key: sortKeyByDealId.get(d.id) as string,
             expected_close: d.expectedClose,

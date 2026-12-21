@@ -60,6 +60,7 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
@@ -194,85 +195,8 @@ import {
   type VoiceCueDraftedResult,
 } from './model.ts';
 
-function isShareTitleWhitespaceControl(code: number): boolean {
-  return (
-    code === 0x09 ||
-    code === 0x0a ||
-    code === 0x0b ||
-    code === 0x0c ||
-    code === 0x0d ||
-    code === 0x85 ||
-    code === 0x2028 ||
-    code === 0x2029
-  );
-}
-
-function isShareTitleStrippedInvisible(code: number): boolean {
-  return (
-    code <= 0x1f ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0x00ad ||
-    code === 0x034f ||
-    code === 0x061c ||
-    code === 0x115f ||
-    code === 0x1160 ||
-    (code >= 0x180b && code <= 0x180e) ||
-    (code >= 0x200b && code <= 0x200f) ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x206f) ||
-    code === 0x2800 ||
-    code === 0x3164 ||
-    (code >= 0xfe00 && code <= 0xfe0f) ||
-    code === 0xfeff ||
-    code === 0xffa0 ||
-    (code >= 0xfff9 && code <= 0xfffb)
-  );
-}
-
-function isShareTitleStrippedSurrogatePair(high: number, low: number): boolean {
-  if (high === 0xdb40) {
-    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
-  }
-  if (high === 0xd834) {
-    return low >= 0xdd73 && low <= 0xdd7a;
-  }
-  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
-}
-
 export function sanitizeMeetingShareTitle(raw: unknown): string {
-  if (typeof raw !== 'string' || raw.length === 0) return '';
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 < raw.length) {
-        const next = raw.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          if (!isShareTitleStrippedSurrogatePair(code, next)) {
-            out += raw.slice(i, i + 2);
-          }
-          i += 1;
-        }
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      continue;
-    }
-    if (isShareTitleWhitespaceControl(code)) {
-      out += ' ';
-      continue;
-    }
-    if (isShareTitleStrippedInvisible(code)) {
-      continue;
-    }
-    out += raw.charAt(i);
-  }
-  return out
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return sanitizeHermesDisplayLine(raw);
 }
 
 interface MeetingDetailScreenProps {

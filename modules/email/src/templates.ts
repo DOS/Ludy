@@ -32,13 +32,17 @@ import {
   allStarterTemplates,
   allowedFieldsFor,
   builtinTemplateFor,
+  defaultQcLabelForPack,
   hashTemplateContent,
   lintEmailTemplate,
   renderEmailTemplate,
   resolveCampaignUtmParams,
+  resolveEmailDefaultPublicUrl,
   sampleMergeFields,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
+import { readOrgEmailLocale } from './org-locale.ts';
+import { deploymentPublicUrl } from './settings.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -451,10 +455,17 @@ export const emailTemplatePublish = defineCommand({
       throw new DomainError('TEMPLATE_LINT_FAILED', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
-    // Publish persists a deterministic archival plain-text snapshot using canonical brand/URL defaults; runtime senders
+    const orgLocale = await readOrgEmailLocale(ctx);
+    // Publish persists a deterministic archival plain-text snapshot using org-pack/deployment URL defaults; runtime senders
     // resolve blocks via email.template.resolve and re-render with live org, deployment BRAND_NAME/PUBLIC_URL, and recipient fields.
-    const basePreviewFields = sampleMergeFields(tenant?.name ?? 'Ludy', 'Ludy', 'https://ludy.vn');
+    const defaultPublicUrl = resolveEmailDefaultPublicUrl({
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
+    const basePreviewFields = sampleMergeFields(orgLocale.name ?? 'Ludy', 'Ludy', defaultPublicUrl, {
+      locale: row.locale,
+      localizationPack: orgLocale.localizationPack,
+    });
     const previewFields =
       row.kind === 'transactional' && row.slot === null
         ? withCustomApiTemplateSampleFields(basePreviewFields, row.subject, row.preheader, blocks)
@@ -468,6 +479,12 @@ export const emailTemplatePublish = defineCommand({
         blocks,
       },
       previewFields,
+      undefined,
+      {
+        localizationPack: orgLocale.localizationPack,
+        countryCode: orgLocale.countryCode,
+        publicUrl: defaultPublicUrl,
+      },
     );
     const textBody = rendered.text.trim().length > 0 ? rendered.text : row.subject.trim();
     const contentSha256 = hashTemplateContent({
@@ -609,9 +626,27 @@ export const emailTemplateStarters = defineQuery({
   name: 'email.template.starters',
   input: zEmailStarterTemplateListInput,
   access: MEMBERS,
-  handler: async (_ctx, input): Promise<EmailStarterTemplateList> => ({
-    starters: allStarterTemplates(input),
-  }),
+  handler: async (ctx, input): Promise<EmailStarterTemplateList> => {
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const settingRow = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select('qc_label_enabled')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const qcLabelEnabled = settingRow ? settingRow.qc_label_enabled : defaultQcLabelForPack(orgLocale.localizationPack);
+    const publicUrl = resolveEmailDefaultPublicUrl({
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
+    return {
+      starters: allStarterTemplates({
+        ...input,
+        localizationPack: orgLocale.localizationPack,
+        publicUrl,
+        qcLabelEnabled,
+      }),
+    };
+  },
 });
 
 export const emailTemplateGet = defineQuery({
@@ -699,18 +734,26 @@ export const emailTemplatePreviewHtml = defineQuery({
   input: z.strictObject({
     target: zEmailPreviewTicketInput,
     brandName: z.string().trim().min(1).max(120).default('Ludy'),
-    publicUrl: z.string().trim().min(1).max(340).default('https://ludy.vn'),
+    publicUrl: z.string().trim().min(1).max(340).optional(),
   }),
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ subject: string; html: string; text: string; blockRemoteImages?: boolean }> => {
     if (input.target.source !== 'campaign' && ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem trước mẫu email');
     }
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
-    const fields = sampleMergeFields(tenant?.name ?? input.brandName, input.brandName, input.publicUrl);
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const resolvedPublicUrl = resolveEmailDefaultPublicUrl({
+      explicitPublicUrl: input.publicUrl,
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
 
     if (input.target.source === 'builtin') {
       const spec = builtinTemplateFor(input.target.slot, input.target.locale);
+      const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+        locale: input.target.locale,
+        localizationPack: orgLocale.localizationPack,
+      });
       const rendered = renderEmailTemplate({ kind: 'transactional', ...spec }, fields);
       return { subject: rendered.subject, html: rendered.html, text: rendered.text };
     }
@@ -738,6 +781,10 @@ export const emailTemplatePreviewHtml = defineQuery({
         .where('c.id', '=', input.target.campaignId)
         .executeTakeFirst();
       if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+      const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+        locale: campaign.locale,
+        localizationPack: orgLocale.localizationPack,
+      });
       const utmParams = resolveCampaignUtmParams(
         {
           name: campaign.name,
@@ -760,7 +807,13 @@ export const emailTemplatePreviewHtml = defineQuery({
         },
         { ...fields, topic_name: campaign.topic_name },
         undefined,
-        { utm: utmParams },
+        {
+          utm: utmParams,
+          localizationPack: orgLocale.localizationPack,
+          countryCode: orgLocale.countryCode,
+          legalAddress: orgLocale.address,
+          publicUrl: resolvedPublicUrl,
+        },
       );
       // A draft an AI app wrote loads no remote image in the preview (the page's CSP follows this flag).
       return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(campaign.ai_drafted ? { blockRemoteImages: true } : {}) };
@@ -793,6 +846,10 @@ export const emailTemplatePreviewHtml = defineQuery({
       blocks = parseBlocks(versionRow.blocks);
     }
 
+    const fields = sampleMergeFields(orgLocale.name ?? input.brandName, input.brandName, resolvedPublicUrl, {
+      locale: template.locale,
+      localizationPack: orgLocale.localizationPack,
+    });
     const rendered = renderEmailTemplate(
       {
         kind: template.kind,
@@ -802,6 +859,13 @@ export const emailTemplatePreviewHtml = defineQuery({
         blocks,
       },
       fields,
+      undefined,
+      {
+        localizationPack: orgLocale.localizationPack,
+        countryCode: orgLocale.countryCode,
+        legalAddress: orgLocale.address,
+        publicUrl: resolvedPublicUrl,
+      },
     );
     // A template an AI app wrote loads no remote image in the preview either (the page's CSP follows this flag).
     return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(template.ai_drafted ? { blockRemoteImages: true } : {}) };

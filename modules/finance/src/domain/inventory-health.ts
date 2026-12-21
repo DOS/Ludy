@@ -20,7 +20,7 @@ import {
   type StockCostingMethod,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { canonical } from './money.ts';
+import { canonical, minorUnitStep, minorUnits } from './money.ts';
 import { monthEnd } from './stock-close.ts';
 import { previousMonth } from './stock-cost.ts';
 
@@ -35,7 +35,6 @@ export const INVENTORY_AGING_DEAD_DAYS = 180;
 type Dec = InstanceType<typeof Decimal>;
 
 const ZERO: Dec = money('0');
-const ONE: Dec = money(INVENTORY_GL_SUBLEDGER_TOLERANCE_VND);
 const HUNDRED: Dec = money('100');
 const DAY_MS = 86_400_000;
 
@@ -84,6 +83,7 @@ export interface BuildInventoryHealthInput {
   readonly slowDeadLimit?: number | undefined;
   readonly negativeLimit?: number | undefined;
   readonly unpricedLimit?: number | undefined;
+  readonly bookCurrency?: string | undefined;
 }
 
 function parseIsoDateUtcMs(iso: string): number {
@@ -227,6 +227,9 @@ function resolveEstimatedUnitCost(
 export function buildInventoryHealthWorkbench(
   input: BuildInventoryHealthInput,
 ): FinanceInventoryHealthOut {
+  const bookCurrency = (input.bookCurrency ?? 'VND').trim().toUpperCase();
+  const bookScale = minorUnits(bookCurrency);
+  const reconciliationTolerance = money(minorUnitStep(bookCurrency));
   const slowDeadLimit = Math.min(
     Math.max(1, Math.trunc(input.slowDeadLimit ?? INVENTORY_HEALTH_SLOW_DEAD_MAX)),
     INVENTORY_HEALTH_SLOW_DEAD_MAX,
@@ -334,7 +337,7 @@ export function buildInventoryHealthWorkbench(
       const estCostDec = resolveEstimatedUnitCost(sku.lastReceiptUnitCost, sku.unitCost);
       const estUnderstatedDec =
         estCostDec !== null
-          ? shortfallDec.times(estCostDec).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          ? shortfallDec.times(estCostDec).toDecimalPlaces(bookScale, Decimal.ROUND_HALF_UP)
           : ZERO;
       totalEstimatedUnderstatedCogsDec = totalEstimatedUnderstatedCogsDec.plus(estUnderstatedDec);
 
@@ -419,14 +422,14 @@ export function buildInventoryHealthWorkbench(
 
   // 5. GL 156 tie-out & DIO
   const reconciliationGap156Dec = gl156Dec.minus(subledger156Dec);
-  const glSubledgerMismatch = reconciliationGap156Dec.abs().gte(ONE);
+  const glSubledgerMismatch = reconciliationGap156Dec.abs().gte(reconciliationTolerance);
   const glInventoryGrossStr = roundMoney(glInventoryGrossDec);
   const periodCogsStr = roundMoney(periodCogsDec);
   const dioDays = computeDioDays(glInventoryGrossStr, periodCogsStr, input.periodDays);
 
   // 6. COGS valuation health
   const unclosedMonths = [...input.unclosedMonths].sort(compareStrings);
-  const unpostedProvisionalCogsStr = roundMoney(money(input.unpostedProvisionalCogsVnd), 0);
+  const unpostedProvisionalCogsStr = roundMoney(money(input.unpostedProvisionalCogsVnd), bookScale);
   const waitingShortage1381Str = roundMoney(waitingShortage1381Dec);
   const cogsStatus = evaluateCogsHealthStatus({
     negativeStockCount: negativeCandidates.length,

@@ -160,4 +160,37 @@ describe('computeDealAnalytics', () => {
       { name: 'Thua', current: 3, reached: 3, reachedAmount: '4500000', prev: null },
     ]);
   });
+
+  it('defaults to VND and propagates USD base currency with other-currency exclusion metadata (#11193)', () => {
+    const defaultResult = computeDealAnalytics({
+      days: 90,
+      stages,
+      stageTotals: [],
+      lostReasons: [],
+      avgCycleDaysRaw: null,
+    });
+    expect(defaultResult.currency).toBe('VND');
+    expect(defaultResult.otherCurrencyCount).toBe(0);
+    expect(defaultResult.otherCurrencies).toEqual([]);
+
+    const usdResult = computeDealAnalytics({
+      days: 90,
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR', 'VND'],
+      stages,
+      stageTotals: [
+        { stage_id: 's1', n: 1, amount: '1250.50' },
+        { stage_id: 's4', n: 1, amount: '3500.25' },
+      ],
+      lostReasons: [],
+      avgCycleDaysRaw: '5.5',
+    });
+    expect(usdResult.currency).toBe('USD');
+    expect(usdResult.otherCurrencyCount).toBe(2);
+    expect(usdResult.otherCurrencies).toEqual(['EUR', 'VND']);
+    expect(usdResult.totalAmount).toBe('4750.75');
+    expect(usdResult.openAmount).toBe('1250.5');
+    expect(usdResult.wonAmount).toBe('3500.25');
+  });
 });

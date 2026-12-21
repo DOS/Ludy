@@ -77,6 +77,7 @@ import {
   type OrgMemberSummary,
   type TrackerTermValidationError,
 } from './model.ts';
+import { isCombiningMarkCodePoint } from './hermes-unicode.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 
 export interface MeetingInsightsViewProps {
@@ -108,7 +109,8 @@ function takeCodePoints(input: string, maxCodePoints: number, maxTrailingMarks =
   let endIndex = 0;
   for (const ch of input) {
     if (count >= maxCodePoints) {
-      if (trailingMarks < maxTrailingMarks && /\p{M}/u.test(ch)) {
+      const cp = ch.codePointAt(0);
+      if (trailingMarks < maxTrailingMarks && cp !== undefined && isCombiningMarkCodePoint(cp)) {
         trailingMarks += 1;
         endIndex += ch.length;
         continue;

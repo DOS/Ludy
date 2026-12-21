@@ -42,10 +42,11 @@ const GROUPED_THOUSANDS = /^\d{1,3}(,\d{3})+(\.\d+)?$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})/;
 const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/;
 
-export function normalizeCurrencyCode(raw: unknown): string | null {
+export function normalizeCurrencyCode(raw: unknown, bookCurrency: string = BOOK_CURRENCY): string | null {
   if (typeof raw !== 'string') return null;
   const code = raw.trim().toUpperCase();
-  if (!ISO_CURRENCY.test(code) || code === BOOK_CURRENCY) return null;
+  const book = bookCurrency.trim().toUpperCase();
+  if (!ISO_CURRENCY.test(code) || code === book) return null;
   return code;
 }
 

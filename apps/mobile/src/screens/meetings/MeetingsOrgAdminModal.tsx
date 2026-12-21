@@ -45,6 +45,11 @@ import {
   updateOrgGlossaryTerm,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import {
+  hasLoneSurrogate,
+  hasStrippedDisplayChar,
+  sanitizeHermesDisplayLine,
+} from './hermes-unicode.ts';
 import { clearRevokedMeetingsQueries, safeMeetingErrorKey } from './model.ts';
 import {
   canManageOrgMeetingsAdmin,
@@ -87,26 +92,11 @@ interface FeedbackNotice {
   text: string;
 }
 
-const LONE_SURROGATE_SOURCE =
-  '[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]';
-const LONE_SURROGATE_RE = new RegExp(LONE_SURROGATE_SOURCE, 'g');
-const LONE_SURROGATE_TEST_RE = new RegExp(LONE_SURROGATE_SOURCE);
-const STRIP_ADMIN_DISPLAY_CHARS_SOURCE =
-  '[\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u180b-\\u180e\\u2800\\u3164\\uffa0\\u{e0000}-\\u{e007f}]';
-const STRIP_ADMIN_DISPLAY_CHARS_RE = new RegExp(STRIP_ADMIN_DISPLAY_CHARS_SOURCE, 'gu');
-const STRIP_ADMIN_DISPLAY_CHARS_TEST_RE = new RegExp(STRIP_ADMIN_DISPLAY_CHARS_SOURCE, 'u');
 const ADMIN_ISO_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 
 export function sanitizeAdminDisplayText(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\r\n\t\u0085\u2028\u2029]+/gu, ' ')
-    .replace(STRIP_ADMIN_DISPLAY_CHARS_RE, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return sanitizeHermesDisplayLine(raw);
 }
 
 export function clampGlossaryCapacityNow(count: number): number {
@@ -115,11 +105,7 @@ export function clampGlossaryCapacityNow(count: number): number {
 }
 
 export function formatAdminDateTime(iso: string, locale: Locale): string {
-  if (
-    typeof iso !== 'string' ||
-    LONE_SURROGATE_TEST_RE.test(iso) ||
-    STRIP_ADMIN_DISPLAY_CHARS_TEST_RE.test(iso)
-  ) {
+  if (typeof iso !== 'string' || hasLoneSurrogate(iso) || hasStrippedDisplayChar(iso)) {
     return '-';
   }
   const trimmed = iso.trim();

@@ -5,14 +5,20 @@ import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEmailApiContactsCurlSnippet,
+  buildEmailApiContactsPythonSnippet,
   buildEmailApiContactsTypeScriptSnippet,
   buildEmailApiCurlSnippet,
   buildEmailApiDiscoveryCurlSnippet,
+  buildEmailApiDiscoveryPythonSnippet,
   buildEmailApiDiscoveryTypeScriptSnippet,
   buildEmailApiMessageStatusCurlSnippet,
+  buildEmailApiMessageStatusPythonSnippet,
   buildEmailApiMessageStatusTypeScriptSnippet,
+  buildEmailApiOpenApiUrl,
+  buildEmailApiPythonSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
+  buildWebhookHmacPythonSnippet,
   buildWebhookHmacVerifySnippet,
   buildWebhookHmacWebCryptoSnippet,
   resolveEmailApiOrigin,
@@ -102,16 +108,20 @@ describe('expanded Email API v1.2 snippet builders (#10874)', () => {
     variables: { order_id: 'ORD-77' },
   });
 
-  it('generates cURL and TypeScript snippets across Send, Status, Discovery, Contacts, and Webhook HMAC with zero hardcoded domains or secrets', () => {
+  it('generates cURL, TypeScript, and Python snippets across Send, Status, Discovery, Contacts, and Webhook HMAC with zero hardcoded domains or secrets', () => {
     const snippets = [
       buildEmailApiCurlSnippet({ origin, payload }),
       buildEmailApiTypeScriptSnippet({ origin, payload }),
+      buildEmailApiPythonSnippet({ origin, payload }),
       buildEmailApiMessageStatusCurlSnippet(origin),
       buildEmailApiMessageStatusTypeScriptSnippet(origin),
+      buildEmailApiMessageStatusPythonSnippet(origin),
       buildEmailApiDiscoveryCurlSnippet(origin),
       buildEmailApiDiscoveryTypeScriptSnippet(origin),
+      buildEmailApiDiscoveryPythonSnippet(origin),
       buildEmailApiContactsCurlSnippet(origin),
       buildEmailApiContactsTypeScriptSnippet(origin),
+      buildEmailApiContactsPythonSnippet(origin),
     ];
 
     for (const code of snippets) {
@@ -121,27 +131,104 @@ describe('expanded Email API v1.2 snippet builders (#10874)', () => {
       expect(code).not.toContain('whsec_');
     }
 
-    expect(snippets[2]).toContain('/api/v1/email/messages/<message_id>');
-    expect(snippets[3]).toContain('/api/v1/email/messages/');
-    expect(snippets[4]).toContain('/api/v1/email/templates');
-    expect(snippets[4]).toContain('/api/v1/email/domains');
-    expect(snippets[5]).toContain('/api/v1/email/templates');
-    expect(snippets[5]).toContain('/api/v1/email/domains');
+    expect(buildEmailApiOpenApiUrl(origin)).toBe(`${origin}/api/email/openapi.json`);
+    expect(snippets[2]).toContain('urllib.request.Request');
+    expect(snippets[2]).toContain("os.environ['LUDY_API_KEY']");
+    expect(snippets[2]).toContain('ensure_ascii=False');
+    expect(snippets[11]).toContain('ensure_ascii=False');
+    expect(snippets[3]).toContain('/api/v1/email/messages/<message_id>');
+    expect(snippets[4]).toContain('/api/v1/email/messages/');
+    expect(snippets[5]).toContain('/api/v1/email/messages/');
+    expect(snippets[6]).toContain('/api/v1/email/templates');
+    expect(snippets[6]).toContain('/api/v1/email/domains');
+    expect(snippets[7]).toContain('/api/v1/email/templates');
+    expect(snippets[7]).toContain('/api/v1/email/domains');
+    expect(snippets[8]).toContain('/api/v1/email/templates');
+    expect(snippets[8]).toContain('/api/v1/email/domains');
 
-    for (const contactsSnippet of [snippets[6]!, snippets[7]!]) {
+    for (const contactsSnippet of [snippets[9]!, snippets[10]!, snippets[11]!]) {
       expect(contactsSnippet).toContain('/api/v1/email/contacts/upsert');
       expect(contactsSnippet).toContain('/api/v1/email/subscriptions');
       expect(contactsSnippet).toContain('/api/v1/email/audiences/');
       expect(contactsSnippet).toContain('/api/v1/email/sequences/');
     }
 
-    const nodeHmac = buildWebhookHmacVerifySnippet();
-    const webCryptoHmac = buildWebhookHmacWebCryptoSnippet();
+    const nodeHmac = buildWebhookHmacVerifySnippet(origin);
+    const webCryptoHmac = buildWebhookHmacWebCryptoSnippet(origin);
+    const pythonHmac = buildWebhookHmacPythonSnippet(origin);
+    expect(nodeHmac).toContain(origin);
     expect(nodeHmac).toContain('timingSafeEqual');
     expect(nodeHmac).not.toContain('whsec_');
+    expect(nodeHmac).not.toMatch(/ludy\.(vn|so)/i);
+    expect(webCryptoHmac).toContain(origin);
     expect(webCryptoHmac).toContain('crypto.subtle.importKey');
     expect(webCryptoHmac).toContain("signatureHeader.split(',')");
     expect(webCryptoHmac).not.toContain('whsec_');
+    expect(pythonHmac).toContain(origin);
+    expect(pythonHmac).toContain('hmac.compare_digest');
+    expect(pythonHmac).toContain('timestamp.isascii()');
+    expect(pythonHmac).toContain('len(candidate) != 64');
+    expect(pythonHmac).toContain('LUDY_EMAIL_WEBHOOK_SECRET');
+    expect(pythonHmac).not.toContain('whsec_');
+  });
+
+  it('resolves active dual-domain runtime API origin for app.ludy.so -> api.ludy.so, app.ludy.vn -> api.ludy.vn, and self-hosted origins (#11196)', async () => {
+    const prevWindow = globalThis.window;
+    try {
+      const cases = [
+        {
+          pageOrigin: 'https://app.ludy.so',
+          viteApiUrl: 'https://api.ludy.vn',
+          viteAliases: 'https://app.ludy.so=https://api.ludy.so',
+          expectedApi: 'https://api.ludy.so',
+        },
+        {
+          pageOrigin: 'https://app.ludy.vn',
+          viteApiUrl: 'https://api.ludy.vn',
+          viteAliases: 'https://app.ludy.so=https://api.ludy.so',
+          expectedApi: 'https://api.ludy.vn',
+        },
+        {
+          pageOrigin: 'https://mail.acme.example',
+          viteApiUrl: '',
+          viteAliases: '',
+          expectedApi: 'https://mail.acme.example',
+        },
+      ] as const;
+
+      for (const tc of cases) {
+        vi.resetModules();
+        vi.stubEnv('VITE_API_URL', tc.viteApiUrl);
+        vi.stubEnv('VITE_API_URL_ALIASES', tc.viteAliases);
+        Object.defineProperty(globalThis, 'window', {
+          value: { location: { origin: tc.pageOrigin } },
+          configurable: true,
+        });
+        const mod = await import('../src/lib/email-api-snippets.ts');
+        const resolved = mod.resolveEmailApiOrigin();
+        expect(resolved, tc.pageOrigin).toBe(tc.expectedApi);
+        expect(mod.buildEmailApiOpenApiUrl(resolved), tc.pageOrigin).toBe(`${tc.expectedApi}/api/email/openapi.json`);
+        expect(mod.buildEmailApiCurlSnippet({ origin: resolved, payload }), tc.pageOrigin).toContain(
+          `${tc.expectedApi}/api/v1/email/send`,
+        );
+        expect(mod.buildEmailApiTypeScriptSnippet({ origin: resolved, payload }), tc.pageOrigin).toContain(
+          `${tc.expectedApi}/api/v1/email/send`,
+        );
+        expect(mod.buildEmailApiPythonSnippet({ origin: resolved, payload }), tc.pageOrigin).toContain(
+          `${tc.expectedApi}/api/v1/email/send`,
+        );
+        expect(mod.buildWebhookHmacVerifySnippet(resolved), tc.pageOrigin).toContain(tc.expectedApi);
+        expect(mod.buildWebhookHmacPythonSnippet(resolved), tc.pageOrigin).toContain(tc.expectedApi);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      if (prevWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+      }
+      vi.resetModules();
+    }
   });
 });
 

@@ -434,6 +434,10 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
   access: EDITORS,
   handler: async (ctx, input: RecurringSalesInvoiceCreateInput): Promise<RecurringSalesInvoice> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
+    const currency = (input.currency ?? 'VND').trim().toUpperCase();
+    if (currency !== 'VND') {
+      throw new DomainError('UNSUPPORTED_CURRENCY', 422, 'Hóa đơn bán hàng định kỳ hiện chỉ hỗ trợ tiền tệ VND', { currency });
+    }
     const endDate = input.endDate ?? null;
     if (endDate !== null && endDate < input.startDate) {
       throw new DomainError('RECURRING_SALES_DATE_RANGE', 422, 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu');
@@ -513,6 +517,10 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
   target: (input) => ({ type: 'finance.recurring_sales_invoice', id: input.id }),
   handler: async (ctx, input: RecurringSalesInvoiceUpdateInput): Promise<RecurringSalesInvoice> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
+    const currency = (input.currency ?? 'VND').trim().toUpperCase();
+    if (currency !== 'VND') {
+      throw new DomainError('UNSUPPORTED_CURRENCY', 422, 'Hóa đơn bán hàng định kỳ hiện chỉ hỗ trợ tiền tệ VND', { currency });
+    }
     const endDate = input.endDate ?? null;
     if (endDate !== null && endDate < input.startDate) {
       throw new DomainError('RECURRING_SALES_DATE_RANGE', 422, 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu');

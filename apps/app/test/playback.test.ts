@@ -16,6 +16,12 @@ describe('the speeds', () => {
     expect(PLAYBACK_RATES.map(rateLabel)).toEqual(['1x', '1.25x', '1.5x', '2x']);
   });
 
+  it('falls back to default rate label for invalid runtime rates', () => {
+    for (const bad of [0, 3, Number.NaN, Number.POSITIVE_INFINITY, 'bad', undefined]) {
+      expect(rateLabel(bad as unknown as typeof DEFAULT_RATE), String(bad)).toBe('1x');
+    }
+  });
+
   it('read a stored or typed value only when it is one of them', () => {
     expect(asRate('1.5')).toBe(1.5);
     expect(asRate(2)).toBe(2);
@@ -38,6 +44,14 @@ describe('the speed kept in the browser', () => {
     expect(() => storeRate(2, { getItem: () => null, setItem: () => { throw new Error('quota'); } })).not.toThrow();
     expect(() => storeRate(2, null)).not.toThrow();
   });
+
+  it('ignores invalid runtime rates without writing to storage', () => {
+    const s = store({ 'ludy.meetings.playbackRate': '1.5' });
+    for (const bad of [0, -1, 3, Number.NaN, 'abc', undefined, null]) {
+      storeRate(bad as unknown as typeof DEFAULT_RATE, s);
+    }
+    expect(s.data.get('ludy.meetings.playbackRate')).toBe('1.5');
+  });
 });
 
 describe('applyRate', () => {
@@ -48,6 +62,32 @@ describe('applyRate', () => {
     expect(audio).toMatchObject({ playbackRate: 1.25, defaultPlaybackRate: 1.25 });
     expect(video).toMatchObject({ playbackRate: 1.25, defaultPlaybackRate: 1.25 });
     applyRate(1, []);
+  });
+
+  it('ignores invalid runtime rates and isolates throwing player setters', () => {
+    const audio = player({ playbackRate: 1.25, defaultPlaybackRate: 1.25 });
+    applyRate(3 as unknown as typeof DEFAULT_RATE, [audio]);
+    applyRate(Number.NaN as unknown as typeof DEFAULT_RATE, [audio]);
+    expect(audio).toMatchObject({ playbackRate: 1.25, defaultPlaybackRate: 1.25 });
+
+    const broken: MediaLike = {
+      currentTime: 0,
+      get playbackRate() {
+        return 1;
+      },
+      set playbackRate(_v: number) {
+        throw new Error('NotSupportedError');
+      },
+      get defaultPlaybackRate() {
+        return 1;
+      },
+      set defaultPlaybackRate(_v: number) {
+        throw new Error('InvalidStateError');
+      },
+    };
+    const sibling = player();
+    expect(() => applyRate(1.5, [broken, sibling])).not.toThrow();
+    expect(sibling).toMatchObject({ playbackRate: 1.5, defaultPlaybackRate: 1.5 });
   });
 });
 
@@ -68,5 +108,26 @@ describe('seekPlayers', () => {
     expect(audio.currentTime).toBe(7);
     expect(seekPlayers([audio], 0)).toBe(true);
     expect(audio.currentTime).toBe(0);
+  });
+
+  it('normalizes -0 to 0 and isolates throwing player setters', () => {
+    const audio = player({ currentTime: 12 });
+    expect(seekPlayers([audio], -0)).toBe(true);
+    expect(Object.is(audio.currentTime, 0)).toBe(true);
+
+    const broken: MediaLike = {
+      get currentTime() {
+        return 0;
+      },
+      set currentTime(_v: number) {
+        throw new Error('InvalidStateError');
+      },
+      playbackRate: 1,
+      defaultPlaybackRate: 1,
+    };
+    const sibling = player({ currentTime: 0 });
+    expect(seekPlayers([broken, sibling], 42)).toBe(true);
+    expect(sibling.currentTime).toBe(42);
+    expect(seekPlayers([broken], 42)).toBe(false);
   });
 });

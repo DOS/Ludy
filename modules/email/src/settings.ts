@@ -11,6 +11,7 @@ let currentBrandName = 'Ludy';
 let currentDefaultMonthlySendCap = 10_000;
 let currentRequireVerifiedApiDomain = false;
 let currentMailProvider: EmailMailProvider = 'log';
+let currentPublicUrl: string | null = null;
 
 export function configureEmail(settings: {
   spfInclude?: string | null | undefined;
@@ -20,6 +21,7 @@ export function configureEmail(settings: {
   defaultMonthlySendCap?: number | undefined;
   requireVerifiedApiDomain?: boolean | undefined;
   mailProvider?: EmailMailProvider | undefined;
+  publicUrl?: string | null | undefined;
 }): void {
   if (settings.spfInclude !== undefined) {
     setSpfInclude(settings.spfInclude);
@@ -46,6 +48,10 @@ export function configureEmail(settings: {
   if (settings.mailProvider !== undefined) {
     currentMailProvider = settings.mailProvider;
   }
+  if (settings.publicUrl !== undefined) {
+    const trimmed = settings.publicUrl?.trim() ?? '';
+    currentPublicUrl = trimmed.length > 0 ? trimmed : null;
+  }
 }
 
 export const deploymentSender = (): string | null => deploymentFrom;
@@ -54,3 +60,4 @@ export const deploymentBrandName = (): string => currentBrandName;
 export const defaultMonthlySendCap = (): number => currentDefaultMonthlySendCap;
 export const apiRequiresVerifiedDomain = (): boolean => currentRequireVerifiedApiDomain;
 export const configuredMailProvider = (): EmailMailProvider => currentMailProvider;
+export const deploymentPublicUrl = (): string | null => currentPublicUrl;

@@ -108,7 +108,10 @@ export function DealsAnalyticsTab({
   const insightsError = insightsErrorByPeriod[period];
 
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
-  const fmtVnd = (amount: string) => formatMoney(amount, locale, 'VND');
+  const forecastCurrency = forecast.data?.currency ?? 'VND';
+  const analyticsCurrency = analytics.data?.currency ?? forecastCurrency;
+  const fmtForecast = (amount: string) => formatMoney(amount, locale, forecastCurrency);
+  const fmtAnalytics = (amount: string) => formatMoney(amount, locale, analyticsCurrency);
 
   const stageMaxRaw = useMemo(
     () => maxDecimal((forecast.data?.pipelineByStage ?? []).map((s) => s.rawValue)),
@@ -196,27 +199,36 @@ export function DealsAnalyticsTab({
         </div>
       ) : totals ? (
         <>
+          {(forecast.data?.otherCurrencyCount ?? 0) > 0 && (
+            <p data-testid="deals-forecast-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+              {t('otherCurrencyNotice', {
+                currency: forecastCurrency,
+                count: forecast.data?.otherCurrencyCount ?? 0,
+                currencies: (forecast.data?.otherCurrencies ?? []).join(', '),
+              })}
+            </p>
+          )}
           <StatStrip columns={4} data-testid="deals-stat-strip">
             <StatCard
               density="compact"
               data-testid="deals-stat-open"
               label={t('kpi.openPipeline')}
-              value={<MoneyText>{fmtVnd(totals.openValue)}</MoneyText>}
-              hint={t('kpi.openHint', { count: totals.openCount, avg: fmtVnd(totals.avgOpenDealSize) })}
+              value={<MoneyText>{fmtForecast(totals.openValue)}</MoneyText>}
+              hint={t('kpi.openHint', { count: totals.openCount, avg: fmtForecast(totals.avgOpenDealSize) })}
               {...(onOpenStatus ? { onClick: () => onOpenStatus('open', activeOwnerId) } : {})}
             />
             <StatCard
               density="compact"
               data-testid="deals-stat-weighted"
               label={t('kpi.weightedForecast')}
-              value={<MoneyText>{fmtVnd(totals.weightedOpenValue)}</MoneyText>}
+              value={<MoneyText>{fmtForecast(totals.weightedOpenValue)}</MoneyText>}
               hint={t('kpi.weightedHint')}
             />
             <StatCard
               density="compact"
               data-testid="deals-stat-won"
               label={t('kpi.wonRevenue')}
-              value={<MoneyText>{fmtVnd(totals.wonValue)}</MoneyText>}
+              value={<MoneyText>{fmtForecast(totals.wonValue)}</MoneyText>}
               hint={
                 totals.winRatePct !== null
                   ? t('kpi.wonHint', { won: totals.wonCount, rate: pct(totals.winRatePct) })
@@ -231,7 +243,7 @@ export function DealsAnalyticsTab({
               value={f.number(totals.overdueCount)}
               hint={
                 totals.overdueCount > 0
-                  ? t('kpi.overdueHint', { amount: fmtVnd(totals.overdueValue) })
+                  ? t('kpi.overdueHint', { amount: fmtForecast(totals.overdueValue) })
                   : t('kpi.overdueNoneHint', { lost: totals.lostCount })
               }
               {...(onOpenOverdue ? { onClick: () => onOpenOverdue(activeOwnerId) } : {})}
@@ -276,10 +288,10 @@ export function DealsAnalyticsTab({
                           </div>
                           <div className="flex items-baseline gap-2 text-xs tabular-nums">
                             <span className="text-muted-foreground">
-                              <MoneyText>{fmtVnd(stage.rawValue)}</MoneyText>
+                              <MoneyText>{fmtForecast(stage.rawValue)}</MoneyText>
                             </span>
                             <span className="font-semibold text-foreground">
-                              <MoneyText>{fmtVnd(stage.weightedValue)}</MoneyText>
+                              <MoneyText>{fmtForecast(stage.weightedValue)}</MoneyText>
                             </span>
                           </div>
                         </div>
@@ -322,9 +334,9 @@ export function DealsAnalyticsTab({
                               {bucketLabel(bucket)}
                             </span>
                             <span className="tabular-nums text-muted-foreground">
-                              <MoneyText>{fmtVnd(bucket.weightedValue)}</MoneyText>
+                              <MoneyText>{fmtForecast(bucket.weightedValue)}</MoneyText>
                               {' / '}
-                              <MoneyText>{fmtVnd(bucket.rawValue)}</MoneyText>
+                              <MoneyText>{fmtForecast(bucket.rawValue)}</MoneyText>
                             </span>
                           </div>
                           <div aria-hidden="true" className="relative h-2 w-full overflow-hidden rounded-full bg-muted">
@@ -367,10 +379,10 @@ export function DealsAnalyticsTab({
                           </TableCell>
                           <TableCell className="text-right text-sm tabular-nums">{f.number(bucket.count)}</TableCell>
                           <TableCell className="text-right text-sm tabular-nums">
-                            <MoneyText>{fmtVnd(bucket.rawValue)}</MoneyText>
+                            <MoneyText>{fmtForecast(bucket.rawValue)}</MoneyText>
                           </TableCell>
                           <TableCell className="text-right text-sm font-medium tabular-nums">
-                            <MoneyText>{fmtVnd(bucket.weightedValue)}</MoneyText>
+                            <MoneyText>{fmtForecast(bucket.weightedValue)}</MoneyText>
                           </TableCell>
                         </TableRow>
                       );
@@ -411,15 +423,15 @@ export function DealsAnalyticsTab({
                       {f.number(row.openCount)}
                     </TableCell>
                     <TableCell data-label={t('owners.openValueCol')} className="text-right text-sm tabular-nums">
-                      <MoneyText>{fmtVnd(row.openValue)}</MoneyText>
+                      <MoneyText>{fmtForecast(row.openValue)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('owners.weightedCol')} className="text-right text-sm font-medium tabular-nums">
-                      <MoneyText>{fmtVnd(row.weightedForecast)}</MoneyText>
+                      <MoneyText>{fmtForecast(row.weightedForecast)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('owners.wonCol')} className="text-right text-sm tabular-nums">
                       <span className="font-medium">{f.number(row.wonCount)}</span>
                       <span className="ml-1.5 text-xs text-subtle-foreground">
-                        <MoneyText>{fmtVnd(row.wonValue)}</MoneyText>
+                        <MoneyText>{fmtForecast(row.wonValue)}</MoneyText>
                       </span>
                     </TableCell>
                     <TableCell data-label={t('owners.lostCol')} className="text-right text-sm tabular-nums">
@@ -452,14 +464,34 @@ export function DealsAnalyticsTab({
         ) : analytics.isPending && !analytics.data ? (
           <TableSkeleton columns={4} />
         ) : !analytics.data || analytics.data.totalDeals === 0 ? (
-          <Empty compact title={t('funnel.empty')} />
+          <div className="space-y-2">
+            {(analytics.data?.otherCurrencyCount ?? 0) > 0 && (
+              <p data-testid="deals-analytics-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+                {t('otherCurrencyNotice', {
+                  currency: analyticsCurrency,
+                  count: analytics.data?.otherCurrencyCount ?? 0,
+                  currencies: (analytics.data?.otherCurrencies ?? []).join(', '),
+                })}
+              </p>
+            )}
+            <Empty compact title={t('funnel.empty')} />
+          </div>
         ) : (
           <div className="space-y-4">
+            {(analytics.data.otherCurrencyCount ?? 0) > 0 && (
+              <p data-testid="deals-analytics-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+                {t('otherCurrencyNotice', {
+                  currency: analyticsCurrency,
+                  count: analytics.data.otherCurrencyCount ?? 0,
+                  currencies: (analytics.data.otherCurrencies ?? []).join(', '),
+                })}
+              </p>
+            )}
             <StatStrip columns={3} className="grid-cols-1 sm:grid-cols-3">
               <StatCard
                 density="compact"
                 label={t('funnel.totalCohort')}
-                value={<MoneyText>{fmtVnd(analytics.data.totalAmount)}</MoneyText>}
+                value={<MoneyText>{fmtAnalytics(analytics.data.totalAmount)}</MoneyText>}
                 hint={t('pipeline.dealCount', { count: analytics.data.totalDeals })}
               />
               <StatCard
@@ -509,7 +541,7 @@ export function DealsAnalyticsTab({
                         <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">
-                          <MoneyText>{fmtVnd(row.reachedAmount)}</MoneyText>
+                          <MoneyText>{fmtAnalytics(row.reachedAmount)}</MoneyText>
                         </TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
                         <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
@@ -545,7 +577,7 @@ export function DealsAnalyticsTab({
                       </TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{f.number(item.count)}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">
-                        <MoneyText>{fmtVnd(item.amount)}</MoneyText>
+                        <MoneyText>{fmtAnalytics(item.amount)}</MoneyText>
                       </TableCell>
                       <TableCell className="text-right text-sm tabular-nums">{pct(item.sharePct)}</TableCell>
                     </TableRow>

@@ -18,6 +18,7 @@ import {
   type ExpenseVarianceRegime,
   type ExpenseVarianceSourceKind,
 } from '@ludy/kernel-contract';
+import { minorUnits } from './money.ts';
 
 /** An account the variance reads: class 6, and the class 8 expense accounts 811 (other expenses) and 821 (corporate income tax expense). */
 export function isExpenseAccount(code: string): boolean {
@@ -125,16 +126,23 @@ export function compareTo(amount: DecimalValue, basis: DecimalValue): ExpenseVar
 
 const NONE: ExpenseVarianceCompare = { basis: null, change: null, percent: null, flagged: false };
 
-/** The average of the months' amounts, rounded half up to whole dong. */
-export function averageOf(amounts: readonly DecimalValue[]): DecimalValue {
-  return amounts.reduce((sum, a) => sum.plus(a), ZERO).dividedBy(amounts.length).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+/** The average of the months' amounts, rounded half up to the book currency's minor units. */
+export function averageOf(amounts: readonly DecimalValue[], bookCurrency = 'VND'): DecimalValue {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
+  return amounts.reduce((sum, a) => sum.plus(a), ZERO).dividedBy(amounts.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
 }
 
 /**
  * The flagged lines of `month` from the amounts of the month and of the months before it, and the entity's books rows.
  * `months` holds the month itself and every basis month the caller read (a missing month counts as having no rows). `booksStart` is the first day the entity has an entry, null when it has none.
  */
-export function buildExpenseVariance(month: string, months: readonly MonthAmounts[], books: readonly BooksRow[], booksStart: string | null = null): VarianceResult {
+export function buildExpenseVariance(
+  month: string,
+  months: readonly MonthAmounts[],
+  books: readonly BooksRow[],
+  booksStart: string | null = null,
+  bookCurrency = 'VND',
+): VarianceResult {
   const basis = basisMonths(month);
   const here = booksOnDate(books, monthBounds(month).to);
   const hereKey = chartKey(here);
@@ -162,7 +170,7 @@ export function buildExpenseVariance(month: string, months: readonly MonthAmount
   for (const code of codes) {
     const amount = amountOf(month, code);
     const previous = missing.previous ? NONE : compareTo(amount, amountOf(basis.previous, code));
-    const average = missing.average ? NONE : compareTo(amount, averageOf(basis.average.map((m) => amountOf(m, code))));
+    const average = missing.average ? NONE : compareTo(amount, averageOf(basis.average.map((m) => amountOf(m, code)), bookCurrency));
     if (!previous.flagged && !average.flagged) continue;
     // The basis whose change is larger decides the direction and what the contributors are measured against; the previous month wins a tie.
     const sizeOf = (c: ExpenseVarianceCompare) => (c.flagged && c.change !== null ? new Decimal(c.change).abs() : new Decimal(-1));

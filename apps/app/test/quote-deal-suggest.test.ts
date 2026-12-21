@@ -81,6 +81,12 @@ describe('the offers after a quote is accepted (#3420)', () => {
   it('still offers after the quote lapsed: the customer said yes', () => {
     expect(suggestDealOffers({ deal: deal(), stages: DEFAULT, quotes: [quote({ status: 'accepted', expired: true })] }).move).toMatchObject({ to: 'won' });
   });
+
+  it('does not offer overwriting a USD deal amount with a VND quote total (#11193)', () => {
+    const offers = suggestDealOffers({ deal: deal({ currency: 'USD', amount: '1250.50' }), stages: DEFAULT, quotes: [accepted] });
+    expect(offers.move).toMatchObject({ to: 'won' });
+    expect(offers.amount).toBeNull();
+  });
 });
 
 describe('the amount compare', () => {
