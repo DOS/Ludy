@@ -20427,8 +20427,6 @@ export const en = {
       recordDetailsTitle: 'Record details',
       seeAllFields: 'See all fields',
       hideExtraFields: 'Hide extra fields',
-      collapseSection: 'Collapse {section}',
-      expandSection: 'Expand {section}',
       dossierTitle: 'Customer & Dossier',
       settlementLinksTitle: 'Settlement & Links',
       settlementHint: 'Linked invoices, settlements, and projects appear here.',

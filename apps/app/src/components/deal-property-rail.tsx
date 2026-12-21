@@ -171,7 +171,6 @@ function RailSection({
   toggleTestId?: string | undefined;
   children: ReactNode;
 }) {
-  const t = useTranslations('deals.detail');
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
   return (
@@ -180,7 +179,6 @@ function RailSection({
         type="button"
         aria-expanded={open}
         aria-controls={open ? contentId : undefined}
-        aria-label={open ? t('collapseSection', { section: title }) : t('expandSection', { section: title })}
         data-testid={toggleTestId}
         onClick={() => setOpen((prev) => !prev)}
         className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
@@ -637,11 +635,11 @@ export function DealPropertyRail({
                   type="button"
                   disabled={updateDeal.isPending}
                   onClick={openAmountEditor}
-                  aria-label={t('detail.editField', { field: t('form.amount') })}
                   data-testid="deal-inline-amount-trigger"
                   className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
                 >
                   <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
+                  <span className="sr-only"> ({t('detail.editField', { field: t('form.amount') })})</span>
                   <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
                 </button>
               ) : (
@@ -725,7 +723,6 @@ export function DealPropertyRail({
                   type="button"
                   disabled={updateDeal.isPending}
                   onClick={openCloseEditor}
-                  aria-label={t('detail.editField', { field: t('form.expectedClose') })}
                   data-testid="deal-inline-close-trigger"
                   className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
                 >
@@ -737,6 +734,7 @@ export function DealPropertyRail({
                   ) : (
                     <span className="text-subtle-foreground">{t('detail.unset')}</span>
                   )}
+                  <span className="sr-only"> ({t('detail.editField', { field: t('form.expectedClose') })})</span>
                   <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
                 </button>
               ) : deal.expectedClose ? (
@@ -850,6 +848,7 @@ export function DealPropertyRail({
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={tasksTimelineQuery.isPending || tasksTimelineQuery.isError || saveNextStepActivity.isPending}
                             className={`shrink-0 ${PHONE_TARGET}`}
                             onClick={openNextStepEditor}
                             data-testid="deal-inline-next-step-trigger"
@@ -881,6 +880,7 @@ export function DealPropertyRail({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          disabled={tasksTimelineQuery.isPending || tasksTimelineQuery.isError || saveNextStepActivity.isPending}
                           className={PHONE_TARGET}
                           onClick={openNextStepEditor}
                           data-testid="deal-inline-next-step-trigger"
@@ -1001,10 +1001,10 @@ export function DealPropertyRail({
                         params={{ slug, companyId: deal.partyId }}
                         search={{}}
                         className={`inline-flex max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
-                        aria-label={`${deal.partyName} (${t('detail.openCompany')})`}
                         data-testid="deal-party-link"
                       >
                         <span className="truncate">{deal.partyName}</span>
+                        <span className="sr-only"> ({t('detail.openCompany')})</span>
                       </Link>
                     ) : (
                       <Link
@@ -1012,10 +1012,10 @@ export function DealPropertyRail({
                         params={{ slug, contactId: deal.partyId }}
                         search={{}}
                         className={`inline-flex max-w-full items-center truncate font-medium text-foreground underline-offset-4 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
-                        aria-label={`${deal.partyName} (${t('detail.openContact')})`}
                         data-testid="deal-party-link"
                       >
                         <span className="truncate">{deal.partyName}</span>
+                        <span className="sr-only"> ({t('detail.openContact')})</span>
                       </Link>
                     )}
                     {partyContact?.jobTitle && (

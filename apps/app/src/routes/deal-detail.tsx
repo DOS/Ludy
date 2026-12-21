@@ -195,7 +195,12 @@ export function DealDetailPage() {
   const filterSeqRef = useRef(0);
 
   useEffect(() => {
-    setTab(search?.tab ?? (search?.quote ? 'quotes' : 'overview'));
+    const nextTab: DealDetailTab = search?.tab ?? (search?.quote ? 'quotes' : 'overview');
+    if (nextTab !== 'activity') {
+      setComposerRequest(null);
+      setFilterRequest(null);
+    }
+    setTab(nextTab);
   }, [dealId, search?.tab, search?.quote]);
 
   const renameDeal = useMutation(
@@ -502,6 +507,11 @@ export function DealDetailPage() {
             )}
             {canEdit && deal.canDelete && (
               <ConfirmDialog
+                title={t('deleteTitle')}
+                description={t('deleteDescription', { title: deal.title })}
+                confirm={t('deleteYes')}
+                destructive
+                onConfirm={() => removeDeal.mutate({ dealId: deal.id, version: deal.version })}
                 render={
                   <Button
                     type="button"
@@ -511,11 +521,6 @@ export function DealDetailPage() {
                     data-testid="deal-detail-delete"
                   />
                 }
-                title={t('deleteTitle')}
-                description={t('deleteDescription', { title: deal.title })}
-                confirm={t('deleteYes')}
-                destructive
-                onConfirm={() => removeDeal.mutate({ dealId: deal.id, version: deal.version })}
               >
                 {t('detail.deleteDeal')}
               </ConfirmDialog>

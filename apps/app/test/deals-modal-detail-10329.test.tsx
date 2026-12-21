@@ -711,6 +711,10 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('href="/$slug/companies/$companyId"');
     expect(html).toContain('href="mailto:sales@example.com"');
     expect(html).toContain('href="tel:0909123456"');
+    // WCAG 2.5.3 label-content-name-mismatch guard: inline triggers with visible values use sr-only hint text, not overriding aria-label.
+    expect(html).not.toMatch(/aria-label="[^"]*"[^>]*data-testid="deal-inline-amount-trigger"|data-testid="deal-inline-amount-trigger"[^>]*aria-label="/);
+    expect(html).not.toMatch(/aria-label="[^"]*"[^>]*data-testid="deal-inline-close-trigger"|data-testid="deal-inline-close-trigger"[^>]*aria-label="/);
+    expect(html).not.toMatch(/aria-label="[^"]*"[^>]*data-testid="deal-rail-toggle-info"|data-testid="deal-rail-toggle-info"[^>]*aria-label="/);
     // Record details collapsed by default behind See all fields toggle.
     expect(html).toContain('data-testid="deal-detail-see-all-fields"');
     expect(html).not.toContain('data-testid="deal-detail-extra-fields"');

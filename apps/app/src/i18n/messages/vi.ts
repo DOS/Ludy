@@ -20448,8 +20448,6 @@ export const vi = {
       recordDetailsTitle: 'Thông tin bản ghi',
       seeAllFields: 'Xem tất cả trường',
       hideExtraFields: 'Thu gọn trường bổ sung',
-      collapseSection: 'Thu gọn mục {section}',
-      expandSection: 'Mở rộng mục {section}',
       dossierTitle: 'Khách hàng & Hồ sơ',
       settlementLinksTitle: 'Thanh toán & Liên kết',
       settlementHint: 'Các hóa đơn, thanh toán và dự án liên kết sẽ hiển thị tại đây.',
