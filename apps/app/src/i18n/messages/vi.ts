@@ -41619,6 +41619,20 @@ export const vi = {
       HR_STAFF_EXPENSE_ALREADY_SETTLED: 'Khoản chi này đã được ghi nhận thanh toán theo kênh hoàn ứng khác nên không thể chi trả hai lần',
       HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE: 'Ứng dụng Kế toán đang tắt nên chưa thể tạo phiếu chi quỹ tiền mặt hoặc ngân hàng cho khoản hoàn ứng này',
       HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED: 'Không thể đồng bộ khoản hoàn ứng vào bảng lương nháp do thiếu dòng lương của nhân viên hoặc trường hoàn ứng đang được chỉnh sửa thủ công',
+      HR_COMMISSION_PLAN_NOT_FOUND: 'Không tìm thấy chính sách hoa hồng này',
+      HR_COMMISSION_PLAN_INVALID_RULE: 'Cấu hình tỷ lệ hoặc bậc thang hoa hồng không hợp lệ',
+      HR_COMMISSION_PLAN_SCOPE_CONFLICT: 'Phạm vi áp dụng này đã có một chính sách hoa hồng đang hiệu lực',
+      HR_COMMISSION_PLAN_DEPARTMENT_INVALID: 'Phòng ban áp dụng không tồn tại, đã lưu trữ hoặc không thuộc pháp nhân này',
+      HR_COMMISSION_PLAN_DATES_INVALID: 'Ngày kết thúc hiệu lực phải bằng hoặc sau ngày bắt đầu hiệu lực',
+      HR_COMMISSION_LINE_NOT_FOUND: 'Không tìm thấy dòng sao kê hoa hồng này',
+      HR_COMMISSION_INVALID_STATE: 'Không thể thao tác dòng sao kê hoa hồng ở trạng thái hiện tại',
+      HR_COMMISSION_EMPLOYEE_INACTIVE: 'Nhân viên đã nghỉ việc hoặc đã bị xóa dữ liệu cá nhân nên không thể tạo hoặc duyệt hoa hồng',
+      HR_COMMISSION_CLAWBACK_SOURCE_INVALID: 'Dòng hoa hồng gốc để hoàn trừ không tồn tại, không cùng nhân viên hoặc chưa ở trạng thái đã duyệt',
+      HR_COMMISSION_DUPLICATE_LINE: 'Dòng hoa hồng hoặc hoàn trừ tương ứng đã tồn tại và đang hoạt động',
+      HR_COMMISSION_DEPARTMENT_FORBIDDEN: 'Quản lý phòng ban chỉ được xem và duyệt hoa hồng của phòng ban mình phụ trách',
+      HR_COMMISSION_AMOUNT_INVALID: 'Số tiền hoa hồng hoặc hoàn trừ không hợp lệ với loại dòng này',
+      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Không thể đổi hoặc gỡ liên kết khi còn dòng hoa hồng nháp hoặc thành viên này đã từng duyệt hoa hồng của hồ sơ đó',
+      HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'Bạn không thể tự gỡ hoặc đổi liên kết tài khoản khỏi hồ sơ nhân viên của chính mình khi tổ chức có người duyệt khác',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
@@ -45745,6 +45759,20 @@ export const vi = {
         ocr_authorize: 'Kiểm tra quyền quản trị trước khi đọc nháp chứng từ hoàn ứng công tác',
         reject: 'Từ chối chứng từ hoàn ứng công tác của nhân viên',
       },
+      commission: {
+        plan: {
+          archive: 'Lưu trữ chính sách hoa hồng kinh doanh không còn áp dụng',
+          list: 'Xem danh sách chính sách hoa hồng kinh doanh cùng mẫu SME Việt Nam',
+          upsert: 'Tạo hoặc cập nhật chính sách hoa hồng kinh doanh theo doanh thu và chỉ tiêu',
+        },
+        statement: {
+          approve: 'Duyệt dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả chờ chốt lương',
+          cancel: 'Hủy dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
+          create_manual: 'Tạo dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả thủ công',
+          list: 'Xem hàng đợi duyệt và bảng kê hoa hồng kinh doanh theo kỳ',
+          reject: 'Từ chối dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
+        },
+      },
       staff_expense: {
         approve: 'Duyệt khoản hoàn ứng chi phí vận hành theo phạm vi quản lý chi nhánh hoặc chủ doanh nghiệp/quản trị viên',
         brief: {
@@ -45946,6 +45974,11 @@ export const vi = {
           ocr_authorize: 'Kiểm tra quyền nhân viên tự phục vụ trước khi đọc nháp hóa đơn công tác',
           submit: 'Lưu nháp hoặc gửi duyệt chứng từ hoàn ứng công tác mới của bạn',
           submit_draft: 'Gửi duyệt khoản hoàn ứng công tác đang lưu nháp của bạn',
+        },
+        commission: {
+          statement: {
+            list: 'Xem bảng kê hoa hồng kinh doanh và tiến độ thưởng theo kỳ của chính bạn',
+          },
         },
         staff_expense: {
           cancel: 'Hủy khoản hoàn ứng chi phí vận hành đang ở trạng thái nháp hoặc chờ duyệt của bạn',

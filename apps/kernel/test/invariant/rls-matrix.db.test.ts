@@ -225,9 +225,7 @@ const PENDING_TABLES = new Set<string>([
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
-  // Stage 39C HR (#10855, Step 0): sales commission plans and monthly commission statement lines. Land before their tables.
-  'ludy_hr.commission_plan',
-  'ludy_hr.commission_statement_line',
+  // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.

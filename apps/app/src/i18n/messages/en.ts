@@ -41594,6 +41594,20 @@ export const en = {
       HR_STAFF_EXPENSE_ALREADY_SETTLED: 'This expense claim is already linked to another settlement channel and cannot be paid twice',
       HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE: 'Accounting is disabled for this organization, so a cash or bank payment voucher cannot be requested',
       HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED: 'Could not sync this reimbursement into the open draft payroll run because the employee has no pay line or the reimbursement field was manually overridden',
+      HR_COMMISSION_PLAN_NOT_FOUND: 'This sales commission plan was not found',
+      HR_COMMISSION_PLAN_INVALID_RULE: 'The commission rate or tier bracket configuration is invalid',
+      HR_COMMISSION_PLAN_SCOPE_CONFLICT: 'An active commission plan already exists for this scope',
+      HR_COMMISSION_PLAN_DEPARTMENT_INVALID: 'The selected department does not exist, is archived, or belongs to another legal entity',
+      HR_COMMISSION_PLAN_DATES_INVALID: 'The effective end date must be on or after the effective start date',
+      HR_COMMISSION_LINE_NOT_FOUND: 'This commission statement line was not found',
+      HR_COMMISSION_INVALID_STATE: 'This commission statement line cannot be changed in its current status',
+      HR_COMMISSION_EMPLOYEE_INACTIVE: 'This employee is inactive or erased and cannot receive or have sales commission approved',
+      HR_COMMISSION_CLAWBACK_SOURCE_INVALID: 'The source commission line for this clawback does not exist, belongs to another employee, or is not approved',
+      HR_COMMISSION_DUPLICATE_LINE: 'An active commission or clawback line already exists for this source record',
+      HR_COMMISSION_DEPARTMENT_FORBIDDEN: 'Department managers can only view and review commission statements for departments they manage',
+      HR_COMMISSION_AMOUNT_INVALID: 'The commission or clawback amount is invalid for this line kind',
+      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Cannot unlink or reassign this member while draft sales commission statement lines exist or if the member previously reviewed commission lines for this employee',
+      HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'You cannot unlink or reassign your own active employee profile while another eligible approver exists in this organization',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
@@ -45720,6 +45734,20 @@ export const en = {
         ocr_authorize: 'Verify HR admin access before sandboxed receipt OCR autofill',
         reject: 'Reject an employee business trip expense reimbursement claim',
       },
+      commission: {
+        plan: {
+          archive: 'Archive an inactive sales commission plan',
+          list: 'List sales commission plans with Vietnam SME presets',
+          upsert: 'Create or update a sales commission plan by revenue or quota tier',
+        },
+        statement: {
+          approve: 'Approve a draft sales commission or clawback statement line for payroll settlement',
+          cancel: 'Cancel a draft sales commission statement line',
+          create_manual: 'Create a manual sales commission or clawback statement line',
+          list: 'List sales commission statement lines and monthly summary by period',
+          reject: 'Reject a draft sales commission statement line',
+        },
+      },
       staff_expense: {
         approve: 'Approve a staff operating expense claim within branch manager or owner/admin authority',
         brief: {
@@ -45921,6 +45949,11 @@ export const en = {
           ocr_authorize: 'Verify linked self-service access before sandboxed receipt OCR autofill',
           submit: 'Save draft or submit a post-trip business expense reimbursement claim',
           submit_draft: 'Submit a draft business trip expense reimbursement claim for approval',
+        },
+        commission: {
+          statement: {
+            list: 'View your own sales commission statement lines and monthly period summary',
+          },
         },
         staff_expense: {
           cancel: 'Cancel your own draft or submitted staff operating expense claim',

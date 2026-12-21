@@ -2787,6 +2787,58 @@ export type HrStaffExpenseClaimTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_COMMISSION_PRESET_KINDS = [
+  'flat_rate',
+  'progressive_tiers',
+  'quota_attainment',
+] as const;
+export type HrCommissionPresetKind = (typeof HR_COMMISSION_PRESET_KINDS)[number];
+export const HR_COMMISSION_RECOGNITION_BASES = [
+  'collected_131',
+  'confirmed_order',
+  'manual_batch',
+] as const;
+export type HrCommissionRecognitionBasis = (typeof HR_COMMISSION_RECOGNITION_BASES)[number];
+export const HR_COMMISSION_REVENUE_BASES = ['subtotal_ex_vat', 'total_incl_vat'] as const;
+export type HrCommissionRevenueBasis = (typeof HR_COMMISSION_REVENUE_BASES)[number];
+export const HR_COMMISSION_LINE_KINDS = ['commission', 'clawback', 'adjustment'] as const;
+export type HrCommissionLineKind = (typeof HR_COMMISSION_LINE_KINDS)[number];
+export const HR_COMMISSION_SOURCE_KINDS = ['crm_sales_order', 'manual_batch'] as const;
+export type HrCommissionSourceKind = (typeof HR_COMMISSION_SOURCE_KINDS)[number];
+export const HR_COMMISSION_SETTLEMENT_STATES = [
+  'paid',
+  'partly_paid',
+  'unpaid',
+  'overdue',
+  'not_invoiced',
+  'confirmed_order',
+  'cancelled',
+  'manual',
+] as const;
+export type HrCommissionSettlementState = (typeof HR_COMMISSION_SETTLEMENT_STATES)[number];
+export const HR_COMMISSION_LINE_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
+export type HrCommissionLineStatus = (typeof HR_COMMISSION_LINE_STATUSES)[number];
+export type HrCommissionPlanTable = Refine<
+  G.HrCommissionPlanTable,
+  {
+    preset_kind: HrCommissionPresetKind;
+    recognition_basis: Generated<HrCommissionRecognitionBasis>;
+    revenue_basis: Generated<HrCommissionRevenueBasis>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrCommissionStatementLineTable = Refine<
+  G.HrCommissionStatementLineTable,
+  {
+    line_kind: ColumnType<HrCommissionLineKind, HrCommissionLineKind | undefined, never>;
+    source_kind: ColumnType<HrCommissionSourceKind, HrCommissionSourceKind, never>;
+    settlement_state: Generated<HrCommissionSettlementState>;
+    status: Generated<HrCommissionLineStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
@@ -4434,6 +4486,8 @@ type Refined = Tables<{
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.chat_channel': HrChatChannelTable;
   'ludy_hr.chat_delivery': HrChatDeliveryTable;
+  'ludy_hr.commission_plan': HrCommissionPlanTable;
+  'ludy_hr.commission_statement_line': HrCommissionStatementLineTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.contractor': HrContractorTable;

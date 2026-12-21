@@ -72,6 +72,22 @@ import {
   zHrStaffExpenseSettleVoucher,
   zHrStaffExpenseSettleVoucherResult,
 } from './hr-stage39b.ts';
+import {
+  zHrCommissionPlanActionResult,
+  zHrCommissionPlanList,
+  zHrCommissionPlanListResult,
+  zHrCommissionPlanRef,
+  zHrCommissionPlanUpsert,
+  zHrCommissionStatementActionResult,
+  zHrCommissionStatementApprove,
+  zHrCommissionStatementCreateManual,
+  zHrCommissionStatementList,
+  zHrCommissionStatementListResult,
+  zHrCommissionStatementRef,
+  zHrCommissionStatementReject,
+  zHrSelfCommissionStatementList,
+  zHrSelfCommissionStatementListResult,
+} from './hr-stage39c.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -1688,6 +1704,13 @@ export const hrContract = {
       cancel: oc.input(zHrStaffExpenseRef).output(zHrStaffExpenseActionResult),
       ocrAutofill: oc.input(zHrStaffExpenseOcrAutofillInput).output(zHrStaffExpenseOcrAutofillResult),
     },
+    commission: {
+      statement: {
+        list: oc
+          .input(zHrSelfCommissionStatementList)
+          .output(zHrSelfCommissionStatementListResult),
+      },
+    },
     requestDraft: oc.input(zHrSelfRequestDraftAsk).output(zHrSelfRequestDraftResult),
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
@@ -1948,6 +1971,24 @@ export const hrContract = {
     settleVoucher: oc.input(zHrStaffExpenseSettleVoucher).output(zHrStaffExpenseSettleVoucherResult),
     exportXlsx: oc.input(zHrStaffExpenseExportXlsxAsk).output(zHrStaffExpenseExportXlsxResult),
     brief: oc.input(zHrStaffExpenseBriefAsk).output(zHrStaffExpenseBriefResult),
+  },
+  commission: {
+    plan: {
+      list: oc.input(zHrCommissionPlanList).output(zHrCommissionPlanListResult),
+      upsert: oc.input(zHrCommissionPlanUpsert).output(zHrCommissionPlanActionResult),
+      archive: oc.input(zHrCommissionPlanRef).output(zHrCommissionPlanActionResult),
+    },
+    statement: {
+      list: oc.input(zHrCommissionStatementList).output(zHrCommissionStatementListResult),
+      createManual: oc
+        .input(zHrCommissionStatementCreateManual)
+        .output(zHrCommissionStatementActionResult),
+      approve: oc
+        .input(zHrCommissionStatementApprove)
+        .output(zHrCommissionStatementActionResult),
+      reject: oc.input(zHrCommissionStatementReject).output(zHrCommissionStatementActionResult),
+      cancel: oc.input(zHrCommissionStatementRef).output(zHrCommissionStatementActionResult),
+    },
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

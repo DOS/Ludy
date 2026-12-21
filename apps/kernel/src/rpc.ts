@@ -3674,6 +3674,13 @@ export function createRpcHandler(
             );
           }),
         },
+        commission: {
+          statement: {
+            list: os.hr.self.commission.statement.list.handler(
+              hrQuery('hr.self.commission.statement.list'),
+            ),
+          },
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -4084,6 +4091,28 @@ export function createRpcHandler(
             ),
           ),
         ),
+      },
+      commission: {
+        plan: {
+          list: os.hr.commission.plan.list.handler(hrQuery('hr.commission.plan.list')),
+          upsert: os.hr.commission.plan.upsert.handler(hrCommand('hr.commission.plan.upsert')),
+          archive: os.hr.commission.plan.archive.handler(hrCommand('hr.commission.plan.archive')),
+        },
+        statement: {
+          list: os.hr.commission.statement.list.handler(hrQuery('hr.commission.statement.list')),
+          createManual: os.hr.commission.statement.createManual.handler(
+            hrCommand('hr.commission.statement.create_manual'),
+          ),
+          approve: os.hr.commission.statement.approve.handler(
+            hrCommand('hr.commission.statement.approve'),
+          ),
+          reject: os.hr.commission.statement.reject.handler(
+            hrCommand('hr.commission.statement.reject'),
+          ),
+          cancel: os.hr.commission.statement.cancel.handler(
+            hrCommand('hr.commission.statement.cancel'),
+          ),
+        },
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
