@@ -663,16 +663,15 @@ describe('MinutesLinkCard hardening (#10079)', () => {
     expect(findBodyText(tree, t('meetings.minutesLink.revokedSuccess'))).toBe(false);
     expect(queryHarness.invalidateQueries).not.toHaveBeenCalled();
 
-    // 4. boundUserId === null remains allowed before bindUser settles on initial sign-in
+    // 4. boundUserId === null now fails closed (#10968): the query waits for bindUser instead
     runtimeHarness.boundUserId = null;
     actionsMock.loadMeetingMinutesLinks.mockResolvedValueOnce({
       ok: true,
       value: { enabled: true, items: [] },
     });
-    const nullBoundResult = await queryHarness.registered!.queryFn({
-      signal: new AbortController().signal,
-    });
-    expect(nullBoundResult).toEqual({ enabled: true, items: [] });
+    await expect(
+      queryHarness.registered!.queryFn({ signal: new AbortController().signal }),
+    ).rejects.toThrow('stale-session');
   });
 
   it('wipes secret createdLink URL, feedback, busy flags, and bumps sequence counters via session.subscribe on every invalidation transition', async () => {
