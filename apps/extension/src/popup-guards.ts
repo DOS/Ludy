@@ -199,7 +199,12 @@ export interface ActiveAccountScope {
   tokenId: string | null;
 }
 
-/** Checks strict equality across app/api origin, active org, and tokenId (null vs populated never matches). */
+/**
+ * Checks strict equality across app/api origin, active org, and tokenId (#11047).
+ * Fail-closed on null <-> populated tokenId transitions: signedInView persists me.tokenId
+ * before mounting controls, so any mid-flight change between null and a populated tokenId
+ * indicates a cleared or re-authenticated session and must never pass as the same scope.
+ */
 export function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
   if (a === null && b === null) return true;
   if (!a || !b) return false;

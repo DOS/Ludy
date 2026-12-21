@@ -594,6 +594,8 @@ describe('popup.ts tabCapture classification, scope-safe activeTab, and pause/st
     });
     expect(uiRestricted.streamIdCalls).toEqual([]);
     expect(uiRestricted.sentMessages).toEqual([]);
+    expect(uiRestricted.idMap.get('start')?.disabled).toBe(false);
+    expect(uiRestricted.idMap.get('start')?.textContent).toBe(VIETNAMESE.start);
 
     // 3. Uninvoked activeTab error on a normal tab -> T.meetingsReopenRequired.
     const uiReopen = await mountPopup({
@@ -612,6 +614,7 @@ describe('popup.ts tabCapture classification, scope-safe activeTab, and pause/st
       expect(uiReopen.idMap.get('popup-notice')?.textContent).toBe(VIETNAMESE.meetingsReopenRequired);
     });
     expect(uiReopen.sentMessages).toEqual([]);
+    expect(uiReopen.idMap.get('start')?.disabled).toBe(false);
 
     // 4. Generic device error -> T.blockers.device.
     const uiDevice = await mountPopup({
@@ -628,6 +631,7 @@ describe('popup.ts tabCapture classification, scope-safe activeTab, and pause/st
       expect(uiDevice.idMap.get('popup-notice')?.textContent).toBe(VIETNAMESE.blockers.device);
     });
     expect(uiDevice.sentMessages).toEqual([]);
+    expect(uiDevice.idMap.get('start')?.disabled).toBe(false);
   });
 
   it('calls activeTab.onCaptureSucceeded() only when opSeq and strict tokenId scope still match', async () => {
