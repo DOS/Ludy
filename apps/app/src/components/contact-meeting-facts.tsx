@@ -54,8 +54,26 @@ export interface DraftFormatters {
   date: (value: string) => string;
 }
 
-function isNonZeroDecimal(value: string): boolean {
-  return value.replace(/[.-]/g, '').replace(/^0+/, '') !== '';
+const STRICT_SIGNED_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+export function isNonZeroDecimal(value: string): boolean {
+  if (typeof value !== 'string' || !STRICT_SIGNED_DECIMAL_RE.test(value)) {
+    return false;
+  }
+  return /[1-9]/.test(value);
+}
+
+export function isImeComposingKeyEvent(event: {
+  isComposing?: boolean | undefined;
+  keyCode?: number | undefined;
+  nativeEvent?: { isComposing?: boolean | undefined; keyCode?: number | undefined } | null | undefined;
+}): boolean {
+  return Boolean(
+    event.isComposing ||
+      event.nativeEvent?.isComposing ||
+      event.keyCode === 229 ||
+      event.nativeEvent?.keyCode === 229,
+  );
 }
 
 function truncateCodePoints(text: string, max: number): string {
@@ -176,12 +194,17 @@ function ContactFactItem({
   const [researchError, setResearchError] = useState<string | null>(null);
   const [localAiOff, setLocalAiOff] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [mutationError, setMutationError] = useState<{ targetKey: string; error: unknown } | null>(null);
   const mountedRef = useRef(true);
-  const targetIdentity = `${targetKind}:${targetId}:${contact.partyId}`;
+  const targetIdentity = `${slug}:${targetKind}:${targetId}:${contact.partyId}`;
   const activeTargetKeyRef = useRef(targetIdentity);
   activeTargetKeyRef.current = targetIdentity;
+  const lastTargetIdentityRef = useRef(targetIdentity);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyEpochRef = useRef(0);
+  const mutationTokenRef = useRef(0);
+  const researchInFlightRef = useRef<number | null>(null);
+  const draftMutationInFlightRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -195,6 +218,28 @@ function ContactFactItem({
     };
   }, []);
 
+  useEffect(() => {
+    if (lastTargetIdentityRef.current === targetIdentity) return;
+    lastTargetIdentityRef.current = targetIdentity;
+    editBaseRef.current = undefined;
+    copyEpochRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    researchInFlightRef.current = null;
+    draftMutationInFlightRef.current = null;
+    setEditedText(null);
+    setStatusMessage(null);
+    setTruncatedNotice(false);
+    setReadWebsite(false);
+    setResearch(null);
+    setResearchError(null);
+    setLocalAiOff(false);
+    setCopyState('idle');
+    setMutationError(null);
+  }, [targetIdentity]);
+
   const runResearch = useMutation({
     mutationFn: async (confirmWebsite: boolean): Promise<MeetingResearchOutput> =>
       orpc.crm.contacts.meetingResearch.call({
@@ -204,7 +249,7 @@ function ContactFactItem({
         readWebsite: confirmWebsite,
         ...(confirmWebsite && contact.websiteUrl ? { expectedWebsiteUrl: contact.websiteUrl } : {}),
       }),
-    onMutate: () => ({ reqTargetKey: activeTargetKeyRef.current }),
+    onMutate: () => ({ reqTargetKey: activeTargetKeyRef.current, token: researchInFlightRef.current }),
     onSuccess: (data, _vars, context) => {
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearch(data);
@@ -215,22 +260,39 @@ function ContactFactItem({
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearchError(t('researchAiFailed'));
     },
+    onSettled: (_data, _err, _vars, context) => {
+      if (context === undefined || researchInFlightRef.current === context.token) {
+        researchInFlightRef.current = null;
+      }
+    },
   });
 
   const handleAskDy = () => {
-    if (runResearch.isPending) return;
+    if (researchInFlightRef.current !== null || runResearch.isPending) return;
     if (aiOn === false) {
       setLocalAiOff(true);
       setResearchError(null);
       return;
     }
+    const token = mutationTokenRef.current + 1;
+    mutationTokenRef.current = token;
+    researchInFlightRef.current = token;
     setLocalAiOff(false);
     setResearchError(null);
     runResearch.mutate(Boolean(contact.websiteUrl && readWebsite));
   };
 
-  const invalidateDrafts = () =>
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.briefDraft.list.key() });
+  const invalidateDrafts = (kind: MeetingBriefTargetKind, id: string) =>
+    queryClient.invalidateQueries({
+      queryKey: orpc.meetings.briefDraft.list.key({ input: { targetKind: kind, targetId: id } }),
+    });
+
+  const invalidateScopedDrafts = (sourceKind?: MeetingBriefTargetKind, sourceId?: string) => {
+    void invalidateDrafts(targetKind, targetId);
+    if (sourceKind && sourceId && (sourceKind !== targetKind || sourceId !== targetId)) {
+      void invalidateDrafts(sourceKind, sourceId);
+    }
+  };
 
   const saveDraft = useMutation({
     mutationFn: (body: string) =>
@@ -244,15 +306,25 @@ function ContactFactItem({
       }),
     onMutate: () => {
       clearFeedback('save');
-      return { reqTargetKey: activeTargetKeyRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
     },
     onSuccess: (res, _vars, context) => {
-      void invalidateDrafts();
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
+      invalidateScopedDrafts(res.draft.targetKind, res.draft.targetId);
+      setMutationError(null);
       editBaseRef.current = res.draft.updatedAt;
       setEditedText(res.draft.body);
       setTruncatedNotice(false);
       setStatusMessage(t('draftSaved'));
+    },
+    onError: (err, _vars, context) => {
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
+      setMutationError({ targetKey: context.reqTargetKey, error: err });
+    },
+    onSettled: (_data, _err, _vars, context) => {
+      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+        draftMutationInFlightRef.current = null;
+      }
     },
   });
 
@@ -265,15 +337,25 @@ function ContactFactItem({
       }),
     onMutate: () => {
       clearFeedback('remove');
-      return { reqTargetKey: activeTargetKeyRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
     },
-    onSuccess: (_res, _vars, context) => {
-      void invalidateDrafts();
+    onSuccess: (_res, vars, context) => {
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
+      invalidateScopedDrafts(vars.targetKind, vars.targetId);
+      setMutationError(null);
       editBaseRef.current = undefined;
       setEditedText(null);
       setTruncatedNotice(false);
       setStatusMessage(t('draftRemoved'));
+    },
+    onError: (err, _vars, context) => {
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
+      setMutationError({ targetKey: context.reqTargetKey, error: err });
+    },
+    onSettled: (_data, _err, _vars, context) => {
+      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+        draftMutationInFlightRef.current = null;
+      }
     },
   });
 
@@ -284,8 +366,9 @@ function ContactFactItem({
       const sourceKind = draft?.targetKind ?? targetKind;
       const sourceId = draft?.targetId ?? targetId;
       const trimmedEdit = editedText?.trim() ?? '';
+      let savedDraft: MeetingBriefDraft | null = null;
       if (draft && trimmedEdit !== '' && trimmedEdit !== draft.body.trim()) {
-        await orpc.meetings.briefDraft.save.call({
+        const saved = await orpc.meetings.briefDraft.save.call({
           targetKind: sourceKind,
           targetId: sourceId,
           partyId: contact.partyId,
@@ -293,27 +376,40 @@ function ContactFactItem({
           basedOn: editBaseRef.current === undefined ? draft.updatedAt : editBaseRef.current,
         });
         if (!mountedRef.current || activeTargetKeyRef.current !== reqTargetKey) {
-          void invalidateDrafts();
           return null;
         }
+        savedDraft = saved.draft;
+        editBaseRef.current = saved.draft.updatedAt;
+        setEditedText(saved.draft.body);
       }
-      return orpc.meetings.briefDraft.putToNotes.call({
-        targetKind: sourceKind,
-        targetId: sourceId,
-        partyId: contact.partyId,
-        meetingId: linkedMeetingId,
-      });
+      try {
+        const res = await orpc.meetings.briefDraft.putToNotes.call({
+          targetKind: sourceKind,
+          targetId: sourceId,
+          partyId: contact.partyId,
+          meetingId: linkedMeetingId,
+        });
+        return { res, sourceKind, sourceId };
+      } catch (error) {
+        if (savedDraft !== null && mountedRef.current && activeTargetKeyRef.current === reqTargetKey) {
+          invalidateScopedDrafts(sourceKind, sourceId);
+        }
+        throw error;
+      }
     },
     onMutate: () => {
       clearFeedback('put');
-      return { reqTargetKey: activeTargetKeyRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
     },
-    onSuccess: (res, _vars, context) => {
-      if (!res) return;
-      void invalidateDrafts();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: res.meetingId } }) });
+    onSuccess: (data, _vars, context) => {
+      if (!data) return;
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
-      if (res.truncated) {
+      invalidateScopedDrafts(data.sourceKind, data.sourceId);
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: data.res.meetingId } }),
+      });
+      setMutationError(null);
+      if (data.res.truncated) {
         setStatusMessage(null);
         setTruncatedNotice(true);
       } else {
@@ -321,11 +417,21 @@ function ContactFactItem({
         setStatusMessage(t('addedToNotes'));
       }
     },
+    onError: (err, _vars, context) => {
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
+      setMutationError({ targetKey: context.reqTargetKey, error: err });
+    },
+    onSettled: (_data, _err, _vars, context) => {
+      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+        draftMutationInFlightRef.current = null;
+      }
+    },
   });
 
   function clearFeedback(active?: 'save' | 'remove' | 'put'): void {
     setStatusMessage(null);
     setTruncatedNotice(false);
+    setMutationError(null);
     if (active !== 'save' && !saveDraft.isPending) saveDraft.reset();
     if (active !== 'remove' && !removeDraft.isPending) removeDraft.reset();
     if (active !== 'put' && !putToNotes.isPending) putToNotes.reset();
@@ -418,9 +524,35 @@ function ContactFactItem({
   const hasSavedDraft = draft !== undefined;
   const dirty = hasSavedDraft && editedText !== null && editedText.trim() !== draft.body.trim();
   const busy = saveDraft.isPending || removeDraft.isPending || putToNotes.isPending;
-  const activeError = saveDraft.error ?? removeDraft.error ?? putToNotes.error;
+  const activeError = mutationError?.targetKey === targetIdentity ? mutationError.error : null;
   const overdueNonZero = contact.invoices !== null && isNonZeroDecimal(contact.invoices.overdueAmount);
   const charBudget = getContactBriefCharBudget(currentBody, DRAFT_MAX_CHARS);
+  const overLimit = charBudget.used > charBudget.max;
+
+  const triggerSaveDraft = (body: string) => {
+    if (draftMutationInFlightRef.current !== null || busy) return;
+    if (body.trim() === '' || getContactBriefCharBudget(body, DRAFT_MAX_CHARS).used > DRAFT_MAX_CHARS) return;
+    const token = mutationTokenRef.current + 1;
+    mutationTokenRef.current = token;
+    draftMutationInFlightRef.current = token;
+    saveDraft.mutate(body);
+  };
+
+  const triggerRemoveDraft = (d: { targetKind: MeetingBriefTargetKind; targetId: string }) => {
+    if (draftMutationInFlightRef.current !== null || busy) return;
+    const token = mutationTokenRef.current + 1;
+    mutationTokenRef.current = token;
+    draftMutationInFlightRef.current = token;
+    removeDraft.mutate(d);
+  };
+
+  const triggerPutToNotes = () => {
+    if (draftMutationInFlightRef.current !== null || busy || !linkedMeetingId || currentBody.trim() === '' || overLimit) return;
+    const token = mutationTokenRef.current + 1;
+    mutationTokenRef.current = token;
+    draftMutationInFlightRef.current = token;
+    putToNotes.mutate();
+  };
 
   const handleCopyBrief = async () => {
     const epoch = copyEpochRef.current + 1;
@@ -437,7 +569,7 @@ function ContactFactItem({
     }
     setCopyState(copied ? 'copied' : 'failed');
     copyTimerRef.current = setTimeout(() => {
-      if (!mountedRef.current || copyEpochRef.current !== epoch) return;
+      if (!mountedRef.current || copyEpochRef.current !== epoch || activeTargetKeyRef.current !== reqTargetKey) return;
       setCopyState('idle');
       copyTimerRef.current = null;
     }, copied ? 2500 : 4000);
@@ -631,7 +763,7 @@ function ContactFactItem({
                 className="min-h-11 md:min-h-9"
                 loading={saveDraft.isPending}
                 disabled={busy}
-                onClick={() => saveDraft.mutate(builtDraft)}
+                onClick={() => triggerSaveDraft(builtDraft)}
                 data-testid="contact-facts-keep-draft"
               >
                 {t('keepDraft')}
@@ -661,17 +793,18 @@ function ContactFactItem({
                 id={inputId}
                 rows={5}
                 value={currentBody}
-                maxLength={DRAFT_MAX_CHARS}
                 disabled={busy}
+                aria-invalid={overLimit || undefined}
                 onChange={(e) => {
                   clearFeedback();
                   if (editedText === null) editBaseRef.current = draft?.updatedAt ?? null;
                   setEditedText(e.target.value);
                 }}
                 onKeyDown={(e) => {
-                  if (isSaveShortcutKey(e) && dirty && currentBody.trim() !== '' && !busy) {
+                  if (e.defaultPrevented || e.repeat || isImeComposingKeyEvent(e)) return;
+                  if (isSaveShortcutKey(e) && dirty && currentBody.trim() !== '' && !overLimit && !busy && draftMutationInFlightRef.current === null) {
                     e.preventDefault();
-                    saveDraft.mutate(currentBody.trim());
+                    triggerSaveDraft(currentBody.trim());
                   }
                 }}
                 aria-describedby={hintId}
@@ -689,8 +822,8 @@ function ContactFactItem({
                     variant="outline"
                     className="min-h-11 md:min-h-9"
                     loading={saveDraft.isPending}
-                    disabled={busy}
-                    onClick={() => saveDraft.mutate(currentBody.trim())}
+                    disabled={busy || overLimit}
+                    onClick={() => triggerSaveDraft(currentBody.trim())}
                     data-testid="contact-facts-update-draft"
                   >
                     {t('updateDraft')}
@@ -702,8 +835,8 @@ function ContactFactItem({
                     size="sm"
                     className="min-h-11 md:min-h-9"
                     loading={putToNotes.isPending}
-                    disabled={busy || currentBody.trim() === ''}
-                    onClick={() => putToNotes.mutate()}
+                    disabled={busy || currentBody.trim() === '' || overLimit}
+                    onClick={triggerPutToNotes}
                     data-testid="contact-facts-put-to-notes"
                   >
                     {t('putToNotes')}
@@ -716,7 +849,7 @@ function ContactFactItem({
                   className="min-h-11 md:min-h-9"
                   loading={removeDraft.isPending}
                   disabled={busy}
-                  onClick={() => removeDraft.mutate({ targetKind: draft.targetKind, targetId: draft.targetId })}
+                  onClick={() => triggerRemoveDraft({ targetKind: draft.targetKind, targetId: draft.targetId })}
                   data-testid="contact-facts-remove-draft"
                 >
                   {t('removeDraft')}
@@ -772,7 +905,7 @@ export function ContactMeetingFacts({
   const t = useTranslations('meetings.briefFacts');
   const panelId = useId();
   const [open, setOpen] = useState(false);
-  const targetKey = `${targetKind}:${targetId}`;
+  const targetKey = `${slug}:${targetKind}:${targetId}`;
   const lastTargetKeyRef = useRef(targetKey);
 
   useEffect(() => {
@@ -846,7 +979,7 @@ export function ContactMeetingFacts({
         <CardContent className="space-y-3">
           {facts.data.contacts.map((contact) => (
             <ContactFactItem
-              key={`${targetKind}:${targetId}:${contact.partyId}`}
+              key={`${slug}:${targetKind}:${targetId}:${contact.partyId}`}
               slug={slug}
               contact={contact}
               targetKind={targetKind}
@@ -899,7 +1032,7 @@ export function ContactMeetingFacts({
             <div className="space-y-3">
               {facts.data.contacts.map((contact) => (
                 <ContactFactItem
-                  key={`${targetKind}:${targetId}:${contact.partyId}`}
+                  key={`${slug}:${targetKind}:${targetId}:${contact.partyId}`}
                   slug={slug}
                   contact={contact}
                   targetKind={targetKind}
