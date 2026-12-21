@@ -63,6 +63,7 @@ export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';
+export { agentCurrencyMinorUnits, normalizeAgentCurrency } from './currency.ts';
 export * from './working-capital-commentary.ts';
 export * from './inventory-health-commentary.ts';
 export * from './statement-variance-commentary.ts';
@@ -239,6 +240,7 @@ export * from './transcribe-eval.ts';
 export * from './sign-ai.ts';
 export * from './sign-acceptance.ts';
 export * from './project-portal-cash-csat-draft.ts';
+export * from './project-portal-notification-draft.ts';
 
 export interface AiConfig {
   baseURL: string;

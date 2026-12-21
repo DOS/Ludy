@@ -160,7 +160,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -498,6 +498,10 @@ import {
   prepareProjectPortalCashCsatDraft,
   projectPortalCashCsatAi,
 } from './project-portal-cash-csat-ai.ts';
+import {
+  prepareProjectPortalNotificationDraft,
+  projectPortalNotificationAi,
+} from './project-portal-notification-ai.ts';
 import {
   prepareProjectClientDeliveryBrief,
   projectClientDeliveryBriefAi,
@@ -2358,6 +2362,15 @@ export function createRpcHandler(
       ? {
           projectPortalCashCsatDraft:
             conversationReader.projectPortalCashCsatDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectPortalNotificationCoworker = projectPortalNotificationAi(
+    conversationReader?.projectPortalNotificationDraft
+      ? {
+          projectPortalNotificationDraft:
+            conversationReader.projectPortalNotificationDraft.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -8972,17 +8985,20 @@ export function createRpcHandler(
       commentary: os.financeWorkingCapital.commentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, asOf, legalEntityId, lang } = input;
-          const workbench = await runtime.query<FinanceWorkingCapitalOut>(
-            'finance.working_capital.workbench',
-            {
-              ...(period !== undefined ? { period } : {}),
-              ...(asOf !== undefined ? { asOf } : {}),
-              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [workbench, org] = await Promise.all([
+            runtime.query<FinanceWorkingCapitalOut>(
+              'finance.working_capital.workbench',
+              {
+                ...(period !== undefined ? { period } : {}),
+                ...(asOf !== undefined ? { asOf } : {}),
+                ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeWorkingCapitalAi);
-          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -8995,17 +9011,20 @@ export function createRpcHandler(
       commentary: os.financeInventoryHealth.commentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, asOf, legalEntityId, lang } = input;
-          const workbench = await runtime.query<FinanceInventoryHealthOut>(
-            'finance.inventory_health.workbench',
-            {
-              ...(period !== undefined ? { period } : {}),
-              ...(asOf !== undefined ? { asOf } : {}),
-              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [workbench, org] = await Promise.all([
+            runtime.query<FinanceInventoryHealthOut>(
+              'finance.inventory_health.workbench',
+              {
+                ...(period !== undefined ? { period } : {}),
+                ...(asOf !== undefined ? { asOf } : {}),
+                ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeInventoryHealthAi);
-          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9653,17 +9672,20 @@ export function createRpcHandler(
       ),
       proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const source = await runtime.query<AdvanceSettleCandidates>(
-            'finance.advance.settle_candidates',
-            {
-              partyId: input.partyId,
-              ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
-              ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [source, org] = await Promise.all([
+            runtime.query<AdvanceSettleCandidates>(
+              'finance.advance.settle_candidates',
+              {
+                partyId: input.partyId,
+                ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+                ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
-          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9756,7 +9778,9 @@ export function createRpcHandler(
       draftAction: os.financeLy.draftAction.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const todayIso = vietnamToday();
-          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso);
+          const org = await runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' }));
+          const bookCurrency = org?.baseCurrency ?? 'VND';
+          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso, bookCurrency);
           let draft: LyActionDraft | null = tier1;
           let aiStatus: 'not_needed' | 'ok' | 'off' | 'budget_exceeded' | 'failed' = 'not_needed';
 
@@ -9772,6 +9796,7 @@ export function createRpcHandler(
               prompt: input.prompt,
               todayIso,
               language: input.language ?? 'vi',
+              currency: bookCurrency,
             });
             aiStatus = aiRes.aiStatus;
             draft = aiRes.draft;
@@ -9895,9 +9920,12 @@ export function createRpcHandler(
       // The facts are summed here from the list read in the caller's own transaction, so what the model is told comes from the books, never from the caller; the sentence is a read and asks for nothing.
       payableLine: os.supplierPayment.payableLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const list = await runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId });
+          const [list, org] = await Promise.all([
+            runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const payableAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi);
-          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi');
+          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
@@ -10248,13 +10276,16 @@ export function createRpcHandler(
         brief: os.einvoice.recurringSales.brief.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const { lang, ...summaryInput } = input ?? {};
-            const summary = await runtime.query<RecurringSalesInvoiceSummary>(
-              'finance.recurring_sales_invoice.summary',
-              summaryInput,
-              { actor, orgId },
-            );
+            const [summary, org] = await Promise.all([
+              runtime.query<RecurringSalesInvoiceSummary>(
+                'finance.recurring_sales_invoice.summary',
+                summaryInput,
+                { actor, orgId },
+              ),
+              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+            ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi');
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
@@ -11146,11 +11177,14 @@ export function createRpcHandler(
       statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, legalEntityId, lang } = input;
-          const statements = await runtime.query<FinancialStatements>(
-            'finance.statements.period',
-            { period, ...(legalEntityId ? { legalEntityId } : {}) },
-            { actor, orgId },
-          );
+          const [statements, org] = await Promise.all([
+            runtime.query<FinancialStatements>(
+              'finance.statements.period',
+              { period, ...(legalEntityId ? { legalEntityId } : {}) },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeStatementVarianceAi);
           return explainStatementVariance(
             ai,
@@ -11159,6 +11193,8 @@ export function createRpcHandler(
             actor.userId,
             statements,
             lang ?? 'vi',
+            Date.now,
+            org?.baseCurrency ?? 'VND',
           );
         }),
       ),
@@ -15212,6 +15248,21 @@ export function createRpcHandler(
           dismiss: os.projects.portal.notifications.dismiss.handler(
             projectsCommand('projects.portal.notification.dismiss'),
           ),
+          vyDraft: os.projects.portal.notifications.vyDraft.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<PortalNotificationVyDraftSource>(
+                'projects.portal.notification.vy_draft_source',
+                input,
+                { actor, orgId },
+              );
+              return prepareProjectPortalNotificationDraft(
+                projectPortalNotificationCoworker,
+                orgId,
+                actor.userId,
+                source,
+              );
+            }),
+          ),
         },
         vyCashCsatDraft: os.projects.portal.vyCashCsatDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -15558,6 +15609,7 @@ export function createRpcHandler(
           }),
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
+        engagement: os.sign.envelope.engagement.handler(signQuery('sign.envelope.engagement')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         counterparty_lineage: os.sign.envelope.counterparty_lineage.handler(

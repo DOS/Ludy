@@ -3,7 +3,7 @@
 // (Wave 68a, issue #8065). Pure, side-effect-free, works 100% with AI OFF.
 // All VND amount normalization uses decimal.js via @ludy/l10n-vn (zero JS float arithmetic).
 // ZERO write tools: only returns a validated LyActionDraft for human review on existing screens.
-import { vietnamToday } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, vietnamToday } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 
 export const LY_ACTION_INTENTS = [
@@ -71,6 +71,104 @@ const MAX_MEMO_CHARS = 200;
 const MAX_PARTY_QUERY_CHARS = 120;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_VND_DIGITS = 15;
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+function normalizeDraftCurrency(currency?: string): string {
+  const trimmed = currency?.trim().toUpperCase();
+  return trimmed && ISO_CURRENCY_RE.test(trimmed) ? trimmed : 'VND';
+}
+
+function currencyMinorUnitsForDraft(currency: string): number {
+  return CURRENCY_MINOR_UNITS[currency] ?? 2;
+}
+
+function parseNonVndNumericToken(raw: string, minor: number): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Unambiguous EN grouped decimal: "1,250.50", "1,250,000.125"
+  if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/.test(trimmed)) {
+    return trimmed.replace(/,/g, '');
+  }
+  // Unambiguous VI grouped decimal: "1.250,50", "1.250.000,125"
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/.test(trimmed)) {
+    return trimmed.replace(/\./g, '').replace(',', '.');
+  }
+  // Unambiguous multi-group thousands integer (2+ groups): "1,250,000", "1.250.000"
+  if (/^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(trimmed) || /^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(trimmed)) {
+    return trimmed.replace(/[.,]/g, '');
+  }
+  // Single separator "<whole><sep><frac>"
+  const single = /^(0|[1-9]\d*)([.,])(\d+)$/.exec(trimmed);
+  if (single?.[1] && single[3]) {
+    const whole = single[1];
+    const frac = single[3];
+    if (whole === '0') {
+      return `0.${frac}`;
+    }
+    if (frac.length === 3 && whole.length <= 3) {
+      // On 3- or 4-decimal currencies (KWD, BHD, CLF), "1.250" / "1,250" is 1000x ambiguous between
+      // thousands grouping and a 3-decimal fraction; fail closed rather than silently multiplying by 1000.
+      if (minor >= 3) return null;
+      return `${whole}${frac}`;
+    }
+    return `${whole}.${frac}`;
+  }
+  if (/^(?:0|[1-9]\d*)$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function formatDecimalAmount(value: DecimalValue, minorUnits: number): string | null {
+  if (!value.isFinite() || value.lte(0) || value.gt(TEN_THOUSAND_BILLION)) {
+    return null;
+  }
+  const rounded = value.toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP).toFixed(minorUnits);
+  const wholeLen = (rounded.split('.')[0] ?? '').length;
+  if (wholeLen > MAX_VND_DIGITS) return null;
+  if (new Decimal(rounded).lte(0)) return null;
+  return rounded;
+}
+
+function extractNonVndAmountFromPrompt(prompt: string, currency: string): ExtractedAmountResult {
+  const minor = currencyMinorUnitsForDraft(currency);
+  const symbolPrefix =
+    currency === 'USD' ? '\\$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'JPY' ? '¥' : '';
+  const codeEsc = currency.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const numPattern =
+    minor === 0
+      ? '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)'
+      : `(?:\\d{1,3}(?:,\\d{3})+\\.\\d{1,${minor}}|\\d{1,3}(?:\\.\\d{3})+,\\d{1,${minor}}|\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d{1,${minor}})?)`;
+  const patterns: RegExp[] = [];
+  if (symbolPrefix) {
+    patterns.push(new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)${symbolPrefix}\\s*(${numPattern})(?![\\p{L}\\p{N}.,])`, 'giu'));
+  }
+  patterns.push(
+    new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)(${numPattern})\\s*${codeEsc}(?![\\p{L}\\p{N}])`, 'giu'),
+    new RegExp(`(?<![\\p{L}\\p{N}.,-])(-?)${codeEsc}\\s*(${numPattern})(?![\\p{L}\\p{N}.,])`, 'giu'),
+  );
+  for (const re of patterns) {
+    for (const match of prompt.matchAll(re)) {
+      const matchedText = match[0];
+      const neg = match[1] === '-';
+      const rawNum = match[2];
+      if (!matchedText || !rawNum) continue;
+      if (neg) return { kind: 'ambiguous_or_invalid', matchedText };
+      const parsedDecimal = parseNonVndNumericToken(rawNum, minor);
+      if (!parsedDecimal) return { kind: 'ambiguous_or_invalid', matchedText };
+      const formatted = formatDecimalAmount(money(parsedDecimal), minor);
+      return formatted
+        ? { kind: 'parsed', amount: formatted, matchedText }
+        : { kind: 'ambiguous_or_invalid', matchedText };
+    }
+  }
+  // Never fall back to the VND scaled-unit parser for non-VND books (prevents "5 triệu" becoming 5,000,000 USD).
+  const vndCandidate = extractAmountFromPrompt(prompt);
+  if (vndCandidate.kind !== 'none') {
+    return { kind: 'ambiguous_or_invalid', matchedText: vndCandidate.matchedText };
+  }
+  return { kind: 'none' };
+}
 
 const TEN_THOUSAND_BILLION = money('999999999999999');
 const THOUSAND = money('1000');
@@ -520,20 +618,25 @@ function isAnalyticalQuestion(prompt: string, folded: string): boolean {
 export function parseLyActionDraftDeterministic(
   rawPrompt: string,
   todayIso?: string,
+  currency: string = 'VND',
 ): LyActionDraft | null {
   const prompt = cleanText(rawPrompt, MAX_PROMPT_CHARS);
   if (prompt.length < 3) return null;
 
+  const bookCurrency = normalizeDraftCurrency(currency);
   const folded = stripDiacritics(prompt).toLowerCase();
   if (isAnalyticalQuestion(prompt, folded)) return null;
   const ref = parseReferenceDate(todayIso);
 
-  // 1. Cash / bank voucher draft: "tạo phiếu chi 5 triệu trả tiền điện", "phiếu thu 2.5tr tiền hàng", "chi 500k ..."
+  // 1. Cash / bank voucher draft: "tạo phiếu chi 5 triệu trả tiền điện", "phiếu thu 2.5tr tiền hàng", "chi 500k ...", "cash payment $1,250.50 ..."
   const isBankDebit = /\b(?:bao\s+no|uy\s+nhiem\s+chi|bank\s+debit)\b/.test(folded);
   const isBankCredit = /\b(?:bao\s+co|bank\s+credit)\b/.test(folded);
   const isExplicitCashReceipt = /\b(?:phieu\s+thu|thu\s+tien\s+mat|cash\s+receipt|receipt\s+voucher)\b/.test(folded);
   const isExplicitCashPayment = /\b(?:phieu\s+chi|chi\s+tien\s+mat|cash\s+payment|payment\s+voucher|expense\s+voucher)\b/.test(folded);
-  const amountResult = extractAmountFromPrompt(prompt);
+  const amountResult =
+    bookCurrency === 'VND'
+      ? extractAmountFromPrompt(prompt)
+      : extractNonVndAmountFromPrompt(prompt, bookCurrency);
   const extractedAmount = amountResult.kind === 'parsed' ? amountResult : null;
   const hasExplicitAmountCandidate = amountResult.kind !== 'none';
   const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+-?\d/.test(folded);
@@ -556,7 +659,7 @@ export function parseLyActionDraftDeterministic(
     const memo = extractVoucherMemo(prompt, extractedAmount?.matchedText);
     const prefill: LyActionDraftPrefill = {
       voucherType,
-      ...(extractedAmount ? { amount: extractedAmount.amount, currency: 'VND' } : {}),
+      ...(extractedAmount ? { amount: extractedAmount.amount, currency: bookCurrency } : {}),
       ...(memo ? { memo } : {}),
       date: ref.iso,
     };

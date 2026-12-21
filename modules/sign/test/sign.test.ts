@@ -397,6 +397,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'playbook_rule',
       'reminder_settings',
       'signer',
+      'signer_page_view',
       'signing_event',
       'signing_otp',
       'signing_token',

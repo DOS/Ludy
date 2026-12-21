@@ -506,22 +506,29 @@ describe('notifications hardening (#10703)', () => {
     await expect(poller.pollNow()).resolves.toBeUndefined();
     fetchMode = 'ok';
 
-    // Throwing clearInterval during stop() must not throw and must clear internal timer handle
-    // so a subsequent refreshConfig() starts a new timer instead of thinking the old timer is still active.
-    expect(() => poller.stop()).not.toThrow();
+    // Throwing clearInterval during suspend() must not throw and must clear internal timer handle
+    // so a subsequent resume() starts a new timer instead of thinking the old timer is still active.
+    expect(() => poller.suspend()).not.toThrow();
     expect(clearCalls).toBe(1);
+
+    // Poller can restart cleanly after clearInterval threw during suspend().
+    throwLog = false;
+    session = { ludyUrl: LUDY, token: 'crx_tok_2', orgSlug: 'acme', notificationsEnabled: true };
+    expect(() => poller.resume()).not.toThrow();
+    expect(setCalls).toBe(3);
+
+    // Throwing clearInterval during terminal stop() must not throw and must clear internal timer handle.
+    expect(() => poller.stop()).not.toThrow();
+    expect(clearCalls).toBe(2);
 
     // Calling stop() again does not re-invoke clearInterval on the already-cleared handle.
     expect(() => poller.stop()).not.toThrow();
-    expect(clearCalls).toBe(1);
-
-    // Poller can restart cleanly after clearInterval threw.
-    throwClear = false;
-    throwLog = false;
-    session = { ludyUrl: LUDY, token: 'crx_tok_2', orgSlug: 'acme', notificationsEnabled: true };
-    expect(() => poller.refreshConfig()).not.toThrow();
-    expect(setCalls).toBe(3);
-    expect(() => poller.stop()).not.toThrow();
     expect(clearCalls).toBe(2);
+
+    // After terminal stop(), refreshConfig() and resume() stay strict no-ops (#11313).
+    throwClear = false;
+    expect(() => poller.refreshConfig()).not.toThrow();
+    expect(() => poller.resume()).not.toThrow();
+    expect(setCalls).toBe(3);
   });
 });
