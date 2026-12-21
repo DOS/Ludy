@@ -303,6 +303,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     };
   }, [serverUrl, orgSlug, userId]);
 
+  // Runs after the deep-link and scope-reset effects of the same commit: the link is spent.
+  useEffect(() => {
+    deepLinkAppliedRef.current = true;
+  });
+
   useEffect(() => {
     let cancelled = false;
     if (liveOrgId && userId) {
