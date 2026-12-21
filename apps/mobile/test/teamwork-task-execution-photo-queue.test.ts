@@ -45,6 +45,7 @@ import {
   dueYmdToIsoDatetime,
   extractDueYmd,
   loadTaskDetailFromServer,
+  shouldReloadDeferredTaskDetail,
   toggleChecklistStep,
   updateTaskChecklistOnServer,
   updateTaskDueOnServer,
@@ -415,6 +416,119 @@ describe('task-detail-model checklist, due dates, offline fallback & RPCs', () =
       crypto: counterCrypto(),
     });
     expect(deleteOk.ok).toBe(true);
+  });
+
+  it('decides deferred task detail reload only when an offline stub was blocked by a prior in-flight write', () => {
+    const taskBId = '01950000-0000-7000-8000-000000000802';
+    const offlineStub = { taskId: taskBId, fromOfflineCache: true };
+    const liveDetail = { taskId: taskBId, fromOfflineCache: false };
+
+    // Cross-task switch while prior write was in flight -> must schedule deferred reload once write settles.
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(true);
+
+    // Live server detail (not offline stub) -> skip redundant reload.
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: liveDetail,
+      }),
+    ).toBe(false);
+
+    // No deferred reload was blocked by the write lock (e.g., online status refresh fell back to offline).
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: false,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+
+    // Guard against inactive scope, read-only mode, active write/load, closed sheet, or mismatched task id.
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: false,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: true,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: true,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: true,
+        deferredReloadRequested: true,
+        selectedTaskId: taskBId,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: TASK_1_ID,
+        detail: offlineStub,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReloadDeferredTaskDetail({
+        scopeActive: true,
+        isReadOnly: false,
+        writeInFlight: false,
+        loadInFlight: false,
+        deferredReloadRequested: true,
+        selectedTaskId: null,
+        detail: null,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -965,6 +1079,332 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
     expect(await queue.load(SCOPE_A)).toHaveLength(0);
     expect(store.data.size).toBe(0);
   });
+
+  it('recovers orphaned uploading items back to queued with ambiguousUpload=true after in-process session lock and reconciles without duplicate POST', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkPhotoQueue(store);
+    const sha = await computeBytesSha256Hex(nodeCrypto, JPEG_BYTES);
+    const serverAtt = makeAttachment({
+      id: ATT_1_ID,
+      filename: 'lock-race.jpg',
+      sha256: sha,
+      sizeBytes: JPEG_BYTES.byteLength,
+    });
+
+    let scopeActive = true;
+    let postCount = 0;
+    let serverHasFile = false;
+    let releaseUpload!: () => void;
+    let uploadStarted!: () => void;
+    const uploadStartedPromise = new Promise<void>((resolve) => {
+      uploadStarted = resolve;
+    });
+
+    const controller = createTaskPhotoUploadController({
+      store: queue,
+      blobPort: makeFakeBlobPort({ 'file:///var/mobile/lock-race.jpg': JPEG_BYTES }),
+      crypto: nodeCrypto,
+      now: () => 6_000_000,
+      getAccessToken: async () => 'tok-lock-unlock',
+      isScopeActive: () => scopeActive,
+      createClient: () => ({
+        projects: {
+          task: {
+            attachmentsList: async () => ({
+              projectId: PROJECT_1_ID,
+              projectTaskId: PROJECT_TASK_1_ID,
+              taskId: TASK_1_ID,
+              attachments: serverHasFile ? [serverAtt] : [],
+            }),
+          },
+        },
+      }),
+      fetchFn: (async () => {
+        postCount += 1;
+        uploadStarted();
+        await new Promise<void>((resolve) => {
+          releaseUpload = resolve;
+        });
+        serverHasFile = true;
+        return jsonResponse(201, { attachment: serverAtt });
+      }) as typeof fetch,
+    });
+
+    const uploadedEvents: TaskPhotoUploadedEvent[] = [];
+    controller.subscribeUploaded((ev) => uploadedEvents.push(ev));
+
+    const enq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: 'file:///var/mobile/lock-race.jpg',
+          bytes: JPEG_BYTES,
+          filename: 'lock-race.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+      },
+      { autoDrain: false },
+    );
+    expect(enq.ok).toBe(true);
+
+    const firstDrainPromise = controller.drain(SCOPE_A);
+    await uploadStartedPromise;
+
+    // While an active drain owns the item, load() must NOT reset its 'uploading' status.
+    const duringActiveDrain = await controller.load(SCOPE_A);
+    expect(duringActiveDrain).toHaveLength(1);
+    expect(duringActiveDrain[0]?.status).toBe('uploading');
+
+    // Simulate in-process session lock (no clearAll/clearScope): POST finishes before unlock.
+    scopeActive = false;
+    releaseUpload();
+    const lockedDrain = await firstDrainPromise;
+    expect(lockedDrain.stoppedReason).toBe('stale-session');
+    expect(postCount).toBe(1);
+
+    // While still locked, load() does not write and item remains persisted in 'uploading'.
+    const whileLocked = await controller.load(SCOPE_A);
+    expect(whileLocked).toHaveLength(1);
+    expect(whileLocked[0]?.status).toBe('uploading');
+
+    // Unlock in the same process: load() resets orphaned 'uploading' to 'queued' + ambiguousUpload=true.
+    scopeActive = true;
+    const afterUnlockLoad = await controller.load(SCOPE_A);
+    expect(afterUnlockLoad).toHaveLength(1);
+    expect(afterUnlockLoad[0]?.status).toBe('queued');
+    expect(afterUnlockLoad[0]?.ambiguousUpload).toBe(true);
+    expect(afterUnlockLoad[0]?.nextRetryAt).toBeNull();
+
+    // Next drain reconciles via SHA-256 + sizeBytes with ZERO duplicate POST.
+    const reconcileDrain = await controller.drain(SCOPE_A);
+    expect(postCount).toBe(1);
+    expect(reconcileDrain.uploadedCount).toBe(1);
+    expect(reconcileDrain.reconciledCount).toBe(1);
+    expect(reconcileDrain.items).toHaveLength(0);
+    expect(uploadedEvents).toHaveLength(1);
+    expect(uploadedEvents[0]?.reconciledDuplicate).toBe(true);
+
+    // Direct drain() after unlock (without calling load() first) also recovers orphaned 'uploading' items.
+    serverHasFile = false;
+    let releaseSecond!: () => void;
+    let secondStarted!: () => void;
+    const secondStartedPromise = new Promise<void>((resolve) => {
+      secondStarted = resolve;
+    });
+    const controller2 = createTaskPhotoUploadController({
+      store: queue,
+      blobPort: makeFakeBlobPort({ 'file:///var/mobile/lock-direct.png': PNG_BYTES }),
+      crypto: nodeCrypto,
+      now: () => 6_100_000,
+      getAccessToken: async () => 'tok-lock-direct',
+      isScopeActive: () => scopeActive,
+      createClient: () => ({
+        projects: {
+          task: {
+            attachmentsList: async () => ({
+              projectId: PROJECT_1_ID,
+              projectTaskId: PROJECT_TASK_1_ID,
+              taskId: TASK_1_ID,
+              attachments: [],
+            }),
+          },
+        },
+      }),
+      fetchFn: (async () => {
+        postCount += 1;
+        if (postCount === 2) {
+          secondStarted();
+          await new Promise<void>((resolve) => {
+            releaseSecond = resolve;
+          });
+          throw new TypeError('Network request failed');
+        }
+        const pngSha = await computeBytesSha256Hex(nodeCrypto, PNG_BYTES);
+        return jsonResponse(201, {
+          attachment: makeAttachment({
+            id: '01950000-0000-7000-8000-000000000952',
+            filename: 'lock-direct.png',
+            contentType: 'image/png',
+            sizeBytes: PNG_BYTES.byteLength,
+            sha256: pngSha,
+          }),
+        });
+      }) as typeof fetch,
+    });
+
+    await controller2.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: 'file:///var/mobile/lock-direct.png',
+          bytes: PNG_BYTES,
+          filename: 'lock-direct.png',
+          mimeType: 'image/png',
+          sizeBytes: PNG_BYTES.byteLength,
+        },
+      },
+      { autoDrain: false },
+    );
+    const secondDrainPromise = controller2.drain(SCOPE_A);
+    await secondStartedPromise;
+    scopeActive = false;
+    releaseSecond();
+    const lockedSecond = await secondDrainPromise;
+    expect(lockedSecond.stoppedReason).toBe('stale-session');
+
+    // Unlock and immediately call drain() without calling load() first.
+    scopeActive = true;
+    const directRecoveredDrain = await controller2.drain(SCOPE_A);
+    expect(directRecoveredDrain.stoppedReason).toBe('completed');
+    expect(directRecoveredDrain.uploadedCount).toBe(1);
+    expect(directRecoveredDrain.items).toHaveLength(0);
+    expect(postCount).toBe(3);
+  });
+
+  it('refreshes memory bytes on deduplicated memory-only (uri: null) enqueue without pinning bytes for URI-backed items', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkPhotoQueue(store);
+    const sha = await computeBytesSha256Hex(nodeCrypto, JPEG_BYTES);
+    let postCount = 0;
+
+    const controller = createTaskPhotoUploadController({
+      store: queue,
+      blobPort: makeFakeBlobPort({ 'file:///var/mobile/uri-backed.png': PNG_BYTES }),
+      crypto: nodeCrypto,
+      now: () => 7_000_000,
+      getAccessToken: async () => 'tok-mem-dedup',
+      createClient: () => ({
+        projects: {
+          task: {
+            attachmentsList: async () => ({
+              projectId: PROJECT_1_ID,
+              projectTaskId: PROJECT_TASK_1_ID,
+              taskId: TASK_1_ID,
+              attachments: [],
+            }),
+          },
+        },
+      }),
+      fetchFn: (async () => {
+        postCount += 1;
+        return jsonResponse(201, {
+          attachment: makeAttachment({
+            filename: 'mem-only.jpg',
+            sha256: sha,
+            sizeBytes: JPEG_BYTES.byteLength,
+          }),
+        });
+      }) as typeof fetch,
+    });
+
+    // 1. Enqueue a URI-less (memory-only) photo while offline.
+    const firstEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: JPEG_BYTES,
+          filename: 'mem-only.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(firstEnq.ok).toBe(true);
+    if (!firstEnq.ok) return;
+    expect(firstEnq.deduplicated).toBe(false);
+    expect(firstEnq.item.uri).toBeNull();
+    expect(queue.getMemoryBytes(SCOPE_A, firstEnq.item.id)).toEqual(JPEG_BYTES);
+
+    // 2. Simulate memory byte eviction (e.g. cold restart while persisted metadata stays queued).
+    queue.deleteMemoryBytes(SCOPE_A, firstEnq.item.id);
+    expect(queue.getMemoryBytes(SCOPE_A, firstEnq.item.id)).toBeNull();
+
+    // 3. Re-enqueue the identical memory-only capture -> deduplicates AND refreshes memory bytes.
+    const secondEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: JPEG_BYTES,
+          filename: 'mem-only.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(secondEnq.ok).toBe(true);
+    if (!secondEnq.ok) return;
+    expect(secondEnq.deduplicated).toBe(true);
+    expect(secondEnq.item.id).toBe(firstEnq.item.id);
+    expect(queue.getMemoryBytes(SCOPE_A, firstEnq.item.id)).toEqual(JPEG_BYTES);
+
+    // 4. Subsequent drain uploads cleanly instead of failing with LOCAL_FILE_MISSING.
+    const drainRes = await controller.drain(SCOPE_A);
+    expect(drainRes.stoppedReason).toBe('completed');
+    expect(drainRes.uploadedCount).toBe(1);
+    expect(drainRes.failedCount).toBe(0);
+    expect(drainRes.items).toHaveLength(0);
+    expect(postCount).toBe(1);
+
+    // 5. Deduplicating a URI-less capture against an existing URI-backed item does NOT pin bytes in JS heap.
+    const uriEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: 'file:///var/mobile/uri-backed.png',
+          bytes: PNG_BYTES,
+          filename: 'uri-backed.png',
+          mimeType: 'image/png',
+          sizeBytes: PNG_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(uriEnq.ok).toBe(true);
+    if (!uriEnq.ok) return;
+    expect(queue.getMemoryBytes(SCOPE_A, uriEnq.item.id)).toBeNull();
+
+    const dedupOverUri = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: PNG_BYTES,
+          filename: 'uri-backed.png',
+          mimeType: 'image/png',
+          sizeBytes: PNG_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(dedupOverUri.ok).toBe(true);
+    if (dedupOverUri.ok) {
+      expect(dedupOverUri.deduplicated).toBe(true);
+      expect(queue.getMemoryBytes(SCOPE_A, dedupOverUri.item.id)).toBeNull();
+    }
+  });
 });
 
 describe('tenant wipe wiring, header slot reservation, hygiene & VI/EN i18n parity', () => {
@@ -1017,6 +1457,9 @@ describe('tenant wipe wiring, header slot reservation, hygiene & VI/EN i18n pari
     expect(pulseSrc).toContain('renderHeaderActionSlot?:');
     expect(workspaceSrc).toContain('renderHeaderActionSlot');
     expect(workspaceSrc).toContain('TaskDetailSheet');
+    expect(workspaceSrc).toContain('shouldReloadDeferredTaskDetail');
+    expect(workspaceSrc).toContain('deferredTaskDetailReloadRef.current = true');
+    expect(workspaceSrc.match(/scheduleDeferredTaskDetailReload\(\);/g)).toHaveLength(5);
 
     const newFiles = [sheetSrc, modelSrc, queueSrc, uploaderSrc];
     const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;

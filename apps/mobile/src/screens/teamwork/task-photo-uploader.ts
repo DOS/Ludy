@@ -599,13 +599,68 @@ export function createTaskPhotoUploadController(
     };
   }
 
+  /**
+   * Recovers any persisted `uploading` items that are no longer owned by an active drain
+   * (for example, when an in-process session lock interrupts an in-flight POST that finishes
+   * before unlock) back to `queued` with `ambiguousUpload: true` so the next drain reconciles
+   * via SHA-256 before re-POSTing.
+   */
+  async function recoverOrphanedUploads(
+    scope: TeamworkQueueScope,
+    startEpoch: number,
+    options?: { allowWhenDrainOwned?: boolean },
+  ): Promise<{ items: QueuedTaskPhotoItem[]; recovered: boolean }> {
+    const key = scopeKey(scope);
+    const allowWhenDrainOwned = options?.allowWhenDrainOwned === true;
+    if ((!allowWhenDrainOwned && activeDrains.has(key)) || !isActive(scope, startEpoch)) {
+      const items = await deps.store.load(scope);
+      return { items, recovered: false };
+    }
+    const res = await deps.store.update<boolean>(
+      scope,
+      (current) => {
+        if (!allowWhenDrainOwned && activeDrains.has(key)) {
+          return { items: current, write: false, result: false };
+        }
+        if (!current.some((item) => item.status === 'uploading')) {
+          return { items: current, write: false, result: false };
+        }
+        const nowMs = deps.now();
+        const recovered = current.map((item) =>
+          item.status === 'uploading'
+            ? {
+                ...item,
+                status: 'queued' as const,
+                ambiguousUpload: true,
+                nextRetryAt: null,
+                updatedAt: nowMs,
+              }
+            : item,
+        );
+        return { items: recovered, write: true, result: true };
+      },
+      writeGuard(scope, startEpoch),
+    );
+    if (res.saved && res.result) {
+      emit();
+      return { items: res.items, recovered: true };
+    }
+    if (!res.saved) {
+      const items = await deps.store.load(scope);
+      return { items, recovered: false };
+    }
+    return { items: res.items, recovered: false };
+  }
+
   async function drainInternal(
     scope: TeamworkQueueScope,
     initialOptions?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<TaskPhotoDrainResult> {
     const key = scopeKey(scope);
     const startEpoch = deps.store.epoch();
-    const initialItems = await deps.store.load(scope);
+    const { items: initialItems } = await recoverOrphanedUploads(scope, startEpoch, {
+      allowWhenDrainOwned: true,
+    });
 
     if (!isActive(scope, startEpoch)) {
       return {
@@ -851,7 +906,7 @@ export function createTaskPhotoUploadController(
     options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<TaskPhotoDrainResult> {
     if (options?.isOffline || options?.isReadOnly) {
-      return deps.store.load(scope).then((items) => ({
+      return recoverOrphanedUploads(scope, deps.store.epoch()).then(({ items }) => ({
         items,
         uploadedCount: 0,
         reconciledCount: 0,
@@ -895,8 +950,9 @@ export function createTaskPhotoUploadController(
       return () => uploadedListeners.delete(listener);
     },
 
-    load(scope) {
-      return deps.store.load(scope);
+    async load(scope) {
+      const { items } = await recoverOrphanedUploads(scope, deps.store.epoch());
+      return items;
     },
 
     async enqueue(scope, input, options) {
@@ -955,7 +1011,14 @@ export function createTaskPhotoUploadController(
 
       // Only retain raw bytes in memory when no local URI exists; URI-backed files are read on demand
       // during drain so queuing up to 20 x 25 MiB photos never pins hundreds of MiB in JS heap.
-      if (bytes && !validated.value.uri && !enqueued.deduplicated) {
+      // When a capture deduplicates against an existing URI-less item whose in-memory bytes are missing
+      // (for example after an app restart), refresh the memory bytes so a subsequent drain can upload it.
+      if (
+        bytes &&
+        isActive(scope, startEpoch) &&
+        !enqueued.item.uri &&
+        (!enqueued.deduplicated || !deps.store.getMemoryBytes(scope, enqueued.item.id))
+      ) {
         deps.store.putMemoryBytes(scope, enqueued.item.id, bytes);
       }
       emit();
@@ -969,23 +1032,27 @@ export function createTaskPhotoUploadController(
     drain,
 
     async retryItem(scope, itemId, options) {
+      const key = scopeKey(scope);
       const startEpoch = deps.store.epoch();
       const res = await deps.store.update<boolean>(
         scope,
         (current) => {
           const target = current.find((i) => i.id === itemId);
-          if (!target || target.status === 'uploading') {
+          if (!target || (target.status === 'uploading' && activeDrains.has(key))) {
             return { items: current, write: false, result: false };
           }
+          const wasOrphanedUpload = target.status === 'uploading';
           const reset: QueuedTaskPhotoItem = {
             ...target,
             status: 'queued',
+            ambiguousUpload: target.ambiguousUpload || wasOrphanedUpload,
             attempts: 0,
             nextRetryAt: null,
             retryable: true,
             lastErrorCode: null,
             lastErrorMessage: null,
-            // Preserve ambiguousUpload so manual retry still reconciles via SHA-256 before re-POSTing.
+            // Preserve ambiguousUpload (and set it when recovering an orphaned upload) so manual retry
+            // still reconciles via SHA-256 before re-POSTing.
             updatedAt: deps.now(),
           };
           return {

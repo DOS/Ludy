@@ -121,6 +121,7 @@ import {
   deleteTaskAttachmentOnServer,
   dueYmdToIsoDatetime,
   loadTaskDetailFromServer,
+  shouldReloadDeferredTaskDetail,
   toggleChecklistStep,
   updateTaskChecklistOnServer,
   updateTaskDueOnServer,
@@ -352,6 +353,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
   taskDetailDataRef.current = taskDetailData;
   const taskDetailLoadSeqRef = useRef(0);
+  const deferredTaskDetailReloadRef = useRef(false);
   const taskDetailLoadingRef = useRef(false);
   taskDetailLoadingRef.current = taskDetailLoading;
   const taskDetailRefreshingRef = useRef(false);
@@ -439,6 +441,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
       setTaskDetailData(null);
+      selectedTaskTargetRef.current = null;
+      taskDetailDataRef.current = null;
       setTaskDetailLoading(false);
       setTaskDetailRefreshing(false);
       setTaskDetailError(null);
@@ -451,6 +455,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTaskDetailFeedback(null);
       setSyncingTaskPhotos(false);
       taskDetailLoadSeqRef.current += 1;
+      deferredTaskDetailReloadRef.current = false;
       taskDetailLoadingRef.current = false;
       taskDetailRefreshingRef.current = false;
       taskDetailNeedsMfaRef.current = false;
@@ -1775,7 +1780,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (queuedTimeOpsRef.current.some((item) => item.status === 'pending')) {
         void runTimeQueueFlush({ forceRetry: false, showFeedback: false });
       }
-      if (queuedTaskPhotosRef.current.some((item) => item.status === 'queued')) {
+      if (
+        queuedTaskPhotosRef.current.some(
+          (item) => item.status === 'queued' || item.status === 'uploading',
+        )
+      ) {
         void runTaskPhotoDrain({ force: false });
       }
     });
@@ -4097,8 +4106,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       options?: { isRefresh?: boolean; preserveFeedback?: boolean; bypassWriteLock?: boolean },
     ) => {
       if (!options?.bypassWriteLock && isTaskDetailWriteInFlight()) {
+        deferredTaskDetailReloadRef.current = true;
         return;
       }
+      deferredTaskDetailReloadRef.current = false;
       const seq = taskDetailLoadSeqRef.current + 1;
       taskDetailLoadSeqRef.current = seq;
       if (!options?.preserveFeedback) {
@@ -4173,6 +4184,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setTaskDetailError(null);
         taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
+        taskDetailDataRef.current = outcome.value;
         setTaskDetailData(outcome.value);
 
         const progress = countChecklistProgress(outcome.value.checklist);
@@ -4213,6 +4225,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const scheduleDeferredTaskDetailReload = useCallback(() => {
+    if (isTaskDetailWriteInFlight()) return;
+    const pendingTarget = selectedTaskTargetRef.current;
+    const shouldReload = shouldReloadDeferredTaskDetail({
+      scopeActive: isScopeStillActive(),
+      isReadOnly,
+      writeInFlight: isTaskDetailWriteInFlight(),
+      loadInFlight: taskDetailLoadingRef.current || taskDetailRefreshingRef.current,
+      deferredReloadRequested: deferredTaskDetailReloadRef.current,
+      selectedTaskId: pendingTarget?.task.id ?? null,
+      detail: taskDetailDataRef.current,
+    });
+    deferredTaskDetailReloadRef.current = false;
+    if (shouldReload && pendingTarget) {
+      void loadSelectedTaskDetail(pendingTarget, { isRefresh: false });
+    }
+  }, [isScopeStillActive, isReadOnly, isTaskDetailWriteInFlight, loadSelectedTaskDetail]);
+
   const handleOpenTaskDetail = useCallback(
     (
       projectId: string,
@@ -4221,12 +4251,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       canWrite: boolean,
     ) => {
       const target = { projectId, projectName, task, canWrite };
+      const offlineDetail = buildOfflineTaskDetail(projectId, task);
+      selectedTaskTargetRef.current = target;
+      taskDetailDataRef.current = offlineDetail;
       setSelectedTaskTarget(target);
       setTaskDetailConflict(false);
       setTaskDetailError(null);
       setTaskDetailNeedsMfa(false);
       setTaskDetailFeedback(null);
-      setTaskDetailData(buildOfflineTaskDetail(projectId, task));
+      setTaskDetailData(offlineDetail);
       void loadSelectedTaskDetail(target, { isRefresh: false });
     },
     [loadSelectedTaskDetail],
@@ -4234,6 +4267,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleCloseTaskDetail = useCallback(() => {
     taskDetailLoadSeqRef.current += 1;
+    deferredTaskDetailReloadRef.current = false;
+    selectedTaskTargetRef.current = null;
+    taskDetailDataRef.current = null;
+    taskDetailLoadingRef.current = false;
+    taskDetailRefreshingRef.current = false;
+    taskDetailNeedsMfaRef.current = false;
     setSelectedTaskTarget(null);
     setTaskDetailData(null);
     setTaskDetailLoading(false);
@@ -4318,6 +4357,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskChecklistRef.current = false;
         if (isScopeStillActive()) setSavingTaskChecklist(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4328,6 +4368,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       role,
       isScopeStillActive,
       patchBoardCacheForTask,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4399,6 +4440,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskChecklistRef.current = false;
         if (isScopeStillActive()) setSavingTaskChecklist(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4409,6 +4451,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       role,
       isScopeStillActive,
       patchBoardCacheForTask,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4486,6 +4529,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskDueRef.current = false;
         if (isScopeStillActive()) setSavingTaskDue(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4498,6 +4542,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isScopeStillActive,
       patchBoardCacheForTask,
       locale,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4564,6 +4609,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskStatusRef.current = false;
         if (isScopeStillActive()) setSavingTaskStatus(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4575,6 +4621,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isScopeStillActive,
       patchBoardCacheForTask,
       loadSelectedTaskDetail,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4711,6 +4758,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (isScopeStillActive()) {
           setDeletingAttachmentId((curId) => (curId === attachment.id ? null : curId));
         }
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4720,6 +4768,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       client,
       role,
       isScopeStillActive,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
