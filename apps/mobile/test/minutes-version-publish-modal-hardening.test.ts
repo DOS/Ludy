@@ -359,27 +359,6 @@ function findButtonByLabel(
   return findElementsByType(node, component).find((el) => el.props['label'] === label);
 }
 
-function containsElement(node: ReactNode, predicate: (el: ReactElement<Record<string, unknown>>) => boolean): boolean {
-  let matched = false;
-  const visit = (cur: ReactNode) => {
-    if (matched || !cur || typeof cur !== 'object') return;
-    if (Array.isArray(cur)) {
-      for (const child of cur) visit(child);
-      return;
-    }
-    if (!isValidElement(cur)) return;
-    const el = cur as ReactElement<Record<string, unknown>>;
-    if (predicate(el)) {
-      matched = true;
-      return;
-    }
-    const props = el.props;
-    if ('children' in props) visit(props['children'] as ReactNode);
-  };
-  visit(node);
-  return matched;
-}
-
 function createModalDriver() {
   let latestProps: ModalProps | null = null;
   let latestTree: ReactElement<Record<string, unknown>> | null = null;
@@ -1071,7 +1050,7 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
     const loadingViews = findElementsByType(tree, stubComponents.View).filter(
       (v) =>
         v.props['accessibilityLiveRegion'] === 'polite' &&
-        containsElement(v, (el) => el.type === stubComponents.ActivityIndicator),
+        findElementsByType(v, stubComponents.ActivityIndicator).length > 0,
     );
     expect(loadingViews).toHaveLength(1);
 
@@ -1083,7 +1062,7 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
       (v) =>
         v.props['accessibilityRole'] === 'alert' &&
         v.props['accessibilityLiveRegion'] === 'assertive' &&
-        containsElement(v, (el) => el.type === stubComponents.Banner && el.props['tone'] === 'danger'),
+        findElementsByType(v, stubComponents.Banner).some((el) => el.props['tone'] === 'danger'),
     );
     expect(sourceErrorWrappers).toHaveLength(1);
 
@@ -1113,12 +1092,10 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
     const missingNoticeWrappers = findElementsByType(tree, stubComponents.View).filter(
       (v) =>
         v.props['accessibilityLiveRegion'] === 'polite' &&
-        containsElement(
-          v,
+        findElementsByType(v, stubComponents.Body).some(
           (el) =>
-            el.type === stubComponents.Body &&
             el.props['children'] ===
-              t('meetings.detail.minutesVersion.modal.missingNotice', { count: '2' }),
+            t('meetings.detail.minutesVersion.modal.missingNotice', { count: '2' }),
         ),
     );
     expect(missingNoticeWrappers).toHaveLength(1);
@@ -1151,7 +1128,7 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
       (v) =>
         v.props['accessibilityRole'] === 'alert' &&
         v.props['accessibilityLiveRegion'] === 'assertive' &&
-        containsElement(v, (el) => el.type === stubComponents.Banner && el.props['tone'] === 'danger'),
+        findElementsByType(v, stubComponents.Banner).some((el) => el.props['tone'] === 'danger'),
     );
     expect(submitErrorWrappers).toHaveLength(1);
   });
