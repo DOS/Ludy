@@ -4,7 +4,7 @@ import '../app/globals.css';
 import { bodyFont, codeFont } from '../app/fonts';
 import type { AppPageCopy } from '../content/app-page';
 import type { Dictionary } from '../content/vi';
-import { SITE_URL } from '../content/site';
+import { siteUrlForEdition, type Edition } from '../lib/edition';
 import { GoogleAnalytics } from './google-analytics';
 
 // Applies a theme the visitor picked earlier before the first paint; without one the page is light.
@@ -19,9 +19,9 @@ const ICONS: Metadata['icons'] = {
   apple: '/brand/apple-touch-icon.png',
 };
 
-export function landingMetadata(dict: Dictionary, path: string): Metadata {
+export function landingMetadata(dict: Dictionary, path: string, edition: Edition = 'vn'): Metadata {
   return {
-    metadataBase: new URL(SITE_URL),
+    metadataBase: new URL(siteUrlForEdition(edition)),
     title: dict.meta.title,
     description: dict.meta.description,
     alternates: { canonical: path },
@@ -32,9 +32,9 @@ export function landingMetadata(dict: Dictionary, path: string): Metadata {
 
 // The metadata of an app page: its own title and description and its canonical address, the same in both languages
 // (one URL per page, so no hreflang twin). The social preview image is the page's own opengraph-image file.
-export function appPageMetadata(copy: AppPageCopy, lang: 'vi' | 'en', path: string): Metadata {
+export function appPageMetadata(copy: AppPageCopy, lang: 'vi' | 'en', path: string, edition: Edition = 'vn'): Metadata {
   return {
-    metadataBase: new URL(SITE_URL),
+    metadataBase: new URL(siteUrlForEdition(edition)),
     title: copy.meta.title,
     description: copy.meta.description,
     alternates: { canonical: path },
@@ -44,9 +44,9 @@ export function appPageMetadata(copy: AppPageCopy, lang: 'vi' | 'en', path: stri
 }
 
 // The metadata of a legal page (/privacy): the same shape as an app page's, from a title and a description alone.
-export function legalPageMetadata(meta: { title: string; description: string }, lang: 'vi' | 'en', path: string): Metadata {
+export function legalPageMetadata(meta: { title: string; description: string }, lang: 'vi' | 'en', path: string, edition: Edition = 'vn'): Metadata {
   return {
-    metadataBase: new URL(SITE_URL),
+    metadataBase: new URL(siteUrlForEdition(edition)),
     title: meta.title,
     description: meta.description,
     alternates: { canonical: path },

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ArrowDown, ArrowRight } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
-import { SIGN_UP_URL } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { HeroTitle } from './hero-title';
 import { OrgChart } from './org-chart';
 import { ButtonLink } from './ui';
 
 // Hero: compact single-viewport promise above the interactive AI org chart.
-export function Hero({ dict }: { dict: Dictionary }) {
+export function Hero({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   const { hero } = dict;
+  const { signUpUrl } = appUrlsForEdition(edition);
   return (
     <section aria-labelledby="hero-title" className="scroll-reveal pt-3 pb-8 sm:pt-4 sm:pb-10 lg:pt-4 lg:pb-8">
       <div className="wrap">
@@ -20,7 +21,7 @@ export function Hero({ dict }: { dict: Dictionary }) {
           <HeroTitle prefix={hero.titlePrefix} words={hero.titleWords} />
           <p className="mt-1.5 font-display text-base font-medium text-muted sm:text-lg">{hero.tagline}</p>
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-3">
-            <ButtonLink href={SIGN_UP_URL} className="min-h-11 px-5">
+            <ButtonLink href={signUpUrl} className="min-h-11 px-5">
               <span>{hero.primary}</span>
               <ArrowRight className="size-4" aria-hidden="true" />
             </ButtonLink>
