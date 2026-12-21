@@ -119,7 +119,7 @@ function createMockTrx(state: MockState = {}) {
       return tasks.map((t) => ({ idx: t.idx, has_mismatch: false, redacted: t.text.replace('0912 345 678', t.marks[0]!), too_long: false }));
     }
     if (text.includes('DELETE FROM ludy_meetings.live_line')) return state.liveRows ?? [];
-    if (/ AS n$/.test(text.trim())) return [{ n: 0 }];
+    if (text.trim().endsWith(' AS n')) return [{ n: 0 }];
     if (text.includes('from "ludy_kernel"."mail_message"')) return [{ n: '0' }];
     return [];
   };
