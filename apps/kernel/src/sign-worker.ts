@@ -797,7 +797,6 @@ export async function runSignPdfSealJob(
         error instanceof EgressError &&
         (error.kind === 'blocked' ||
           error.kind === 'invalid_url' ||
-          error.kind === 'dns' ||
           error.kind === 'redirects' ||
           error.kind === 'too_large');
       const isPermanentCred = error instanceof CredentialError;

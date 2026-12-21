@@ -16503,6 +16503,7 @@ export function createRpcHandler(
               input.otp,
               input.challengeId ? { challengeId: input.challengeId } : {},
             );
+            let recordedState = verified.state;
             if (verified.state === 'works' && verified.updatedSecret) {
               // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
               const latestSecret = await runtime.query<SealedCaConnectionSecret>(
@@ -16532,11 +16533,13 @@ export function createRpcHandler(
                   },
                   { actor, orgId },
                 );
+              } else {
+                recordedState = 'signing_needs_person';
               }
             }
             return runtime.execute<SignCaConnectionRecord>(
               'sign.ca.connection.record_test',
-              { connectionId: conn.id, state: verified.state },
+              { connectionId: conn.id, state: recordedState },
               { actor, orgId },
             );
           }),
@@ -17048,17 +17051,7 @@ export function createRpcHandler(
                   'Khi thay đổi URL CSC Cloud HSM, bắt buộc nhập lại mã bí mật API mới để bảo vệ khóa hiện tại',
                 );
               }
-              if (certPem) {
-                const certMeta = parseAndValidateSealCertPem(certPem);
-                certPatch = {
-                  certSubject: certMeta.subject,
-                  certIssuer: certMeta.issuer,
-                  certSerial: certMeta.serial,
-                  certValidFrom: certMeta.validFromIso,
-                  certValidUntil: certMeta.validUntilIso,
-                };
-              }
-              if (cscApiSecret || certPem) {
+              if (cscApiSecret || certPem || rest.enabled) {
                 const broker = channels?.broker;
                 if (!broker || broker.id === 'none') {
                   throw new DomainError(
@@ -17083,7 +17076,32 @@ export function createRpcHandler(
                 // Never carry forward the old cscApiSecret across a URL change; certPem may be carried forward when rotating URL+secret.
                 const mergedSecret = cscApiSecret ?? (cscUrlChanged ? undefined : existingCscPayload?.cscApiSecret);
                 const mergedCertPem = certPem ? certPem.trim() : existingCscPayload?.certPem;
-                if (mergedSecret) {
+
+                if (certPem && !mergedSecret) {
+                  throw new DomainError(
+                    'SIGN_SEAL_CSC_SECRET_REQUIRED',
+                    422,
+                    'Cần nhập mã bí mật API CSC Cloud HSM cùng với chuỗi chứng thư X.509 PEM',
+                  );
+                }
+                if (rest.enabled && (!mergedSecret || !mergedCertPem)) {
+                  throw new DomainError(
+                    'SIGN_SEAL_CSC_CONFIG_REQUIRED',
+                    422,
+                    'Cần có đầy đủ mã bí mật API và chuỗi chứng thư X.509 PEM cho CSC Cloud HSM trước khi bật',
+                  );
+                }
+                if (certPem) {
+                  const certMeta = parseAndValidateSealCertPem(certPem);
+                  certPatch = {
+                    certSubject: certMeta.subject,
+                    certIssuer: certMeta.issuer,
+                    certSerial: certMeta.serial,
+                    certValidFrom: certMeta.validFromIso,
+                    certValidUntil: certMeta.validUntilIso,
+                  };
+                }
+                if ((cscApiSecret || certPem) && mergedSecret) {
                   const sealed = sealOrgSealCredential(
                     broker,
                     orgId,
