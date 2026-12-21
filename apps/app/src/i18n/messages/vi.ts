@@ -43067,6 +43067,8 @@ export const vi = {
       BAD_DEBT_OVERRIDE_UNKNOWN: 'Tỷ lệ nhập tay cho một hóa đơn không nằm trong danh sách nợ quá hạn của ngày báo cáo',
       BAD_DEBT_EXISTS: 'Ngày báo cáo này đã có bút toán trích lập còn hiệu lực. Hãy đảo nó bằng bút toán ghi ngày không muộn hơn ngày báo cáo trước khi lập lại.',
       BAD_DEBT_PENDING: 'Đã có đề xuất bút toán trích lập dự phòng phải thu khó đòi của ngày báo cáo này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
+      DUPLICATE_PROVISION_PROPOSAL: 'Ngày báo cáo này đã có bút toán hoặc đề xuất trích lập dự phòng giảm giá hàng tồn kho. Hãy duyệt, từ chối hoặc đảo bút toán cũ trước khi lập đề xuất mới.',
+      INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE: 'Số tiền hoàn nhập dự phòng giảm giá hàng tồn kho vượt quá số dư Có hiện có trên TK 2294 tại ngày hạch toán.',
       FX_REVALUATION_OVERLAP: 'Hai tài khoản cùng lấy một số dư sổ cái nên bị tính hai lần; hãy nhập giá trị sổ sách cho một trong hai',
       FX_REVALUATION_AMOUNT: 'Số tiền không hợp lệ với loại tiền của nó, hoặc giá trị sổ sách không phải số đồng nguyên',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'Quý này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối quý',

@@ -43042,6 +43042,8 @@ export const en = {
       BAD_DEBT_OVERRIDE_UNKNOWN: 'A typed rate names an invoice that is not in the reporting date\'s overdue list',
       BAD_DEBT_EXISTS: 'This reporting date already has a provision entry that still stands. Reverse it with an entry dated no later than the reporting date before making a new one.',
       BAD_DEBT_PENDING: 'A proposal for this reporting date\'s bad-debt provision entry is already waiting for approval. Approve or reject it first.',
+      DUPLICATE_PROVISION_PROPOSAL: 'An inventory provision entry or proposal for this date already exists. Approve, reject, or reverse it before submitting another.',
+      INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE: 'The inventory provision reversal amount exceeds the current credit balance on account 2294 for this date.',
       FX_REVALUATION_OVERLAP: 'Two accounts take the same ledger balance, so it would count twice; type the book value for one of them',
       FX_REVALUATION_AMOUNT: 'An amount is not valid for its currency, or the book value is not a whole number of dong',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'This quarter has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the quarter ends',

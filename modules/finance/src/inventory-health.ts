@@ -491,9 +491,17 @@ function computeCurrentStockAgeDate(
   finalLayers: readonly FifoLayer[],
 ): string | null {
   const openingQty = opening ? money(opening.quantity) : ZERO;
+  const reversalMoveIds = new Set<string>();
+  for (const m of ownMoves) {
+    if (m.sourceType === 'reversal' && m.id) reversalMoveIds.add(m.id);
+  }
+  const hasReversalRestoredLayer = finalLayers.some(
+    (l) => l.sourceMoveId !== null && reversalMoveIds.has(l.sourceMoveId),
+  );
   const hasGenuineFifoLayers =
     method === 'fifo' &&
     finalLayers.length > 0 &&
+    !hasReversalRestoredLayer &&
     (opening === undefined ||
       openingQty.lte(ZERO) ||
       (openingLayers !== undefined && openingLayers.length > 0));
