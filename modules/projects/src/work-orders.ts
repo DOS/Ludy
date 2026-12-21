@@ -1528,7 +1528,15 @@ export const projectWorkOrderAccept = defineCommand({
         );
       }
 
-      if (payableAccount.startsWith('331') && !resolvedVendorPartyId) {
+      const tenantLocale = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('base_currency')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow();
+
+      if (tenantLocale.base_currency !== 'VND') {
+        financeFallbackReason = 'books_unsupported';
+      } else if (payableAccount.startsWith('331') && !resolvedVendorPartyId) {
         financeFallbackReason = 'missing_vendor_party';
       } else if (grossVnd.lte(0)) {
         financeFallbackReason = 'books_unsupported';
