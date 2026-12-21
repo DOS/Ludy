@@ -8,6 +8,7 @@
 import { Link } from '@tanstack/react-router';
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -51,6 +52,7 @@ import {
   TIMEBOX_DURATION_PILLS,
   TIMEBOX_END_HOUR,
   TIMEBOX_HOURS,
+  TIMEBOX_MIN_UNOBSCURED_TARGET_PX,
   TIMEBOX_RESIZE_STEP_MINUTES,
   TIMEBOX_SLOTS,
   TIMEBOX_SLOT_MINUTES,
@@ -59,12 +61,14 @@ import {
   TIMEBOX_TOTAL_MIN,
   TIMEBOX_TRAY_QUICK_DURATIONS,
   computeDayCapacityMetrics,
+  computeObscuredTimeboxSlotTimes,
   computeWeeklyCapacitySummary,
   currentTimeIndicatorPosition,
   detectTimeboxConflicts,
   durationFromResizeDeltaPx,
   findNextFreeTimeboxSlot,
   formatCapacityHoursNumber,
+  hasUnobscuredTargetArea,
   layoutDayTimeboxBlocks,
   parseTimeboxDragPayload,
   serializeTimeboxDragPayload,
@@ -72,6 +76,7 @@ import {
   sumPlannedMinutes,
   vietnamHolidaysForDays,
   workingWindowsForDay,
+  type BoxRect,
   type DayCapacityMetrics,
   type MinuteInterval,
   type MyWorkCalendarLayout,
@@ -91,6 +96,7 @@ const PRIORITY_BADGE_VARIANT: Record<TodoPriority, 'destructive' | 'warning' | '
 };
 
 const DEFAULT_HOUR_HEIGHT_PX = 88; // 44px per 30-min slot (h-11)
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface MyWorkTimeboxCalendarProps {
   slug: string;
@@ -672,6 +678,8 @@ export function MyWorkTimeboxCalendar({
   const gridRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dayHeaderRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const slotButtonRefs = useRef<Record<string, HTMLElement | null>>({});
+  const hourlyBodyRef = useRef<HTMLDivElement | null>(null);
+  const [domObscuredSlotKeys, setDomObscuredSlotKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const closeSlotPopover = (restoreKey?: string) => {
     setActiveSlotPopover(null);
@@ -707,6 +715,7 @@ export function MyWorkTimeboxCalendar({
       {
         items: readonly MyWorkCalendarItem[];
         layout: ReturnType<typeof layoutDayTimeboxBlocks>;
+        obscuredSlotTimes: ReadonlySet<string>;
         conflicts: Record<string, TimeboxConflictInfo>;
         planned: PlannedMinutesSummary;
         workWindows: readonly MinuteInterval[];
@@ -716,9 +725,11 @@ export function MyWorkTimeboxCalendar({
     for (const day of days) {
       const items = itemsByDay[day] ?? [];
       const holiday = holidaysByDay[day];
+      const dayLayout = layoutDayTimeboxBlocks(items);
       out[day] = {
         items,
-        layout: layoutDayTimeboxBlocks(items),
+        layout: dayLayout,
+        obscuredSlotTimes: computeObscuredTimeboxSlotTimes(dayLayout.blocks, { writer }),
         conflicts: detectTimeboxConflicts(items),
         planned: sumPlannedMinutes(items),
         workWindows: workingWindowsForDay(day, workingHours, holiday, timeZone),
@@ -726,7 +737,99 @@ export function MyWorkTimeboxCalendar({
       };
     }
     return out;
-  }, [days, itemsByDay, workingHours, holidaysByDay, timeZone]);
+  }, [days, itemsByDay, workingHours, holidaysByDay, timeZone, writer]);
+
+  // Measure actual rendered block cards against slot buttons so cards whose content grows
+  // taller than their scheduled slot (e.g. wrapped week headers, conflict badges, or mobile
+  // touch targets) also disable any underlying slot left with < 24px unobscured area.
+  useIsomorphicLayoutEffect(() => {
+    if (layout !== 'timegrid') {
+      setDomObscuredSlotKeys((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+
+    const minClearTargetPx = TIMEBOX_MIN_UNOBSCURED_TARGET_PX + 1;
+    const measure = () => {
+      const next = new Set<string>();
+      for (const day of days) {
+        const gridEl = gridRefs.current[day];
+        if (!gridEl || typeof gridEl.querySelectorAll !== 'function') continue;
+        const cardNodes = gridEl.querySelectorAll('[data-timebox-block-card]');
+        if (cardNodes.length === 0) continue;
+
+        // Require stacked layout geometry so constant stub rects in headless test DOMs do not mark every slot obscured.
+        const firstSlot = TIMEBOX_SLOTS[0];
+        const secondSlot = TIMEBOX_SLOTS[1];
+        const firstEl = firstSlot ? slotButtonRefs.current[`${day}|${firstSlot.time}`] : null;
+        const secondEl = secondSlot ? slotButtonRefs.current[`${day}|${secondSlot.time}`] : null;
+        if (
+          !firstEl
+          || !secondEl
+          || typeof firstEl.getBoundingClientRect !== 'function'
+          || typeof secondEl.getBoundingClientRect !== 'function'
+        ) {
+          continue;
+        }
+        const firstRect = firstEl.getBoundingClientRect();
+        const secondRect = secondEl.getBoundingClientRect();
+        if (firstRect.height <= 0 || secondRect.top <= firstRect.top) continue;
+
+        const cardRects: BoxRect[] = [];
+        for (const cardNode of cardNodes) {
+          if (typeof cardNode.getBoundingClientRect !== 'function') continue;
+          const rect = cardNode.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            cardRects.push(rect);
+          }
+        }
+        if (cardRects.length === 0) continue;
+
+        for (const slot of TIMEBOX_SLOTS) {
+          const slotKey = `${day}|${slot.time}`;
+          const slotEl = slotButtonRefs.current[slotKey];
+          if (!slotEl || typeof slotEl.getBoundingClientRect !== 'function') continue;
+          const slotRect = slotEl.getBoundingClientRect();
+          if (slotRect.width <= 0 || slotRect.height <= 0) continue;
+          if (!hasUnobscuredTargetArea(slotRect, cardRects, minClearTargetPx)) {
+            next.add(slotKey);
+          }
+        }
+      }
+
+      setDomObscuredSlotKeys((prev) => {
+        if (prev.size === next.size) {
+          let same = true;
+          for (const key of next) {
+            if (!prev.has(key)) {
+              same = false;
+              break;
+            }
+          }
+          if (same) return prev;
+        }
+        return next;
+      });
+    };
+
+    measure();
+
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => {
+      measure();
+    });
+    const bodyEl = hourlyBodyRef.current;
+    if (bodyEl) observer.observe(bodyEl);
+    for (const day of days) {
+      const gridEl = gridRefs.current[day];
+      if (!gridEl || typeof gridEl.querySelectorAll !== 'function') continue;
+      for (const cardNode of gridEl.querySelectorAll('[data-timebox-block-card]')) {
+        observer.observe(cardNode);
+      }
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [layout, calendarMode, days, dayComputations, writer, resizing]);
 
   const weeklyCapacity = useMemo(() => {
     const map: Record<string, DayCapacityMetrics | undefined> = {};
@@ -1250,6 +1353,7 @@ export function MyWorkTimeboxCalendar({
         className="pointer-events-auto absolute z-10 px-0.5 py-0.5 hover:z-20 focus-within:z-20"
       >
         <div
+          data-timebox-block-card=""
           className={cn(
             'relative flex min-h-full min-w-0 max-w-full flex-col justify-between overflow-x-hidden rounded-md border bg-card px-2 py-1 text-xs shadow-xs',
             item.source === 'todo'
@@ -1626,6 +1730,7 @@ export function MyWorkTimeboxCalendar({
 
                   {/* Hourly grid body */}
                   <div
+                    ref={hourlyBodyRef}
                     data-testid="calendar-hourly-body"
                     className={cn(
                       'grid',
@@ -1682,6 +1787,10 @@ export function MyWorkTimeboxCalendar({
                                   dragOverSlot?.day === day && dragOverSlot?.time === slot.time;
                                 const isSlotOpen =
                                   activeSlotPopover?.day === day && activeSlotPopover?.time === slot.time;
+                                const isSlotObscured =
+                                  (computed?.obscuredSlotTimes.has(slot.time) ?? false)
+                                  || domObscuredSlotKeys.has(slotKey);
+                                const isSlotDisabled = !writer || (isSlotObscured && !isSlotOpen);
                                 const slotButton = (
                                   <Button
                                     ref={(el) => {
@@ -1689,9 +1798,10 @@ export function MyWorkTimeboxCalendar({
                                     }}
                                     type="button"
                                     variant="ghost"
-                                    disabled={!writer}
+                                    disabled={isSlotDisabled}
                                     data-testid={`timebox-slot-${day}-${slot.time}`}
                                     data-working-hour={withinWorkingHours ? 'true' : 'false'}
+                                    data-slot-obscured={isSlotObscured ? 'true' : undefined}
                                     data-drop-active={isDropActive ? 'true' : undefined}
                                     aria-label={
                                       withinWorkingHours
@@ -1715,7 +1825,7 @@ export function MyWorkTimeboxCalendar({
                                       isSlotOpen
                                         ? undefined
                                         : () => {
-                                            if (!writer) return;
+                                            if (!writer || isSlotObscured) return;
                                             setActiveSlotPopover({ day, time: slot.time });
                                           }
                                     }
@@ -1723,7 +1833,8 @@ export function MyWorkTimeboxCalendar({
                                       'block h-11 w-full rounded-none border-b p-0 text-left',
                                       slot.isHour ? 'border-border/30 border-dashed' : 'border-border/70',
                                       !withinWorkingHours && !isDropActive && 'bg-muted/35',
-                                      writer && 'hover:bg-primary/5',
+                                      writer && !isSlotObscured && 'hover:bg-primary/5',
+                                      isSlotObscured && writer && 'disabled:opacity-100',
                                       isDropActive && 'bg-primary/15 ring-2 ring-primary/60 ring-inset',
                                     )}
                                   >
@@ -1736,6 +1847,11 @@ export function MyWorkTimeboxCalendar({
                                     <div
                                       key={slot.time}
                                       onDragOver={(e) => handleSlotDragOver(e, day, slot.time)}
+                                      onDragLeave={() => {
+                                        if (dragOverSlot?.day === day && dragOverSlot?.time === slot.time) {
+                                          setDragOverSlot(null);
+                                        }
+                                      }}
                                       onDrop={(e) => handleSlotDrop(e, day, slot.time)}
                                     >
                                       {slotButton}
