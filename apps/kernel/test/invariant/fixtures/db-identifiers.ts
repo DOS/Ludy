@@ -316,11 +316,40 @@ export function createDbPool(opts: PoolOptions, ids?: DbIdentifiers, options?: D
 }
 
 export function createRawPool(config: pg.PoolConfig, ids?: DbIdentifiers): pg.Pool {
-  if (!ids) return new pg.Pool(config);
-  const next: pg.PoolConfig = {
-    ...config,
-    ...(typeof config.connectionString === 'string' ? { connectionString: rewriteConnectionString(config.connectionString, ids) } : {}),
-    ...(typeof config.user === 'string' ? { user: ids.roleName(config.user) } : {}),
-  };
-  return new pg.Pool(next);
+  const pool = !ids
+    ? new pg.Pool(config)
+    : new pg.Pool({
+        ...config,
+        ...(typeof config.connectionString === 'string' ? { connectionString: rewriteConnectionString(config.connectionString, ids) } : {}),
+        ...(typeof config.user === 'string' ? { user: ids.roleName(config.user) } : {}),
+      });
+  // Attach an idle-client error listener (matching packages/db createPool) so an idle backend
+  // receiving 57P01 during test-DB teardown never throws an unhandled EventEmitter error after
+  // all tests pass. Active query errors still reject their own query promises.
+  pool.on('error', (error: Error) => {
+    if ((error as { code?: string }).code === '57P01') return;
+    console.error('[invariant-db] idle client error', error.message);
+  });
+  return pool;
+}
+
+export async function dropTestDatabase(adminConnectionString: string, dbName: string): Promise<void> {
+  const root = new pg.Client({ connectionString: adminConnectionString });
+  await root.connect();
+  try {
+    // pool.end() can resolve on the client side before PostgreSQL finishes closing every backend
+    // for dbName. Drain remaining sessions briefly before DROP DATABASE ... WITH (FORCE) so
+    // backends close cleanly without racing into 57P01 termination errors.
+    for (let i = 0; i < 50; i += 1) {
+      const { rows } = await root.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid()',
+        [dbName],
+      );
+      if ((rows[0]?.n ?? 0) === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await root.query(`DROP DATABASE IF EXISTS ${pg.escapeIdentifier(dbName)} WITH (FORCE)`);
+  } finally {
+    await root.end();
+  }
 }
