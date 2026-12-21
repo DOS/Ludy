@@ -63,7 +63,7 @@ services:
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${AUTH_DB_PASSWORD:-local-auth-password}@db:5432/postgres?search_path=auth
       # Where email links send people back: the web app (APP_URL, #2261), else the API's own origin.
       GOTRUE_SITE_URL: ${APP_URL:-${PUBLIC_URL:-http://localhost:8080}}
-      GOTRUE_URI_ALLOW_LIST: ${APP_URL:-${PUBLIC_URL:-http://localhost:8080}}/**
+      GOTRUE_URI_ALLOW_LIST: ${GOTRUE_URI_ALLOW_LIST:-${APP_URL:-${PUBLIC_URL:-http://localhost:8080}}/**}
       GOTRUE_JWT_SECRET: ${AUTH_JWT_SECRET:-local-only-jwt-secret-change-me-0123456789}
       # 15 minutes, defense in depth (ADR-0028); revocation does not rely on it.
       GOTRUE_JWT_EXP: '900'

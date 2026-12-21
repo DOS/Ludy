@@ -60,6 +60,9 @@ function originOf(name: string, raw: string): string {
 }
 
 function strictOriginOf(name: string, raw: string): string {
+  if (raw.includes('*')) {
+    throw new Error(`${name} lists exact origins; a wildcard is not accepted: ${raw}`);
+  }
   const origin = originOf(name, raw);
   if (origin !== raw) {
     throw new Error(`${name} must be an origin only (scheme, host, optional port; no path, query, fragment, userinfo or trailing slash): ${raw}`);
@@ -115,9 +118,15 @@ export function metaCsp(origins: CspOrigins): string {
 // The origins from the build environment, or null when the app is not split from its API.
 export function cspOriginsFromEnv(env: Record<string, string | undefined>): CspOrigins | null {
   const api = (env['VITE_API_URL'] ?? '').trim();
-  if (api === '') return null;
+  const rawAliases = (env['VITE_API_URL_ALIASES'] ?? '').trim();
+  if (api === '') {
+    if (rawAliases !== '') {
+      throw new Error('VITE_API_URL_ALIASES requires VITE_API_URL to be set as the fallback API origin');
+    }
+    return null;
+  }
   const apiOrigin = originOf('VITE_API_URL', api);
-  const apiAliasOrigins = apiAliasOriginsFromEnv(env['VITE_API_URL_ALIASES']).filter((origin) => origin !== apiOrigin);
+  const apiAliasOrigins = apiAliasOriginsFromEnv(rawAliases).filter((origin) => origin !== apiOrigin);
   const auth = (env['VITE_AUTH_URL'] ?? '').trim();
   const storage = (env['VITE_STORAGE_ORIGIN'] ?? '').trim();
   const hosted = (env['VITE_HOSTED_LOGIN_ORIGIN'] ?? '').trim();

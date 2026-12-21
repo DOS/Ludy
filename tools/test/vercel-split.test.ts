@@ -134,6 +134,8 @@ describe('the build-time policy (apps/app/vite-csp.ts)', () => {
     expect(policy).toContain('frame-src https://api.ludy.vn https://api.ludy.so');
     expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so=http://api.ludy.so' })).toThrow(/must be https/);
     expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so/path=https://api.ludy.so' })).toThrow(/origin only/);
+    expect(() => cspOriginsFromEnv({ VITE_API_URL: 'https://api.ludy.vn', VITE_API_URL_ALIASES: 'https://app.ludy.so=https://*.ludy.so' })).toThrow(/wildcard/);
+    expect(() => cspOriginsFromEnv({ VITE_API_URL_ALIASES: 'https://app.ludy.so=https://api.ludy.so' })).toThrow(/requires VITE_API_URL/);
   });
 });
 

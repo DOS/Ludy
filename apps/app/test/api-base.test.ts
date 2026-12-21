@@ -54,6 +54,8 @@ describe('parseApiUrlAliases', () => {
       'https://app.ludy.so=https://user:pass@api.ludy.so',
       'ftp://app.ludy.so=https://api.ludy.so',
       'https://app.ludy.so=javascript:alert(1)',
+      'https://*.ludy.so=https://api.ludy.so',
+      'https://app.ludy.so=https://*.ludy.so',
       'https://app.ludy.so=https://api.ludy.so,https://app.ludy.so=https://api.other.so',
     ];
     for (const bad of badEntries) {

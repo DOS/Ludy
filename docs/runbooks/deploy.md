@@ -429,7 +429,8 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
 1. Keep `https://app.ludy.vn/oauth-login/callback` registered.
 2. Add `https://app.ludy.so/oauth-login/callback` as an allowed redirect URI.
 3. If `AUTH_HOSTED_LOGIN_URL` is used instead of `AUTH_SIGN_IN=oauth`, add `https://app.ludy.so/hosted-login/callback` to the hosted login provider's redirect allowlist.
-4. For self-hosted bundled Supabase Auth (GoTrue), add `https://app.ludy.so/**` to `GOTRUE_URI_ALLOW_LIST`.
+4. For self-hosted bundled Supabase Auth (GoTrue), set `GOTRUE_URI_ALLOW_LIST=https://app.ludy.vn/**,https://app.ludy.so/**` in `.env` and restart the `auth` service.
+5. Third-party integration OAuth callbacks (Google Calendar, Meta, Zoom, etc.) remain registered on canonical `APP_URL` (`https://app.ludy.vn`); initiate those third-party connections from `https://app.ludy.vn`.
 
 ### 5. Vercel (`apps/app` project)
 
@@ -446,5 +447,9 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
 - **Preflight check:** Run `pnpm pilot:check --url https://api.ludy.vn` with the updated Production env and confirm `Split app and API` passes and CORS preflights succeed for both `https://app.ludy.vn` and `https://app.ludy.so` while rejecting an unlisted origin.
 - **API alias check:** Confirm `curl -fsS https://api.ludy.so/version` returns the same build SHA as `https://api.ludy.vn/version`, and that an `OPTIONS` preflight from `Origin: https://app.ludy.so` to `https://api.ludy.so/api/rpc/me/get` returns `204` with `Access-Control-Allow-Origin: https://app.ludy.so` and no `Access-Control-Allow-Credentials`.
 - **Browser check:** Open `https://app.ludy.so`, sign in through DOS ID, verify `/api/config` and `/api/rpc/*` go to `https://api.ludy.so` with zero CSP or CORS errors, and confirm `https://app.ludy.vn` continues routing to `https://api.ludy.vn`.
-- **Rollback:** Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`, remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS` on the kernel, and detach the `app.ludy.so` / `api.ludy.so` domain mappings.
+- **Rollback:**
+  1. Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`.
+  2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS` on the kernel (and from object storage bucket CORS if `S3_PRESIGNED_URLS=true`) and restart the kernel.
+  3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
+  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress.
 

@@ -24,6 +24,9 @@ export function normalizeApiBase(raw: string | undefined): string {
 }
 
 function parseStrictOrigin(raw: string, label: string): string {
+  if (raw.includes('*')) {
+    throw new Error(`VITE_API_URL_ALIASES ${label} lists exact origins; a wildcard is not accepted`);
+  }
   let url: URL;
   try {
     url = new URL(raw);
@@ -81,7 +84,8 @@ export function apiUrl(path: string, origin: string = resolveApiBase()): string 
 }
 
 // The origin of what the kernel itself serves to browsers: link-in-bio pages, calendar feeds and the status page. The API's
-// origin when it is separate, else this page's own.
-export function serverOrigin(): string {
-  return resolveApiBase() || window.location.origin;
+// origin when it is separate, else this page's own. Pass `canonical = true` for long-lived webhook URLs and canonical
+// kernel-minted URLs that must stay anchored on VITE_API_URL (PUBLIC_URL) rather than a per-domain alias (#11158).
+export function serverOrigin(canonical = false): string {
+  return (canonical ? base : resolveApiBase()) || window.location.origin;
 }

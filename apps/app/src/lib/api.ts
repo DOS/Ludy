@@ -127,10 +127,12 @@ export async function fetchVideoTicket(meetingId: string): Promise<{ ticket: str
 export function isTrustedEmailPreviewUrl(rawUrl: string): boolean {
   const pageOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://ludy.local';
   const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
+  const canonicalOrigin = typeof window !== 'undefined' ? serverOrigin(true) : pageOrigin;
   return isAllowedEmailPreviewOriginUrl(rawUrl, {
     userContentUrl: getConfig().userContentUrl,
     serverOrigin: resolvedServerOrigin,
     pageOrigin,
+    extraAllowedOrigins: [canonicalOrigin],
   });
 }
 
