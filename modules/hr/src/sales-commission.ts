@@ -5,8 +5,10 @@
 // scoping, anti-self-approval (sole-owner OPC exception), and rep self-service queries.
 import { sql } from 'kysely';
 import {
+  CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
   HR_APPROVAL_WAITING_EVENT,
   HR_ERASED_NAME,
+  SALES_ORDER_PERIOD_ACTIVITY_MAX,
   SALES_ORDER_SETTLEMENT_ORDERS_MAX,
   SIGNAL_PARTIAL_VIEW_CODE,
   tableWrite,
@@ -56,6 +58,7 @@ import {
   type HrSelfCommissionStatementListResult,
   type SalesOrderCommissionFact,
   type SalesOrderCommissionFactsResult,
+  type SalesOrderPeriodActivity,
   type SalesOrderSettlement,
   type SalesOrderSettlementItem,
   type SalesTargetProgress,
@@ -1601,11 +1604,11 @@ export const commissionStatementApprove = defineCommand({
     const role = requireStage6bRole(ctx.role);
     const isOwnerOrAdmin = role === 'owner' || role === 'admin';
 
-    // Peek without locking first so employee lock is always acquired BEFORE locking the
-    // statement line (same lock order as employeeErase, preventing deadlocks).
+    // Peek without locking first so period and employee locks are always acquired BEFORE
+    // locking the statement line (same lock order as payroll-run / stage8c / employeeErase).
     const peek = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .select(['id', 'legal_entity_id', 'employee_id', 'department_id'])
+      .select(['id', 'legal_entity_id', 'period_month', 'employee_id', 'department_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.lineId)
       .executeTakeFirst();
@@ -1621,6 +1624,7 @@ export const commissionStatementApprove = defineCommand({
       }
     }
 
+    await lockOvertimeRun(ctx.trx, ctx.orgId, peek.legal_entity_id, peek.period_month);
     await lockAndVerifyActiveEmployeeForReviewer(
       ctx.trx,
       ctx.orgId,
@@ -2147,10 +2151,11 @@ function isOrderFullyCollected131(
 ): boolean {
   if (!settlement || settlement.state !== 'paid') return false;
   const orderTotal = money(order.total);
-  const issuedTotal = money(settlement.issuedTotal);
-  // Require at least the full order total to have been invoiced and settled on AR 131
-  // so a paid partial deposit invoice never triggers 100% commission on the full order.
-  return orderTotal.greaterThan(ZERO) && issuedTotal.greaterThanOrEqualTo(orderTotal);
+  const billedTotal = money(settlement.orderBilledTotal ?? settlement.issuedTotal);
+  // Require at least the full order total (counted per-order on multi-order invoices)
+  // to have been invoiced and settled on AR 131 so a paid partial deposit never triggers
+  // 100% commission on the full order.
+  return orderTotal.greaterThan(ZERO) && billedTotal.greaterThanOrEqualTo(orderTotal);
 }
 
 async function findFirstOpenCommissionMonth(
@@ -2302,7 +2307,11 @@ async function loadFinanceSettlementsForOrders(
     const res = await safeCrossAppQuery<SalesOrderSettlement>(
       ctx,
       'finance.sales_order.settlement',
-      { orderIds: chunk, ...(asOfDate !== undefined ? { asOfDate } : {}) },
+      {
+        orderIds: chunk,
+        includeOrderBilledTotal: true,
+        ...(asOfDate !== undefined ? { asOfDate } : {}),
+      },
     );
     if (!res.ok) {
       return { available: false, reason: res.reason, byOrderId: new Map() };
@@ -2631,49 +2640,107 @@ async function buildCommissionAttributionPlan(
     };
   }
 
+  const currentOrderIdSet = new Set<string>(
+    currentRes.items.map((item) => item.orderId.toLowerCase()),
+  );
+  const periodEnd = monthEndDate(periodMonth);
   let priorItems: SalesOrderCommissionFact[] = [];
   let priorTruncated = false;
+  let periodActivityFailureReason: 'off' | 'denied' | null = null;
   const linkedOwnerUserIds = [...activeEmployeeByUserId.keys()];
   if (usesCollected131 && linkedOwnerUserIds.length > 0) {
-    // Separate lookback window for late-collected AR 131 receivables: confirmed orders only,
-    // narrowed to linked active sales employees when <= 500, excluding lookback-window attributed
-    // orders on the CRM read, and skipping any beyond the 2000-id exclude cap during cursor paging.
-    const priorRes = await fetchCommissionFactsWindow(
-      ctx,
-      {
-        fromDate: lookbackStart,
-        toDate: lookbackEnd,
-        issuerEntityId: legalEntityId,
-        includeCancelled: false,
-        ...(linkedOwnerUserIds.length <= 500 ? { ownerUserIds: linkedOwnerUserIds } : {}),
-        ...(lookbackAttributedRawIds.length > 0
-          ? { excludeOrderIds: lookbackAttributedRawIds.slice(0, 2000) }
-          : {}),
-        limit,
-      },
-      paginateAll,
-      alreadyAttributedOrderIds,
-    );
-    if (!priorRes.ok) {
-      const fb = fallbackMeta(true, false, false);
-      return {
-        legalEntityId,
-        periodMonth,
-        crmUnavailable: true,
-        financeUnavailable: false,
-        quotaLoaded: false,
-        truncated: false,
-        ...fb,
-        items: [],
-        eligibleCount: 0,
-        alreadyAttributedCount: 0,
-        skippedUnmappedCount: 0,
-        skippedIneligibleCount: 0,
-        totalProjectedCommissionVnd: '0',
-      };
+    // Query Finance first for orders whose sale invoice or customer AR 131 receipt occurred
+    // during periodMonth. This avoids scanning thousands of unpaid historical CRM orders
+    // while capturing every prior-month order that could transition to paid in periodMonth.
+    const candidateOrderIds: string[] = [];
+    const seenCandidates = new Set<string>();
+    const excludeSlice =
+      lookbackAttributedRawIds.length > 0
+        ? lookbackAttributedRawIds.slice(0, SALES_ORDER_PERIOD_ACTIVITY_MAX)
+        : undefined;
+    const maxActivityPages = paginateAll ? 5 : 1;
+    const activityPageLimit = paginateAll
+      ? SALES_ORDER_PERIOD_ACTIVITY_MAX
+      : Math.min(limit, SALES_ORDER_PERIOD_ACTIVITY_MAX);
+    let afterOrderId: string | undefined;
+    let activityTruncated = false;
+
+    for (let page = 0; page < maxActivityPages; page += 1) {
+      const activityRes = await safeCrossAppQuery<SalesOrderPeriodActivity>(
+        ctx,
+        'finance.sales_order.period_activity',
+        {
+          legalEntityId,
+          fromDate: periodStart,
+          toDate: periodEnd,
+          ...(excludeSlice !== undefined ? { excludeOrderIds: excludeSlice } : {}),
+          ...(afterOrderId !== undefined ? { afterOrderId } : {}),
+          limit: activityPageLimit,
+        },
+      );
+      if (!activityRes.ok) {
+        periodActivityFailureReason = activityRes.reason;
+        activityTruncated = false;
+        candidateOrderIds.length = 0;
+        break;
+      }
+      for (const oid of activityRes.value.orderIds) {
+        const lower = oid.toLowerCase();
+        if (
+          currentOrderIdSet.has(lower) ||
+          alreadyAttributedOrderIds.has(lower) ||
+          seenCandidates.has(lower)
+        ) {
+          continue;
+        }
+        seenCandidates.add(lower);
+        candidateOrderIds.push(oid);
+      }
+      activityTruncated = activityRes.value.truncated;
+      if (!activityTruncated || activityRes.value.orderIds.length === 0) {
+        break;
+      }
+      afterOrderId = activityRes.value.orderIds[activityRes.value.orderIds.length - 1];
     }
-    priorItems = priorRes.items;
-    priorTruncated = priorRes.truncated;
+
+    priorTruncated = activityTruncated;
+
+    if (candidateOrderIds.length > 0) {
+      for (const chunk of chunkArray(candidateOrderIds, CRM_SALES_ORDER_COMMISSION_FACTS_MAX)) {
+        const priorRes = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
+          ctx,
+          'crm.sales_order.commission_facts',
+          {
+            orderIds: chunk,
+            fromDate: lookbackStart,
+            toDate: lookbackEnd,
+            issuerEntityId: legalEntityId,
+            includeCancelled: false,
+            ...(linkedOwnerUserIds.length <= 500 ? { ownerUserIds: linkedOwnerUserIds } : {}),
+            limit: CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
+          },
+        );
+        if (!priorRes.ok) {
+          const fb = fallbackMeta(true, false, false);
+          return {
+            legalEntityId,
+            periodMonth,
+            crmUnavailable: true,
+            financeUnavailable: false,
+            quotaLoaded: false,
+            truncated: false,
+            ...fb,
+            items: [],
+            eligibleCount: 0,
+            alreadyAttributedCount: 0,
+            skippedUnmappedCount: 0,
+            skippedIneligibleCount: 0,
+            totalProjectedCommissionVnd: '0',
+          };
+        }
+        priorItems.push(...priorRes.value.items);
+      }
+    }
   }
 
   const seenOrderIds = new Set<string>();
@@ -2710,13 +2777,16 @@ async function buildCommissionAttributionPlan(
   // 1. financeUnavailable is accurate even under confirmed_order / apps_off fallback,
   // 2. confirmed_order lines record period-end AR 131 settlement_state for Ly's unpaid-order check,
   // 3. late-generated historical periods never pull post-period receipts into an earlier PIT month.
-  const periodEnd = monthEndDate(periodMonth);
   const confirmedOrderIds = orders.filter((o) => o.status === 'confirmed').map((o) => o.orderId);
   const financeLookup =
     confirmedOrderIds.length > 0
       ? await loadFinanceSettlementsForOrders(ctx, confirmedOrderIds, periodEnd)
-      : { available: true, reason: null, byOrderId: new Map<string, SalesOrderSettlementItem>() };
-  const financeUnavailable = confirmedOrderIds.length > 0 && !financeLookup.available;
+      : {
+          available: periodActivityFailureReason === null,
+          reason: periodActivityFailureReason,
+          byOrderId: new Map<string, SalesOrderSettlementItem>(),
+        };
+  const financeUnavailable = !financeLookup.available;
   const financeOff = financeUnavailable && financeLookup.reason === 'off';
   const financeDenied = financeUnavailable && financeLookup.reason === 'denied';
 
@@ -2816,7 +2886,7 @@ async function buildCommissionAttributionPlan(
         ? financeLookup.byOrderId.get(orderIdLower)
         : undefined;
       const alreadyPaidBeforePeriod =
-        priorEndFinanceLookup.available &&
+        !priorEndFinanceLookup.available ||
         isOrderFullyCollected131(order, priorEndFinanceLookup.byOrderId.get(orderIdLower));
       if (
         order.status !== 'confirmed' ||
@@ -3025,6 +3095,7 @@ export const commissionStatementPreview = defineQuery({
   reads: [
     'crm.sales_order.commission_facts',
     'crm.sales_target.progress',
+    'finance.sales_order.period_activity',
     'finance.sales_order.settlement',
   ],
   handler: async (ctx, input): Promise<HrCommissionStatementPreviewResult> => {
@@ -3067,6 +3138,7 @@ export const commissionStatementGenerate = defineCommand({
   reads: [
     'crm.sales_order.commission_facts',
     'crm.sales_target.progress',
+    'finance.sales_order.period_activity',
     'finance.sales_order.settlement',
   ],
   writes: [
@@ -3416,10 +3488,10 @@ export const commissionClawbackScan = defineQuery({
         finFact.state !== 'paid'
       ) {
         reason = 'settlement_reversed';
-        const issuedDec = money(finFact.issuedTotal);
-        const openDec = money(finFact.openAmount);
-        if (issuedDec.greaterThan(ZERO) && openDec.greaterThan(ZERO) && openDec.lessThan(issuedDec)) {
-          const ratio = openDec.mul(HUNDRED).div(issuedDec).toDecimalPlaces(3);
+        const billedDec = money(finFact.orderBilledTotal ?? finFact.issuedTotal);
+        const openDec = money(finFact.orderOpenAmount ?? finFact.openAmount);
+        if (billedDec.greaterThan(ZERO) && openDec.greaterThan(ZERO) && openDec.lessThan(billedDec)) {
+          const ratio = openDec.mul(HUNDRED).div(billedDec).toDecimalPlaces(3);
           suggestedRefundRatioPct = ratio.greaterThan(HUNDRED)
             ? '100.000'
             : ratio.lessThanOrEqualTo(ZERO)

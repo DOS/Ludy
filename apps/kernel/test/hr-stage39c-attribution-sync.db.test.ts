@@ -703,6 +703,69 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(genLateNov.createdCount).toBe(1);
     expect(genLateNov.totalCreatedCommissionVnd).toBe('1200000'); // 30% attainment -> 4% of 30M
 
+    // Combined multi-order invoice test (2026-12): ONE paid 55M invoice covers Order Full (50M)
+    // plus a 10% deposit (5M) on Order Partial (50M). Per-order billed total must allow Order Full
+    // and reject Order Partial as unpaid_131 / partly_paid.
+    const custCombo = await o.createCustomer('Cong ty Hoa Don Gop');
+    const orderComboFull = await o.createSalesOrder({
+      buyerPartyId: custCombo,
+      buyerName: 'Cong ty Hoa Don Gop',
+      ownerUserId: o.repA,
+      orderDate: '2026-12-03',
+      subtotalVnd: '50000000',
+    });
+    const orderComboDeposit = await o.createSalesOrder({
+      buyerPartyId: custCombo,
+      buyerName: 'Cong ty Hoa Don Gop',
+      ownerUserId: o.repA,
+      orderDate: '2026-12-04',
+      subtotalVnd: '50000000',
+    });
+    const comboDocId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+       VALUES ($1, $2, $3, 'C26TAA', '0000199', '2026-12-05'::date, 'VND', 55000000, 0, 55000000, 'sale', $4)`,
+      [o.orgId, comboDocId, custCombo, o.entityId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
+       VALUES
+         ($1, $2, 1, 'Don day du', 50000000, '511', $3, $4, 1),
+         ($1, $2, 2, 'Dat coc 10%', 5000000, '511', $3, $5, 1)`,
+      [o.orgId, comboDocId, ORDER_SOURCE_KIND, orderComboFull.orderId, orderComboDeposit.orderId],
+    );
+    const comboEntryId = randomUUID();
+    await adminPool.query(
+      `WITH e AS (
+         INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-12-05'::date, 'ban hang gop 131', 'finance.purchase_document', $3, $4)
+         RETURNING id
+       )
+       INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+       SELECT $1, e.id, 1, '131', 55000000, 0, $5, $4 FROM e
+       UNION ALL
+       SELECT $1, e.id, 2, '511', 0, 55000000, NULL, $4 FROM e`,
+      [o.orgId, comboEntryId, comboDocId, o.entityId, custCombo],
+    );
+    await o.recordReceipt131({
+      customerPartyId: custCombo,
+      date: '2026-12-06',
+      amountVnd: '55000000',
+    });
+    const decPreview = await o.query<HrCommissionStatementPreviewResult>(
+      o.owner,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-12' },
+    );
+    const fullComboPreview = decPreview.lines.find((c) => c.sourceOrderId === orderComboFull.orderId);
+    const depComboPreview = decPreview.lines.find(
+      (c) => c.sourceOrderId === orderComboDeposit.orderId,
+    );
+    expect(fullComboPreview?.eligible).toBe(true);
+    expect(depComboPreview?.eligible).toBe(false);
+    expect(depComboPreview?.skipReason).toBe('unpaid_131');
+    expect(depComboPreview?.settlementState).toBe('partly_paid');
+
     // Disable Finance in apps_off -> preview suggests confirmed_order fallback, override generates Order 2.
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`,
@@ -852,6 +915,22 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     const baseSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: octRun.runId,
     });
+    // Approving 2026-10 payroll run while approved commissions are still unsynced MUST fail
+    // with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED so approved payouts are never silently orphaned.
+    try {
+      for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
+      await expect(
+        o.exec(o.owner, 'hr.payroll.run.approve', {
+          runId: octRun.runId,
+          fingerprint: baseSheet.fingerprint,
+          acceptFlags: true,
+        }),
+      ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_PAYROLL_NOT_SYNCED' });
+    } finally {
+      PAYROLL_RULES.forEach((row, idx) => {
+        (row as { status: string }).status = savedRuleStatuses[idx]!;
+      });
+    }
     const baseLineA = baseSheet.lines.find((l) => l.employeeId === o.empAId)!;
     const baseGross = money(baseLineA.figures!.gross);
     const baseBhxh = money(baseLineA.figures!.employeeInsurance);

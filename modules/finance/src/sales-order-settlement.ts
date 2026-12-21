@@ -13,8 +13,11 @@ import { sql } from 'kysely';
 import {
   ORDER_SOURCE_KIND,
   SIGNAL_PARTIAL_VIEW_CODE,
+  zSalesOrderPeriodActivity,
+  zSalesOrderPeriodActivityInput,
   zSalesOrderSettlement,
   zSalesOrderSettlementInput,
+  type SalesOrderPeriodActivity,
   type SalesOrderSettlement,
   type SalesOrderSettlementItem,
 } from '@ludy/kernel-contract';
@@ -33,6 +36,7 @@ interface OrderDocument {
   legalEntityId: string;
   partyId: string;
   total: string;
+  orderBilledTotal: string;
 }
 
 interface OpenOnDocument {
@@ -114,8 +118,36 @@ export const salesOrderSettlementQuery = defineQuery({
                      AND e.entry_date <= ${input.asOfDate}::date
                 )`
           : sql``;
-      const { rows } = await sql<{ order_id: string; document_id: string; legal_entity_id: string; party_id: string; total: string }>`
-        SELECT DISTINCT pl.source_id AS order_id, d.id AS document_id, d.legal_entity_id, coalesce(x.duplicate_of, x.id) AS party_id, d.total
+      const { rows } = await sql<{
+        order_id: string;
+        document_id: string;
+        legal_entity_id: string;
+        party_id: string;
+        total: string;
+        order_line_gross: string;
+        has_other_lines: boolean;
+        doc_line_gross: string;
+      }>`
+        SELECT
+          pl.source_id AS order_id,
+          d.id AS document_id,
+          d.legal_entity_id,
+          coalesce(x.duplicate_of, x.id) AS party_id,
+          d.total,
+          COALESCE(SUM(pl.amount + pl.vat_amount), 0) AS order_line_gross,
+          EXISTS (
+            SELECT 1 FROM ludy_finance.purchase_line pl2
+             WHERE pl2.org_id = d.org_id
+               AND pl2.document_id = d.id
+               AND (pl2.source_kind IS DISTINCT FROM ${ORDER_SOURCE_KIND}
+                    OR pl2.source_id IS DISTINCT FROM pl.source_id)
+          ) AS has_other_lines,
+          (
+            SELECT COALESCE(SUM(pl3.amount + pl3.vat_amount), 0)
+              FROM ludy_finance.purchase_line pl3
+             WHERE pl3.org_id = d.org_id
+               AND pl3.document_id = d.id
+          ) AS doc_line_gross
         FROM ludy_finance.purchase_document d
         JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
         JOIN ludy_finance.purchase_line pl ON pl.org_id = d.org_id AND pl.document_id = d.id
@@ -125,9 +157,32 @@ export const salesOrderSettlementQuery = defineQuery({
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
           ${asOfFilter}
+        GROUP BY pl.source_id, d.id, d.legal_entity_id, coalesce(x.duplicate_of, x.id), d.total
       `.execute(ctx.trx);
       for (const r of rows) {
-        documents.push({ orderId: r.order_id.toLowerCase(), documentId: r.document_id.toLowerCase(), legalEntityId: r.legal_entity_id, partyId: r.party_id, total: r.total });
+        const docTotal = money(r.total);
+        let orderBilled: InstanceType<typeof Decimal>;
+        if (!r.has_other_lines) {
+          orderBilled = docTotal;
+        } else {
+          const orderLineGross = money(r.order_line_gross);
+          const docLineGross = money(r.doc_line_gross);
+          if (docLineGross.greaterThan(0) && docLineGross.lessThan(docTotal)) {
+            orderBilled = docTotal.mul(orderLineGross).div(docLineGross).toDecimalPlaces(4);
+          } else {
+            orderBilled = orderLineGross;
+          }
+          if (orderBilled.lessThan(0)) orderBilled = new Decimal(0);
+          if (orderBilled.greaterThan(docTotal)) orderBilled = docTotal;
+        }
+        documents.push({
+          orderId: r.order_id.toLowerCase(),
+          documentId: r.document_id.toLowerCase(),
+          legalEntityId: r.legal_entity_id,
+          partyId: r.party_id,
+          total: r.total,
+          orderBilledTotal: canonical(orderBilled),
+        });
       }
     }
 
@@ -164,13 +219,112 @@ export const salesOrderSettlementQuery = defineQuery({
         const other = undatedByCustomer.get(key);
         if (other) undated = undated.plus(other);
       }
+      let orderBreakdown: Pick<SalesOrderSettlementItem, 'orderBilledTotal' | 'orderOpenAmount'> = {};
+      if (input.includeOrderBilledTotal === true) {
+        const orderBilledTotal = mine.reduce((sum, d) => sum.plus(money(d.orderBilledTotal)), new Decimal(0));
+        let orderOpen = new Decimal(0);
+        for (const d of mine) {
+          const left = openByDocument.get(d.documentId);
+          if (!left) continue;
+          const docTotal = money(d.total);
+          const docOrderBilled = money(d.orderBilledTotal);
+          if (!docTotal.greaterThan(0) || !docOrderBilled.greaterThan(0)) continue;
+          const share = money(left.amountDue).mul(docOrderBilled).div(docTotal).toDecimalPlaces(4);
+          orderOpen = orderOpen.plus(share.greaterThan(docOrderBilled) ? docOrderBilled : share);
+        }
+        orderBreakdown = {
+          orderBilledTotal: canonical(orderBilledTotal),
+          orderOpenAmount: canonical(orderOpen),
+        };
+      }
       return {
         orderId: asked.get(orderId) ?? orderId,
         invoiced: invoicedOf(statesByOrder.get(orderId)),
         issuedTotal: canonical(issuedTotal),
+        ...orderBreakdown,
         ...settlementOf(mine.length, issuedTotal, open, undated),
       };
     });
     return zSalesOrderSettlement.parse({ items });
+  },
+});
+
+export const salesOrderPeriodActivityQuery = defineQuery({
+  name: 'finance.sales_order.period_activity',
+  input: zSalesOrderPeriodActivityInput,
+  access: STAFF,
+  handler: async (ctx, input): Promise<SalesOrderPeriodActivity> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đọc được danh sách đơn hàng phát sinh thu tiền');
+    }
+    if (input.fromDate > input.toDate) {
+      throw new DomainError('VALIDATION', 422, 'Ngày bắt đầu không được lớn hơn ngày kết thúc');
+    }
+    const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+    if (scope[0]?.whole !== true) {
+      throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'Bạn chỉ xem được một phần sổ sách nên chưa đọc được tình trạng thu tiền của đơn hàng');
+    }
+    const excludeIds = input.excludeOrderIds ?? [];
+    const excludeFilter =
+      excludeIds.length > 0 ? sql`AND NOT (pl.source_id = ANY(${sql.val(excludeIds)}::uuid[]))` : sql``;
+    const afterFilter =
+      input.afterOrderId !== undefined ? sql`AND pl.source_id::text > ${input.afterOrderId}` : sql``;
+    const { rows } = await sql<{ order_id: string }>`
+      WITH active_customers AS (
+        SELECT DISTINCT coalesce(p.duplicate_of, p.id) AS canonical_party_id
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.journal_line jl
+          ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        JOIN ludy_kernel.party p
+          ON p.org_id = jl.org_id AND p.id = jl.party_id
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${input.legalEntityId}::uuid
+          AND e.entry_date >= ${input.fromDate}::date
+          AND e.entry_date <= ${input.toDate}::date
+          AND jl.account_code LIKE '131%'
+          AND jl.credit > 0
+      )
+      SELECT DISTINCT pl.source_id::text AS order_id
+      FROM ludy_finance.purchase_document d
+      JOIN ludy_kernel.party x
+        ON x.org_id = d.org_id AND x.id = d.party_id
+      JOIN ludy_finance.purchase_line pl
+        ON pl.org_id = d.org_id AND pl.document_id = d.id
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.legal_entity_id = ${input.legalEntityId}::uuid
+        AND d.direction = 'sale'
+        AND d.invoice_date <= ${input.toDate}::date
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+           WHERE v.org_id = d.org_id AND v.document_id = d.id
+        )
+        AND pl.source_kind = ${ORDER_SOURCE_KIND}
+        AND pl.source_id IS NOT NULL
+        ${excludeFilter}
+        ${afterFilter}
+        AND EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry e_doc
+           WHERE e_doc.org_id = d.org_id
+             AND e_doc.source_type = 'finance.purchase_document'
+             AND e_doc.source_id = d.id
+             AND e_doc.entry_date <= ${input.toDate}::date
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry e_in
+             WHERE e_in.org_id = d.org_id
+               AND e_in.source_type = 'finance.purchase_document'
+               AND e_in.source_id = d.id
+               AND e_in.entry_date >= ${input.fromDate}::date
+               AND e_in.entry_date <= ${input.toDate}::date
+          )
+          OR coalesce(x.duplicate_of, x.id) IN (SELECT canonical_party_id FROM active_customers)
+        )
+      ORDER BY pl.source_id::text ASC
+      LIMIT ${input.limit + 1}
+    `.execute(ctx.trx);
+    const truncated = rows.length > input.limit;
+    const orderIds = rows.slice(0, input.limit).map((r) => r.order_id);
+    return zSalesOrderPeriodActivity.parse({ orderIds, truncated });
   },
 });
