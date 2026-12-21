@@ -360,7 +360,7 @@ describe('the numbers of the report', () => {
     const agreed = (kind: string): boolean => kind === 'decision' || kind === 'item';
     const eligible = asked.filter((c) => c.facts.some((f) => agreed(f.kind)) && c.facts.some((f) => !agreed(f.kind)) && c.gold.length > 0);
     expect(eligible.length).toBeGreaterThanOrEqual(2);
-    const cited = (c: BriefGoldCase): BriefGoldResult => ({ caseId: c.id, state: 'answered', answer: { sentences: c.gold.map((g) => ({ text: g.text, cites: g.cites })), dropped: 0 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
+    const cited = (c: BriefGoldCase): BriefGoldResult => ({ caseId: c.id, state: 'answered', answer: { sentences: c.gold.map((g) => ({ text: g.text, cites: [...g.cites] })), dropped: 0 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
     const empty = (c: BriefGoldCase): BriefGoldResult => ({ caseId: c.id, state: 'none', answer: { sentences: [], dropped: 2 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
     const summary = summarizeBriefGold(eligible, [cited(eligible[0] as BriefGoldCase), ...eligible.slice(1).map(empty)]);
     expect(summary.bothGroupsCases).toBe(eligible.length);
