@@ -95,12 +95,80 @@ async function parseErrorBody(response: Response): Promise<ParsedProblemBody> {
   }
 }
 
-function parseRetryAfterSeconds(response: Response): number | null {
+// A server's Retry-After never holds an entry back longer than a day: an extreme value would otherwise park it for good.
+export const MAX_RETRY_AFTER_SECONDS = 86_400;
+
+// Retry-After as delta-seconds or an HTTP-date (RFC 9110 10.2.3), clamped to [1, MAX_RETRY_AFTER_SECONDS]; null when absent, malformed, or already due.
+export function parseRetryAfterSeconds(response: Response, nowMs: number = Date.now()): number | null {
   const raw = response.headers.get('retry-after');
   if (!raw) return null;
-  const parsed = Number(raw.trim());
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.ceil(parsed);
+  const value = raw.trim();
+  if (value === '' || value.length > 64) return null;
+  let seconds: number;
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    seconds = Number(value);
+  } else {
+    // An HTTP-date always names a weekday and a time; anything else (a signed or hex number) is refused.
+    if (!/^[A-Za-z]{3},? /.test(value) || !value.includes(':')) return null;
+    const dateMs = Date.parse(value);
+    if (!Number.isFinite(dateMs) || !Number.isFinite(nowMs)) return null;
+    seconds = (dateMs - nowMs) / 1000;
+  }
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.min(Math.ceil(seconds), MAX_RETRY_AFTER_SECONDS);
+}
+
+// A recording length the server can take: a finite, positive number of seconds, else none is sent.
+function sendableLengthSeconds(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+// Presigned POST fields the bucket form may carry: never the `file` part itself, and nothing that could split a multipart header.
+const UNSAFE_FORM_FIELD_CHARS = /[\r\n\0]/;
+function safePresignedFields(raw: Record<string, unknown>): Array<[string, string]> | null {
+  const out: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== 'string') continue;
+    if (k.trim() === '' || k.trim().toLowerCase() === 'file') return null;
+    if (UNSAFE_FORM_FIELD_CHARS.test(k) || UNSAFE_FORM_FIELD_CHARS.test(v)) return null;
+    out.push([k, v]);
+  }
+  return out;
+}
+
+// Thrown between create fallbacks when the session changed: no further RPC runs for the old org.
+class StaleSessionAbort extends Error {
+  constructor() {
+    super('STALE_SESSION');
+    this.name = 'StaleSessionAbort';
+  }
+}
+
+const STALE_OUTCOME: Extract<MeetingRecordingUploadOutcome, { ok: false }> = Object.freeze({
+  ok: false,
+  kind: 'stale',
+  code: 'STALE_SESSION',
+  retryAfterSeconds: null,
+});
+
+function staleOutcome(): Extract<MeetingRecordingUploadOutcome, { ok: false }> {
+  return { ...STALE_OUTCOME };
+}
+
+// onKernelError signs the member out or drops the org: it only ever fires for the session still active, and its own throw never aborts the upload's cleanup.
+function fencedKernelError(
+  onKernelError: ((error: unknown) => void) | undefined,
+  isActive: (() => boolean) | undefined,
+): ((error: unknown) => void) | undefined {
+  if (!onKernelError) return undefined;
+  return (error: unknown) => {
+    if (isActive && !isActive()) return;
+    try {
+      onKernelError(error);
+    } catch {
+      // A throwing auth handler must not leave the entry stuck in 'uploading'.
+    }
+  };
 }
 
 function bytesToBlob(bytes: Uint8Array, mimeType: string): Blob {
@@ -278,11 +346,13 @@ async function uploadDirectAudio(params: {
   fetchFn: typeof fetch;
   isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
+  nowMs?: () => number;
 }): Promise<MeetingRecordingUploadOutcome | { retryWithStaged: true }> {
   const form = new FormData();
   form.append('kind', 'audio');
-  if (params.item.lengthSeconds !== null && params.item.lengthSeconds > 0) {
-    form.append('lengthSeconds', String(params.item.lengthSeconds));
+  const lengthSeconds = sendableLengthSeconds(params.item.lengthSeconds);
+  if (lengthSeconds !== null) {
+    form.append('lengthSeconds', String(lengthSeconds));
   }
   try {
     appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
@@ -321,6 +391,7 @@ async function uploadDirectAudio(params: {
 
   if (!response.ok) {
     const body = await parseErrorBody(response);
+    if (params.isActive && !params.isActive()) return staleOutcome();
     if (response.status === 409 && body.code === 'MEDIA_ALREADY_RECORDED') {
       return { ok: true, meetingId: params.meetingId, fileId: params.item.serverFileId ?? null };
     }
@@ -331,7 +402,7 @@ async function uploadDirectAudio(params: {
     ) {
       return { retryWithStaged: true };
     }
-    return classifyHttpError(response.status, body, parseRetryAfterSeconds(response), params.onKernelError);
+    return classifyHttpError(response.status, body, parseRetryAfterSeconds(response, params.nowMs?.()), params.onKernelError);
   }
 
   const fileId = parseMediaUploadResponse(await response.json().catch(() => null));
@@ -351,6 +422,7 @@ async function uploadStagedAudio(params: {
   fetchFn: typeof fetch;
   isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
+  nowMs?: () => number;
 }): Promise<MeetingRecordingUploadOutcome> {
   let grantRes: Response;
   try {
@@ -375,7 +447,8 @@ async function uploadStagedAudio(params: {
 
   if (!grantRes.ok) {
     const body = await parseErrorBody(grantRes);
-    return classifyHttpError(grantRes.status, body, parseRetryAfterSeconds(grantRes), params.onKernelError);
+    if (params.isActive && !params.isActive()) return staleOutcome();
+    return classifyHttpError(grantRes.status, body, parseRetryAfterSeconds(grantRes, params.nowMs?.()), params.onKernelError);
   }
 
   const grantRaw: unknown = await grantRes.json().catch(() => null);
@@ -400,10 +473,12 @@ async function uploadStagedAudio(params: {
     return { ok: false, kind: 'transient', code: 'INVALID_GRANT', retryAfterSeconds: null };
   }
 
-  const bucketForm = new FormData();
-  for (const [k, v] of Object.entries(fieldsRaw as Record<string, unknown>)) {
-    if (typeof v === 'string') bucketForm.append(k, v);
+  const fields = safePresignedFields(fieldsRaw as Record<string, unknown>);
+  if (!fields) {
+    return { ok: false, kind: 'transient', code: 'INVALID_GRANT', retryAfterSeconds: null };
   }
+  const bucketForm = new FormData();
+  for (const [k, v] of fields) bucketForm.append(k, v);
   try {
     appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
   } catch (error) {
@@ -438,10 +513,11 @@ async function uploadStagedAudio(params: {
       ok: false,
       kind: bucketRes.status === 413 ? 'permanent' : 'transient',
       code: bucketRes.status === 413 ? 'TOO_LARGE' : `STORAGE_HTTP_${bucketRes.status}`,
-      retryAfterSeconds: parseRetryAfterSeconds(bucketRes),
+      retryAfterSeconds: parseRetryAfterSeconds(bucketRes, params.nowMs?.()),
     };
   }
 
+  const lengthSeconds = sendableLengthSeconds(params.item.lengthSeconds);
   let completeRes: Response;
   try {
     completeRes = await params.fetchFn(`${params.origin}/api/meetings/${encodeURIComponent(params.meetingId)}/media`, {
@@ -450,9 +526,7 @@ async function uploadStagedAudio(params: {
       body: JSON.stringify({
         uploadId,
         kind: 'audio',
-        ...(params.item.lengthSeconds !== null && params.item.lengthSeconds > 0
-          ? { lengthSeconds: params.item.lengthSeconds }
-          : {}),
+        ...(lengthSeconds !== null ? { lengthSeconds } : {}),
       }),
       credentials: 'omit',
       cache: 'no-store',
@@ -471,10 +545,11 @@ async function uploadStagedAudio(params: {
 
   if (!completeRes.ok) {
     const body = await parseErrorBody(completeRes);
+    if (params.isActive && !params.isActive()) return staleOutcome();
     if (completeRes.status === 409 && body.code === 'MEDIA_ALREADY_RECORDED') {
       return { ok: true, meetingId: params.meetingId, fileId: params.item.serverFileId ?? null };
     }
-    return classifyHttpError(completeRes.status, body, parseRetryAfterSeconds(completeRes), params.onKernelError);
+    return classifyHttpError(completeRes.status, body, parseRetryAfterSeconds(completeRes, params.nowMs?.()), params.onKernelError);
   }
 
   const fileId = parseMediaUploadResponse(await completeRes.json().catch(() => null));
@@ -494,6 +569,7 @@ async function createMeetingWithFallback(
   item: QueuedMeetingRecording,
   projectId: string | null,
   partyId: string | null,
+  isActive?: () => boolean,
 ): Promise<{ meetingId: string }> {
   const basePayload = {
     ...(item.createKey ? { idempotencyKey: item.createKey } : {}),
@@ -505,15 +581,20 @@ async function createMeetingWithFallback(
     summaryTemplate: normalizeSummaryTemplate(item.summaryTemplate),
     consentMethod: item.consentMethod,
     consentNoticeVersion: item.consentNoticeVersion,
-    ...(item.lengthSeconds !== null && item.lengthSeconds > 0 ? { lengthSeconds: item.lengthSeconds } : {}),
+    ...(sendableLengthSeconds(item.lengthSeconds) !== null ? { lengthSeconds: item.lengthSeconds } : {}),
   };
 
-  const callCreate = (nextProjectId: string | null, nextPartyId: string | null) =>
-    client.meetings.create({
+  let attempt = 0;
+  const callCreate = (nextProjectId: string | null, nextPartyId: string | null) => {
+    // Each fallback runs only while the session that started the upload is still the active one.
+    if (attempt > 0 && isActive && !isActive()) throw new StaleSessionAbort();
+    attempt += 1;
+    return client.meetings.create({
       ...basePayload,
       ...(nextProjectId ? { projectId: nextProjectId } : {}),
       ...(nextPartyId ? { partyId: nextPartyId } : {}),
     });
+  };
 
   try {
     return await callCreate(projectId, partyId);
@@ -579,6 +660,7 @@ export async function uploadMeetingRecordingToServer(
   if (input.isActive && !input.isActive()) {
     return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
+  const onKernelError = fencedKernelError(deps.onKernelError, input.isActive);
 
   const origin = normalizeServerUrl(input.scope.serverUrl);
   if (!origin) {
@@ -604,10 +686,11 @@ export async function uploadMeetingRecordingToServer(
   let audioSizeBytes = input.item.sizeBytes;
   if (!mediaAlreadyUploaded) {
     if (useStreamUri) {
-      if (audioSizeBytes <= 0) {
+      // Written as negated comparisons so NaN fails both guards instead of slipping past them.
+      if (!(typeof audioSizeBytes === 'number' && audioSizeBytes > 0)) {
         return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
       }
-      if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
+      if (!(Number.isFinite(audioSizeBytes) && audioSizeBytes <= MAX_MEETING_AUDIO_BYTES)) {
         return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
       }
     } else {
@@ -636,9 +719,10 @@ export async function uploadMeetingRecordingToServer(
     try {
       const projectId = isValidUuid(input.item.projectId) ? input.item.projectId.toLowerCase() : null;
       const partyId = isValidUuid(input.item.partyId) ? input.item.partyId.toLowerCase() : null;
-      created = await createMeetingWithFallback(client, input.item, projectId, partyId);
+      created = await createMeetingWithFallback(client, input.item, projectId, partyId, input.isActive);
     } catch (error) {
-      return classifyRpcError(error, deps.onKernelError);
+      if (error instanceof StaleSessionAbort || (input.isActive && !input.isActive())) return staleOutcome();
+      return classifyRpcError(error, onKernelError);
     }
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
@@ -673,7 +757,8 @@ export async function uploadMeetingRecordingToServer(
           ...(note.text ? { text: note.text } : {}),
         });
       } catch (error) {
-        const classified = classifyRpcError(error, deps.onKernelError);
+        if (input.isActive && !input.isActive()) return staleOutcome();
+        const classified = classifyRpcError(error, onKernelError);
         if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
           if (input.isActive && !input.isActive()) {
             return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
@@ -723,7 +808,8 @@ export async function uploadMeetingRecordingToServer(
         streamLocalFileInFormData: useStreamUri,
         fetchFn: deps.fetchFn,
         ...(input.isActive ? { isActive: input.isActive } : {}),
-        onKernelError: deps.onKernelError,
+        onKernelError,
+        nowMs: deps.now,
       });
     } else {
       const direct = await uploadDirectAudio({
@@ -735,7 +821,8 @@ export async function uploadMeetingRecordingToServer(
         streamLocalFileInFormData: useStreamUri,
         fetchFn: deps.fetchFn,
         ...(input.isActive ? { isActive: input.isActive } : {}),
-        onKernelError: deps.onKernelError,
+        onKernelError,
+        nowMs: deps.now,
       });
 
       if ('retryWithStaged' in direct) {
@@ -751,7 +838,8 @@ export async function uploadMeetingRecordingToServer(
           streamLocalFileInFormData: useStreamUri,
           fetchFn: deps.fetchFn,
           ...(input.isActive ? { isActive: input.isActive } : {}),
-          onKernelError: deps.onKernelError,
+          onKernelError,
+          nowMs: deps.now,
         });
       } else {
         mediaOutcome = direct;
@@ -790,7 +878,8 @@ export async function uploadMeetingRecordingToServer(
         await linkAgenda({ agendaId: pendingAgendaId, meetingId });
         linked = true;
       } catch (error) {
-        const classified = classifyRpcError(error, deps.onKernelError);
+        if (input.isActive && !input.isActive()) return staleOutcome();
+        const classified = classifyRpcError(error, onKernelError);
         if (
           classified.kind === 'auth' ||
           classified.kind === 'mfa' ||
@@ -911,11 +1000,20 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
   }
 
   function emit(): void {
-    for (const listener of listeners) listener();
+    // A snapshot, so a listener that (un)subscribes mid-emit cannot skip or repeat one; a throwing listener never aborts the drain or starves the rest.
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener();
+      } catch {
+        // Listener failures are the subscriber's own; the queue state is already saved.
+      }
+    }
   }
 
+  // One key per tenant however the scope was spelled (trailing slash, UUID casing), so two spellings never run parallel drains.
   function scopeKey(scope: { serverUrl: string; orgId: string; userId: string }): string {
-    return `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
+    const server = normalizeServerUrl(scope.serverUrl) ?? scope.serverUrl.trim().toLowerCase();
+    return `${server}|${scope.orgId.trim().toLowerCase()}|${scope.userId.trim().toLowerCase()}`;
   }
 
   function isActive(scope: MeetingRecordingScope, expectedEpoch: number): boolean {
@@ -1652,14 +1750,20 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearScope(scope) {
       pendingRedrain.delete(scopeKey(scope));
-      const items = deps.deleteLocalFile
-        ? await deps.store.load({
+      let items: QueuedMeetingRecording[] = [];
+      if (deps.deleteLocalFile) {
+        try {
+          items = await deps.store.load({
             serverUrl: scope.serverUrl,
             orgId: scope.orgId,
             orgSlug: scope.orgSlug ?? scope.orgId,
             userId: scope.userId,
-          })
-        : [];
+          });
+        } catch {
+          // Corrupt local metadata never blocks sign-out: the entries are cleared regardless and the file sweep collects unnamed files later.
+          items = [];
+        }
+      }
       await deps.store.clearScope(scope);
       // The entries go first, then the files they named, except a file an entry of another account on the phone still names (or when the queue cannot be read to tell): a file with no entry
       // left to name it is the sweep's, never lost to a delete under another account's entry.
@@ -1682,9 +1786,19 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const deleteLocalFile = deps.deleteLocalFile;
       const uris = new Set<string>();
       if (deleteLocalFile) {
-        const scopes = await deps.store.listScopes();
+        let scopes: MeetingRecordingScope[] = [];
+        try {
+          scopes = await deps.store.listScopes();
+        } catch {
+          scopes = [];
+        }
         for (const scope of scopes) {
-          const items = await deps.store.load(scope);
+          let items: QueuedMeetingRecording[] = [];
+          try {
+            items = await deps.store.load(scope);
+          } catch {
+            items = [];
+          }
           for (const item of items) {
             if (item.uri) uris.add(item.uri);
           }
