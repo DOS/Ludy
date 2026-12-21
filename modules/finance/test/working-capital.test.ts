@@ -230,7 +230,9 @@ describe('working-capital domain engine (#10960)', () => {
       { partyId: CUST_A, partyName: 'A', amount: '4999' },
       { partyId: CUST_B, partyName: 'B', amount: '1500' },
       { partyId: CUST_C, partyName: 'C', amount: '1000' },
-      { partyId: CUST_D, partyName: 'D', amount: '2501' },
+      { partyId: CUST_D, partyName: 'D', amount: '900' },
+      { partyId: '22222222-2222-4222-8222-222222222225', partyName: 'E', amount: '900' },
+      { partyId: '22222222-2222-4222-8222-222222222226', partyName: 'F', amount: '701' },
     ]);
     expect(justBelow.top1SharePct).toBe('49.99');
     expect(justBelow.top3SharePct).toBe('74.99');

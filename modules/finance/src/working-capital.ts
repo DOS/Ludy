@@ -439,7 +439,9 @@ async function readWatchlistCustomerCosting(
         AND m.reverses_move_id IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.stock_move rm
-          WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
+          WHERE rm.org_id = m.org_id
+            AND rm.reverses_move_id = m.id
+            AND rm.move_date <= ${flowTo}::date
         )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.purchase_document_void v
