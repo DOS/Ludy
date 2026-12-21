@@ -2955,17 +2955,14 @@ async function computeBudgetForecastSnapshotInner(
       const ymFy = Number(ym.slice(0, 4));
       const ymStart = monthStartDate(ym);
       const ymEnd = monthEndDate(ym);
-      const exactFyLines = headcountLinesRaw.filter(
-        (hc) => hc.fiscal_year === ymFy && hc.approved_headcount > 0,
-      );
-      const activeLinesForMonth =
+      const exactFyLines = headcountLinesRaw.filter((hc) => hc.fiscal_year === ymFy);
+      const rawLinesForMonth =
         exactFyLines.length > 0
           ? exactFyLines
           : ymFy > fiscalYear
-            ? headcountLinesRaw.filter(
-                (hc) => hc.fiscal_year === fiscalYear && hc.approved_headcount > 0,
-              )
+            ? headcountLinesRaw.filter((hc) => hc.fiscal_year === fiscalYear)
             : [];
+      const activeLinesForMonth = rawLinesForMonth.filter((hc) => hc.approved_headcount > 0);
       if (activeLinesForMonth.length === 0) continue;
 
       const linesByScope = new Map<string, RawHeadcountLineRow[]>();
@@ -3797,7 +3794,7 @@ export const budgetSimulateHire = defineQuery({
       includePlannedHeadcount: false,
     });
 
-    const scopeVariance =
+    const rawScopeVariance =
       scopeType === 'department'
         ? computed.result.departmentSplits.find((d) => d.scopeId === departmentId) ??
           computed.result.currentMonthVariance
@@ -3805,6 +3802,17 @@ export const budgetSimulateHire = defineQuery({
           ? computed.result.branchSplits.find((b) => b.scopeId === workLocationId) ??
             computed.result.currentMonthVariance
           : computed.result.currentMonthVariance;
+
+    // When a department/branch has no cap of its own, fall back to the org cap and org burden basis
+    // so a hire that breaks the company-wide cap never hides behind a null scope cap.
+    const fellBackToOrg =
+      scopeType !== 'org' &&
+      rawScopeVariance.budgetCapVnd === null &&
+      computed.result.currentMonthVariance.budgetCapVnd !== null;
+    const effectiveScopeType: HrBudgetScopeTypeValue = fellBackToOrg ? 'org' : scopeType;
+    const scopeVariance = fellBackToOrg
+      ? computed.result.currentMonthVariance
+      : rawScopeVariance;
 
     let cashReserveSource: HrBudgetCashReserveSourceValue = 'unavailable';
     let cashReserveVnd: string | null = null;
@@ -3824,7 +3832,10 @@ export const budgetSimulateHire = defineQuery({
       nonNegativeReserveForRunway = cashDec.isNegative() ? '0' : dongStr(cashDec);
     }
 
-    const scopeKey = `${scopeType}:${departmentId ?? workLocationId ?? ''}`;
+    const scopeKey =
+      effectiveScopeType === 'org'
+        ? 'org:'
+        : `${effectiveScopeType}:${departmentId ?? workLocationId ?? ''}`;
     const scopeEmployerBurdenIncluded = computed.scopeEmployerBurdenByKey.get(scopeKey) ?? true;
 
     // Always compute entity cash runway on entity-wide burden-inclusive payroll burn (never department-only burn).
@@ -3867,7 +3878,7 @@ export const budgetSimulateHire = defineQuery({
     return {
       legalEntityId,
       month,
-      scopeType,
+      scopeType: effectiveScopeType,
       cashReserveSource,
       cashReserveVnd,
       currentMonthlyPayrollCostVnd: scopeVariance.actualPlusCommittedVnd,
@@ -4095,7 +4106,9 @@ export const budgetAdvisoryCheck = defineQuery({
             });
             unitCost = money(burden.employerTotalCostVnd);
           } catch (error) {
-            if (error instanceof PayrollRefusedError) throw budgetRuleUnavailable();
+            if (error instanceof PayrollRefusedError && error.code === 'no_rule_in_force') {
+              throw budgetRuleUnavailable();
+            }
             throw error;
           }
         }
@@ -4108,11 +4121,10 @@ export const budgetAdvisoryCheck = defineQuery({
         .innerJoin('ludy_hr.payroll_employee as e', (j) =>
           j.onRef('e.org_id', '=', 'pl.org_id').onRef('e.id', '=', 'pl.employee_id'),
         )
-        .select(['pl.gross', 'pl.employer_cost'])
+        .select(['pl.kind', 'pl.status', 'pl.gross', 'pl.employer_cost'])
         .where('pl.org_id', '=', ctx.orgId)
         .where('pl.legal_entity_id', '=', legalEntityId)
-        .where('pl.run_id', '=', runRow.id)
-        .where('pl.status', '!=', 'refused');
+        .where('pl.run_id', '=', runRow.id);
       if (useDeptBudget && departmentId) {
         runLinesQ = runLinesQ.where('e.department_id', '=', departmentId);
       } else if (useLocBudget && workLocationId) {
@@ -4120,11 +4132,21 @@ export const budgetAdvisoryCheck = defineQuery({
       }
       const lines = await runLinesQ.execute();
       let runTotal = ZERO;
+      let hasRefusedPayLine = false;
+      let hasCalculatedPayLine = false;
       for (const l of lines) {
+        if (l.status === 'refused') {
+          if (l.kind === 'pay') hasRefusedPayLine = true;
+          continue;
+        }
+        if (l.kind === 'pay') hasCalculatedPayLine = true;
         const amt = effectivePlan.employerBurdenIncluded ? l.employer_cost ?? l.gross : l.gross;
         if (amt !== null) runTotal = runTotal.plus(money(amt));
       }
-      currentCommittedPayroll = runTotal.isNegative() ? ZERO : runTotal;
+      // For incomplete draft runs with refused/missing pay lines, keep the scope's active run-rate baseline.
+      if (!(runRow.status === 'draft' && (hasRefusedPayLine || !hasCalculatedPayLine))) {
+        currentCommittedPayroll = runTotal.isNegative() ? ZERO : runTotal;
+      }
     }
 
     const projectedTotal = currentCommittedPayroll.plus(proposedIncrementalCost);
@@ -4366,6 +4388,7 @@ export const budgetBriefRead = defineQuery({
   name: 'hr.budget.brief.read',
   input: zHrBudgetBriefAsk,
   access: MANAGERS,
+  sensitive: true,
   handler: async (ctx, input): Promise<HrBudgetBriefSourceData> => {
     userOf(ctx.actor);
     const [computed, gates] = await Promise.all([

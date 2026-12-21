@@ -910,7 +910,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     );
     expect(overBudgetRes.ai).toEqual({ ok: false, reason: 'budget' });
 
-    // Audit rows contain zero raw VND or employee PII.
+    // Audit rows contain zero raw VND or employee PII, and sensitive brief.read writes before_read audit rows.
     const { rows: briefAudits } = await adminPool.query<{ detail: Record<string, unknown> }>(
       `SELECT detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command = 'hr.budget.brief.audit'`,
@@ -920,6 +920,13 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     const briefAuditJson = JSON.stringify(briefAudits);
     expect(briefAuditJson).not.toContain('30000000');
     expect(briefAuditJson).not.toContain('Tran Van Secret Name');
+
+    const { rows: briefReadAudits } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.budget.brief.read'`,
+      [o.orgId],
+    );
+    expect(briefReadAudits.length).toBeGreaterThanOrEqual(2);
   });
 
   it('emits content-free Vy watches (payroll-budget-overrun, hiring-budget-alert) and Stage 37 notifications with strict salary isolation', async () => {
@@ -1767,5 +1774,37 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(draftFallbackForecast.currentMonthVariance.actualSource).toBe('active_run_rate');
     // 20,000,000 + 8,800,000 = 28,800,000 gross -> * 1.235 = 35,568,000 burden-inclusive run-rate!
     expect(draftFallbackForecast.currentMonthVariance.actualPayrollVnd).toBe('35568000');
+
+    // 11. Next-year hiring freeze (2027 headcount line set to approvedHeadcount: 0) must NOT fall back to 2026 unfilled seats!
+    await draftOrg.exec<HrHeadcountLineActionResult>(draftOrg.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: draftOrg.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'org',
+      roleTitle: '2026 Open Role',
+      approvedHeadcount: 5,
+      plannedStartMonth: '2026-12',
+      plannedMonthlyGrossVnd: '15000000',
+    });
+    await draftOrg.exec<HrHeadcountLineActionResult>(draftOrg.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: draftOrg.legalEntityId,
+      fiscalYear: 2027,
+      scopeType: 'org',
+      roleTitle: '2027 Hiring Freeze',
+      approvedHeadcount: 0,
+      plannedMonthlyGrossVnd: '15000000',
+    });
+    const freezeForecast = await draftOrg.query<HrBudgetForecastResult>(
+      draftOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: draftOrg.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: true,
+      },
+    );
+    expect(freezeForecast.months[0]!.plannedHireHeadcount).toBe(3); // 5 approved - 2 active in 2026-12
+    expect(freezeForecast.months[1]!.plannedHireHeadcount).toBe(0); // 2027 explicit hiring freeze (0 approved)
   });
 });
