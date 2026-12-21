@@ -151,6 +151,23 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
           ],
         );
       }
+      await client.query(
+        `INSERT INTO ludy_finance.period_balance_delta
+           (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+         SELECT
+           org_id,
+           entry_id,
+           account_code,
+           pg_catalog.date_trunc('month', $3::date)::date,
+           pg_catalog.sum(debit),
+           pg_catalog.sum(credit),
+           pg_catalog.count(*)::int,
+           legal_entity_id
+         FROM ludy_finance.journal_line
+         WHERE org_id = $1::uuid AND entry_id = $2::uuid
+         GROUP BY org_id, entry_id, account_code, legal_entity_id`,
+        [org.orgId, entryId, opts.date],
+      );
       await client.query('COMMIT');
       return entryId;
     } catch (err) {
@@ -686,8 +703,8 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     const pendingPropId = randomUUID();
     const tagMulti = buildReclassificationTag(multiPartyEntryId, 1);
     await adminQuery(
-      `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', 'Ket chuyen TSCD', $6::jsonb)`,
+      `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', 'Ket chuyen TSCD', $6::jsonb, ARRAY[$7::uuid], '[]'::jsonb)`,
       [
         org.orgId,
         pendingPropId,
@@ -698,6 +715,7 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
           legalEntityId: org.entity,
           description: `Ket chuyen TSCD sang TK 2111 ${tagMulti}`,
         }),
+        org.owner,
       ],
     );
 
