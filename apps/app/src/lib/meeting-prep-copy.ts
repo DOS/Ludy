@@ -110,8 +110,12 @@ const INVOICE_STATUS_LABELS: Record<'vi' | 'en', Record<string, string>> = {
   },
 };
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+function isObjectRecord(value: unknown): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isObjectRecord(value);
 }
 
 function isReadableMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
@@ -126,13 +130,11 @@ function isUpcomingAgendaFilter(value: unknown): value is UpcomingAgendaFilter {
   return value === 'all' || value === 'today' || value === 'hasPrep' || value === 'unrecorded';
 }
 
-function isValidTodayAgendaItem(
-  item: unknown,
-): item is { event: Pick<AgendaEvent, 'meetingId'>; brief: Pick<BriefFacts, 'empty'> } {
-  return isPlainRecord(item) && isPlainRecord(item.event) && isPlainRecord(item.brief);
+function isValidTodayAgendaItem(item: unknown): boolean {
+  return isPlainRecord(item) && isObjectRecord(item.event) && isObjectRecord(item.brief);
 }
 
-function hasRecordedMeeting(event: Record<string, unknown>): boolean {
+function hasRecordedMeeting(event: Pick<AgendaEvent, 'meetingId'>): boolean {
   return typeof event.meetingId === 'string' && cleanInline(event.meetingId) !== '';
 }
 
@@ -181,7 +183,7 @@ function cleanMultiline(value: unknown): string {
     .replace(INVISIBLE_FILLERS_AND_FORMAT_RE, '')
     .replace(/\r\n?|\u0085|[\p{Zl}\p{Zp}]/gu, '\n')
     .replace(/[\t\v\f]+/g, ' ')
-    .replace(/(?!\n)\p{Cc}+/gu, '')
+    .replace(/(?!\n)\p{Cc}/gu, '')
     .normalize('NFC')
     .trim()
     .replaceAll('\n', '\n  ');
@@ -348,7 +350,7 @@ export function isAgendaEventToday(
   event: Pick<AgendaEvent, 'startsAt'>,
   todayDay: string = vietnamToday(),
 ): boolean {
-  if (!isPlainRecord(event)) return false;
+  if (!isObjectRecord(event)) return false;
   if (typeof todayDay !== 'string' || !parseValidIsoDay(todayDay)) return false;
   const eventDay = safeVnDateFromIso(event.startsAt);
   return eventDay !== '' && eventDay === todayDay;
@@ -371,7 +373,7 @@ function hasUpcomingEventPrepInSet(
   event: Pick<AgendaEvent, 'id' | 'meetingId'>,
   normalizedPrepIds: ReadonlySet<string>,
 ): boolean {
-  if (!isPlainRecord(event) || hasRecordedMeeting(event)) return false;
+  if (!isObjectRecord(event) || hasRecordedMeeting(event)) return false;
   const normalizedId = normalizeLookupId(event.id);
   return normalizedId !== '' && normalizedPrepIds.has(normalizedId);
 }
@@ -381,7 +383,7 @@ function hasUpcomingEventPrep(
   event: Pick<AgendaEvent, 'id' | 'meetingId'>,
   prepByAgendaId: ReadonlyMap<string, unknown>,
 ): boolean {
-  if (!isPlainRecord(event) || !isReadableMap(prepByAgendaId) || hasRecordedMeeting(event)) {
+  if (!isObjectRecord(event) || !isReadableMap(prepByAgendaId) || hasRecordedMeeting(event)) {
     return false;
   }
   const normalizedId = normalizeLookupId(event.id);
@@ -406,7 +408,7 @@ export function matchesUpcomingAgendaSearch(
   event: Pick<AgendaEvent, 'title' | 'joinUrl'>,
   query: string,
 ): boolean {
-  if (!isPlainRecord(event)) return false;
+  if (!isObjectRecord(event)) return false;
   const trimmed = cleanInline(query);
   if (trimmed === '') return true;
   const cleanTitle = cleanInline(event.title);
@@ -433,7 +435,7 @@ export function matchesUpcomingAgendaFilter(
   prepByAgendaId: ReadonlyMap<string, unknown>,
   todayDay: string = vietnamToday(),
 ): boolean {
-  if (!isPlainRecord(event)) return false;
+  if (!isObjectRecord(event)) return false;
   switch (filter) {
     case 'all':
       return true;
@@ -464,7 +466,7 @@ export function countUpcomingAgendaItems(
       ? buildNormalizedAgendaIdSet(prepByAgendaId)
       : null;
   for (const event of events) {
-    if (!isPlainRecord(event)) continue;
+    if (!isObjectRecord(event)) continue;
     all += 1;
     if (isAgendaEventToday(event, todayDay)) today += 1;
     if (normalizedPrepIds !== null && hasUpcomingEventPrepInSet(event, normalizedPrepIds)) {
@@ -486,12 +488,12 @@ export interface FilterUpcomingAgendaOptions {
 export function filterUpcomingAgendaEvents<
   T extends Pick<AgendaEvent, 'id' | 'title' | 'startsAt' | 'joinUrl' | 'meetingId'>,
 >(events: readonly T[], options: FilterUpcomingAgendaOptions): T[] {
-  if (!Array.isArray(events) || !isPlainRecord(options) || !isUpcomingAgendaFilter(options.filter)) {
+  if (!Array.isArray(events) || !isObjectRecord(options) || !isUpcomingAgendaFilter(options.filter)) {
     return [];
   }
   const query = options.query !== undefined ? cleanInline(options.query) : '';
   if (options.filter === 'all' && query === '') {
-    return events.filter((event) => isPlainRecord(event));
+    return events.filter((event) => isObjectRecord(event));
   }
   const todayDay = options.todayDay !== undefined ? options.todayDay : vietnamToday();
   const prepMap = isReadableMap(options.prepByAgendaId) ? options.prepByAgendaId : EMPTY_PREP_MAP;
@@ -500,7 +502,7 @@ export function filterUpcomingAgendaEvents<
       ? buildNormalizedAgendaIdSet(prepMap)
       : null;
   return events.filter((event) => {
-    if (!isPlainRecord(event)) return false;
+    if (!isObjectRecord(event)) return false;
     if (query !== '' && !matchesUpcomingAgendaSearch(event, query)) return false;
     if (options.filter === 'hasPrep') {
       return normalizedPrepIds !== null && hasUpcomingEventPrepInSet(event, normalizedPrepIds);
@@ -532,7 +534,7 @@ function buildMemberLabelMap(members: readonly OpenActionMemberLike[]): Map<stri
   const byUserId = new Map<string, string>();
   if (!Array.isArray(members)) return byUserId;
   for (const member of members) {
-    if (!isPlainRecord(member)) continue;
+    if (!isObjectRecord(member)) continue;
     const key = normalizeLookupId(member.userId);
     if (key === '' || byUserId.has(key)) continue;
     const displayName = member.displayName !== null ? scrubUuidLabel(member.displayName) : '';
@@ -546,7 +548,7 @@ function resolveBriefItemOwner(
   item: SeriesOpenItem,
   memberLabels: ReadonlyMap<string, string>,
 ): string {
-  if (!isPlainRecord(item) || item.whoMoved === true) return '';
+  if (!isObjectRecord(item) || item.whoMoved === true) return '';
   if (typeof item.whoUserId === 'string' && item.whoUserId !== '') {
     const lookupKey = normalizeLookupId(item.whoUserId);
     if (lookupKey !== '' && isReadableMap(memberLabels)) {
@@ -562,7 +564,7 @@ function resolveBriefItemOwner(
     who: typeof item.who === 'string' ? item.who : '',
     whoUserId: typeof item.whoUserId === 'string' ? item.whoUserId : null,
     assigneeSeat: typeof item.assigneeSeat === 'string' ? item.assigneeSeat : null,
-    whoMoved: item.whoMoved === true,
+    whoMoved: false,
   });
   return scrubUuidLabel(safeOwner);
 }
@@ -573,7 +575,7 @@ function formatBriefOpenItem(
   locale: 'vi' | 'en',
   memberLabels: ReadonlyMap<string, string>,
 ): string {
-  if (!isPlainRecord(item)) return '';
+  if (!isObjectRecord(item)) return '';
   const title = cleanMultiline(item.title);
   if (title === '') return '';
   const unassignedLabel = locale === 'en' ? 'Unassigned' : 'Chưa giao';

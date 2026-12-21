@@ -86,7 +86,7 @@ describe('meeting-prep-copy hardening (#11317)', () => {
   describe('Unicode/NFC normalization and mid-word invisible char stripping', () => {
     it('strips mid-word \\p{Cf} and invisible fillers without splitting words and normalizes NFD Vietnamese to NFC', () => {
       const nfdTitle = 'Ho\u0323p đi\u0323nh ky\u0300 Ngu\u200Bye\u0302\u0303n\u202E';
-      const nfdDecision = 'Quye\u0302\u0301t\u200B đi\u0323nh\u202E\u034F cho\u0302\u0301t\nDo\u0300ng\tthu\u031B\u0301 2';
+      const nfdDecision = 'Quye\u0302\u0301t\u200B đi\u0323nh\u202E\u034F cho\u0302\u0301t\u0000\nDo\u0300ng\tthu\u031B\u0301 2';
       const fillerOnly = '\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u200B\u202E';
 
       const brief = makeBrief({
