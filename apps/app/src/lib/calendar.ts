@@ -64,7 +64,7 @@ function knownZone(timeZone: string): string {
   }
 }
 
-/** The hours to save from the form, or the first day whose times are not a forward range. A weekday listed twice counts once, its first entry. */
+/** The hours to save from the form, or the first day whose times are not a forward range. A weekday listed twice counts once, its first entry; a blank zone saves as Vietnam's. */
 export function hoursOf(timeZone: string, days: readonly DayHours[]): { hours: WorkingHours } | { invalid: Weekday } {
   const windows: WorkingHours['windows'] = [];
   const seen = new Set<Weekday>();
@@ -76,7 +76,9 @@ export function hoursOf(timeZone: string, days: readonly DayHours[]): { hours: W
     if (start === null || end === null || start >= 1440 || end <= start) return { invalid: d.weekday };
     windows.push({ weekday: d.weekday, start, end });
   }
-  return { hours: { timeZone: knownZone(timeZone), windows } };
+  // A zone this browser does not know may still be one the server knows (an older browser), so it is kept; only a blank or control-bearing one falls back.
+  const blank = typeof timeZone !== 'string' || timeZone.trim() === '' || /\p{Cc}/u.test(timeZone);
+  return { hours: { timeZone: blank ? VIETNAM_ZONE : timeZone, windows } };
 }
 
 /** The date when `day` is a real Gregorian YYYY-MM-DD ("2026-02-30" is not), else null. */
