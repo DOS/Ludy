@@ -10,7 +10,7 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
-import { countsAgreeWith, labelledFactOf, sentenceCountsOf, type LabelledFact } from './brief-count-labels.ts';
+import { countsAgreeWith, labelledFactOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -115,7 +115,9 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
  * Whether every date and figure in a brief or digest sentence is grounded in the cited facts and paired with the
  * cited fact that owns it.
  */
-export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
+export function briefFiguresPaired(originalSentenceText: string, citedTexts: readonly string[]): boolean {
+  // A count written in words next to a wording of the count labels is read as a digit, for every rule below (#9403), when a cited fact is a labelled one: the sentences of the other features are read as before.
+  const sentenceText = citedTexts.some((text) => labelledFactOf(withoutDays(text)) !== null) ? spokenCountsAsDigits(originalSentenceText) : originalSentenceText;
   const sentenceDays = daysIn(sentenceText);
   const sentenceNoDays = withoutDays(sentenceText);
   const sentenceFigures = figuresIn(sentenceNoDays);
@@ -166,14 +168,11 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
     );
     if (holders.length === 0) return false;
 
-    // Count labels (#9403): when every fact that holds the clause is a labelled fact, a count of the clause must be the fact's count under the same label. A clause that one unlabelled fact holds is left to the rules below.
-    if (holders.every((h) => h.labelled !== null)) {
-      const counts = sentenceCountsOf(clauseNoDays);
-      if (counts.length > 0 && !holders.some((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
-    }
-
     // Intra-fact swap check: reject swapped amounts within every holding fact.
     if (holders.every((h) => h.swapped(clauseNoDays))) return false;
+
+    // The facts the clause is about, when the leader of the cross-fact check below is sure of it (#9403): the counts are judged against them. Otherwise against every labelled holder.
+    let subject: readonly FactInfo[] | null = null;
 
     // Cross-fact pairing check when multiple cited facts exist.
     if (factInfos.length > 1) {
@@ -216,6 +215,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
             ));
 
         if (confident) {
+          subject = leaders;
           if (!leaderHolds) return false;
           if (leaders.length < competitors.length) {
             if (clauseFigures.length > 0 && clauseDays.length === 0) {
@@ -238,6 +238,17 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
             return false;
           }
         }
+      }
+    }
+
+    // Count labels (#9403): each count of the clause is judged against the labelled facts that hold the clause, the ones the leader is sure of when there is such a leader and every one of them otherwise. A fact that is
+    // not labelled and holds the clause too does not excuse a labelled fact whose count is another.
+    const labelledHolders = holders.filter((h) => h.labelled !== null);
+    if (labelledHolders.length > 0) {
+      const counts = sentenceCountsOf(clauseNoDays);
+      if (counts.length > 0) {
+        const named = subject === null ? [] : labelledHolders.filter((h) => subject?.includes(h) === true);
+        if (!(named.length > 0 ? named : labelledHolders).every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
       }
     }
   }

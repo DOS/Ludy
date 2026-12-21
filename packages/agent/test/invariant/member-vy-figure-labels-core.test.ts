@@ -14,36 +14,58 @@ const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000
 const PAYABLE = 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; 1 pending obligation; Giao bơ trước tám giờ due 2026-12-01)';
 
-// A sentence that puts a figure under a label the cited fact does not give it, and the fact it cites.
-const WRONG_LABEL: ReadonlyArray<readonly [text: string, fact: string]> = [
+const SIGN_MILK = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 2 of 2; expires: 2026-12-20)';
+const DECISION = 'Decision of the last meeting: họp với 2 người đã ký và 2 hóa đơn quá hạn';
+
+// A sentence that puts a figure under a label the cited fact does not give it, and the facts it cites (in this order, numbered from 1).
+const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // a count written twice, across a clause boundary, with a total
-  ['Hợp đồng cung cấp bơ có 2 người đã ký, trên tổng 2 người.', SIGN],
-  ['Hợp đồng cung cấp bơ có 2 người đã ký; cần 2 người.', SIGN],
-  ['Hợp đồng cung cấp bơ có 2 người đã ký và cần 2 người.', SIGN],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký, trên tổng 2 người.', [SIGN]],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký; cần 2 người.', [SIGN]],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký và cần 2 người.', [SIGN]],
   // a count in a word and in a digit, a total read as the signed count
-  ['Hợp đồng cung cấp bơ: hai trên 2 người đã ký.', SIGN],
-  ['Hợp đồng cung cấp bơ có 2 trên 2 người đã ký.', SIGN],
-  ['Cả 2 người đã ký.', SIGN],
-  ['Đủ 2 người đã ký.', SIGN],
+  ['Hợp đồng cung cấp bơ: hai trên 2 người đã ký.', [SIGN]],
+  ['Hợp đồng cung cấp bơ có 2 trên 2 người đã ký.', [SIGN]],
+  ['Cả 2 người đã ký.', [SIGN]],
+  ['Đủ 2 người đã ký.', [SIGN]],
   // the figure of another label of the same fact, in a clause of its own and in a clause with the first label
-  ['Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', RECEIVABLE],
-  ['Khách sạn Biển Xanh có 1 hóa đơn mở, 2 quá hạn.', RECEIVABLE],
-  ['Khách sạn Biển Xanh có 2 hóa đơn mở, 2 quá hạn.', RECEIVABLE],
-  ['Công ty Bột Sạch còn 2 hóa đơn chưa trả.', PAYABLE],
-  ['Còn 2 việc chờ.', OBLIGATION],
+  ['Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 1 hóa đơn mở, 2 quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở, 2 quá hạn.', [RECEIVABLE]],
+  ['Công ty Bột Sạch còn 2 hóa đơn chưa trả.', [PAYABLE]],
+  ['Còn 2 việc chờ.', [OBLIGATION]],
   // a title that holds the figure does not give the label
-  ['Có 2 người đã ký.', SIGN_TITLE],
-  ['Hợp đồng cung cấp bơ có 2 người đã ký.', SIGN_TITLE],
+  ['Có 2 người đã ký.', [SIGN_TITLE]],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký.', [SIGN_TITLE]],
+  ['Cả 2 bên đều ký.', [SIGN_TITLE]],
   // a wording that is not on the list carries no count of a labelled fact
-  ['Khách sạn Biển Xanh có 2 hóa đơn nhưng 2 đã quá hạn nặng.', RECEIVABLE],
+  ['Khách sạn Biển Xanh có 2 hóa đơn nhưng 2 đã quá hạn nặng.', [RECEIVABLE]],
+  // a fact that is not labelled and holds the figure does not excuse a labelled fact whose count is another
+  ['Hợp đồng cung cấp bơ có 2 người đã ký.', [SIGN, DECISION]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', [DECISION, RECEIVABLE]],
+  // two labelled facts: the count is the one of the fact the sentence is about, not of the other
+  ['Hợp đồng cung cấp bơ có 2 người đã ký.', [SIGN, SIGN_MILK]],
+  ['Hợp đồng cung cấp sữa có 1 trên 2 người đã ký.', [SIGN, SIGN_MILK]],
+  // a count written in words
+  ['Khách sạn Biển Xanh có hai hóa đơn quá hạn.', [RECEIVABLE]],
+  ['Hợp đồng cung cấp bơ: cả hai người đã ký.', [SIGN]],
+  ['Hợp đồng cung cấp bơ: hai trên hai người đã ký.', [SIGN]],
+  ['Còn ba hóa đơn mở.', [RECEIVABLE]],
+  // a figure glued to a word, as the grounding check reads it
+  ['Hợp đồng cung cấp bơ có 2người đã ký.', [SIGN]],
+  ['Khách sạn Biển Xanh có 2hóa đơn quá hạn.', [RECEIVABLE]],
+  // another way to say overdue is overdue, not open
+  ['Khách sạn Biển Xanh có 2 hóa đơn trễ.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn chậm thanh toán.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm.', [RECEIVABLE]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
 
 describe('the count labels of a brief sentence', () => {
   it('drops a count that the cited fact gives to another label, through the check of the brief', () => {
-    for (const [text, fact] of WRONG_LABEL) {
-      expect(checkBrief(reply(text, [1]), [{ text: fact }]).sentences, text).toEqual([]);
+    for (const [text, facts] of WRONG_LABEL) {
+      expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
     }
   });
 
@@ -55,12 +77,7 @@ describe('the count labels of a brief sentence', () => {
     expect(out.dropped).toBe(1);
   });
 
-  it('leaves a clause to the other rules when a fact that is not labelled holds it too', () => {
-    // the cited facts are a labelled one and a decision that writes the figure: the clause is held by both and the unlabelled one decides, as before this check
-    expect(briefFiguresPaired('Có 2 người.', [SIGN, 'Decision of the last meeting: họp với 2 người'])).toBe(true);
-  });
-
-  // Each text is read once, in a scan whose cost grows with its length: a long fact and a long run of counts take well under a second.
+// Each text is read once, in a scan whose cost grows with its length: a long fact and a long run of counts take well under a second.
   it('stays linear on a fact of 200000 figures and on a clause of many counts', () => {
     const started = performance.now();
     const fact = `eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng ${'2 '.repeat(100_000)}(in progress; signed: 1 of 2; expires: 2026-12-05)`;

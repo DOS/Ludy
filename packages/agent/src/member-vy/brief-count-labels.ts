@@ -32,9 +32,10 @@ const FACT_PATTERNS: ReadonlyArray<readonly [RegExp, ReadonlyArray<FactClass>]> 
   [/\+(\d{1,4}) other currenc(?:y|ies)(?![\p{L}\p{N}])/giu, ['other_currencies']],
 ];
 
-// A count: a whole number of up to four digits that no letter, digit, dot, comma, slash or hyphen touches, and no money, scale or percent word follows (an amount is the business of `amountPairingGuard`).
+// A count: a whole number of up to four digits, as the grounding check reads a figure (`numbersIn`: a run of digits, whatever letter stands next to it: "2người" is a 2), that no digit, dot, comma or slash touches, and
+// no money, scale or percent word follows (an amount is the business of `amountPairingGuard`).
 const COUNT_FIGURE =
-  /(?<![\p{L}\p{N}.,/+-])(\d{1,4})(?![\p{L}\p{N}]|[.,]\d|\/|-\d)(?!\s*(?:%|(?:triệu|trieu|tr|nghìn|nghin|ngàn|ngan|k|tỷ|tỉ|ty|ti|đồng|dong|đ|vnd|vnđ|usd|eur|phần trăm|phan tram|million|billion|thousand)(?![\p{L}\p{N}])))/giu;
+  /(?<![\p{N}.,/])(\d{1,4})(?![\p{N}]|[.,]\d|\/|-\d)(?!\s*(?:%|(?:triệu|trieu|tr|nghìn|nghin|ngàn|ngan|k|tỷ|tỉ|ty|ti|đồng|dong|đ|vnd|vnđ|usd|eur|phần trăm|phan tram|million|billion|thousand)(?![\p{L}\p{N}])))/giu;
 
 // The kinds of facts that write these labels, by the words that open the line (`briefLines`): the receivable and payable of the linked customer or supplier, the eSign contracts and the confirmed obligations. A line of
 // any other kind (a decision, an open item, a deal, a bill, an invoice, the facts of the other features that use `briefFiguresPaired`) is never labelled, whatever its text says.
@@ -74,8 +75,8 @@ const fold = (text: string): string => text.toLowerCase().normalize('NFKD').repl
 // A class that is listed first wins when a window holds wordings of two classes ("hóa đơn quá hạn" holds "hóa đơn" and "quá hạn": it is overdue; "tổng 3 hóa đơn" is a count of invoices, not of signers). "người ký" and "bên ký"
 // ("2 người ký") are said of the people who sign and of the people who have signed alike, so they carry either; "đã ký", "ký rồi" and "ký xong" say signed, "tổng" and "trên tổng" say the total.
 const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> = [
-  ['overdue', ['qua han', 'tre han', 'overdue']],
-  ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'signed']],
+  ['overdue', ['qua han', 'tre han', 'cham thanh toan', 'cham tra', 'tre', 'cham', 'past due', 'overdue']],
+  ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'deu ky', 'deu da ky', 'signed']],
   ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'nghia vu', 'pending', 'obligations', 'obligation']],
   ['open_docs', ['hoa don', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
   ['other_currencies', ['loai tien khac', 'tien te khac', 'other currencies', 'other currency']],
@@ -94,9 +95,13 @@ interface Token {
   readonly figure: boolean;
   /** A count (see COUNT_FIGURE) rather than a number that is part of something else. */
   readonly count: boolean;
+  /** A mark or a word that ends a clause ("," ";" "." "và"): no wording and no connector is read across it. */
+  readonly barrier: boolean;
+  readonly start: number;
+  readonly end: number;
 }
 
-const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*/gu;
+const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?]/gu;
 
 function tokensOf(clause: string): Token[] {
   const text = clause.normalize('NFKC');
@@ -105,14 +110,16 @@ function tokensOf(clause: string): Token[] {
   const tokens: Token[] = [];
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
-    tokens.push({ text: figure ? match[0] : fold(match[0]), figure, count: figure && counts.has(match.index) });
+    const word = figure ? match[0] : fold(match[0]);
+    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and';
+    tokens.push({ text: word, figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
   return tokens;
 }
 
 function phraseAt(tokens: readonly Token[], at: number): SentenceClass | null {
   for (const [cls, phrase] of PHRASES) {
-    if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && tokens[at + k]!.text === word)) return cls;
+    if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return cls;
   }
   return null;
 }
@@ -121,7 +128,7 @@ function phraseAt(tokens: readonly Token[], at: number): SentenceClass | null {
 function classIn(tokens: readonly Token[], from: number, to: number): SentenceClass | null {
   const found = new Set<SentenceClass>();
   for (let at = from; at <= to; at += 1) {
-    if (tokens[at] === undefined || tokens[at]!.figure) break;
+    if (tokens[at] === undefined || tokens[at]!.figure || tokens[at]!.barrier) break;
     const cls = phraseAt(tokens, at);
     if (cls !== null) found.add(cls);
   }
@@ -134,7 +141,7 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number): Se
   const after = classIn(tokens, afterFrom, afterFrom + AFTER - 1);
   if (after !== null) return after;
   let from = Math.max(0, i - BEFORE);
-  for (let k = from; k < i; k += 1) if (tokens[k]!.figure) from = k + 1;
+  for (let k = from; k < i; k += 1) if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
   return from < i ? classIn(tokens, from, i - 1) : null;
 }
 
@@ -153,7 +160,7 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     // "A trên B", "A of B", "A out of B", "A trên tổng B": the first is read against the label, the second is the total.
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
-      if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
+      if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
         const cls = classAround(tokens, i, next + 1);
         const pair = cls === 'signed' || cls === 'signers' || cls === 'signing';
         out.push({ value: noZeros(token.text), cls: pair ? 'signed' : 'unknown' });
@@ -164,6 +171,43 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     }
     out.push({ value: noZeros(token.text), cls: classAround(tokens, i, i + 1) ?? 'unknown' });
   });
+  return out;
+}
+
+// ---- counts written in words ("hai hóa đơn quá hạn", "cả hai người đã ký"): the grounding check reads digits, so a count in words was never looked at. A digit word that stands next to a wording of the allow-list is a count and is
+// read as the digit for the rules of `briefFiguresPaired`; any other digit word is an ordinary word ("hai bên", "ba mẹ", "năm nay") and stays. "một" is left out: it is also the article ("một hóa đơn mới", as for
+// the number check of #9390), a known limit. The words are the ones of the number reader of the guards (`numberWordsIn`: một hai ba bốn tư năm sáu bảy tám chín mười), with "tư" for 4; "mười" is left out, it folds to the same letters as "mươi" of "hai mươi".
+const DIGIT_WORDS: Readonly<Record<string, string>> = { hai: '2', ba: '3', bon: '4', tu: '4', nam: '5', sau: '6', bay: '7', tam: '8', chin: '9' };
+// A word in front of a digit word that makes it a day, a month, a quarter or an order ("thứ hai", "tháng năm", "quý ba", "lần hai"), and a word after it that makes it part of a bigger number ("hai mươi", "hai trăm", "ba rưỡi").
+const NOT_A_COUNT_AFTER = new Set(['thu', 'ngay', 'thang', 'quy', 'lan', 'nam', 'tuan']);
+const NOT_A_COUNT_BEFORE = new Set(['muoi', 'chuc', 'tram', 'nghin', 'ngan', 'trieu', 'ty', 'ti', 'ruoi', 'lam', 'linh', 'le']);
+
+/** The text with each count written in words, next to a wording of the allow-list, written as a digit ("cả hai người đã ký" is "cả 2 người đã ký"). The text itself when there is none. Linear. */
+export function spokenCountsAsDigits(text: string): string {
+  const read = text.normalize('NFKC');
+  const tokens = tokensOf(read);
+  const swaps: Array<{ start: number; end: number; digits: string }> = [];
+  tokens.forEach((token, i) => {
+    const digits = token.figure || token.barrier ? undefined : DIGIT_WORDS[token.text];
+    if (digits === undefined) return;
+    const before = tokens[i - 1];
+    const after = tokens[i + 1];
+    if ((before !== undefined && NOT_A_COUNT_AFTER.has(before.text)) || (after !== undefined && NOT_A_COUNT_BEFORE.has(after.text))) return;
+    // "hai trên 2 người đã ký": the wording that follows the total is the one of the first count too.
+    let wording: SentenceClass | null = null;
+    for (const connector of FRACTION_CONNECTORS) {
+      const next = i + 1 + connector.length;
+      if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
+        const cls = classAround(tokens, i, next + 1);
+        if (cls === 'signed' || cls === 'signers' || cls === 'signing') wording = cls;
+      }
+    }
+    wording ??= classAround(tokens, i, i + 1);
+    if (wording !== null) swaps.push({ start: token.start, end: token.end, digits });
+  });
+  if (swaps.length === 0) return text;
+  let out = read;
+  for (const swap of swaps.reverse()) out = `${out.slice(0, swap.start)}${swap.digits}${out.slice(swap.end)}`;
   return out;
 }
 
