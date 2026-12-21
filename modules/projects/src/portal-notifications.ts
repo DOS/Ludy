@@ -633,7 +633,7 @@ async function resolveActivePortalLink(
 }> {
   const link = await trx
     .selectFrom('ludy_projects.portal_link')
-    .select(['id', 'label', 'brand_name', 'allowed_emails', 'revoked_at', 'expires_at'])
+    .select(['id', 'label', 'brand_name', 'allowed_emails', 'revoked_at', 'expires_at', 'token_hash'])
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId)
     .where('id', '=', portalLinkId)
@@ -647,10 +647,12 @@ async function resolveActivePortalLink(
   if (new Date(link.expires_at).getTime() <= now.getTime()) {
     throw new DomainError('PORTAL_LINK_EXPIRED', 409, 'Liên kết cổng khách hàng đã hết hạn');
   }
-  const { rows: activeRows } = await sql<{ active: boolean }>`
-    SELECT ludy_projects.portal_link_is_active(${portalLinkId}::uuid, ${now}::timestamptz) AS active
+  const { rows: openRows } = await sql<{ ok: number }>`
+    SELECT 1 AS ok
+    FROM ludy_projects.portal_link_open(${link.token_hash}, NULL::text)
+    LIMIT 1
   `.execute(trx);
-  if (!activeRows[0]?.active) {
+  if (openRows.length === 0) {
     throw new DomainError(
       'PORTAL_LINK_REVOKED',
       409,
@@ -849,12 +851,29 @@ async function assertRecipientCooldown(
 
   const { rows } = await sql<{ n: number }>`
     SELECT COUNT(*)::int AS n
-    FROM ludy_projects.portal_notification
-    WHERE org_id = ${ctx.orgId}::uuid
-      AND project_id = ${projectId}::uuid
-      AND recipient_hash = ${recipientHash}
-      AND status IN ('queued', 'claimed', 'sent', 'unknown')
-      AND COALESCE(approved_at, created_at) > ${ctx.now}::timestamptz - (${PORTAL_NOTIFICATION_COOLDOWN_HOURS}::text || ' hours')::interval
+    FROM ludy_projects.portal_notification pn
+    LEFT JOIN ludy_kernel.mail_message mm
+      ON mm.org_id = pn.org_id
+     AND mm.id = pn.mail_message_id
+    WHERE pn.org_id = ${ctx.orgId}::uuid
+      AND pn.project_id = ${projectId}::uuid
+      AND pn.recipient_hash = ${recipientHash}
+      AND (
+        CASE
+          WHEN pn.channel = 'email' AND mm.status IS NOT NULL THEN
+            CASE mm.status
+              WHEN 'queued' THEN 'queued'
+              WHEN 'sending' THEN 'claimed'
+              WHEN 'sent' THEN 'sent'
+              WHEN 'delivered' THEN 'sent'
+              WHEN 'suppressed' THEN 'suppressed'
+              WHEN 'ambiguous' THEN 'unknown'
+              ELSE 'failed'
+            END
+          ELSE pn.status
+        END
+      ) IN ('queued', 'claimed', 'sent', 'unknown')
+      AND COALESCE(pn.approved_at, pn.created_at) > ${ctx.now}::timestamptz - (${PORTAL_NOTIFICATION_COOLDOWN_HOURS}::text || ' hours')::interval
   `.execute(ctx.trx);
 
   if ((rows[0]?.n ?? 0) >= PORTAL_NOTIFICATION_COOLDOWN_LIMIT) {
@@ -1688,14 +1707,31 @@ const portalNotificationRecipients = defineQuery({
               .where('scope', '=', 'all')
               .execute(),
             sql<{ recipient_hash: string; n: number }>`
-              SELECT recipient_hash, COUNT(*)::int AS n
-              FROM ludy_projects.portal_notification
-              WHERE org_id = ${ctx.orgId}::uuid
-                AND project_id = ${project.id}::uuid
-                AND recipient_hash = ANY(${hashList}::text[])
-                AND status IN ('queued', 'claimed', 'sent', 'unknown')
-                AND COALESCE(approved_at, created_at) > pg_catalog.now() - (${PORTAL_NOTIFICATION_COOLDOWN_HOURS}::text || ' hours')::interval
-              GROUP BY recipient_hash
+              SELECT pn.recipient_hash, COUNT(*)::int AS n
+              FROM ludy_projects.portal_notification pn
+              LEFT JOIN ludy_kernel.mail_message mm
+                ON mm.org_id = pn.org_id
+               AND mm.id = pn.mail_message_id
+              WHERE pn.org_id = ${ctx.orgId}::uuid
+                AND pn.project_id = ${project.id}::uuid
+                AND pn.recipient_hash = ANY(${hashList}::text[])
+                AND (
+                  CASE
+                    WHEN pn.channel = 'email' AND mm.status IS NOT NULL THEN
+                      CASE mm.status
+                        WHEN 'queued' THEN 'queued'
+                        WHEN 'sending' THEN 'claimed'
+                        WHEN 'sent' THEN 'sent'
+                        WHEN 'delivered' THEN 'sent'
+                        WHEN 'suppressed' THEN 'suppressed'
+                        WHEN 'ambiguous' THEN 'unknown'
+                        ELSE 'failed'
+                      END
+                    ELSE pn.status
+                  END
+                ) IN ('queued', 'claimed', 'sent', 'unknown')
+                AND COALESCE(pn.approved_at, pn.created_at) > pg_catalog.now() - (${PORTAL_NOTIFICATION_COOLDOWN_HOURS}::text || ' hours')::interval
+              GROUP BY pn.recipient_hash
             `.execute(ctx.trx),
           ])
         : [[], { rows: [] as Array<{ recipient_hash: string; n: number }> }];

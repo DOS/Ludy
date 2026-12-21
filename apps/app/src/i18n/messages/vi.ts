@@ -2867,7 +2867,7 @@ export const vi = {
       projects_comms_mention: 'Có người vừa @nhắc bạn trong một chủ đề thảo luận dự án. Mở thảo luận để xem và phản hồi.',
       projects_comms_reply: 'Có phản hồi mới trong một chủ đề thảo luận dự án bạn đang theo dõi. Mở thảo luận để xem.',
       projects_work_order_submitted: 'Nhà thầu phụ vừa nộp bàn giao vòng {round} cho một lệnh giao việc. Mở dự án để kiểm tra và duyệt.',
-      projects_portal_reminder_pending: 'Có {count, plural, other {# nháp nhắc nhở}} cho hạng mục quá hạn trên cổng khách hàng đang chờ bạn duyệt trước khi gửi. Mở dự án để kiểm tra và gửi.',
+      projects_portal_reminder_pending: 'Có {count, plural, other {# nhắc nhở}} cổng khách hàng chờ duyệt gửi. Mở dự án để kiểm tra và gửi.',
       series_open_items: 'Sắp họp tiếp: bạn còn {count, plural, other {# việc}} dở từ buổi họp trước. Mở buổi họp trước để xem.',
       summary_ready: 'Bản nháp biên bản của cuộc họp bạn ghi đã sẵn sàng. Mở cuộc họp để xem và chỉnh.',
       tracker_alert: 'Trong bản ghi một cuộc họp mới: {words}. Mở cuộc họp để đọc.',

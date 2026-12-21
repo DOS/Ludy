@@ -646,21 +646,29 @@ CREATE POLICY portal_notification_owner_delete ON ludy_projects.portal_notificat
 -- 4. Active portal-link check & Worker-only SECURITY DEFINER sweep helpers
 -- ============================================================================
 
--- Checks whether a portal link in the caller's sealed org context is currently
--- openable (matches ludy_projects.public_page_org / portal_link_open: unrevoked,
--- unexpired, non-template project, creator is still an active org member with
--- user_account.disabled_at IS NULL and read visibility on the project).
+-- Worker-only sealed-context helper: checks whether a portal link in the
+-- caller's sealed org context is currently openable (matches public_page_org /
+-- portal_link_open: unrevoked, unexpired, non-template project, creator is
+-- still an active org member with user_account.disabled_at IS NULL and read
+-- visibility on the project). Granted to ludy_worker only; API-side commands
+-- call the existing ludy_projects.portal_link_open definer directly.
 CREATE OR REPLACE FUNCTION ludy_projects.portal_link_is_active(
   p_portal_link_id uuid,
   p_at timestamptz DEFAULT pg_catalog.now()
 )
 RETURNS boolean
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT EXISTS (
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'PROJECTS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN EXISTS (
     SELECT 1
       FROM ludy_projects.portal_link l
       JOIN ludy_projects.project p
@@ -689,13 +697,13 @@ AS $$
               AND pm.user_id = l.created_by
          )
        )
-  )
-$$;
+  );
+END $$;
 
 REVOKE ALL ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
-  TO ludy_app, ludy_worker;
+  TO ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_projects.portal_reminder_due_orgs(
   p_after uuid DEFAULT NULL,

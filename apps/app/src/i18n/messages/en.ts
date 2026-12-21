@@ -2846,7 +2846,7 @@ export const en = {
       projects_comms_mention: 'Someone @mentioned you in a project discussion thread. Open the discussion to read and reply.',
       projects_comms_reply: 'There is a new reply in a project discussion thread you follow. Open the discussion to catch up.',
       projects_work_order_submitted: 'A subcontractor submitted round {round} deliverables for a work order. Open the project to review and decide.',
-      projects_portal_reminder_pending: '{count, plural, one {# overdue client portal reminder is} other {# overdue client portal reminders are}} waiting for your approval before sending. Open the project to review and send.',
+      projects_portal_reminder_pending: '{count, plural, one {# client portal reminder awaits} other {# client portal reminders await}} approval. Open the project to review and send.',
       series_open_items: 'Meeting soon: you still have {count, plural, one {# open item} other {# open items}} from the previous meeting. Open it to see them.',
       summary_ready: 'The minutes draft of a meeting you recorded is ready. Open the meeting to review and edit it.',
       tracker_alert: 'In the transcript of a new meeting: {words}. Open the meeting to read them.',
