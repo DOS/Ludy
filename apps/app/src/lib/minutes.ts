@@ -42,12 +42,8 @@ function sanitizeInline(value: string | null | undefined): string {
     .trim();
 }
 
-function sanitizeMultiline(value: string | null | undefined): string {
-  if (typeof value !== 'string' || value === '') return '';
-  // Skip strings containing only lone surrogates, invisible/control chars, or whitespace.
-  if (sanitizeInline(value) === '') return '';
+function prepareMultiline(value: string): string {
   const cleaned = value
-    .toWellFormed()
     .replace(LINE_BREAK_RE, '\n')
     .replace(/[\t\v\f]/g, ' ')
     .replace(UNSAFE_MULTILINE_RE, '')
@@ -61,11 +57,17 @@ function sanitizeMultiline(value: string | null | undefined): string {
   return lines.slice(start, end + 1).join('\n').trim();
 }
 
+function sanitizeMultiline(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value === '') return '';
+  // Skip strings containing only lone surrogates, invisible/control chars, or whitespace.
+  if (sanitizeInline(value) === '') return '';
+  return prepareMultiline(value.toWellFormed());
+}
+
 function sanitizeHeadingForMatch(value: string | null | undefined): string {
   if (typeof value !== 'string' || value === '') return '';
   if (sanitizeInline(value) === '') return '';
   return value
-    .toWellFormed()
     .replace(LINE_BREAK_RE, ' ')
     .replace(/[\n\t\v\f]/g, ' ')
     .replace(UNSAFE_MULTILINE_RE, '')
@@ -212,10 +214,9 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
   const published = results.published;
   const recorderId = scrubId(meeting.recorderUserId);
   const seenIds = new Set<string>();
-  const people: string[] = [];
+  const readerIds: string[] = [];
   if (recorderId !== '') {
     seenIds.add(recorderId.toLowerCase());
-    people.push(recorderId);
   }
   for (const rawReaderId of meeting.readers) {
     const readerId = scrubId(rawReaderId);
@@ -223,13 +224,13 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
     const key = readerId.toLowerCase();
     if (seenIds.has(key)) continue;
     seenIds.add(key);
-    people.push(readerId);
+    readerIds.push(readerId);
   }
 
   let sections: MinutesSection[] = [];
   if (published) {
-    const cleanSummary = sanitizeMultiline(published.summary);
-    if (cleanSummary !== '' && cleanSummary !== '-') {
+    const summaryForParse = prepareMultiline(published.summary);
+    if (summaryForParse !== '' && summaryForParse !== '-' && sanitizeInline(summaryForParse) !== '') {
       const copy = meeting.summaryTemplate === 'custom' ? meeting.minutesTemplate : null;
       const matchCopySections = copy
         ? copy.sections
@@ -243,7 +244,7 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
           if (renderedTitle !== '') titleByKey.set(section.key, renderedTitle);
         }
       }
-      const parsed = textToSections(meeting.summaryTemplate, cleanSummary, matchCopySections);
+      const parsed = textToSections(meeting.summaryTemplate, summaryForParse, matchCopySections);
       // Text not in the template's form (the template changed since it was shared) is shown whole, as it was shared.
       if (parsed) {
         for (const s of parsed) {
@@ -253,7 +254,10 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
           sections.push({ key: s.key, title: rawTitle !== '' ? rawTitle : null, text });
         }
       } else {
-        sections = [{ key: null, title: null, text: cleanSummary }];
+        const fallbackText = sanitizeMultiline(summaryForParse);
+        if (fallbackText !== '' && fallbackText !== '-') {
+          sections = [{ key: null, title: null, text: fallbackText }];
+        }
       }
     }
   }
@@ -286,16 +290,23 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
       conclusionIndices.push(idx);
     });
   }
-  const attendees = people.map((id) => sanitizeInline(nameOf(id))).filter((name) => name !== '');
+  const rawRecorderLabel = sanitizeInline(nameOf(recorderId));
+  const recorder = rawRecorderLabel !== '' ? rawRecorderLabel : sanitizeInline(nameOf('')) || '-';
+  // Keep recorder fixed at index 0 because MinutesSheet labels attendees[0] as the recorder.
+  const attendees: string[] = [recorder];
+  for (const readerId of readerIds) {
+    const label = sanitizeInline(nameOf(readerId));
+    if (label !== '') attendees.push(label);
+  }
 
   return {
     published: published !== null || actions.length > 0,
     newerDraft: results.isRecorder && (results.draft !== null || results.items.some((i) => i.stage === 'draft')),
     from: parseVnMoment(meeting.startedAt) ?? parseVnMoment(meeting.createdAt) ?? fallbackVnMoment(),
     to: parseVnMoment(meeting.endedAt),
-    recorder: sanitizeInline(nameOf(recorderId)),
+    recorder,
     attendees,
-    ...(meeting.visibility === 'org' && people.length <= 1 ? { otherAttendees: true } : {}),
+    ...(meeting.visibility === 'org' && readerIds.length === 0 ? { otherAttendees: true } : {}),
     sections,
     conclusions,
     ...(skippedConclusion ? { conclusionIndices } : {}),

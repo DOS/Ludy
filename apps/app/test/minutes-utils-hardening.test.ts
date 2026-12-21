@@ -246,6 +246,19 @@ describe('case-insensitive attendee deduplication and UUID scrubbing in buildMin
     expect(orgWithDedupedReader.attendees).toEqual(['Anh Nam', 'Chị Lan']);
     expect(orgWithDedupedReader.otherAttendees).toBeUndefined();
     expect(orgWithDedupedReader.actions[0]?.owner).toBe('Chị Lan');
+
+    // If the recorder's display name is invisible-only, preserve recorder at attendees[0] via fallback so readers are never mislabeled as recorder.
+    const invisibleRecorder = buildMinutes(
+      {
+        ...BASE_MEETING,
+        recorderUserId: REC_UUID,
+        readers: [LAN_UUID],
+      },
+      makeResults(),
+      (id) => (id === REC_UUID ? '  \u200B\u202E  ' : id === LAN_UUID ? 'Chị Lan' : 'Thành viên đã rời'),
+    );
+    expect(invisibleRecorder.recorder).toBe('Thành viên đã rời');
+    expect(invisibleRecorder.attendees).toEqual(['Thành viên đã rời', 'Chị Lan']);
   });
 });
 
