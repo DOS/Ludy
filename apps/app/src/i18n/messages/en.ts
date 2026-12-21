@@ -57961,10 +57961,15 @@ export const en = {
         review_project: 'Review project',
       },
       confirmTitle: 'Confirm: {action} for {project}?',
+      vatRateLabel: 'VAT rate',
       confirmHintBilling:
         'This only queues an invoice draft proposal in the Approval Queue and never auto-posts an invoice.',
       confirmHintRollover:
         'This will materialize the retainer milestone cycle for {month} or the next cycle.',
+      confirmHintRolloverCurrent:
+        'This will materialize the missing retainer cycle milestone for {month}.',
+      confirmHintRolloverNext:
+        'This will materialize the retainer cycle milestone for the cycle following {month}.',
       confirmHintSpawn:
         'This will spawn pending SOP playbooks and template tasks for next month.',
       confirmActionBtn: 'Confirm and run',

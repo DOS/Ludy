@@ -99,6 +99,9 @@ function makeSource(
         canManage: true,
       },
     ],
+    rolloverTargetByProject: {
+      [PROJ_ID]: 'next_month',
+    },
     includesPrivateProjects: false,
     aiAllowed: true,
     aiStopped: false,
@@ -368,5 +371,47 @@ describe('project-retainer-month-end-brief-ai (Wave 35D Slice 3)', () => {
     await expect(
       prepareProjectRetainerMonthEndBrief(aiNoMeter, ORG_ID, USER_ID, makeSource(), 'vi'),
     ).rejects.toThrow(AiMeterMissingError);
+  });
+
+  it('forwards rolloverTargetByProject to result and invalidates factsHash when rollover targets change (#10975)', async () => {
+    const PROJ_B = '33333333-3333-4333-8333-333333333333';
+    const srcA = makeSource({
+      rolloverTargetByProject: {
+        [PROJ_ID]: 'next_month',
+        [PROJ_B]: 'current_month',
+      },
+    });
+    const srcAReordered = makeSource({
+      rolloverTargetByProject: {
+        [PROJ_B]: 'current_month',
+        [PROJ_ID]: 'next_month',
+      },
+    });
+    const srcChanged = makeSource({
+      rolloverTargetByProject: {
+        [PROJ_ID]: 'next_month',
+        [PROJ_B]: 'next_month',
+      },
+    });
+
+    expect(computeRetainerBriefFactsHash({ ...srcA, language: 'vi' })).toBe(
+      computeRetainerBriefFactsHash({ ...srcAReordered, language: 'vi' }),
+    );
+    expect(computeRetainerBriefFactsHash({ ...srcA, language: 'vi' })).not.toBe(
+      computeRetainerBriefFactsHash({ ...srcChanged, language: 'vi' }),
+    );
+
+    const res = await prepareProjectRetainerMonthEndBrief(
+      projectRetainerMonthEndBriefAi(null, new DraftBudget()),
+      ORG_ID,
+      USER_ID,
+      srcA,
+      'vi',
+    );
+    const parsed = zProjectRetainerMonthEndBriefResult.parse(res);
+    expect(parsed.rolloverTargetByProject).toEqual({
+      [PROJ_ID]: 'next_month',
+      [PROJ_B]: 'current_month',
+    });
   });
 });
