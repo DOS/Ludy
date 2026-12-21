@@ -96,7 +96,14 @@ import {
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
 import { reportEnded, uploadSaved } from './capture-run.ts';
-import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
+import {
+  classifyTabCaptureError,
+  createActiveTabTracker,
+  createPopupConcurrency,
+  isUnsupportedTabCaptureUrl,
+  sameActiveAccountScope,
+  type ActiveAccountScope,
+} from './popup-guards.ts';
 import { createPopupDisclosureController } from './popup-disclosure.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
 import {
@@ -161,6 +168,7 @@ let starting = false;
 let startOpSeq = 0;
 let stopping = false;
 let pauseBusy = false;
+let activePauseButtonPaused = false;
 let signInBusy = false;
 let permissionActionBusy = false;
 let dismissLostBusy = false;
@@ -853,6 +861,7 @@ function recordingBanner(
 
   updateClock();
   onMount.push(() => {
+    activePauseButtonPaused = isPaused;
     clearTicker();
     if (isPaused) return;
     const id = setInterval(() => {
@@ -920,7 +929,7 @@ function recordingBanner(
             type: 'button',
             'aria-pressed': isPaused ? 'true' : 'false',
             ...(stopping || pauseBusy ? { disabled: true } : {}),
-            onclick: () => void togglePauseRecording(!isPaused),
+            onclick: () => void togglePauseRecording(!activePauseButtonPaused),
           },
           pauseBusy ? (isPaused ? T.resuming : T.pausing) : isPaused ? T.resume : T.pause,
         ),
@@ -3671,7 +3680,7 @@ async function startRecording(): Promise<void> {
     if (!beforeScope || beforeScope.orgId === null) {
       return;
     }
-    let tab: chrome.tabs.Tab | undefined;
+    let tabUrl: string | undefined;
     let streamId: string;
     try {
       const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -3680,15 +3689,29 @@ async function startRecording(): Promise<void> {
         return;
       }
       if (active?.id === undefined) throw new Error('no tab');
-      tab = active;
+      try {
+        tabUrl = typeof active.url === 'string' ? active.url : undefined;
+      } catch {
+        tabUrl = undefined;
+      }
+      if (isUnsupportedTabCaptureUrl(tabUrl)) {
+        const stillSameScope = await isSameScope();
+        if (opSeq !== startOpSeq) {
+          shouldRender = false;
+          return;
+        }
+        if (stillSameScope) {
+          notice = T.blockers.tabUnsupported;
+        }
+        return;
+      }
       // Only after the member's click here, and only for the tab they are on.
       streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: active.id });
       if (opSeq !== startOpSeq) {
         shouldRender = false;
         return;
       }
-      activeTab.onCaptureSucceeded();
-    } catch {
+    } catch (err) {
       if (opSeq !== startOpSeq) {
         shouldRender = false;
         return;
@@ -3699,7 +3722,8 @@ async function startRecording(): Promise<void> {
         return;
       }
       if (stillSameScope) {
-        notice = T.blockers.device;
+        const reason = classifyTabCaptureError(err, tabUrl);
+        notice = reason === 'reopenRequired' ? T.meetingsReopenRequired : T.blockers[reason];
       }
       return;
     }
@@ -3711,8 +3735,9 @@ async function startRecording(): Promise<void> {
       shouldRender = false;
       return;
     }
+    activeTab.onCaptureSucceeded();
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
-    const joinUrl = tabAddress(tab.url);
+    const joinUrl = tabAddress(tabUrl);
     const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
     const usedLanguage = normalizeMeetingLanguage(draft.language);
     const usedVisibility = normalizeMeetingVisibility(draft.visibility);
@@ -3856,13 +3881,6 @@ async function startRecording(): Promise<void> {
   }
 }
 
-interface ActiveAccountScope {
-  appAddress: string;
-  apiAddress: string;
-  orgId: string | null;
-  tokenId: string | null;
-}
-
 function accountScopeFromState(state: State): ActiveAccountScope {
   const account = activeAccount(state);
   return {
@@ -3876,14 +3894,6 @@ function accountScopeFromState(state: State): ActiveAccountScope {
 async function readActiveAccountScope(): Promise<ActiveAccountScope | null> {
   const current = await loadState(area).catch(() => null);
   return current ? accountScopeFromState(current) : null;
-}
-
-function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
-  if (a === null && b === null) return true;
-  if (!a || !b) return false;
-  if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
-  if (a.tokenId !== null && b.tokenId !== null && a.tokenId !== b.tokenId) return false;
-  return true;
 }
 
 function isSameSignedInScope(before: ActiveAccountScope | null, after: ActiveAccountScope | null): boolean {
@@ -3901,6 +3911,16 @@ function syncLiveNoteControlsDisabled(): void {
   for (const tag of LIVE_NOTE_QUICK_TAGS) {
     const chip = document.getElementById(tag.elementId) as HTMLButtonElement | null;
     if (chip) chip.disabled = disabled;
+  }
+}
+
+function syncFallbackNotice(): void {
+  const currentNotice = document.getElementById('popup-notice');
+  if (currentNotice) {
+    if (notice) currentNotice.replaceChildren(notice);
+    else currentNotice.remove();
+  } else if (notice) {
+    root.append(h('p', { class: 'alert-banner', id: 'popup-notice', role: 'alert' }, notice));
   }
 }
 
@@ -3926,15 +3946,43 @@ async function togglePauseRecording(wantPaused: boolean): Promise<void> {
     pauseBusy = false;
   }
   const afterScope = await readActiveAccountScope();
-  if (sameActiveAccountScope(beforeScope, afterScope)) {
+  const sameScope = sameActiveAccountScope(beforeScope, afterScope);
+  if (sameScope) {
     if (!reply || !reply.ok) {
       notice = reply && !reply.ok && reply.reason === 'idle' ? T.recordingIdle : wantPaused ? T.pauseFailed : T.resumeFailed;
     } else if (notice === T.pauseFailed || notice === T.resumeFailed) {
       notice = '';
     }
   }
-  await mountShellAfterStorageRead();
-  await render();
+  let mountedShell = true;
+  await mountShellAfterStorageRead().catch(() => {
+    mountedShell = false;
+    return undefined;
+  });
+  let rendered = true;
+  await render().catch(() => {
+    rendered = false;
+    return undefined;
+  });
+  if (!rendered) {
+    const currentPauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
+    if (currentPauseBtn) {
+      currentPauseBtn.disabled = pauseBusy || stopping;
+      if (!mountedShell && !pauseBusy && !stopping) {
+        const pausedNow = sameScope && reply?.ok ? reply.paused : !wantPaused;
+        activePauseButtonPaused = pausedNow;
+        currentPauseBtn.textContent = pausedNow ? T.resume : T.pause;
+        currentPauseBtn.className = pausedNow ? 'primary btn-block' : 'btn-secondary btn-block';
+        currentPauseBtn.setAttribute('aria-pressed', pausedNow ? 'true' : 'false');
+      }
+    }
+    const currentStopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+    if (currentStopBtn) currentStopBtn.disabled = pauseBusy || stopping;
+    syncLiveNoteControlsDisabled();
+    if (!mountedShell && !pauseBusy && !stopping) {
+      syncFallbackNotice();
+    }
+  }
 }
 
 async function stopRecording(): Promise<void> {
@@ -3986,8 +4034,26 @@ async function stopRecording(): Promise<void> {
     notice = '';
   }
   // Reflect stop result (or retained Stop on error) immediately without waiting for slow/hung /me (#4725).
-  await mountShellAfterStorageRead();
-  await render();
+  let mountedShell = true;
+  await mountShellAfterStorageRead().catch(() => {
+    mountedShell = false;
+    return undefined;
+  });
+  let rendered = true;
+  await render().catch(() => {
+    rendered = false;
+    return undefined;
+  });
+  if (!rendered) {
+    const currentPauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
+    if (currentPauseBtn) currentPauseBtn.disabled = pauseBusy || stopping;
+    const currentStopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+    if (currentStopBtn) currentStopBtn.disabled = pauseBusy || stopping;
+    syncLiveNoteControlsDisabled();
+    if (!mountedShell && !pauseBusy && !stopping) {
+      syncFallbackNotice();
+    }
+  }
 }
 
 const legacyKey = (address: string, orgId: string, tokenId: string, meetingId: string): string =>

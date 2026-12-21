@@ -191,3 +191,135 @@ export function createActiveTabTracker(): ActiveTabTracker {
     },
   };
 }
+
+export interface ActiveAccountScope {
+  appAddress: string;
+  apiAddress: string;
+  orgId: string | null;
+  tokenId: string | null;
+}
+
+/**
+ * Checks strict equality across app/api origin, active org, and tokenId (#11047).
+ * Fail-closed on null <-> populated tokenId transitions: signedInView persists me.tokenId
+ * before mounting controls, so any mid-flight change between null and a populated tokenId
+ * indicates a cleared or re-authenticated session and must never pass as the same scope.
+ */
+export function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
+  if (a === null && b === null) return true;
+  if (!a || !b) return false;
+  if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
+  if (a.tokenId !== b.tokenId) return false;
+  return true;
+}
+
+export type TabCaptureErrorReason = 'tabActiveStream' | 'tabUnsupported' | 'reopenRequired' | 'device';
+
+const MAX_TAB_CAPTURE_URL_LENGTH = 16_384;
+const MAX_TAB_CAPTURE_ERROR_LENGTH = 512;
+
+const RESTRICTED_TAB_CAPTURE_SCHEMES = new Set([
+  'chrome:',
+  'chrome-extension:',
+  'chrome-untrusted:',
+  'chrome-search:',
+  'edge:',
+  'edge-extension:',
+  'brave:',
+  'opera:',
+  'vivaldi:',
+  'about:',
+  'devtools:',
+  'view-source:',
+  'moz-extension:',
+]);
+
+const ACTIVE_STREAM_RE = /\bactive\s+(?:media\s+)?stream\b/;
+const ALREADY_CAPTURING_RE = /\balready\s+(?:being\s+)?captur(?:ed|ing)\b/;
+const RESTRICTED_SCHEME_IN_MSG_RE =
+  /\b(?:chrome|chrome-extension|chrome-untrusted|chrome-search|edge|edge-extension|brave|opera|vivaldi|about|devtools|view-source|moz-extension):/;
+
+/** Returns true for browser-internal or extension-store URLs that Chrome tabCapture refuses to record. */
+export function isUnsupportedTabCaptureUrl(tabUrl?: string | null): boolean {
+  if (typeof tabUrl !== 'string') return false;
+  const trimmed = tabUrl.trim();
+  if (trimmed === '') return false;
+  const bounded = trimmed.length > MAX_TAB_CAPTURE_URL_LENGTH ? trimmed.slice(0, MAX_TAB_CAPTURE_URL_LENGTH) : trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(bounded);
+  } catch {
+    return false;
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (RESTRICTED_TAB_CAPTURE_SCHEMES.has(proto)) return true;
+  if (proto !== 'https:' && proto !== 'http:') return false;
+
+  let host = parsed.hostname.toLowerCase();
+  let hostEnd = host.length;
+  while (hostEnd > 0 && host.charCodeAt(hostEnd - 1) === 46) hostEnd -= 1;
+  if (hostEnd !== host.length) host = host.slice(0, hostEnd);
+  const path = parsed.pathname.toLowerCase();
+  return (
+    host === 'chromewebstore.google.com' ||
+    (host === 'chrome.google.com' && (path === '/webstore' || path.startsWith('/webstore/'))) ||
+    (host === 'microsoftedge.microsoft.com' && (path === '/addons' || path.startsWith('/addons/')))
+  );
+}
+
+function readBoundedErrorMessage(err: unknown): string {
+  let raw: unknown;
+  if (typeof err === 'string') {
+    raw = err;
+  } else if (typeof err === 'object' && err !== null) {
+    try {
+      raw = (err as { message?: unknown }).message;
+    } catch {
+      return '';
+    }
+  } else {
+    return '';
+  }
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const bounded = raw.length > MAX_TAB_CAPTURE_ERROR_LENGTH ? raw.slice(0, MAX_TAB_CAPTURE_ERROR_LENGTH) : raw;
+  return bounded.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Classifies `chrome.tabCapture.getMediaStreamId` failures into actionable popup notice keys
+ * without throwing on hostile error getters or unbounded messages.
+ */
+export function classifyTabCaptureError(err: unknown, tabUrl?: string | null): TabCaptureErrorReason {
+  const msg = readBoundedErrorMessage(err);
+
+  if (
+    msg.includes('cannot capture a tab with an active stream') ||
+    msg.includes('tab with an active stream') ||
+    ACTIVE_STREAM_RE.test(msg) ||
+    ALREADY_CAPTURING_RE.test(msg)
+  ) {
+    return 'tabActiveStream';
+  }
+
+  if (isUnsupportedTabCaptureUrl(tabUrl)) {
+    return 'tabUnsupported';
+  }
+
+  if (msg.includes('extension has not been invoked') || msg.includes('not been invoked for the current page')) {
+    return 'reopenRequired';
+  }
+
+  if (
+    msg.includes('chrome pages cannot be captured') ||
+    msg.includes('extensions gallery') ||
+    msg.includes('chrome web store') ||
+    msg.includes('restricted page') ||
+    msg.includes('restricted url') ||
+    msg.includes('browser internal') ||
+    ((msg.includes('cannot capture') || msg.includes('cannot access')) && RESTRICTED_SCHEME_IN_MSG_RE.test(msg))
+  ) {
+    return 'tabUnsupported';
+  }
+
+  return 'device';
+}
