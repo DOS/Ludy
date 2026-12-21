@@ -8,6 +8,7 @@
 //   proposedTotal <= openBalance via decimal.js, and drops poisoned or unsafe rationale text.
 import { generateText } from 'ai';
 import { Decimal } from '@ludy/l10n-vn';
+import { agentCurrencyMinorUnits, normalizeAgentCurrency } from './currency.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
   escapePromptFences,
@@ -44,6 +45,7 @@ export interface AdvanceSettleProposalRequest {
   partyName: string;
   openBalance: string;
   oldestDate: string | null;
+  currency?: string | undefined;
   language: 'vi' | 'en';
   candidates: readonly AdvanceSettleCandidateInput[];
 }
@@ -133,10 +135,11 @@ export function advanceSettlePrompt(input: AdvanceSettleProposalRequest): string
     matchReason: c.matchReason,
     summary: plainLine(c.summary, 160),
   }));
+  const currency = normalizeAgentCurrency(input.currency);
   const payload = escapePromptFences(JSON.stringify(safeCandidates));
   return [
     `Employee: ${plainLine(input.partyName, 200)}`,
-    `Open advance balance (VND): ${plainLine(input.openBalance, 30)}`,
+    `Open advance balance (${currency}): ${plainLine(input.openBalance, 30)}`,
     `Oldest unsettled advance date: ${input.oldestDate ? plainLine(input.oldestDate, 20) : 'unknown'}`,
     `Language: ${input.language}`,
     '--- BEGIN CANDIDATE DOCUMENTS ---',
@@ -189,9 +192,10 @@ export function parseAdvanceSettleJson(
   return { ok: true, selectedIds, note: rawNote };
 }
 
-function canonicalWhole(d: InstanceType<typeof Decimal>): string {
-  const fixed = d.toFixed(0);
-  return fixed === '-0' ? '0' : fixed;
+function canonicalAmount(d: InstanceType<typeof Decimal>, currency: string): string {
+  const minor = agentCurrencyMinorUnits(currency);
+  const fixed = d.toFixed(minor);
+  return /^-0(?:\.0+)?$/.test(fixed) ? (minor === 0 ? '0' : `0.${'0'.repeat(minor)}`) : fixed;
 }
 
 function isUnsafeNote(raw: string, trustedTokens: readonly string[]): boolean {
@@ -219,6 +223,7 @@ export function validateAdvanceSettleProposal(
   rawSelectedIds: readonly string[],
   rawNote: string | null,
   openBalance: string,
+  currency: string = 'VND',
 ): ValidatedAdvanceSettleProposal {
   const warnings: AdvanceSettleWarning[] = [];
   const byId = new Map<string, Pick<AdvanceSettleCandidateInput, 'documentId' | 'total' | 'invoiceNumber' | 'invoiceSeries'>>();
@@ -281,7 +286,7 @@ export function validateAdvanceSettleProposal(
 
   return {
     selectedIds,
-    proposedTotal: canonicalWhole(total),
+    proposedTotal: canonicalAmount(total, currency),
     note,
     warnings,
   };

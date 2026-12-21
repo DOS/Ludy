@@ -35,6 +35,19 @@ export const withoutDays = (text: string): string => text.replace(DATE, ' ');
 export const sameDay = (claimed: Day, held: Day): boolean =>
   held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === null || held.y === claimed.y);
 
+// Each figure of a clause needs a figure of its own in the fact (#9392): "2 trên 2 người đã ký" is not "signed: 1 of 2", whose only 2 is the second figure of the fact, although every figure of the clause is written
+// somewhere in it. A figure the clause writes twice must be written twice. Each text's figures are counted once into a map from the figure to its count (a decision or a note has no length limit), so the check is
+// linear in the figures of the clause and of the fact, never a rescan of the fact's figures for every figure of the clause.
+const figureKey = (figure: Figure): string => `${figure.digits}|${figure.separators}`;
+function countFigures(figures: readonly Figure[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const figure of figures) {
+    const key = figureKey(figure);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
 const TOKEN = /(?<![\p{L}\p{N}])\p{L}(?:[\p{L}\p{N}]|-(?=[\p{L}\p{N}]))*/gu;
 const CLAUSE_SEP = /([;\n]|[.!?,](?=\s|$)|\s(?:và|and)\s)/giu;
 const MAX_CLAUSES = 400;
@@ -94,6 +107,7 @@ interface FactInfo {
   noDays: string;
   days: Day[];
   figures: Figure[];
+  figureCounts: Map<string, number>;
   tokens: Map<string, number>;
   swapped: (text: string) => boolean;
 }
@@ -128,10 +142,12 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 
   const factInfos: FactInfo[] = citedTexts.map((text) => {
     const noDays = withoutDays(text);
+    const figures = figuresIn(noDays);
     return {
       noDays,
       days: daysIn(text),
-      figures: figuresIn(noDays),
+      figures,
+      figureCounts: countFigures(figures),
       tokens: subjectTokens(noDays),
       swapped: amountPairingGuard(noDays),
     };
@@ -162,13 +178,29 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
     const clauseFigures = figuresIn(clauseNoDays);
     if (clauseDays.length === 0 && clauseFigures.length === 0) continue;
 
-    // Same-fact holder check: every figure and date in one clause must belong to at least one common cited fact.
-    const holders = factInfos.filter(
-      (f) =>
-        clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) &&
-        clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))),
-    );
-    if (holders.length === 0) return false;
+    // Same-fact holder check: every figure and date in one clause must belong to at least one common cited fact. `holders` is the facts that write each figure of the clause somewhere (the set rule, as before #9392);
+    // `onceHolders` is those that write each figure as often as the clause does, one to one. The one-to-one rule only ever DROPS more (a clause no fact holds one to one, below, and a confident leader that does
+    // not hold it one to one); every other decision below reads `holders` as it did, so a sentence dropped before is still dropped.
+    const clauseCounts = countFigures(clauseFigures);
+    const holders: FactInfo[] = [];
+    const onceHolders: FactInfo[] = [];
+    for (const f of factInfos) {
+      if (!clauseDays.every((d) => f.days.some((k) => sameDay(d, k)))) continue;
+      let written = true;
+      let writtenAsOften = true;
+      for (const [key, need] of clauseCounts) {
+        const have = f.figureCounts.get(key) ?? 0;
+        if (have === 0) {
+          written = false;
+          break;
+        }
+        if (have < need) writtenAsOften = false;
+      }
+      if (!written) continue;
+      holders.push(f);
+      if (writtenAsOften) onceHolders.push(f);
+    }
+    if (holders.length === 0 || onceHolders.length === 0) return false;
 
     // Intra-fact swap check: reject swapped amounts within every holding fact.
     if (holders.every((h) => h.swapped(clauseNoDays))) return false;
@@ -215,6 +247,7 @@ function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boo
 
         if (confident) {
           if (!leaderHolds) return false;
+          if (!leaders.some((l) => onceHolders.includes(l))) return false;
           if (leaders.length < competitors.length) {
             if (clauseFigures.length > 0 && clauseDays.length === 0) {
               active = { leaders, kind: 'figure' };

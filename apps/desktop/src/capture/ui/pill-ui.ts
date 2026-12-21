@@ -63,9 +63,26 @@ export const PILL_NOTE_FAILED_TEXT = 'Chưa lưu được ghi chú, thử lại 
 
 const MAX_PILL_SECONDS = 359_999;
 const MAX_PILL_ELAPSED_MS = MAX_PILL_SECONDS * 1000;
+const MAX_PILL_MEETING_ID_CP = 128;
+const MAX_PILL_TITLE_CP = 200;
+const MAX_PILL_WARNING_CP = 240;
+const MAX_PILL_EVENT_TITLE_CP = 200;
+const MAX_PILL_NOTE_STATUS_CP = 200;
+const MAX_PILL_NOTE_TEXT_CP = 500;
+const MAX_PILL_NOTES_COUNT_DISPLAY = 999;
 const PILL_LINE_SEPARATOR_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
 const PILL_INVISIBLE_AND_CONTROL_RE =
-  /[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
+  /(?:(?!\u200D)[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}])+/gu;
+const PILL_STRAY_ZWJ_RE =
+  /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}]\uFE0F?)\u200D|\u200D(?![\p{Extended_Pictographic}])/gu;
+const PILL_COMBINING_OR_JOINER_RE = /\p{Mn}|\p{Mc}|\p{Me}|\p{Emoji_Modifier}|\u200D/u;
+const PILL_GRAPHEME_SEGMENTER =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+const activeDisposersByWindow = new WeakMap<object, () => void>();
+const activeDisposersByDocument = new WeakMap<object, () => void>();
 
 function stripLoneSurrogates(raw: string): string {
   let out = '';
@@ -92,7 +109,47 @@ function normalizePillDraft(value: unknown): string {
   return stripLoneSurrogates(value)
     .replace(PILL_LINE_SEPARATOR_RE, ' ')
     .replace(PILL_INVISIBLE_AND_CONTROL_RE, '')
+    .replace(PILL_STRAY_ZWJ_RE, '')
     .normalize('NFC');
+}
+
+function clampPillCodePoints(text: string, limit: number, trimTrailingSpace = true): string {
+  if (text.length === 0 || limit <= 0) return '';
+  // Fast path: UTF-16 length is always >= Unicode code-point count.
+  if (text.length <= limit) return text;
+
+  if (PILL_GRAPHEME_SEGMENTER) {
+    let out = '';
+    let used = 0;
+    let truncated = false;
+    for (const { segment } of PILL_GRAPHEME_SEGMENTER.segment(text)) {
+      const segCp = Array.from(segment).length;
+      if (used + segCp > limit) {
+        truncated = true;
+        break;
+      }
+      out += segment;
+      used += segCp;
+    }
+    if (!truncated) return text;
+    const cleaned = out.replace(/\u200D+$/u, '');
+    return trimTrailingSpace ? cleaned.trimEnd() : cleaned;
+  }
+
+  const codePoints = Array.from(text);
+  if (codePoints.length <= limit) return text;
+  let end = limit;
+  while (end > 0) {
+    const dropped = codePoints[end];
+    const prev = codePoints[end - 1];
+    if ((dropped && PILL_COMBINING_OR_JOINER_RE.test(dropped)) || (prev && prev === '\u200D')) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  const cleaned = codePoints.slice(0, end).join('').replace(/\u200D+$/u, '');
+  return trimTrailingSpace ? cleaned.trimEnd() : cleaned;
 }
 
 function sanitizeElapsedMs(elapsedMs: number): number {
@@ -113,9 +170,14 @@ function formatPillSeconds(totalSeconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
 }
 
-/** Strips lone surrogates, control/bidi/zero-width/format/tag/invisible chars, converts line separators to spaces, normalizes to NFC, and collapses whitespace. */
-export function sanitizePillText(value: unknown): string {
-  return normalizePillDraft(value).replace(/\s+/g, ' ').trim();
+/** Strips lone surrogates, control/bidi/zero-width/format/tag/invisible chars (preserving valid interior emoji ZWJ), converts line separators to spaces, normalizes to NFC, collapses whitespace, and clamps safely by grapheme/code-point budget. */
+export function sanitizePillText(value: unknown, maxCodePoints = MAX_PILL_NOTE_TEXT_CP): string {
+  if (typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) return '';
+  const limit = Math.floor(maxCodePoints);
+  if (limit <= 0) return '';
+  const clean = normalizePillDraft(value).replace(/\s+/gu, ' ').trim();
+  if (clean.length === 0) return '';
+  return clampPillCodePoints(clean, limit, true);
 }
 
 export function formatPillClock(elapsedMs: number): string {
@@ -127,7 +189,24 @@ export function formatPillFrozenTimestamp(elapsedSeconds: number): string {
   return `[${formatPillSeconds(sanitizeElapsedSeconds(elapsedSeconds))}]`;
 }
 
+/** Formats the accessible label for the quick-note toggle button, reflecting expanded state and capped saved note count. */
+export function formatPillNoteToggleAriaLabel(expanded: boolean, count: number): string {
+  const safeCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  const action = expanded ? 'Đóng khung ghi chú nhanh' : 'Mở khung ghi chú nhanh';
+  if (safeCount <= 0) return action;
+  const countLabel =
+    safeCount > MAX_PILL_NOTES_COUNT_DISPLAY ? `hơn ${MAX_PILL_NOTES_COUNT_DISPLAY}` : String(safeCount);
+  return `${action} (${countLabel} ghi chú)`;
+}
+
 const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Việc cần làm|Câu hỏi)\](?:\s+|$)/;
+
+/** Returns true when the note draft has non-empty content beyond any leading quick-tag prefix. */
+export function hasPillNoteBody(value: unknown): boolean {
+  const text = sanitizePillText(value, MAX_PILL_NOTE_TEXT_CP);
+  if (!text) return false;
+  return text.replace(LEADING_QUICK_TAG_RE, '').trim().length > 0;
+}
 
 /** Detects which quick-tag prefix currently leads a note draft, if any. */
 export function detectPillQuickTagId(value: string): PillQuickTagId | null {
@@ -145,7 +224,7 @@ export function applyPillQuickTagPrefix(currentValue: string, tagPrefix: string)
   const safePrefix = normalizePillDraft(tagPrefix);
   const normalized = normalizePillDraft(currentValue);
   const stripped = normalized.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
-  return `${safePrefix}${stripped}`;
+  return clampPillCodePoints(`${safePrefix}${stripped}`, MAX_PILL_NOTE_TEXT_CP, false);
 }
 
 /** Maps quantized App + Mic audio health and pause state to compact Vietnamese pill badges and accessible labels (#9839). */
@@ -222,13 +301,21 @@ function invokeBridge<T>(call: () => Promise<T>): Promise<Awaited<T>> {
   }
 }
 
-export function bootPillUi(): void {
-  const bridge = (window as unknown as {
+export function bootPillUi(): () => void {
+  const noop = () => undefined;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return noop;
+  const win = window;
+  const doc = document;
+  if (!win || typeof win !== 'object' || !doc || typeof doc !== 'object' || typeof doc.getElementById !== 'function') {
+    return noop;
+  }
+
+  const bridge = (win as unknown as {
     ludyDesktopBridge?: {
       pillInit(): Promise<PillViewPayload | null>;
       pillPause?: () => Promise<{ ok: boolean }>;
       pillResume?: () => Promise<{ ok: boolean }>;
-      pillStop(): Promise<void>;
+      pillStop(): Promise<void | { ok?: boolean } | boolean>;
       pillDetachEvent(): Promise<{ ok: boolean }>;
       pillBookmark?: () => Promise<PillNoteResponse>;
       pillQuickNote?: (text: string, elapsedSeconds?: number) => Promise<PillNoteResponse>;
@@ -238,35 +325,58 @@ export function bootPillUi(): void {
       onPillFocusNote?: (cb: () => void) => (() => void) | void;
     };
   }).ludyDesktopBridge;
-  if (!bridge) return;
+  if (!bridge || typeof bridge !== 'object') return noop;
 
-  const shellEl = document.getElementById('pill-shell');
-  const pausedBadgeEl = document.getElementById('pill-paused-badge');
-  const pauseBtn = document.getElementById('pill-pause') as HTMLButtonElement | null;
-  const titleEl = document.getElementById('pill-title')!;
-  const clockEl = document.getElementById('pill-clock')!;
-  const warningEl = document.getElementById('pill-warning')!;
-  const macSettingsBtn = document.getElementById('pill-mac-settings') as HTMLButtonElement | null;
-  const stopBtn = document.getElementById('pill-stop') as HTMLButtonElement;
-  const eventRow = document.getElementById('pill-event')!;
-  const eventTitleEl = document.getElementById('pill-event-title')!;
-  const detachBtn = document.getElementById('pill-detach') as HTMLButtonElement;
-  const detachStatus = document.getElementById('pill-detach-status')!;
-  const bookmarkBtn = document.getElementById('pill-bookmark') as HTMLButtonElement | null;
-  const noteToggleBtn = document.getElementById('pill-note-toggle') as HTMLButtonElement | null;
-  const notesCountEl = document.getElementById('pill-notes-count');
-  const noteBarEl = document.getElementById('pill-note-bar');
-  const noteTimestampEl = document.getElementById('pill-note-timestamp');
-  const noteInputEl = document.getElementById('pill-note-input') as HTMLInputElement | null;
-  const noteSaveBtn = document.getElementById('pill-note-save') as HTMLButtonElement | null;
-  const noteStatusEl = document.getElementById('pill-note-status');
-  const audioHealthEl = document.getElementById('pill-audio-health');
-  const healthAppEl = document.getElementById('pill-health-app');
-  const healthMicEl = document.getElementById('pill-health-mic');
+  const shellEl = doc.getElementById('pill-shell');
+  const pausedBadgeEl = doc.getElementById('pill-paused-badge');
+  const pauseBtn = doc.getElementById('pill-pause') as HTMLButtonElement | null;
+  const titleEl = doc.getElementById('pill-title');
+  const clockEl = doc.getElementById('pill-clock');
+  const warningEl = doc.getElementById('pill-warning');
+  const macSettingsBtn = doc.getElementById('pill-mac-settings') as HTMLButtonElement | null;
+  const stopBtn = doc.getElementById('pill-stop') as HTMLButtonElement | null;
+  const eventRow = doc.getElementById('pill-event');
+  const eventTitleEl = doc.getElementById('pill-event-title');
+  const detachBtn = doc.getElementById('pill-detach') as HTMLButtonElement | null;
+  const detachStatus = doc.getElementById('pill-detach-status');
+  if (!titleEl || !clockEl || !warningEl || !stopBtn || !eventRow || !eventTitleEl || !detachBtn || !detachStatus) {
+    return noop;
+  }
+
+  const bookmarkBtn = doc.getElementById('pill-bookmark') as HTMLButtonElement | null;
+  const noteToggleBtn = doc.getElementById('pill-note-toggle') as HTMLButtonElement | null;
+  const notesCountEl = doc.getElementById('pill-notes-count');
+  const noteBarEl = doc.getElementById('pill-note-bar');
+  const noteTimestampEl = doc.getElementById('pill-note-timestamp');
+  const noteInputEl = doc.getElementById('pill-note-input') as HTMLInputElement | null;
+  const noteSaveBtn = doc.getElementById('pill-note-save') as HTMLButtonElement | null;
+  const noteStatusEl = doc.getElementById('pill-note-status');
+  const audioHealthEl = doc.getElementById('pill-audio-health');
+  const healthAppEl = doc.getElementById('pill-health-app');
+  const healthMicEl = doc.getElementById('pill-health-mic');
   const tagButtons = PILL_QUICK_TAGS.map((tag) => ({
     tag,
-    el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
+    el: doc.getElementById(tag.elementId) as HTMLButtonElement | null,
   }));
+
+  const winObj = win as unknown as object;
+  const docObj = doc as unknown as object;
+  const prevWinDispose = activeDisposersByWindow.get(winObj);
+  if (prevWinDispose) {
+    try {
+      prevWinDispose();
+    } catch {
+      // Ignore teardown errors from any prior controller instance.
+    }
+  }
+  const prevDocDispose = activeDisposersByDocument.get(docObj);
+  if (prevDocDispose && prevDocDispose !== prevWinDispose) {
+    try {
+      prevDocDispose();
+    } catch {
+      // Ignore teardown errors from any prior controller instance.
+    }
+  }
 
   let disposed = false;
   const unsubscribers: Array<() => void> = [];
@@ -280,7 +390,10 @@ export function bootPillUi(): void {
   let openingMacSettings = false;
   let bookmarking = false;
   let savingNote = false;
+  let composing = false;
   let notesExpanded = false;
+  let currentNotesCount = 0;
+  let lastNoteToggleAriaLabel: string | null = null;
   let lastConfirmedExpanded = false;
   let lastConfirmedExpandSeq = 0;
   let pendingExpandTarget: boolean | null = null;
@@ -292,6 +405,52 @@ export function bootPillUi(): void {
   let lastServerNoteStatus: { text: string; isError: boolean } | null = null;
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    composing = false;
+    if (activeDisposersByWindow.get(winObj) === dispose) {
+      activeDisposersByWindow.delete(winObj);
+    }
+    if (activeDisposersByDocument.get(docObj) === dispose) {
+      activeDisposersByDocument.delete(docObj);
+    }
+    win.removeEventListener?.('pagehide', dispose);
+    win.removeEventListener?.('beforeunload', dispose);
+    const pending = unsubscribers.splice(0);
+    for (const unsub of pending) {
+      try {
+        unsub();
+      } catch {
+        // Best-effort teardown so remaining unsubscribers still run.
+      }
+    }
+  };
+
+  activeDisposersByWindow.set(winObj, dispose);
+  activeDisposersByDocument.set(docObj, dispose);
+  win.addEventListener?.('pagehide', dispose);
+  win.addEventListener?.('beforeunload', dispose);
+
+  const onWindowBlur = () => {
+    composing = false;
+  };
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('blur', onWindowBlur);
+    unsubscribers.push(() => {
+      win.removeEventListener?.('blur', onWindowBlur);
+    });
+  }
+  const onVisibilityChange = () => {
+    if (doc.hidden) composing = false;
+  };
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', onVisibilityChange);
+    unsubscribers.push(() => {
+      doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+    });
+  }
 
   const currentElapsedSeconds = (): number => Math.floor(sanitizeElapsedMs(lastElapsedMs) / 1000);
 
@@ -406,16 +565,29 @@ export function bootPillUi(): void {
     syncAudioHealthUi();
   };
 
-  const renderNoteCount = (count: number) => {
-    if (!notesCountEl) return;
-    const safeCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-    if (safeCount > 0) {
-      notesCountEl.textContent = String(safeCount);
-      notesCountEl.classList.remove('hidden');
-    } else {
-      notesCountEl.textContent = '';
-      notesCountEl.classList.add('hidden');
+  const syncNoteToggleAriaLabel = () => {
+    if (!noteToggleBtn) return;
+    const nextLabel = formatPillNoteToggleAriaLabel(notesExpanded, currentNotesCount);
+    if (nextLabel !== lastNoteToggleAriaLabel) {
+      lastNoteToggleAriaLabel = nextLabel;
+      noteToggleBtn.setAttribute?.('aria-label', nextLabel);
     }
+  };
+
+  const renderNoteCount = (count: number) => {
+    const safeCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    currentNotesCount = safeCount;
+    if (notesCountEl) {
+      if (safeCount > 0) {
+        notesCountEl.textContent =
+          safeCount > MAX_PILL_NOTES_COUNT_DISPLAY ? `${MAX_PILL_NOTES_COUNT_DISPLAY}+` : String(safeCount);
+        notesCountEl.classList.remove('hidden');
+      } else {
+        notesCountEl.textContent = '';
+        notesCountEl.classList.add('hidden');
+      }
+    }
+    syncNoteToggleAriaLabel();
   };
 
   const renderNoteStatus = (status: string | null | undefined, isError = false) => {
@@ -438,9 +610,31 @@ export function bootPillUi(): void {
     renderNoteStatus(null, false);
   };
 
+  const isFocusInsideNoteBar = (): boolean => {
+    const active = doc.activeElement;
+    if (!active) return false;
+    if (noteBarEl) {
+      if (active === noteBarEl) return true;
+      if (typeof noteBarEl.contains === 'function') {
+        try {
+          if (noteBarEl.contains(active as Node)) return true;
+        } catch {
+          // Fall through to explicit child element checks for lightweight test doubles.
+        }
+      }
+    }
+    if (active === noteInputEl || active === noteSaveBtn) return true;
+    for (const { el } of tagButtons) {
+      if (el && active === el) return true;
+    }
+    return false;
+  };
+
   const setExpandedUi = (expanded: boolean, focusTarget: 'input' | 'toggle' | 'none' = 'none') => {
+    const hadFocusInside = !expanded && isFocusInsideNoteBar();
     notesExpanded = expanded;
     noteToggleBtn?.setAttribute?.('aria-expanded', expanded ? 'true' : 'false');
+    syncNoteToggleAriaLabel();
     if (noteBarEl) {
       if (expanded) noteBarEl.classList.remove('hidden');
       else noteBarEl.classList.add('hidden');
@@ -450,18 +644,19 @@ export function bootPillUi(): void {
       syncNoteComposerUi();
       if (focusTarget === 'input' && !stopping) noteInputEl?.focus?.();
     } else {
-      const hasDraft = Boolean(noteInputEl && sanitizePillText(noteInputEl.value).length > 0);
+      composing = false;
+      const hasDraft = Boolean(noteInputEl && sanitizePillText(noteInputEl.value, MAX_PILL_NOTE_TEXT_CP).length > 0);
       if (!hasDraft) {
         capturedNoteSeconds = null;
       }
       syncNoteComposerUi();
-      if (focusTarget === 'toggle' && !stopping) noteToggleBtn?.focus?.();
+      if ((focusTarget === 'toggle' || hadFocusInside) && !stopping) noteToggleBtn?.focus?.();
     }
   };
 
   const render = (state: PillViewPayload | null) => {
     if (disposed || typeof state !== 'object' || state === null) return;
-    const normalizedMeetingId = sanitizePillText(state.meetingId);
+    const normalizedMeetingId = sanitizePillText(state.meetingId, MAX_PILL_MEETING_ID_CP);
     const nextMeetingId = normalizedMeetingId.length > 0 ? normalizedMeetingId : currentMeetingId;
     const meetingChanged = currentMeetingId !== null && nextMeetingId !== null && nextMeetingId !== currentMeetingId;
     if (nextMeetingId !== null) currentMeetingId = nextMeetingId;
@@ -475,6 +670,9 @@ export function bootPillUi(): void {
       openingMacSettings = false;
       bookmarking = false;
       savingNote = false;
+      composing = false;
+      currentNotesCount = 0;
+      lastNoteToggleAriaLabel = null;
       pendingExpandTarget = null;
       lastConfirmedExpanded = false;
       lastConfirmedExpandSeq = 0;
@@ -497,11 +695,11 @@ export function bootPillUi(): void {
         : null;
     syncControls();
     syncPauseUi();
-    const titleText = sanitizePillText(state.title) || 'Đang ghi cuộc họp';
+    const titleText = sanitizePillText(state.title, MAX_PILL_TITLE_CP) || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;
     titleEl.setAttribute?.('title', titleText);
     clockEl.textContent = formatPillClock(lastElapsedMs);
-    const warningText = sanitizePillText(state.warning);
+    const warningText = sanitizePillText(state.warning, MAX_PILL_WARNING_CP);
     if (warningText) {
       warningEl.textContent = warningText;
       warningEl.classList.remove('hidden');
@@ -526,7 +724,7 @@ export function bootPillUi(): void {
       }
     }
     syncNoteComposerUi();
-    const noteStatusText = sanitizePillText(state.noteStatus);
+    const noteStatusText = sanitizePillText(state.noteStatus, MAX_PILL_NOTE_STATUS_CP);
     if (noteStatusText) {
       const serverIsError = state.noteStatusError === true;
       serverNoteStatusGen += 1;
@@ -541,7 +739,7 @@ export function bootPillUi(): void {
         renderNoteStatus(null, false);
       }
     }
-    const eventTitleText = sanitizePillText(state.eventTitle);
+    const eventTitleText = sanitizePillText(state.eventTitle, MAX_PILL_EVENT_TITLE_CP);
     if (eventTitleText) {
       eventRow.classList.remove('hidden');
       eventTitleEl.textContent = eventTitleText;
@@ -572,8 +770,8 @@ export function bootPillUi(): void {
   const submitQuickNote = () => {
     const quickNote = bridge.pillQuickNote;
     if (disposed || !noteInputEl || !quickNote || savingNote || stopping) return;
-    const text = sanitizePillText(noteInputEl.value);
-    if (!text) return;
+    const text = sanitizePillText(noteInputEl.value, MAX_PILL_NOTE_TEXT_CP);
+    if (!text || !hasPillNoteBody(text)) return;
     clearLocalNoteStatus();
     const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
     const reqGen = meetingGen;
@@ -589,7 +787,7 @@ export function bootPillUi(): void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
-        const sanitizedStatus = sanitizePillText(safeRes.statusText);
+        const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =
           sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
@@ -630,7 +828,7 @@ export function bootPillUi(): void {
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
-        const sanitizedStatus = sanitizePillText(safeRes.statusText);
+        const sanitizedStatus = sanitizePillText(safeRes.statusText, MAX_PILL_NOTE_STATUS_CP);
         const statusText =
           sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
@@ -667,7 +865,7 @@ export function bootPillUi(): void {
       if (!disposed && reqGen === meetingGen && seq === expandSeq) {
         pendingExpandTarget = null;
         if (lastConfirmedExpanded !== notesExpanded) {
-          const revertFocus = !lastConfirmedExpanded && focusTarget === 'input' ? 'toggle' : 'none';
+          const revertFocus = !lastConfirmedExpanded && (focusTarget === 'input' || isFocusInsideNoteBar()) ? 'toggle' : 'none';
           setExpandedUi(lastConfirmedExpanded, revertFocus);
         }
       }
@@ -690,7 +888,7 @@ export function bootPillUi(): void {
         pendingExpandTarget = null;
         const reconciled = hasExpanded ? res.expanded : res && res.ok ? next : lastConfirmedExpanded;
         if (reconciled !== notesExpanded) {
-          const revertFocus = !reconciled && noteInputEl !== null && document.activeElement === noteInputEl ? 'toggle' : 'none';
+          const revertFocus = !reconciled && isFocusInsideNoteBar() ? 'toggle' : 'none';
           setExpandedUi(reconciled, revertFocus);
         }
       },
@@ -698,8 +896,7 @@ export function bootPillUi(): void {
         if (disposed || reqGen !== meetingGen || seq !== expandSeq) return;
         pendingExpandTarget = null;
         if (lastConfirmedExpanded !== notesExpanded) {
-          const revertFocus =
-            !lastConfirmedExpanded && noteInputEl !== null && document.activeElement === noteInputEl ? 'toggle' : 'none';
+          const revertFocus = !lastConfirmedExpanded && isFocusInsideNoteBar() ? 'toggle' : 'none';
           setExpandedUi(lastConfirmedExpanded, revertFocus);
         }
       },
@@ -715,13 +912,26 @@ export function bootPillUi(): void {
   bindDomListener(noteInputEl, 'input', () => {
     if (disposed || stopping || !noteInputEl) return;
     clearLocalNoteStatus();
-    const hasDraft = sanitizePillText(noteInputEl.value).length > 0;
+    const hasDraft = sanitizePillText(noteInputEl.value, MAX_PILL_NOTE_TEXT_CP).length > 0;
     if (hasDraft && capturedNoteSeconds === null) {
       capturedNoteSeconds = currentElapsedSeconds();
     } else if (!hasDraft) {
       capturedNoteSeconds = null;
     }
     syncNoteComposerUi();
+  });
+
+  bindDomListener(noteInputEl, 'compositionstart', () => {
+    if (disposed) return;
+    composing = true;
+  });
+
+  bindDomListener(noteInputEl, 'compositionend', () => {
+    composing = false;
+  });
+
+  bindDomListener(noteInputEl, 'blur', () => {
+    composing = false;
   });
 
   for (const { tag, el } of tagButtons) {
@@ -736,7 +946,7 @@ export function bootPillUi(): void {
       noteInputEl.setSelectionRange?.(end, end);
     });
     bindDomListener(el, 'keydown', (ev: KeyboardEvent) => {
-      if (disposed || isImeComposing(ev)) return;
+      if (disposed || composing || isImeComposing(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         requestExpand(false, 'toggle');
@@ -745,7 +955,7 @@ export function bootPillUi(): void {
   }
 
   bindDomListener(noteInputEl, 'keydown', (ev: KeyboardEvent) => {
-    if (disposed || isImeComposing(ev)) return;
+    if (disposed || composing || isImeComposing(ev)) return;
     if (ev.key === 'Enter') {
       ev.preventDefault();
       if (ev.repeat) return;
@@ -758,6 +968,14 @@ export function bootPillUi(): void {
 
   bindDomListener(noteSaveBtn, 'click', () => {
     submitQuickNote();
+  });
+
+  bindDomListener(noteSaveBtn, 'keydown', (ev: KeyboardEvent) => {
+    if (disposed || composing || isImeComposing(ev)) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      requestExpand(false, 'toggle');
+    }
   });
 
   bindDomListener(pauseBtn, 'click', () => {
@@ -786,23 +1004,33 @@ export function bootPillUi(): void {
   });
 
   bindDomListener(stopBtn, 'click', () => {
-    if (disposed || stopping) return;
+    if (disposed || stopping || typeof bridge.pillStop !== 'function') return;
     const reqGen = meetingGen;
     stopping = true;
     syncControls();
     syncPauseUi();
     syncNoteComposerUi();
-    void invokeBridge(() => bridge.pillStop()).catch(() => {
+    const unlockStopping = () => {
       if (disposed || reqGen !== meetingGen) return;
       stopping = false;
       syncControls();
       syncPauseUi();
       syncNoteComposerUi();
-    });
+    };
+    void invokeBridge(() => bridge.pillStop()).then(
+      (res) => {
+        if (res === false || (res !== null && typeof res === 'object' && 'ok' in res && (res as { ok?: unknown }).ok === false)) {
+          unlockStopping();
+        }
+      },
+      () => {
+        unlockStopping();
+      },
+    );
   });
 
   bindDomListener(detachBtn, 'click', () => {
-    if (disposed || detaching || stopping) return;
+    if (disposed || detaching || stopping || typeof bridge.pillDetachEvent !== 'function') return;
     const reqGen = meetingGen;
     detaching = true;
     syncControls();
@@ -868,23 +1096,7 @@ export function bootPillUi(): void {
     unsubscribers.push(unsub);
   };
 
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    window.removeEventListener?.('pagehide', dispose);
-    window.removeEventListener?.('beforeunload', dispose);
-    const pending = unsubscribers.splice(0);
-    for (const unsub of pending) {
-      try {
-        unsub();
-      } catch {
-        // Best-effort teardown so remaining unsubscribers still run.
-      }
-    }
-  };
-
-  window.addEventListener?.('pagehide', dispose);
-  window.addEventListener?.('beforeunload', dispose);
+  syncNoteToggleAriaLabel();
 
   try {
     const maybeUnsubUpdate: unknown = bridge.onPillUpdate?.((state) => {
@@ -896,21 +1108,27 @@ export function bootPillUi(): void {
   } catch {
     // Keep pillInit() running even if listener registration throws.
   }
-  try {
-    const maybeUnsubFocus: unknown = bridge.onPillFocusNote?.(() => {
-      if (disposed || stopping) return;
-      requestExpand(true, 'input');
-    });
-    registerUnsubscriber(maybeUnsubFocus);
-  } catch {
-    // Keep pillInit() running even if focus listener registration throws.
+  if (!disposed) {
+    try {
+      const maybeUnsubFocus: unknown = bridge.onPillFocusNote?.(() => {
+        if (disposed || stopping) return;
+        requestExpand(true, 'input');
+      });
+      registerUnsubscriber(maybeUnsubFocus);
+    } catch {
+      // Keep pillInit() running even if focus listener registration throws.
+    }
   }
-  void invokeBridge(() => bridge.pillInit())
-    .catch(() => null)
-    .then((state) => {
-      if (disposed || hasReceivedUpdate) return;
-      render(state);
-    });
+  if (!disposed && typeof bridge.pillInit === 'function') {
+    void invokeBridge(() => bridge.pillInit())
+      .catch(() => null)
+      .then((state) => {
+        if (disposed || hasReceivedUpdate) return;
+        render(state);
+      });
+  }
+
+  return dispose;
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

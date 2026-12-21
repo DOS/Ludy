@@ -10,7 +10,7 @@ import { todaysAgenda } from './agenda.ts';
 import { briefFactsOf, stageNamesOnce } from './brief.ts';
 import { vnDay, vnDayStart } from './retention.ts';
 import { todayHomeQueries } from './today-home.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES, clockNow, userOf } from './transcript.ts';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -23,10 +23,16 @@ const NONE = zBriefFacts.parse({ previous: null, decisions: [], items: [], custo
  * view read longer than the day the member has.) Pure; an event that ends before it starts counts nothing.
  */
 export function occupiedMinutes(events: ReadonlyArray<{ startsAt: string; endsAt: string }>, day?: { from: number; to: number }): number {
+  if (day !== undefined && (!Number.isFinite(day.from) || !Number.isFinite(day.to) || day.to <= day.from)) return 0;
   const spans = events
     // Each span counts only inside the day when one is given (#7310): an event 23:00 to 01:00 is one hour of its first day and one of its second.
-    .map((e) => ({ from: day ? Math.max(Date.parse(e.startsAt), day.from) : Date.parse(e.startsAt), to: day ? Math.min(Date.parse(e.endsAt), day.to) : Date.parse(e.endsAt) }))
-    .filter((s) => Number.isFinite(s.from) && Number.isFinite(s.to) && s.to > s.from)
+    .map((e) => {
+      const start = Date.parse(e.startsAt);
+      const end = Date.parse(e.endsAt);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+      return { from: day ? Math.max(start, day.from) : start, to: day ? Math.min(end, day.to) : end };
+    })
+    .filter((s): s is { from: number; to: number } => s !== null && Number.isFinite(s.from) && Number.isFinite(s.to) && s.to > s.from)
     .sort((a, b) => a.from - b.from || a.to - b.to);
   let total = 0;
   let open: { from: number; to: number } | undefined;
@@ -48,7 +54,7 @@ export const todayFacts = defineQuery({
   sensitive: true,
   handler: async (ctx): Promise<MeetingsTodayFacts> => {
     const userId = userOf(ctx.actor);
-    const now = new Date();
+    const now = clockNow(ctx);
     const agenda = await todaysAgenda(ctx.trx, ctx.orgId, userId, { meetingsOnly: true, now });
     if (!agenda.enabled) return zMeetingsTodayFacts.parse({ enabled: false, totalMinutes: 0, items: [] });
     const items: MeetingsTodayFacts['items'] = [];
@@ -68,7 +74,7 @@ export const todayFacts = defineQuery({
       }
       items.push({ event, brief });
     }
-    const dayStart = new Date(vnDayStart(vnDay(now))).getTime();
+    const dayStart = Date.parse(vnDayStart(vnDay(now)));
     const totalMinutes = occupiedMinutes(agenda.events, { from: dayStart, to: dayStart + DAY_MS });
     return zMeetingsTodayFacts.parse({
       enabled: true,
