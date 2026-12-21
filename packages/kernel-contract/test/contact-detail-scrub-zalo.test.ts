@@ -507,9 +507,13 @@ describe('scrubContactDetails: the overlap check is linear, and a list of times 
     }
   });
 
-  it('leaves a list of quantities with a unit word that is no time mark alone', () => {
-    expect(scrubContactDetails('zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột', 300)).toContain('81 kg 59 kg');
+  it('leaves a list of quantities with a unit word that is no time mark alone (figures that start with a 2: no phone-shaped figure is pinned as kept)', () => {
+    expect(scrubContactDetails('zalo.me 21 kg 59 kg 30 kg 94 kg 5 kg bột', 300)).toContain('21 kg 59 kg');
   });
+
+  // Not asserted, on purpose (a test must not turn a weakness into required behavior): a list of quantities whose figures join to an assigned mobile number ("zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột", 0815930945) is returned
+  // as it is, as it was before #9346: no check can tell it from a number written in groups with words between them. Tracked as a limit of #9346.
+  it.todo('holds a list of quantities with a unit word whose figures join to an assigned mobile number next to a link (#9346)');
 
   it('stays fast when many links each find a range to compare with the numbers already read', () => {
     // A time bound on 2,000 blocks of a number and a schedule, with a full-width digit so that the wordy view is built (0.3 s here): a guard against a slow overlap check, not a proof of a speed-up (the scan it replaces was never the main cost, the review of #11307 measured it).
