@@ -36,7 +36,6 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
-import { liveDepreciationLine } from './depreciation-live.ts';
 import type { CitEvidenceChecklistResult } from './domain/cit-expense-evidence.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
@@ -59,7 +58,6 @@ import {
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
-import { latestRevision } from './source-entry.ts';
 import { loadVatReport } from './vat.ts';
 import { buildVat01Xml } from './vat-xml.ts';
 
@@ -495,7 +493,12 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND dl.legal_entity_id = ${entity}::uuid
       AND (fa.kind = 'prepaid_cost' OR ${prefixConditionSql(sql.ref('fa.asset_account'), '242')})
       AND dl.month <= ${b.from}::date
-      AND ${liveDepreciationLine('dl')}
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry rev
+        WHERE rev.org_id = dl.org_id
+          AND rev.reverses_entry_id = dl.entry_id
+          AND rev.entry_date <= ${b.last}::date
+      )
     ORDER BY dl.month DESC, dl.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -554,10 +557,19 @@ export async function evaluateTbSupportingRollForwardPeriod(
         AND je.legal_entity_id = ${entity}::uuid
         AND je.entry_date <= ${b.last}::date
         AND je.reverses_entry_id IS NULL
-        AND ${latestRevision('je')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry later
+          WHERE later.org_id = je.org_id
+            AND later.source_type = je.source_type
+            AND later.source_id = je.source_id
+            AND later.source_revision > je.source_revision
+            AND later.entry_date <= ${b.last}::date
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry rev
-          WHERE rev.org_id = je.org_id AND rev.reverses_entry_id = je.id
+          WHERE rev.org_id = je.org_id
+            AND rev.reverses_entry_id = je.id
+            AND rev.entry_date <= ${b.last}::date
         )
         AND (
           ${prefixConditionSql(sql.ref('jl.account_code'), '244')}
@@ -1312,14 +1324,32 @@ async function collectTaxAuditDossierData(
         messageEn: `Period ${ym} has one or more balance-sheet accounts exceeding the ${TB_EVIDENCE_LIMIT}-record per-source evidence cap; supporting docs list was truncated.`,
       });
     }
-    if (citCl.summary.incompleteInvoiceCount > 0) {
+    const citUnresolvedCount =
+      citCl.summary.incompleteInvoiceCount +
+      citCl.summary.waitingClientInvoiceCount +
+      citCl.summary.pendingReviewInvoiceCount;
+    if (citUnresolvedCount > 0) {
+      const viParts: string[] = [];
+      const enParts: string[] = [];
+      if (citCl.summary.incompleteInvoiceCount > 0) {
+        viParts.push(`${citCl.summary.incompleteInvoiceCount} thiếu chứng từ`);
+        enParts.push(`${citCl.summary.incompleteInvoiceCount} incomplete`);
+      }
+      if (citCl.summary.waitingClientInvoiceCount > 0) {
+        viParts.push(`${citCl.summary.waitingClientInvoiceCount} chờ đối tác`);
+        enParts.push(`${citCl.summary.waitingClientInvoiceCount} waiting client`);
+      }
+      if (citCl.summary.pendingReviewInvoiceCount > 0) {
+        viParts.push(`${citCl.summary.pendingReviewInvoiceCount} chờ duyệt`);
+        enParts.push(`${citCl.summary.pendingReviewInvoiceCount} pending review`);
+      }
       missingSourceFindings.push({
         code: 'CIT_EVIDENCE_INCOMPLETE',
         folder: '04_CIT_Expense_Evidence',
         periodYm: ym,
         severity: 'warning',
-        messageVi: `Kỳ ${ym} còn ${citCl.summary.incompleteInvoiceCount} hóa đơn thiếu chứng từ chi phí được trừ thuế TNDN.`,
-        messageEn: `Period ${ym} has ${citCl.summary.incompleteInvoiceCount} invoice(s) with incomplete CIT deductible expense evidence.`,
+        messageVi: `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí được trừ thuế TNDN (${viParts.join(', ')}).`,
+        messageEn: `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved CIT deductible expense evidence (${enParts.join(', ')}).`,
       });
     }
     if (receiptCount === 0) {
@@ -1341,7 +1371,7 @@ async function collectTaxAuditDossierData(
       bankMismatchedCount,
       tbAttentionCount: tbRf.summary.attentionRequiredCount,
       citFlaggedInvoiceCount: citCl.summary.flaggedInvoiceCount,
-      citIncompleteInvoiceCount: citCl.summary.incompleteInvoiceCount,
+      citIncompleteInvoiceCount: citUnresolvedCount,
       taxFilingReceiptCount: receiptCount,
       hasVatDraftXml,
       hasAnyData,

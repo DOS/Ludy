@@ -517,6 +517,42 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       loanClient.release();
     }
 
+    // Reversal of the 2026-06 loan entry posted in a LATER month (2026-08-05):
+    // historical 2026-07 roll-forward must still retain the 2026-06-20 cash_voucher evidence as of 2026-07-31.
+    const augReversalId = randomUUID();
+    const revClient = await adminPool.connect();
+    try {
+      await revClient.query('BEGIN');
+      await revClient.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-08-05'::date, 'Dao giai ngan vay T08', 'finance.reversal', $3::uuid, $4::uuid, $5::uuid)`,
+        [org.orgId, augReversalId, randomUUID(), loanEntryId, org.entity],
+      );
+      await revClient.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '3411', 200000000, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '1121', 0, 200000000, $3::uuid)`,
+        [org.orgId, augReversalId, org.entity],
+      );
+      await revClient.query(
+        `INSERT INTO ludy_finance.period_balance_delta
+           (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, '3411', '2026-08-01'::date, 200000000, 0, 1, $3::uuid),
+           ($1::uuid, $2::uuid, '1121', '2026-08-01'::date, 0, 200000000, 1, $3::uuid)`,
+        [org.orgId, augReversalId, org.entity],
+      );
+      await revClient.query('COMMIT');
+    } catch (err) {
+      await revClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      revClient.release();
+    }
+
     // Bank line for Folder 02 TK 112 reconciliation (amount <> 0 per CHECK constraint)
     await adminQuery(
       `INSERT INTO ludy_finance.bank_line
@@ -553,6 +589,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(tbByCode.get('331')?.totalEvidenceCount).toBe(0);
     expect(tbByCode.get('331')?.currentClosingNet).toBe('16500000');
     expect(tbByCode.get('341')?.folderStatus).toBe('carried_forward');
+    expect(tbByCode.get('341')?.totalEvidenceCount).toBe(1);
     expect(tbByCode.get('341')?.currentClosingNet).toBe('200000000');
 
     // 2. Verify finance.tax_audit_dossier.preview (month scope)
@@ -565,8 +602,43 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(preview.status).toBe(TAX_AUDIT_DOSSIER_STATUS);
     expect(preview.periodStatuses[0]?.invoiceCount).toBe(1);
     expect(preview.periodStatuses[0]?.citFlaggedInvoiceCount).toBe(1);
+    expect(preview.periodStatuses[0]?.citIncompleteInvoiceCount).toBe(1);
     expect(preview.periodStatuses[0]?.bankAccountCheckCount).toBe(1);
     expect(preview.periodStatuses[0]?.taxFilingReceiptCount).toBe(1);
+
+    // Move the flagged 0000777 CIT invoice into waiting_client via a Wave 6A document_request:
+    // CIT_EVIDENCE_INCOMPLETE finding and citIncompleteInvoiceCount must remain active (not dropped).
+    const waitingBankLineId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.bank_line
+         (org_id, id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
+       VALUES ($1::uuid, $2::uuid, '1121', $3::uuid, 2, '2026-07-15'::date, 'TT HD 0000777 Sao Mai', -16500000, $4::uuid)`,
+      [org.orgId, waitingBankLineId, randomUUID(), org.entity],
+    );
+    const waitingReqId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.document_request
+         (org_id, id, legal_entity_id, recipient_name, channel, status, due_date, created_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Cong ty Tu van Sao Mai', 'link', 'sent', '2026-07-28'::date, $4::uuid)`,
+      [org.orgId, waitingReqId, org.entity, org.owner],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.document_request_item
+         (org_id, id, legal_entity_id, request_id, bank_line_id, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 'pending')`,
+      [org.orgId, randomUUID(), org.entity, waitingReqId, waitingBankLineId],
+    );
+    const waitingPreview = await rt.query<TaxAuditDossierPreviewOut>(
+      'finance.tax_audit_dossier.preview',
+      { scope: 'month', period: '2026-07', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(waitingPreview.periodStatuses[0]?.citIncompleteInvoiceCount).toBe(1);
+    expect(
+      waitingPreview.missingSourceFindings.some(
+        (f) => f.code === 'CIT_EVIDENCE_INCOMPLETE' && f.messageEn.includes('waiting client'),
+      ),
+    ).toBe(true);
 
     // 3. Verify finance.tax_audit_dossier.export (R1 audited command)
     const exported = await rt.execute<TaxAuditDossierExportOut>(
