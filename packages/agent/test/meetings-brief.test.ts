@@ -175,12 +175,31 @@ describe('checkBrief', () => {
     expect(kept('Còn nợ 12.000.000 VND trên 2 hóa đơn, 1 quá hạn.', [2])).toBe(1);
   });
 
-  // The check never reads the label of a figure, so these wrong counts still pass (dev passes them too; label-aware pairing is #9403, and #9392 stays open until then).
-  it.todo('drops a figure that belongs to another label of the same fact in another clause ("2 hóa đơn mở, 2 quá hạn" for "2 open invoices; 1 overdue") #9403');
-  it.todo('drops a count whose figure is repeated across the clause boundary ("có 2 người đã ký, trên tổng 2 người"; with a semicolon, "; cần 2 người" or "và cần 2 người" for "signed: 1 of 2") #9403');
-  it.todo('drops a count written with a word and a digit ("hai trên 2 người đã ký" for "signed: 1 of 2") #9403');
-  it.todo('drops "cả 2 người đã ký" and "đủ 2 người đã ký" for "signed: 1 of 2": a total read as the signed count #9403');
-  it.todo('drops a single clause that reads a figure under another label ("Khách sạn Biển Xanh có 2 hóa đơn quá hạn" for "2 open invoices; 1 overdue") #9403');
+  // The label of a count (#9403): the figure rules above only ask that a figure is written in a cited fact; the count labels (brief-count-labels.ts) ask that it is the count the fact gives to that label. Must-drop only; the
+  // honest wordings that must keep passing are in brief-count-labels.test.ts.
+  it('drops a count that the cited fact gives to another label (#9403, #9392)', () => {
+    const facts = [
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)' },
+      { text: 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND' },
+    ];
+    const kept = (text: string, cites: number[]) => checkBrief(answer([{ text, cites }]), facts).sentences.length;
+    // a figure that belongs to another label of the same fact in another clause
+    expect(kept('Khách sạn Biển Xanh có 2 hóa đơn mở, 2 quá hạn.', [2])).toBe(0);
+    // a count whose figure is repeated across the clause boundary
+    expect(kept('Hợp đồng cung cấp bơ có 2 người đã ký, trên tổng 2 người.', [1])).toBe(0);
+    expect(kept('Hợp đồng cung cấp bơ có 2 người đã ký; cần 2 người.', [1])).toBe(0);
+    expect(kept('Hợp đồng cung cấp bơ có 2 người đã ký và cần 2 người.', [1])).toBe(0);
+    // a count written with a word and a digit
+    expect(kept('Hợp đồng cung cấp bơ: hai trên 2 người đã ký.', [1])).toBe(0);
+    // a total read as the signed count
+    expect(kept('Cả 2 người đã ký.', [1])).toBe(0);
+    expect(kept('Đủ 2 người đã ký.', [1])).toBe(0);
+    // a single clause that reads a figure under another label
+    expect(kept('Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', [2])).toBe(0);
+    // and the honest counts of the same facts stay
+    expect(kept('Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn.', [2])).toBe(1);
+    expect(kept('Hợp đồng cung cấp bơ có 1 trên 2 người đã ký.', [1])).toBe(1);
+  });
 
   it('refuses an answer that is not the expected object, and says nothing of an empty one', () => {
     expect(() => checkBrief('not json', facts)).toThrow(BriefError);

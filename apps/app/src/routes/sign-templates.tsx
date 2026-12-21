@@ -33,6 +33,7 @@ import {
   hasQuoteTableMergeVariables,
 } from '../components/sign/sign-quote-table-editor.tsx';
 import { SignBundleStarterGallery } from '../components/sign/sign-bundle-starter-gallery.tsx';
+import { SignExternalCatalogImportDialog } from '../components/sign/sign-external-catalog-import-dialog.tsx';
 import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import { SignStarterTemplatesDialog } from '../components/sign/sign-starter-templates-dialog.tsx';
 import {
@@ -3324,6 +3325,18 @@ export function SignTemplatesPage() {
               </svg>
               <span>{tSign('drafter.openButton')}</span>
             </Button>
+            <SignExternalCatalogImportDialog
+              slug={slug}
+              onImported={async (res) => {
+                pendingCreatedIdRef.current = res.templateId;
+                const nextFilters = nextFiltersAfterTemplateCreate(tab);
+                if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+                setSearchQuery(nextFilters.searchQuery);
+                setQuickFilter('all');
+                setSelectedId(res.templateId);
+                await invalidateTemplates(res.templateId);
+              }}
+            />
             <Button
               type="button"
               className="min-h-11 gap-1.5"
