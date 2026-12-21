@@ -396,6 +396,9 @@ const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
 const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn' };
 const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
 const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
+// The unit of a lone digit word is part of what is compared ("hai ngày" is not "hai tuần"), and the spellings of one unit are one key: "ký", "kí", "kilô" and "kilogam" are "kg". A closed list; a unit that is not on it
+// ("tấn") stays its own key. Of these only "kg" and "ký" are count units of the scan today (`COUNT_UNIT`); the others are listed so that adding one there cannot split a key.
+const UNIT_SPELLING: Readonly<Record<string, string>> = { ký: 'kg', kí: 'kg', kilô: 'kg', kilogam: 'kg' };
 // "năm" after one of these and in front of one of these time words is the year ("ba tỷ năm nay", "hai triệu năm ngoái"): a whitelist of both, nothing else changes. The time words are kept to those where the year reading clearly wins:
 // "nay" and "ngoái" only. In speech "ba triệu năm" can be "three and a half million" ("năm" for the half), and "một trăm năm qua", "năm trước", "năm tới", "năm sau" are durations as often as years, so a word after which another
 // reading stays plausible is left out ("rồi": "ba triệu năm rồi" is not read as "ba triệu" and the year). Fail closed; the ambiguous ones are tracked in #11435.
@@ -459,18 +462,22 @@ export function spokenNumbersIn(text: string): string[] {
     if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
       out.push(words.join(' '));
     } else if (unit !== null && !LONE_NOT_COUNTED.has(words[0] as string)) {
-      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map((word) => (word === 'tỉ' ? 'tỷ' : (ALWAYS_SPELLED[word] ?? word))).join(' ')}`);
+      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map((word) => (word === 'tỉ' ? 'tỷ' : (UNIT_SPELLING[word] ?? ALWAYS_SPELLED[word] ?? word))).join(' ')}`);
     }
   }
   return out;
 }
+
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, citedText: string): boolean {
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
   const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
   if (said.length === 0) return true;
-  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...spokenNumbersIn(citedText)]);
+  // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
+  // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
+  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...citedText.split(LINE_BREAK_RE).flatMap((line) => spokenNumbersIn(line))]);
   // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
   // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
   return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));

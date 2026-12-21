@@ -135,6 +135,30 @@ describe('meeting grounding checks', () => {
   });
   it.todo('keeps "Doanh thu ba tỷ." for a cited "Doanh thu ba tỷ năm tới." and "một trăm năm" for a cited "một trăm năm qua" at once: tell a duration from a year #11435');
 
+  it('compares the spellings of one unit as one (kg and ký), and nothing else as the same unit (#9390, Codex review)', () => {
+    expect(numberWordsGrounded('Giao hai ký gạo.', 'Giao hai kg gạo.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao hai ký gạo.')).toBe(true);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao hai kg gạo.')).toBe(true);
+    // another number, another unit: still dropped
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao ba kg gạo.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai kg gạo.', 'Giao hai tấn gạo.')).toBe(false);
+    expect(numberWordsGrounded('Giao hai ký gạo.', 'Giao hai thùng gạo.')).toBe(false);
+    expect(spokenNumbersIn('Giao hai ký gạo.')).toEqual(['hai kg']);
+  });
+
+  it('reads each cited line on its own: a number never runs from one line into the next (#9390, Codex review)', () => {
+    expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\nHai người phụ trách')).toBe(true);
+    expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\r\nHai người phụ trách')).toBe(true);
+    expect(numberWordsGrounded('Ngân sách ba triệu.', 'Ngân sách ba triệu\u2028Hai người phụ trách')).toBe(true);
+    // the number the two lines would make is not grounded by them
+    expect(numberWordsGrounded('Ngân sách ba triệu hai.', 'Ngân sách ba triệu\nHai người phụ trách')).toBe(false);
+    // "hai mươi" and a line that starts with "Mốt" is no 21
+    expect(numberWordsGrounded('Có hai mươi một khách.', 'Có hai mươi\nMốt mới về.')).toBe(false);
+    // a number written on one line is read as before; a sentence is read as one text
+    expect(numberWordsGrounded('Có hai mươi một khách.', 'Có hai mươi một khách\nMốt mới về.')).toBe(true);
+    expect(numberWordsGrounded('Ngân sách ba\ntriệu.', 'Ngân sách ba triệu.')).toBe(true);
+  });
+
   it('reads "mốt" after "mươi" as "một" whatever follows, and no other "mốt" (#9390, Codex review)', () => {
     expect(numberWordsGrounded('Có hai mươi mốt khách đăng ký.', 'Có hai mươi một khách đăng ký.')).toBe(true);
     expect(numberWordsGrounded('Có hai mươi một khách đăng ký.', 'Có hai mươi mốt khách đăng ký.')).toBe(true);
