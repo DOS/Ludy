@@ -806,7 +806,7 @@ GRANT EXECUTE ON FUNCTION ludy_hr.manager_headcount_budget_slots(uuid, integer) 
 -- ============================================================================
 -- 4. Restate ludy_kernel.org_purge(integer) to purge Stage 39D payroll budget tables in FK-safe order
 -- ============================================================================
--- migration-lint: cross-module #11135 org_purge restates the full cross-module table list from 20270603130000_ludy_projects_subcontractor_work_orders.sql to delete ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan inside the ludy.org_purge window ahead of ludy_hr.department and ludy_hr.work_location
+-- migration-lint: cross-module #11135 org_purge restates the full cross-module table list from 20270603180000_ludy_projects_portal_notifications.sql to delete ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan inside the ludy.org_purge window ahead of ludy_hr.department and ludy_hr.work_location
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -872,7 +872,7 @@ DECLARE
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_work_order_attachment', 'ludy_projects.project_work_order_submission', 'ludy_projects.project_work_order',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
+    'ludy_projects.portal_notification', 'ludy_projects.portal_zns_consent', 'ludy_projects.portal_messaging_settings', 'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
