@@ -24,6 +24,9 @@ const MAX_MIME_TYPE_LENGTH = 256;
 const MIME_SUBTYPE_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,126}$/;
 const MIME_PARAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MIME_PARAM_VALUE_RE = /^[A-Za-z0-9._+/-]+(?:, ?[A-Za-z0-9._+/-]+)*$/;
+// Catch remaining Unicode format characters (such as interlinear annotation anchors U+FFF9-U+FFFB) and
+// variation selectors (such as Mongolian free variation selectors U+180B-U+180D, U+180F) (#10982).
+const EXTRA_FORMAT_OR_VARIATION_RE = /[\p{Cf}\p{Variation_Selector}]/u;
 
 function hasUnsafeControlOrInvisibleChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -66,7 +69,7 @@ function hasUnsafeControlOrInvisibleChar(value: string): boolean {
       return true;
     }
   }
-  return false;
+  return EXTRA_FORMAT_OR_VARIATION_RE.test(value);
 }
 
 function assertValidStreamId(streamId: unknown): string {
@@ -120,6 +123,7 @@ function readOwn(record: Record<string, unknown>, key: string): unknown {
   try {
     return Object.hasOwn(record, key) ? record[key] : undefined;
   } catch {
+    // A throwing own getter or Proxy trap reads as missing: no streamId (RangeError) and no video.
     return undefined;
   }
 }
