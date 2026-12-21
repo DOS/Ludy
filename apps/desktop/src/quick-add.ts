@@ -26,6 +26,9 @@ const NON_EMOJI_ZWJ_RE =
   /(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\uFE0F]?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 const VALID_EMOJI_TAG_OR_STRAY_TAG_RE =
   /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,30}\u{E007F})|[\u{E0000}-\u{E007F}]+/gu;
+// Unicode's stream-safe limit (UAX #15): real text never stacks more than 30 marks, and NFC is quadratic on a longer run (#11443).
+const LONG_MARK_RUN_RE = /(\p{M}{30})\p{M}+/gu;
+const IGNORABLE_RE = /[\p{Default_Ignorable_Code_Point}\s]/gu;
 
 function isControlChar(code: number): boolean {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
@@ -56,7 +59,7 @@ function isUnconditionalInvisibleOrFillerChar(code: number): boolean {
     (code >= 0x180b && code <= 0x180e) ||
     code === 0x200b ||
     code === 0x200c ||
-    (code >= 0x2060 && code <= 0x2069) ||
+    (code >= 0x2060 && code <= 0x206f) ||
     code === 0x2800 ||
     code === 0x3164 ||
     (code >= 0xfe00 && code <= 0xfe0e) ||
@@ -192,6 +195,11 @@ function isValidTimeZone(value: string): boolean {
   }
 }
 
+// The bearer token goes to this address, so plain http is only for a server on this same machine (#11443).
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
 function normalizeBaseUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || hasControlOrInvisibleChar(raw)) return null;
   const trimmed = raw.trim();
@@ -205,7 +213,7 @@ function normalizeBaseUrl(raw: unknown): string | null {
     return null;
   }
   if (
-    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) ||
     parsed.hostname.length === 0 ||
     parsed.origin === 'null' ||
     parsed.username !== '' ||
@@ -280,12 +288,13 @@ export function parseQuickAddTags(raw: string): string[] {
         .trim()
         .replace(/^(?:#(?!\uFE0F?\u20E3))+/, '');
       const clean = stripStrayEmojiInvisibleChars(strippedHash)
+        .replace(LONG_MARK_RUN_RE, '$1')
         .trim()
         .normalize('NFC')
         .toLowerCase()
         .normalize('NFC');
       const len = countCodePoints(clean);
-      if (len > 0 && len <= QUICK_ADD_TAG_MAX && !seen.has(clean)) {
+      if (len > 0 && len <= QUICK_ADD_TAG_MAX && clean.replace(IGNORABLE_RE, '') !== '' && !seen.has(clean)) {
         seen.add(clean);
         tags.push(clean);
       }
@@ -332,11 +341,12 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
   }
   const title = sanitizeEmojiSafeText(rawTitle.replace(LINE_BREAK_RE, '\n'), isUnsafeTextChar)
+    .replace(LONG_MARK_RUN_RE, '$1')
     .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim();
   const titleLen = countCodePoints(title);
-  if (titleLen === 0) {
+  if (titleLen === 0 || title.replace(IGNORABLE_RE, '') === '') {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
   }
   if (titleLen > QUICK_ADD_TITLE_MAX) {
@@ -347,6 +357,7 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     return { ok: false, error: 'Nội dung không hợp lệ.' };
   }
   const rawText = sanitizeEmojiSafeText((rawBody ?? '').replace(LINE_BREAK_RE, '\n'), isUnsafeTextChar)
+    .replace(LONG_MARK_RUN_RE, '$1')
     .normalize('NFC')
     .trim();
   const rawTextLen = countCodePoints(rawText);
@@ -429,6 +440,17 @@ export type QuickAddSubmitResult =
   | { ok: true; kind: QuickAddKind; id: string }
   | { ok: false; error: string; unauthorized?: boolean };
 
+const BAD_ANSWER = 'Máy chủ Ludy trả lời không đúng dạng. Hãy mở Ludy kiểm tra trước khi lưu lại.';
+
+// The server answered 2xx here, so the item may be saved: ask for a look before a second save instead of a blind retry (#11443).
+function savedResult(kind: QuickAddKind, rawId: unknown): QuickAddSubmitResult {
+  const id = typeof rawId === 'string' ? stripCodePoints(rawId, isUnsafeStrictChar).trim() : '';
+  if (id.length === 0 || id.replace(IGNORABLE_RE, '') === '') {
+    return { ok: false, error: BAD_ANSWER };
+  }
+  return { ok: true, kind, id };
+}
+
 /** Submits a validated Quick Add note or to-do to the configured Ludy server. */
 export async function submitQuickAdd(
   fetchImpl: FetchLike,
@@ -478,11 +500,7 @@ export async function submitQuickAdd(
         tags: validated.tags,
       });
       const rawNoteId: unknown = res !== null && typeof res === 'object' ? res.noteId : undefined;
-      const noteId = typeof rawNoteId === 'string' ? rawNoteId.trim() : '';
-      if (noteId.length === 0) {
-        return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };
-      }
-      return { ok: true, kind: 'note', id: noteId };
+      return savedResult('note', rawNoteId);
     }
     const res = await quickCaptureDesktopTodo(fetchImpl, apiUrl, token, {
       title: validated.title,
@@ -492,11 +510,7 @@ export async function submitQuickAdd(
       ...(validated.timeZone ? { timeZone: validated.timeZone } : {}),
     });
     const rawTodoId: unknown = res !== null && typeof res === 'object' ? res.todoId : undefined;
-    const todoId = typeof rawTodoId === 'string' ? rawTodoId.trim() : '';
-    if (todoId.length === 0) {
-      return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };
-    }
-    return { ok: true, kind: 'todo', id: todoId };
+    return savedResult('todo', rawTodoId);
   } catch (error: unknown) {
     let isApiError = false;
     try {
@@ -506,6 +520,10 @@ export async function submitQuickAdd(
     }
     if (isApiError) {
       const apiError = error as DesktopApiError;
+      // A 2xx answer server-api.ts could not read (no id, not JSON): the item may be saved too (#11443).
+      if (apiError.code === 'BAD_RESPONSE') {
+        return { ok: false, error: BAD_ANSWER };
+      }
       if (apiError.status === 401) {
         return { ok: false, error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.', unauthorized: true };
       }
