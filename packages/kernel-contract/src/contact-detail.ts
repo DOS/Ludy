@@ -1161,6 +1161,9 @@ function timeListNumber(tokens: readonly string[], removed: readonly boolean[], 
           marked = true;
         }
       } else if (SMALL_NUMBER.test(piece)) {
+        // A bare number above 59 is no hour and no minute: "81 g 59 g 30 g 94 g 5 g" is a list of grams, not a list of times, and no number is read from it (#11307). The walk is given up, not cut short: cut short it would read a
+        // stamps-only run out of what stood before the figure, and hold the schedules that a figure in the middle used to leave alone.
+        if (Number(piece) > 59) return null;
         parts.push(piece);
         spans.push(i);
         glued = false;
@@ -1437,12 +1440,24 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
       });
       // (#9346) Times of day in a row that join to an assigned mobile number, next to each removed link: only where dev read no number there already.
       if (placed === 'wordy') {
-        const dev = numbers.slice();
+        // The tokens a number of dev covers, as running counts: whether a range meets one of them is read in constant time (#11307), not by a scan of every number for every candidate.
+        const covered = new Int32Array(tokens.length + 1);
+        for (const number of numbers) {
+          covered[Math.max(0, number.first)] += 1;
+          covered[Math.min(tokens.length, number.last + 1)] -= 1;
+        }
+        const before = new Int32Array(tokens.length + 1);
+        let running = 0;
+        for (let i = 0; i < tokens.length; i += 1) {
+          running += covered[i] as number;
+          before[i + 1] = (before[i] as number) + (running > 0 ? 1 : 0);
+        }
+        const meetsDev = (first: number, last: number): boolean => (before[Math.min(tokens.length, last + 1)] as number) - (before[Math.max(0, first)] as number) > 0;
         tokens.forEach((token, at) => {
           if (!removedAt[at]) return;
           for (const step of [1, -1] as const) {
             const times = timeListNumber(tokens, removedAt, at, step);
-            if (times !== null && !dev.some((number) => number.first <= times.last && times.first <= number.last)) numbers.push(times);
+            if (times !== null && !meetsDev(times.first, times.last)) numbers.push(times);
           }
         });
       }

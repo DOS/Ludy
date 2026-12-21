@@ -490,3 +490,11 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
     expect(scrubContactDetails('https://shop.vn mở cửa 7:30 - 21:00', 300)).not.toBe('');
   });
 });
+
+describe('scrubContactDetails: a list of times whose figures are all hours and minutes is still held after a figure above 59 stopped being read as a time (#11307)', () => {
+  it('holds the lists with a g, an h, a "giờ" or a stamp, in front of the link and behind it', () => {
+    for (const text of ['zalo.me 9 g 08 g 15 g 55 g 16', 'zalo.me 9 h 08 h 15 h 55 h 16', '9 g 08 g 15 g 55 g 16 zalo.me', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51', 'zalo.me 7:09, 2:37, 2:35', 'zalo.me 8h15, 9h30, 9h45, 10h00, 11h00']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+});

@@ -498,3 +498,34 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
     expect(scrubContactDetails('https://shop.vn mở cửa 7:30 - 21:00', 300)).not.toBe('');
   });
 });
+
+describe('scrubContactDetails: a bare figure above 59 is no time, and the overlap check is linear (#11307, follow-up of #9382)', () => {
+  it('leaves a list of grams or hours alone: a figure above 59 gives up the time-list reading', () => {
+    // A quantity list the issue names (the figures are no hour and no minute), kept as it was before #9382 (it is returned as it was: no assertion is made on any other figure).
+    for (const text of ['zalo.me 81 g 59 g 30 g 94 g 5 g bột', 'zalo.me 81 h 59 h 30 h 94 h 5 h', '5 g 94 g 30 g 59 g 81 g zalo.me']) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+    expect(scrubContactDetails('zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột', 300)).toContain('81 kg 59 kg');
+  });
+
+  it('still holds a list of times written with a g or an h mark whose figures are all hours and minutes', () => {
+    for (const text of ['zalo.me 9 g 08 g 15 g 55 g 16', 'zalo.me 9 h 08 h 15 h 55 h 16', '9 g 08 g 15 g 55 g 16 zalo.me', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51', 'zalo.me 7:09, 2:37, 2:35']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('adds no hold: a figure above 59 in a list that was left alone before keeps it left alone', () => {
+    // Stamps that stood before a figure in the middle are not read as a run of stamps once the figure is cut off: the schedule stays as it was.
+    for (const text of ['ph 23:00 7h54 96 9h25 4g34 7h08 acme.com', 'acme.com 4h41, 13h42, 0:36, 23h26, 19:03, 2h45, 89, ;, 46', 'zalo.me 7:09, 2:37, 2:35, 75']) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+  });
+
+  it('stays linear when many links each find a range to compare with the numbers already read (no scan of every number for every candidate)', () => {
+    // The check used to scan every number dev read for each candidate range (quadratic): 4,000 blocks of a number and a schedule, with a full-width digit so that the wordy view is built, take 0.6 s here.
+    const text = `số \uff13 ${'zalo.me 0912 x 345 x 678 kg zalo.me 8h15, 9h30, 9h45 '.repeat(2000)}`;
+    const started = Date.now();
+    scrubContactDetails(text, 400_000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 30_000);
+});
