@@ -163,7 +163,10 @@ export function StatementDrilldownSheet({
     target &&
     drilldownQuery.data &&
     drilldownQuery.data.statement === target.statement &&
-    drilldownQuery.data.lineCode === target.lineCode
+    drilldownQuery.data.lineCode === target.lineCode &&
+    drilldownQuery.data.fromDate === target.fromDate &&
+    drilldownQuery.data.toDate === target.toDate &&
+    (!legalEntityId || drilldownQuery.data.legalEntityId === legalEntityId)
       ? drilldownQuery.data
       : undefined;
 
@@ -379,7 +382,7 @@ export function StatementDrilldownSheet({
                 <ul className="space-y-2" data-testid="statement-drilldown-vouchers">
                   {data.vouchers.map((voucher, index) => (
                     <li
-                      key={`${voucher.entryDate}-${voucher.voucherLabel}-${index}`}
+                      key={voucher.entryId}
                       className="rounded-lg border border-border bg-card p-3 space-y-2"
                       data-testid={`statement-drilldown-voucher-${index}`}
                     >
@@ -568,6 +571,11 @@ export function StatementVarianceCommentaryCard({
     return null;
   }, [optedInForScope, commentaryQuery.isFetching, commentaryQuery.isError, activeData, t]);
 
+  const canTriggerAi =
+    hasMovers &&
+    !aiUsed &&
+    !(optedInForScope && (activeData?.ai === 'off' || activeData?.ai === 'quiet'));
+
   return (
     <ProposalSurface
       as="section"
@@ -585,14 +593,20 @@ export function StatementVarianceCommentaryCard({
         source={aiUsed ? t('commentary.aiSource') : t('commentary.fallbackSource')}
         tag={aiUsed ? 'ai' : 'rule'}
         aside={
-          hasMovers && !aiUsed ? (
+          canTriggerAi ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="min-h-11 max-w-full whitespace-normal text-left"
               loading={commentaryQuery.isFetching}
-              onClick={() => setRequestedFingerprint(fingerprint)}
+              onClick={() => {
+                if (optedInForScope) {
+                  void commentaryQuery.refetch();
+                } else {
+                  setRequestedFingerprint(fingerprint);
+                }
+              }}
               data-testid="statement-commentary-ai-trigger"
             >
               {t('commentary.generateAi')}

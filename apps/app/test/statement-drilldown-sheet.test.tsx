@@ -661,7 +661,7 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     const triggerBtn = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
     expect(triggerBtn).not.toBeNull();
     await act(async () => {
-      triggerBtn?.click();
+      triggerBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flushAsync();
     expect(testState.commentaryCalls).toHaveLength(1);
@@ -674,21 +674,137 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     expect(container.querySelector('[data-testid="statement-variance-commentary"]')?.getAttribute('data-ai-mode')).toBe('fallback');
     expect(collectVisibleText(container)).not.toContain('nhờ doanh số bán hàng tăng');
 
-    // 4. AI off / budget capped fallback: displays deterministic summary + status note cleanly.
+    // 4. Transient AI busy state -> user can retry with another click and transition to AI mode.
+    testState.commentaryHandler = async () => ({
+      ai: 'busy',
+      headline: 'Hệ thống bận, dùng tổng hợp sổ cái.',
+      highlights: ['B02 mã 01 biến động +120.000.000 VND.'],
+      fallback: true,
+    });
+    const triggerBtnB = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
+    expect(triggerBtnB).not.toBeNull();
+    await act(async () => {
+      triggerBtnB?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    expect(testState.commentaryCalls).toHaveLength(2);
+    expect(container.querySelector('[data-testid="statement-variance-commentary"]')?.getAttribute('data-ai-mode')).toBe('fallback');
+    expect(collectVisibleText(container)).toContain('đang bận');
+
+    // Retry after busy -> refetches and displays AI commentary.
+    testState.commentaryHandler = async () => ({
+      ai: 'used',
+      headline: 'Bản tóm tắt AI sau khi thử lại.',
+      highlights: ['B02 mã 01 tăng 120.000.000 VND (+60,00%).'],
+      fallback: false,
+    });
+    const retryBtn = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+    expect(testState.commentaryCalls).toHaveLength(3);
+    expect(container.querySelector('[data-testid="statement-variance-commentary"]')?.getAttribute('data-ai-mode')).toBe('ai');
+    expect(collectVisibleText(container)).toContain('Bản tóm tắt AI sau khi thử lại.');
+
+    // 5. AI off fallback on a fresh period scope -> displays deterministic summary + status note and hides trigger.
+    await renderCard({ legalEntityId: ENTITY_B, period: '2026-10' });
     testState.commentaryHandler = async () => ({
       ai: 'off',
       headline: 'Bản tổng hợp trực tiếp khi AI tắt.',
       highlights: ['B02 mã 01 biến động +120.000.000 VND.'],
       fallback: true,
     });
-    const triggerBtnB = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
+    const triggerOff = container.querySelector('[data-testid="statement-commentary-ai-trigger"]');
+    expect(triggerOff).not.toBeNull();
     await act(async () => {
-      triggerBtnB?.click();
+      triggerOff?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flushAsync();
-    expect(testState.commentaryCalls).toHaveLength(2);
+    expect(testState.commentaryCalls).toHaveLength(4);
     expect(container.querySelector('[data-testid="statement-variance-commentary"]')?.getAttribute('data-ai-mode')).toBe('fallback');
     expect(collectVisibleText(container)).toContain('AI đang tắt');
+    expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).toBeNull();
+  });
+
+  it('supports B01 drilldown with compareToDate only (start-of-year balance) and renders prior & delta KPIs', async () => {
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    testState.drilldownHandler = async () => ({
+      legalEntityId: ENTITY_A,
+      regime: 'tt133',
+      statement: 'b01',
+      lineCode: '110',
+      lineLabel: 'Tiền và các khoản tương đương tiền',
+      fromDate: '2026-09-01',
+      toDate: '2026-09-30',
+      compareFromDate: null,
+      compareToDate: '2025-12-31',
+      lineTotal: {
+        current: '120000000',
+        prior: '80000000',
+        deltaVnd: '40000000',
+        deltaPct: '50.00',
+        direction: 'up',
+      },
+      accounts: [
+        {
+          accountCode: '1121',
+          accountName: 'Tiền Việt Nam',
+          current: '120000000',
+          prior: '80000000',
+          deltaVnd: '40000000',
+          deltaPct: '50.00',
+          direction: 'up',
+        },
+      ],
+      vouchers: [],
+      truncated: false,
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <StatementDrilldownSheet
+              open
+              onClose={() => undefined}
+              slug="demo-org"
+              period="2026-09"
+              legalEntityId={ENTITY_A}
+              sheetId="drilldown-b01-test"
+              target={{
+                statement: 'b01',
+                lineCode: '110',
+                lineLabel: 'Tiền và các khoản tương đương tiền',
+                fromDate: '2026-09-01',
+                toDate: '2026-09-30',
+                compareToDate: '2025-12-31',
+                compareLabel: 'Số đầu năm (31/12/2025)',
+              }}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(testState.drilldownCalls).toHaveLength(1);
+    expect(testState.drilldownCalls[0]).toMatchObject({
+      statement: 'b01',
+      lineCode: '110',
+      toDate: '2026-09-30',
+      compareToDate: '2025-12-31',
+    });
+    expect(testState.drilldownCalls[0]?.compareFromDate).toBeUndefined();
+    expect(container.querySelector('[data-testid="statement-drilldown-prior"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="statement-drilldown-delta-vnd"]')).not.toBeNull();
+    expect(collectVisibleText(container)).toContain('+50,00%');
   });
 });
 

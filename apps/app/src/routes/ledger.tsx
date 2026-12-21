@@ -428,7 +428,7 @@ export function StatementTable({
                     type="button"
                     className="flex min-h-11 w-full max-w-full items-center justify-between gap-2 px-3 py-2 text-left text-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                     aria-expanded={isExpanded}
-                    aria-controls={drilldownSheetId}
+                    aria-controls={isExpanded ? drilldownSheetId : undefined}
                     aria-label={t('drilldown.openLineAria', { code: line.code, label: line.label })}
                     data-testid={`statement-row-${statement ?? 'line'}-${line.code}`}
                     onClick={(event) => onLineClick?.(line, event.currentTarget)}
@@ -974,7 +974,7 @@ function Statements({ period }: { period: string }) {
         legalEntityId={entity.legalEntityId}
         target={activeDrilldown}
         sheetId={drilldownSheetId}
-        finalFocus={drilldownTriggerRef}
+        finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
       />
     </div>
   );
