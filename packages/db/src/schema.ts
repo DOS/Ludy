@@ -4359,6 +4359,16 @@ export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
 export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
 export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
 
+export const SIGN_SEAL_MODES = ['self_signed', 'pkcs12', 'csc'] as const;
+export type SignSealMode = (typeof SIGN_SEAL_MODES)[number];
+
+export type SignOrgSealConfigTable = Refine<
+  G.SignOrgSealConfigTable,
+  {
+    mode: Generated<SignSealMode>;
+  }
+>;
+
 export type SignMessagingDeliveryTable = Refine<
   G.SignMessagingDeliveryTable,
   {
@@ -4776,6 +4786,7 @@ type Refined = Tables<{
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
+  'ludy_sign.org_seal_config': SignOrgSealConfigTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;

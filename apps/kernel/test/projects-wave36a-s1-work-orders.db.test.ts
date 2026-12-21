@@ -19,6 +19,7 @@ import {
   zProjectWorkOrderCreateResult,
   zProjectWorkOrderGetResult,
   zProjectWorkOrderListResult,
+  zProjectWorkOrderPublicDeleteAttachmentResult,
   zProjectWorkOrderPublicSubmitResult,
   type ProjectWorkOrderAcceptResult,
   type ProjectWorkOrderCreateResult,
@@ -172,6 +173,8 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
         workOrderTokenSubmits: new RateLimiter({ perMinute: 1000 }),
         workOrderUploads: new RateLimiter({ perMinute: 1000 }),
         workOrderTokenUploads: new RateLimiter({ perMinute: 1000 }),
+        workOrderAttachmentDeletes: new RateLimiter({ perMinute: 1000 }),
+        workOrderTokenAttachmentDeletes: new RateLimiter({ perMinute: 1000 }),
       },
     });
   }
@@ -195,6 +198,27 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
         [WORK_ORDER_TOKEN_HEADER]: headerToken,
       },
       body: JSON.stringify(body),
+    });
+  }
+
+  async function postWorkOrderAttachment(headerToken: string, filename: string, bytes: Uint8Array) {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), filename);
+    return app.request('/api/projects/work-order/attachment', {
+      method: 'POST',
+      headers: {
+        [WORK_ORDER_TOKEN_HEADER]: headerToken,
+      },
+      body: form,
+    });
+  }
+
+  async function deleteWorkOrderAttachment(headerToken: string, attachmentId: string) {
+    return app.request(`/api/projects/work-order/attachments/${attachmentId}`, {
+      method: 'DELETE',
+      headers: {
+        [WORK_ORDER_TOKEN_HEADER]: headerToken,
+      },
     });
   }
 
@@ -949,5 +973,227 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     expect(accNoFin.payableStatus).toBe('manual_recorded');
     expect(accNoFin.financeFallbackReason).toBe('finance_inactive');
     expect(accNoFin.pitReminderRequired).toBe(true);
+  });
+
+  it('allows pending attachment removal with blob cleanup & 5-file cap replenishment, refuses deleting submitted attachments, and aligns project -> work_order lock order (#11080)', async () => {
+    const PDF_BYTES = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+    const created = await rt.execute<ProjectWorkOrderCreateResult>(
+      'projects.work_order.create',
+      {
+        projectId,
+        vendorName: 'Le Van Attachment',
+        vendorKind: 'person',
+        title: 'Thiet ke bo brochure 5 trang',
+        agreedAmount: '3000000',
+        currency: 'VND',
+        vatRate: 'KCT',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const woId = created.workOrder.id;
+    const token = extractToken(created.magicUrl);
+    const tokenHash = tokenSha256(token);
+
+    // Upload 5 pending files -> hits the 5-file pending cap.
+    const uploadedIds: string[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const up = await postWorkOrderAttachment(token, `draft-${i}.pdf`, PDF_BYTES);
+      expect(up.status).toBe(201);
+      uploadedIds.push((await up.json()).attachment.id as string);
+    }
+    expect((await postWorkOrderAttachment(token, 'sixth.pdf', PDF_BYTES)).status).toBe(422);
+
+    const removedId = uploadedIds[2]!;
+    const removedKey = `projects/${orgId}/${removedId}`;
+    expect(store.blobs.has(removedKey)).toBe(true);
+
+    // Remove the 3rd pending file -> 200 { ok: true, id }, strict headers, blob deleted immediately, cleanup queued.
+    const delRes = await deleteWorkOrderAttachment(token, removedId);
+    expect(delRes.status).toBe(200);
+    expect(delRes.headers.get('cache-control')).toBe('no-store');
+    expect(delRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(delRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(delRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(delRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const delBody = await delRes.json();
+    expect(zProjectWorkOrderPublicDeleteAttachmentResult.safeParse(delBody).success).toBe(true);
+    expect(delBody).toEqual({ ok: true, id: removedId });
+    expect(store.blobs.has(removedKey)).toBe(false);
+
+    // DB row removed and AFTER DELETE trigger enqueued async cleanup row as safety net.
+    const cleanupState = await admin(async (c) => {
+      const attCount = await c.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_projects.project_work_order_attachment WHERE org_id = $1 AND id = $2',
+        [orgId, removedId],
+      );
+      const queueCount = await c.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_projects.task_attachment_blob_cleanup WHERE org_id = $1 AND storage_key = $2',
+        [orgId, removedKey],
+      );
+      return { attCount: Number(attCount.rows[0]!.n), queueCount: Number(queueCount.rows[0]!.n) };
+    });
+    expect(cleanupState.attCount).toBe(0);
+    expect(cleanupState.queueCount).toBe(1);
+
+    // Deleting the same attachment again returns 404 PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND.
+    const delAgain = await deleteWorkOrderAttachment(token, removedId);
+    expect(delAgain.status).toBe(404);
+    expect((await delAgain.json()).code).toBe('PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND');
+
+    // Public view reflects 4 pending attachments; uploading a replacement 5th file succeeds cleanly.
+    const viewAfterDel = await (await postWorkOrderView(token)).json();
+    expect(viewAfterDel.attachments).toHaveLength(4);
+    expect(viewAfterDel.attachments.map((a: { id: string }) => a.id)).not.toContain(removedId);
+
+    const replacementUp = await postWorkOrderAttachment(token, 'file-6.pdf', PDF_BYTES);
+    expect(replacementUp.status).toBe(201);
+    const replacementId = (await replacementUp.json()).attachment.id as string;
+
+    // Submit Round 1 with all 5 active attachments (4 original + 1 replacement).
+    const round1Ids = [uploadedIds[0]!, uploadedIds[1]!, uploadedIds[3]!, uploadedIds[4]!, replacementId];
+    const subRes = await postWorkOrderSubmit(token, {
+      claimedAmount: '3000000',
+      deliveryNote: 'Ban giao 5 tep da thay the tep bi sai',
+      attachmentIds: round1Ids,
+    });
+    expect(subRes.status).toBe(201);
+    expect((await subRes.json()).linkedAttachmentIds).toHaveLength(5);
+
+    // While work order is 'submitted', deleting any attachment is refused 409 WORK_ORDER_NOT_SUBMITTABLE.
+    const delWhileSubmitted = await deleteWorkOrderAttachment(token, replacementId);
+    expect(delWhileSubmitted.status).toBe(409);
+    expect((await delWhileSubmitted.json()).code).toBe('WORK_ORDER_NOT_SUBMITTABLE');
+    expect(store.blobs.has(`projects/${orgId}/${replacementId}`)).toBe(true);
+
+    // After revision_requested, deleting an ALREADY-SUBMITTED Round 1 attachment is refused 409 WORK_ORDER_ATTACHMENT_INVALID.
+    await rt.execute<ProjectWorkOrderMutateResult>(
+      'projects.work_order.request_revision',
+      { projectId, workOrderId: woId, decisionNote: 'Can bo sung trang bia' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const delSubmittedAtt = await deleteWorkOrderAttachment(token, replacementId);
+    expect(delSubmittedAtt.status).toBe(409);
+    expect((await delSubmittedAtt.json()).code).toBe('WORK_ORDER_ATTACHMENT_INVALID');
+    expect(store.blobs.has(`projects/${orgId}/${replacementId}`)).toBe(true);
+
+    // Uploading and removing a new Round 2 pending attachment works while preserving Round 1 submitted attachments.
+    const r2Up = await postWorkOrderAttachment(token, 'round2-wrong.pdf', PDF_BYTES);
+    expect(r2Up.status).toBe(201);
+    const r2AttId = (await r2Up.json()).attachment.id as string;
+    const r2Del = await deleteWorkOrderAttachment(token, r2AttId);
+    expect(r2Del.status).toBe(200);
+    expect(store.blobs.has(`projects/${orgId}/${r2AttId}`)).toBe(false);
+    expect(store.blobs.has(`projects/${orgId}/${replacementId}`)).toBe(true);
+
+    // Verify all 3 public write definers acquire FOR SHARE on project before FOR UPDATE on project_work_order.
+    const defs = await admin(async (c) => {
+      const r = await c.query<{ proname: string; def: string }>(
+        `SELECT p.proname, pg_catalog.pg_get_functiondef(p.oid) AS def
+         FROM pg_catalog.pg_proc p
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'ludy_projects'
+           AND p.proname IN (
+             'work_order_public_delete_attachment',
+             'work_order_public_record_attachment',
+             'work_order_public_submit'
+           )`,
+      );
+      return r.rows;
+    });
+    expect(defs).toHaveLength(3);
+    for (const row of defs) {
+      // Strip SQL line comments so lock-order comments do not match the clause search.
+      const codeOnly = row.def.replace(/--[^\n]*/g, '');
+      const projectLockIdx = codeOnly.indexOf('FOR SHARE OF p');
+      const woLockIdx = codeOnly.indexOf('FOR UPDATE');
+      expect(projectLockIdx, `${row.proname} must lock project FOR SHARE`).toBeGreaterThan(-1);
+      expect(woLockIdx, `${row.proname} must lock project_work_order FOR UPDATE`).toBeGreaterThan(projectLockIdx);
+    }
+
+    // Live concurrent lock-order test: hold FOR UPDATE on project (matching projects.work_order.accept),
+    // start public record_attachment and then delete_attachment on a second connection, confirm via
+    // pg_blocking_pids() that conn2 blocks on conn1's project lock (never deadlocks when conn1 then
+    // locks project_work_order FOR UPDATE and commits).
+    const conn1 = new pg.Client({ connectionString: adminUrl });
+    const conn2 = new pg.Client({ connectionString: appUrl });
+    await conn1.connect();
+    await conn2.connect();
+    let pendingCall: Promise<pg.QueryResult<{ result: { status: string } }>> | null = null;
+    try {
+      const [{ rows: pid1Rows }, { rows: pid2Rows }] = await Promise.all([
+        conn1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid'),
+        conn2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid'),
+      ]);
+      const conn1Pid = pid1Rows[0]!.pid;
+      const conn2Pid = pid2Rows[0]!.pid;
+
+      const waitUntilBlockedByConn1 = async () => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const blockers = await admin(async (c) => {
+            const r = await c.query<{ pids: number[] }>(
+              'SELECT pg_catalog.pg_blocking_pids($1::integer) AS pids',
+              [conn2Pid],
+            );
+            return r.rows[0]?.pids ?? [];
+          });
+          if (blockers.includes(conn1Pid)) return true;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        return false;
+      };
+
+      const lockTestAttId = randomUUID();
+      const lockTestKey = `projects/${orgId}/${lockTestAttId}`;
+
+      // 1) Concurrent work_order_public_record_attachment vs project -> project_work_order FOR UPDATE.
+      await conn1.query('BEGIN');
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, projectId],
+      );
+      pendingCall = conn2.query<{ result: { status: string } }>(
+        `SELECT ludy_projects.work_order_public_record_attachment(
+           $1, $2::uuid, 'lock-order.pdf', 'application/pdf', 128, $3, $4, $5
+         ) AS result`,
+        [tokenHash, lockTestAttId, 'a'.repeat(64), lockTestKey, 'b'.repeat(64)],
+      );
+      expect(await waitUntilBlockedByConn1()).toBe(true);
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project_work_order WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, woId],
+      );
+      await conn1.query('COMMIT');
+      const resRecord = await pendingCall;
+      pendingCall = null;
+      expect(resRecord.rows[0]?.result?.status).toBe('ok');
+
+      // 2) Concurrent work_order_public_delete_attachment vs project -> project_work_order FOR UPDATE.
+      await conn1.query('BEGIN');
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, projectId],
+      );
+      pendingCall = conn2.query<{ result: { status: string } }>(
+        'SELECT ludy_projects.work_order_public_delete_attachment($1, $2::uuid) AS result',
+        [tokenHash, lockTestAttId],
+      );
+      expect(await waitUntilBlockedByConn1()).toBe(true);
+      await conn1.query(
+        'SELECT id FROM ludy_projects.project_work_order WHERE org_id = $1 AND id = $2 FOR UPDATE',
+        [orgId, woId],
+      );
+      await conn1.query('COMMIT');
+      const resDelete = await pendingCall;
+      pendingCall = null;
+      expect(resDelete.rows[0]?.result?.status).toBe('ok');
+    } finally {
+      await conn1.query('ROLLBACK').catch(() => {});
+      if (pendingCall) {
+        await pendingCall.catch(() => {});
+      }
+      await conn1.end();
+      await conn2.end();
+    }
   });
 });

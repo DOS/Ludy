@@ -2572,16 +2572,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     );
     await boss.work<SignEnvelopeJob>(
       QUEUES.signPdfSeal,
-      { batchSize: 1, localConcurrency: signConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS },
+      {
+        batchSize: 1,
+        localConcurrency: signConcurrency,
+        pollingIntervalSeconds: EXTRACT_POLL_SECONDS,
+        includeMetadata: true,
+      },
       async ([job]) => {
         if (!job) return;
         const sealPublicUrl = deps.appUrl ?? deps.publicUrl;
+        const jobMeta = job as { retryCount?: number; retryLimit?: number };
+        const retryLimit = typeof jobMeta.retryLimit === 'number' ? jobMeta.retryLimit : SIGN_JOB_RETRY_LIMIT;
+        const finalAttempt = typeof jobMeta.retryCount === 'number' && jobMeta.retryCount >= retryLimit;
         const done = await runSignPdfSealJob(
           {
             workerDb: deps.workerDb,
             runtime: deps.runtime,
             store: deps.store,
             extract: deps.extract,
+            broker: deps.channels?.broker,
+            finalAttempt,
             ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
           },
           job.data,

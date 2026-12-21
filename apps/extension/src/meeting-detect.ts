@@ -14,8 +14,11 @@ export interface DetectedMeeting {
 }
 
 const TITLE_MAX = 200;
+const RAW_TEXT_MAX_LEN = 4096;
 const CONTROL_CHARS = /\p{Cc}+/gu;
 const FORMAT_CHARS = /\p{Cf}+/gu;
+const INVISIBLE_FILLER_CHARS = /[\u034F\u115F\u1160\u2800\u3164\uFFA0]+/g;
+const UNSAFE_URL_CHARS = /[\p{Cc}\p{Cf}\u034F\u115F\u1160\u2800\u3164\uFFA0]/u;
 const LONE_SURROGATE_OR_OBJ_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\uFFFC/g;
 const COMBINING_MARK_RE = /^\p{M}/u;
 const UNREAD_PREFIX_RE = /^\(\d+\+?\)\s+/;
@@ -51,47 +54,42 @@ const RESTRICTED_SCHEMES = new Set([
   'moz-extension:',
 ]);
 
-export function meetingPlatformLabel(platform: MeetingPlatform): string {
-  if (platform === 'google_meet') return 'Google Meet';
-  if (platform === 'zoom') return 'Zoom';
-  return 'Microsoft Teams';
-}
+const isMeetingPlatform = (value: unknown): value is MeetingPlatform =>
+  value === 'google_meet' || value === 'zoom' || value === 'teams';
 
-/** Classifies whether the active browser tab is a recognized call, a capturable web page, a restricted internal page, or unknown. */
-export function diagnoseActiveTabCapture(tab: { url?: string } | null | undefined): ActiveTabCaptureStatus {
-  if (typeof tab?.url !== 'string' || tab.url.trim() === '') return 'unknown';
-  let parsed: URL;
+const readStringProp = (obj: unknown, key: string): string | null => {
+  if (!obj || typeof obj !== 'object') return null;
   try {
-    parsed = new URL(tab.url.trim());
-  } catch {
-    return 'unknown';
-  }
-  const proto = parsed.protocol.toLowerCase();
-  if (RESTRICTED_SCHEMES.has(proto)) return 'restricted';
-  if (proto !== 'https:' && proto !== 'http:') return 'unknown';
-
-  const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
-  if (
-    host === 'chromewebstore.google.com' ||
-    (host === 'chrome.google.com' && (path === '/webstore' || path.startsWith('/webstore/'))) ||
-    (host === 'microsoftedge.microsoft.com' && (path === '/addons' || path.startsWith('/addons/')))
-  ) {
-    return 'restricted';
-  }
-
-  return detectActiveMeetingTab(tab) ? 'meeting' : 'capturable';
-}
-
-/** Identifies an active Google Meet, Zoom Web, or Microsoft Teams call tab from its https URL. */
-export function detectActiveMeetingTab(tab: { url?: string } | null | undefined): DetectedMeeting | null {
-  if (typeof tab?.url !== 'string' || tab.url.trim() === '') return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(tab.url.trim());
+    const val = (obj as Record<string, unknown>)[key];
+    return typeof val === 'string' ? val : null;
   } catch {
     return null;
   }
+};
+
+const readNumberProp = (obj: unknown, key: string): number | null => {
+  if (!obj || typeof obj !== 'object') return null;
+  try {
+    const val = (obj as Record<string, unknown>)[key];
+    return typeof val === 'number' ? val : null;
+  } catch {
+    return null;
+  }
+};
+
+const parseSafeUrl = (rawUrl: string | null): URL | null => {
+  if (rawUrl === null) return null;
+  if (UNSAFE_URL_CHARS.test(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed === '') return null;
+  try {
+    return new URL(trimmed);
+  } catch {
+    return null;
+  }
+};
+
+const detectActiveMeetingFromParsedUrl = (parsed: URL): DetectedMeeting | null => {
   if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
   const host = parsed.hostname.toLowerCase();
   if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
@@ -127,12 +125,47 @@ export function detectActiveMeetingTab(tab: { url?: string } | null | undefined)
   }
 
   return null;
+};
+
+export function meetingPlatformLabel(platform: MeetingPlatform): string {
+  if (platform === 'google_meet') return 'Google Meet';
+  if (platform === 'zoom') return 'Zoom';
+  return 'Microsoft Teams';
+}
+
+/** Classifies whether the active browser tab is a recognized call, a capturable web page, a restricted internal page, or unknown. */
+export function diagnoseActiveTabCapture(tab: { url?: string } | null | undefined): ActiveTabCaptureStatus {
+  const parsed = parseSafeUrl(readStringProp(tab, 'url'));
+  if (!parsed) return 'unknown';
+  const proto = parsed.protocol.toLowerCase();
+  if (RESTRICTED_SCHEMES.has(proto)) return 'restricted';
+  if (proto !== 'https:' && proto !== 'http:') return 'unknown';
+
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  if (
+    host === 'chromewebstore.google.com' ||
+    (host === 'chrome.google.com' && (path === '/webstore' || path.startsWith('/webstore/'))) ||
+    (host === 'microsoftedge.microsoft.com' && (path === '/addons' || path.startsWith('/addons/')))
+  ) {
+    return 'restricted';
+  }
+
+  return detectActiveMeetingFromParsedUrl(parsed) ? 'meeting' : 'capturable';
+}
+
+/** Identifies an active Google Meet, Zoom Web, or Microsoft Teams call tab from its https URL. */
+export function detectActiveMeetingTab(tab: { url?: string } | null | undefined): DetectedMeeting | null {
+  const parsed = parseSafeUrl(readStringProp(tab, 'url'));
+  if (!parsed) return null;
+  return detectActiveMeetingFromParsedUrl(parsed);
 }
 
 const normalizeRoomText = (raw: string): string =>
-  raw
+  (raw.length > RAW_TEXT_MAX_LEN ? raw.slice(0, RAW_TEXT_MAX_LEN) : raw)
     .replace(LONE_SURROGATE_OR_OBJ_RE, '')
     .replace(FORMAT_CHARS, '')
+    .replace(INVISIBLE_FILLER_CHARS, '')
     .replace(CONTROL_CHARS, ' ')
     .normalize('NFC')
     .replace(/\s+/g, ' ')
@@ -183,6 +216,7 @@ const truncateRoomText = (text: string, max: number): string => {
 
 /** Sanitizes and validates an untrusted room title string extracted from a call tab. */
 export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown): string | null {
+  if (!isMeetingPlatform(platform)) return null;
   if (typeof raw !== 'string') return null;
   let text = normalizeRoomText(raw);
   if (text === '') return null;
@@ -211,11 +245,15 @@ export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown)
     return truncateRoomText(text, TITLE_MAX) || null;
   }
 
-  text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
-  if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
-  text = text.replace(/^Meet\s*\|\s*/i, '').trim();
-  if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
-  return truncateRoomText(text, TITLE_MAX) || null;
+  if (platform === 'teams') {
+    text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
+    if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
+    text = text.replace(/^Meet\s*\|\s*/i, '').trim();
+    if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
+    return truncateRoomText(text, TITLE_MAX) || null;
+  }
+
+  return null;
 }
 
 /**
@@ -224,9 +262,14 @@ export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown)
  * Must reference zero outer symbols and return only one bounded plain-text room title (never HTML, chat, or attendees).
  */
 export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null {
+  if (platform !== 'google_meet' && platform !== 'zoom' && platform !== 'teams') return null;
+
   const MAX_LEN = 200;
+  const MAX_RAW_TEXT = 4096;
   const MAX_SCAN_ELEMENTS = 600;
+  const MAX_WALK_NODES = 256;
   const LONE_SURROGATE_OBJ = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\uFFFC/g;
+  const INVISIBLE_FILLER_RE = /[\u034F\u115F\u1160\u2800\u3164\uFFA0]+/g;
   const COMBINING_MARK = /^\p{M}/u;
   const UNREAD_PREFIX = /^\(\d+\+?\)\s+/;
   const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i;
@@ -248,9 +291,10 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
   const HIDDEN_ANCESTOR = '[hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]';
 
   const normalizeText = (raw: string): string =>
-    raw
+    (raw.length > MAX_RAW_TEXT ? raw.slice(0, MAX_RAW_TEXT) : raw)
       .replace(LONE_SURROGATE_OBJ, '')
       .replace(/\p{Cf}+/gu, '')
+      .replace(INVISIBLE_FILLER_RE, '')
       .replace(/\p{Cc}+/gu, ' ')
       .normalize('NFC')
       .replace(/\s+/g, ' ')
@@ -324,11 +368,100 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
       if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_ZOOM.test(text)) return null;
       return truncateSafe(text, MAX_LEN) || null;
     }
-    text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
-    if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
-    text = text.replace(/^Meet\s*\|\s*/i, '').trim();
-    if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
-    return truncateSafe(text, MAX_LEN) || null;
+    if (platform === 'teams') {
+      text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
+      if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
+      text = text.replace(/^Meet\s*\|\s*/i, '').trim();
+      if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
+      return truncateSafe(text, MAX_LEN) || null;
+    }
+    return null;
+  };
+
+  const safeDoc = (): unknown => {
+    try {
+      return typeof document !== 'undefined' ? document : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const safeDocumentTitle = (): string | null => {
+    try {
+      const doc = safeDoc();
+      if (!doc || typeof doc !== 'object') return null;
+      const title = (doc as { title?: unknown }).title;
+      return typeof title === 'string' ? title : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const safeQueryAll = (root: unknown, selector: string): ArrayLike<Element> | Iterable<Element> => {
+    try {
+      if (!root || typeof root !== 'object') return [];
+      const qsa = (root as { querySelectorAll?: (s: string) => unknown }).querySelectorAll;
+      if (typeof qsa !== 'function') return [];
+      const result = qsa.call(root, selector);
+      if (!result || typeof result !== 'object') return [];
+      if (typeof (result as ArrayLike<Element>).length === 'number') {
+        return result as ArrayLike<Element>;
+      }
+      if (typeof (result as Iterable<Element>)[Symbol.iterator] === 'function') {
+        return result as Iterable<Element>;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  };
+
+  const safeListLength = (list: unknown): number | null => {
+    let rawLen: unknown;
+    try {
+      rawLen = (list as ArrayLike<Element>).length;
+    } catch {
+      return 0;
+    }
+    if (typeof rawLen !== 'number') return null;
+    if (!Number.isFinite(rawLen) || rawLen <= 0 || rawLen > 0xffffffff) return 0;
+    return Math.floor(rawLen);
+  };
+
+  const findBounded = (
+    list: ArrayLike<Element> | Iterable<Element>,
+    limit: number,
+    fn: (el: Element) => string | null,
+  ): string | null => {
+    const len = safeListLength(list);
+    if (len !== null) {
+      const end = Math.min(len, limit);
+      for (let i = 0; i < end; i += 1) {
+        let el: Element | undefined;
+        try {
+          el = (list as ArrayLike<Element>)[i];
+        } catch {
+          continue;
+        }
+        if (!el) continue;
+        const match = fn(el);
+        if (match !== null) return match;
+      }
+      return null;
+    }
+    let scanned = 0;
+    try {
+      for (const el of list as Iterable<Element>) {
+        scanned += 1;
+        if (scanned > limit) break;
+        if (!el) continue;
+        const match = fn(el);
+        if (match !== null) return match;
+      }
+    } catch {
+      // Ignore hostile iterators.
+    }
+    return null;
   };
 
   const isVisibleSafe = (el: Element, allowHidden = false): boolean => {
@@ -338,13 +471,14 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
     } catch {
       return false;
     }
-    if (typeof el.closest === 'function') {
-      try {
-        if (el.closest(NOISE_ANCESTOR)) return false;
-        if (!allowHidden && el.closest(HIDDEN_ANCESTOR)) return false;
-      } catch {
-        return false;
+    try {
+      const closestFn = el.closest;
+      if (typeof closestFn === 'function') {
+        if (closestFn.call(el, NOISE_ANCESTOR)) return false;
+        if (!allowHidden && closestFn.call(el, HIDDEN_ANCESTOR)) return false;
       }
+    } catch {
+      return false;
     }
     if (!allowHidden && typeof getComputedStyle === 'function') {
       try {
@@ -371,10 +505,19 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
     } catch {
       return '';
     }
-    if (list && typeof list.length === 'number') {
+    let listLen: unknown;
+    try {
+      listLen = list ? list.length : undefined;
+    } catch {
+      return '';
+    }
+    if (list && typeof listLen === 'number') {
       const chunks: string[] = [];
+      let totalChars = 0;
+      let visitedNodes = 0;
       const walk = (node: { nodeType?: number; textContent?: string | null; childNodes?: ArrayLike<unknown> }, depth: number): void => {
-        if (depth > 8 || chunks.length > 64) return;
+        if (depth > 8 || chunks.length >= 64 || totalChars >= MAX_RAW_TEXT || visitedNodes >= MAX_WALK_NODES) return;
+        visitedNodes += 1;
         let nodeType: number | undefined;
         try {
           nodeType = node.nodeType;
@@ -383,7 +526,14 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
         }
         if (nodeType === 3) {
           try {
-            if (node.textContent) chunks.push(node.textContent);
+            const txt = node.textContent;
+            if (typeof txt === 'string' && txt.length > 0) {
+              const remaining = MAX_RAW_TEXT - totalChars;
+              if (remaining <= 0) return;
+              const slice = txt.length > remaining ? txt.slice(0, remaining) : txt;
+              chunks.push(slice);
+              totalChars += slice.length;
+            }
           } catch {
             // Ignore hostile text nodes.
           }
@@ -401,60 +551,90 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
         } catch {
           return;
         }
-        if (typeof maybeEl.matches === 'function') {
-          try {
-            if (maybeEl.matches(NOISE_ANCESTOR)) return;
-            if (!allowHidden && maybeEl.matches(HIDDEN_ANCESTOR)) return;
-          } catch {
-            return;
-          }
-          if (!allowHidden && typeof getComputedStyle === 'function') {
-            try {
-              const st = getComputedStyle(maybeEl);
-              if (st.display === 'none' || st.visibility === 'hidden') return;
-            } catch {
-              // Ignore synthetic elements without computed styles.
-            }
-          }
-        }
-        let kids: ArrayLike<{ nodeType?: number; textContent?: string | null }> | undefined;
+        let hasMatches = false;
         try {
-          kids = maybeEl.childNodes;
+          const matchesFn = maybeEl.matches;
+          if (typeof matchesFn === 'function') {
+            hasMatches = true;
+            if (matchesFn.call(maybeEl, NOISE_ANCESTOR)) return;
+            if (!allowHidden && matchesFn.call(maybeEl, HIDDEN_ANCESTOR)) return;
+          }
         } catch {
           return;
         }
-        if (kids && typeof kids.length === 'number') {
-          for (let i = 0; i < kids.length; i += 1) {
-            const kid = kids[i];
-            if (kid) walk(kid, depth + 1);
+        if (hasMatches && !allowHidden && typeof getComputedStyle === 'function') {
+          try {
+            const st = getComputedStyle(maybeEl);
+            if (st.display === 'none' || st.visibility === 'hidden') return;
+          } catch {
+            // Ignore synthetic elements without computed styles.
+          }
+        }
+        let kids: ArrayLike<{ nodeType?: number; textContent?: string | null }> | undefined;
+        let kidsLen: unknown;
+        try {
+          kids = maybeEl.childNodes;
+          kidsLen = kids ? kids.length : undefined;
+        } catch {
+          return;
+        }
+        if (kids && typeof kidsLen === 'number' && Number.isFinite(kidsLen) && kidsLen > 0) {
+          const remainingBudget = Math.max(0, MAX_WALK_NODES - visitedNodes);
+          const safeLen = kidsLen > 0xffffffff ? remainingBudget : Math.floor(kidsLen);
+          const bound = Math.min(safeLen, remainingBudget);
+          for (let i = 0; i < bound; i += 1) {
+            if (chunks.length >= 64 || totalChars >= MAX_RAW_TEXT || visitedNodes >= MAX_WALK_NODES) break;
+            let kid: { nodeType?: number; textContent?: string | null } | undefined;
+            try {
+              kid = kids[i];
+            } catch {
+              visitedNodes += 1;
+              continue;
+            }
+            if (kid) {
+              walk(kid, depth + 1);
+            } else {
+              visitedNodes += 1;
+            }
           }
         }
       };
       walk(el as unknown as { nodeType?: number; textContent?: string | null }, 0);
       return chunks.join('');
     }
-    if (typeof anyEl.querySelector === 'function') {
-      try {
-        if (anyEl.querySelector(NOISE_ANCESTOR)) return '';
-        if (!allowHidden && anyEl.querySelector(HIDDEN_ANCESTOR)) return '';
-      } catch {
-        return '';
+    try {
+      const qsFn = anyEl.querySelector;
+      if (typeof qsFn === 'function') {
+        if (qsFn.call(anyEl, NOISE_ANCESTOR)) return '';
+        if (!allowHidden && qsFn.call(anyEl, HIDDEN_ANCESTOR)) return '';
       }
+    } catch {
+      return '';
     }
     try {
-      return anyEl.textContent ?? '';
+      const raw = anyEl.textContent;
+      if (typeof raw !== 'string') return '';
+      return raw.length > MAX_RAW_TEXT ? raw.slice(0, MAX_RAW_TEXT) : raw;
     } catch {
       return '';
     }
   };
 
   const inHeaderOrBar = (el: Element): boolean => {
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
-    if (!Number.isFinite(vh) || vh <= 0 || !Number.isFinite(vw) || vw <= 0 || typeof el.getBoundingClientRect !== 'function') return true;
+    let vh = 0;
+    let vw = 0;
+    try {
+      vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+      vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+    } catch {
+      return true;
+    }
+    if (!Number.isFinite(vh) || vh <= 0 || !Number.isFinite(vw) || vw <= 0) return true;
     let rect: { left: number; top: number; bottom: number; width: number; height: number } | null | undefined;
     try {
-      rect = el.getBoundingClientRect();
+      const getRect = el.getBoundingClientRect;
+      if (typeof getRect !== 'function') return true;
+      rect = getRect.call(el);
     } catch {
       return false;
     }
@@ -493,7 +673,8 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
   const inspectClockCandidate = (el: Element): { title: string; exact: boolean } | null => {
     try {
       const childCount = el.children?.length ?? 0;
-      const shallowRaw = normalizeText(el.textContent ?? '');
+      const rawText = typeof el.textContent === 'string' ? el.textContent : '';
+      const shallowRaw = normalizeText(rawText);
       if (shallowRaw.length > 240) return null;
 
       // 1. Compact bottom-bar container holding adjacent clock + (optional visible or aria-hidden divider) + title sibling nodes.
@@ -562,10 +743,23 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
     endIndexExclusive: number,
     reverse: boolean,
   ): string | null => {
+    if (
+      !Number.isSafeInteger(startIndex) ||
+      !Number.isSafeInteger(endIndexExclusive) ||
+      startIndex < 0 ||
+      endIndexExclusive <= startIndex
+    ) {
+      return null;
+    }
     let best: string | null = null;
     if (reverse) {
       for (let i = endIndexExclusive - 1; i >= startIndex; i -= 1) {
-        const el = list[i];
+        let el: Element | undefined;
+        try {
+          el = list[i];
+        } catch {
+          continue;
+        }
         if (!el) continue;
         const match = inspectClockCandidate(el);
         if (match) {
@@ -575,7 +769,12 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
       }
     } else {
       for (let i = startIndex; i < endIndexExclusive; i += 1) {
-        const el = list[i];
+        let el: Element | undefined;
+        try {
+          el = list[i];
+        } catch {
+          continue;
+        }
         if (!el) continue;
         const match = inspectClockCandidate(el);
         if (match) {
@@ -587,16 +786,16 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
     return best;
   };
 
+  const doc = safeDoc();
+
   if (platform === 'google_meet') {
     for (const attr of ['data-meeting-title', 'data-call-title']) {
-      let attrScanned = 0;
-      for (const el of document.querySelectorAll(`[${attr}]`)) {
-        attrScanned += 1;
-        if (attrScanned > 60) break;
-        if (!isVisibleSafe(el, true)) continue;
+      const attrMatch = findBounded(safeQueryAll(doc, `[${attr}]`), 60, (el) => {
+        if (!isVisibleSafe(el, true)) return null;
         let attrValue: string | null = null;
         try {
-          attrValue = typeof el.getAttribute === 'function' ? el.getAttribute(attr) : null;
+          const getAttr = el.getAttribute;
+          attrValue = typeof getAttr === 'function' ? getAttr.call(el, attr) : null;
         } catch {
           attrValue = null;
         }
@@ -606,101 +805,113 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
           const fromText = clean(readSafeText(el, false));
           if (fromText) return fromText;
         }
-      }
+        return null;
+      });
+      if (attrMatch) return attrMatch;
     }
 
     // 1. Targeted footer/bottom-bar container scan (bounded).
-    let footerBudget = MAX_SCAN_ELEMENTS;
-    let footerContainers = 0;
-    let footerFallback: string | null = null;
-    for (const container of document.querySelectorAll('footer, [role="contentinfo"], [role="toolbar"], [data-call-controls]')) {
-      footerContainers += 1;
-      if (footerContainers > 20 || footerBudget <= 0) break;
-      if (!isVisibleSafe(container, false)) continue;
-      const direct = inspectClockCandidate(container);
-      if (direct) {
-        if (direct.exact) return direct.title;
-        if (!footerFallback) footerFallback = direct.title;
-      }
-      if (typeof container.querySelectorAll === 'function') {
-        const inner = container.querySelectorAll('span, div, p, button');
-        const innerLen = typeof inner.length === 'number' ? inner.length : 0;
+    const footerState: { budget: number; fallback: string | null } = {
+      budget: MAX_SCAN_ELEMENTS,
+      fallback: null,
+    };
+    const footerMatch = findBounded(
+      safeQueryAll(doc, 'footer, [role="contentinfo"], [role="toolbar"], [data-call-controls]'),
+      20,
+      (container) => {
+        if (footerState.budget <= 0) return null;
+        if (!isVisibleSafe(container, false)) return null;
+        const direct = inspectClockCandidate(container);
+        if (direct) {
+          if (direct.exact) return direct.title;
+          if (!footerState.fallback) footerState.fallback = direct.title;
+        }
+        const inner = safeQueryAll(container, 'span, div, p, button');
+        const innerLen = safeListLength(inner) ?? 0;
         if (innerLen > 0) {
-          const sliceCount = Math.min(innerLen, footerBudget);
-          const found = scanClockRange(inner, innerLen - sliceCount, innerLen, true);
-          footerBudget -= sliceCount;
+          const sliceCount = Math.min(innerLen, footerState.budget);
+          const found = scanClockRange(inner as ArrayLike<Element>, innerLen - sliceCount, innerLen, true);
+          footerState.budget -= sliceCount;
           if (found) return found;
         }
-      }
-    }
-    if (footerFallback) return footerFallback;
+        return null;
+      },
+    );
+    if (footerMatch) return footerMatch;
+    if (footerState.fallback) return footerState.fallback;
 
     // 2. Bounded reverse-order tail scan so Meet's bottom control bar is found even on 1,500-3,000+ node DOMs,
     // followed by a bounded head scan if the document exceeds MAX_SCAN_ELEMENTS.
-    const allNodes = document.querySelectorAll('span, div, p, button');
-    if (typeof allNodes.length === 'number') {
-      const len = allNodes.length;
-      const tailStart = Math.max(0, len - MAX_SCAN_ELEMENTS);
-      const fromTail = scanClockRange(allNodes, tailStart, len, true);
-      if (fromTail) return fromTail;
-      if (tailStart > 0) {
-        const headEnd = Math.min(tailStart, MAX_SCAN_ELEMENTS);
-        const fromHead = scanClockRange(allNodes, 0, headEnd, false);
-        if (fromHead) return fromHead;
+    const allNodes = safeQueryAll(doc, 'span, div, p, button');
+    const allLen = safeListLength(allNodes);
+    if (allLen !== null) {
+      if (allLen > 0) {
+        const tailStart = Math.max(0, allLen - MAX_SCAN_ELEMENTS);
+        const fromTail = scanClockRange(allNodes as ArrayLike<Element>, tailStart, allLen, true);
+        if (fromTail) return fromTail;
+        if (tailStart > 0) {
+          const headEnd = Math.min(tailStart, MAX_SCAN_ELEMENTS);
+          const fromHead = scanClockRange(allNodes as ArrayLike<Element>, 0, headEnd, false);
+          if (fromHead) return fromHead;
+        }
       }
     } else {
-      let scanned = 0;
-      let bestFallback: string | null = null;
-      for (const el of allNodes) {
-        scanned += 1;
-        if (scanned > MAX_SCAN_ELEMENTS) break;
+      const scanState: { fallback: string | null } = { fallback: null };
+      const exactMatch = findBounded(allNodes, MAX_SCAN_ELEMENTS, (el) => {
         const match = inspectClockCandidate(el);
         if (match) {
           if (match.exact) return match.title;
-          if (!bestFallback) bestFallback = match.title;
+          if (!scanState.fallback) scanState.fallback = match.title;
         }
-      }
-      if (bestFallback) return bestFallback;
+        return null;
+      });
+      if (exactMatch) return exactMatch;
+      if (scanState.fallback) return scanState.fallback;
     }
 
     // 3. Headings: prefer header/bar headings, while allowing pre-join lobby headings (still excluding NOISE_ANCESTOR).
-    let lobbyHeading: string | null = null;
-    let headingScanned = 0;
-    for (const el of document.querySelectorAll('h1, h2, [role="heading"]')) {
-      headingScanned += 1;
-      if (headingScanned > 60) break;
-      if (!isVisibleSafe(el, false)) continue;
+    const headingState: { lobby: string | null } = { lobby: null };
+    const headerHeading = findBounded(safeQueryAll(doc, 'h1, h2, [role="heading"]'), 60, (el) => {
+      if (!isVisibleSafe(el, false)) return null;
       const candidate = clean(readSafeText(el, false));
-      if (!candidate) continue;
+      if (!candidate) return null;
       if (inHeaderOrBar(el)) return candidate;
-      if (!lobbyHeading) lobbyHeading = candidate;
-    }
-    if (lobbyHeading) return lobbyHeading;
+      if (!headingState.lobby) headingState.lobby = candidate;
+      return null;
+    });
+    if (headerHeading) return headerHeading;
+    if (headingState.lobby) return headingState.lobby;
 
-    return clean(document.title);
+    return clean(safeDocumentTitle());
   }
 
   if (platform === 'zoom') {
-    let zoomScanned = 0;
-    for (const el of document.querySelectorAll('[data-testid="meeting-topic"], .meeting-topic, #meeting-topic, [class*="meeting-info"] h1, [class*="meeting-info"] h2, h1, h2, [role="heading"]')) {
-      zoomScanned += 1;
-      if (zoomScanned > 60) break;
-      if (!isVisibleSafe(el, false)) continue;
-      const candidate = clean(readSafeText(el, false));
-      if (candidate) return candidate;
-    }
-    return clean(document.title);
+    const zoomMatch = findBounded(
+      safeQueryAll(doc, '[data-testid="meeting-topic"], .meeting-topic, #meeting-topic, [class*="meeting-info"] h1, [class*="meeting-info"] h2, h1, h2, [role="heading"]'),
+      60,
+      (el) => {
+        if (!isVisibleSafe(el, false)) return null;
+        return clean(readSafeText(el, false));
+      },
+    );
+    if (zoomMatch) return zoomMatch;
+    return clean(safeDocumentTitle());
   }
 
-  let teamsScanned = 0;
-  for (const el of document.querySelectorAll('[data-tid="call-title"], [data-tid="meeting-title"], [data-tid="meeting-header-title"], [data-tid="title"], h1, h2, [role="heading"]')) {
-    teamsScanned += 1;
-    if (teamsScanned > 60) break;
-    if (!isVisibleSafe(el, false)) continue;
-    const candidate = clean(readSafeText(el, false));
-    if (candidate) return candidate;
+  if (platform === 'teams') {
+    const teamsMatch = findBounded(
+      safeQueryAll(doc, '[data-tid="call-title"], [data-tid="meeting-title"], [data-tid="meeting-header-title"], [data-tid="title"], h1, h2, [role="heading"]'),
+      60,
+      (el) => {
+        if (!isVisibleSafe(el, false)) return null;
+        return clean(readSafeText(el, false));
+      },
+    );
+    if (teamsMatch) return teamsMatch;
+    return clean(safeDocumentTitle());
   }
-  return clean(document.title);
+
+  return null;
 }
 
 export interface LiveTitleExtractionApis {
@@ -715,13 +926,11 @@ export interface LiveTitleExtractionApis {
 }
 
 /** Maps a detected meeting tab URL to its single pinned optional host permission pattern. */
-export function requiredHostOriginForDetected(detected: DetectedMeeting): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(detected.url);
-  } catch {
-    return null;
-  }
+export function requiredHostOriginForDetected(detected: DetectedMeeting | null | undefined): string | null {
+  const platform = readStringProp(detected, 'platform');
+  if (!isMeetingPlatform(platform)) return null;
+  const parsed = parseSafeUrl(readStringProp(detected, 'url'));
+  if (!parsed) return null;
   if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
     return null;
   }
@@ -729,13 +938,13 @@ export function requiredHostOriginForDetected(detected: DetectedMeeting): string
   if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
 
   let origin: string | null = null;
-  if (detected.platform === 'google_meet' && host === 'meet.google.com') {
+  if (platform === 'google_meet' && host === 'meet.google.com') {
     origin = 'https://meet.google.com/*';
-  } else if (detected.platform === 'zoom' && (host === 'zoom.us' || host.endsWith('.zoom.us'))) {
+  } else if (platform === 'zoom' && (host === 'zoom.us' || host.endsWith('.zoom.us'))) {
     origin = 'https://*.zoom.us/*';
-  } else if (detected.platform === 'teams' && host === 'teams.microsoft.com') {
+  } else if (platform === 'teams' && host === 'teams.microsoft.com') {
     origin = 'https://teams.microsoft.com/*';
-  } else if (detected.platform === 'teams' && host === 'teams.live.com') {
+  } else if (platform === 'teams' && host === 'teams.live.com') {
     origin = 'https://teams.live.com/*';
   }
   if (!origin || !(MEETINGS_OPTIONAL_HOST_PERMISSIONS as readonly string[]).includes(origin)) {
@@ -750,8 +959,9 @@ export async function extractLiveMeetingTitle(
   apis: LiveTitleExtractionApis | null | undefined,
 ): Promise<string | null> {
   const detected = detectActiveMeetingTab(tab);
-  const tabId = tab?.id;
-  if (!detected || typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId < 0 || !apis || typeof apis !== 'object') {
+  if (!detected) return null;
+  const tabId = readNumberProp(tab, 'id');
+  if (tabId === null || !Number.isInteger(tabId) || tabId < 0 || !apis || typeof apis !== 'object') {
     return null;
   }
 
@@ -767,7 +977,14 @@ export async function extractLiveMeetingTitle(
   } catch {
     return null;
   }
-  if (!scriptingApi || !permissionsApi || typeof executeScript !== 'function' || typeof contains !== 'function') {
+  if (
+    !scriptingApi ||
+    typeof scriptingApi !== 'object' ||
+    !permissionsApi ||
+    typeof permissionsApi !== 'object' ||
+    typeof executeScript !== 'function' ||
+    typeof contains !== 'function'
+  ) {
     return null;
   }
 
@@ -792,8 +1009,11 @@ export async function extractLiveMeetingTitle(
       func: scrapeLiveMeetingTitle,
       args: [detected.platform],
     });
-    if (!Array.isArray(results)) return null;
-    return cleanExtractedRoomTitle(detected.platform, results[0]?.result);
+    if (!Array.isArray(results) || results.length === 0) return null;
+    const first: unknown = results[0];
+    if (!first || typeof first !== 'object') return null;
+    const rawResult = (first as { result?: unknown }).result;
+    return cleanExtractedRoomTitle(detected.platform, rawResult);
   } catch {
     return null;
   }
