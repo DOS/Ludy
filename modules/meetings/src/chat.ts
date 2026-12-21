@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   CHAT_CHANNELS_MAX,
+  CHAT_LABEL_MAX,
   CHAT_POSTS_PER_MEETING_PER_DAY,
   buildChatMessage,
   chatMessageCanonical,
@@ -49,35 +50,169 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockFollowup } from './followup-erase.ts';
-import { meetingFacts, publishedFacts } from './followup.ts';
-import { recorderMeeting } from './results.ts';
-import { lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { publishedFacts } from './followup.ts';
+import { dayText, vnDay } from './retention.ts';
+import { lockMeeting } from './transcript.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 type Trx = QueryContext['trx'];
 
-// The message and the key of the facts it was built from. The key digests the published result (its id and time, so a result shared again or unpublished is a different key) with the title and the
-// language and day the message states.
-async function messageOf(trx: Trx, orgId: string, meetingId: string): Promise<{ message: ChatMessage; key: string }> {
-  const published = await publishedFacts(trx, orgId, meetingId);
-  const { lang, day } = await meetingFacts(trx, orgId, meetingId);
-  const row = await trx.selectFrom('ludy_meetings.meeting').select('title').where('org_id', '=', orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
-  const message = buildChatMessage({ lang, title: row.title, day, facts: published.facts });
-  return { message, key: sha256Hex(JSON.stringify([published.key, message.title, message.lang, message.day])) };
-}
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
 
-export const chatTextHash = (message: ChatMessage): string => sha256Hex(chatMessageCanonical(message));
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const INLINE_BREAK_WS_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+// Strip Unicode control (\p{Cc}), format/bidi/zero-width (\p{Cf}), tag chars (U+E0000..U+E007F), and U+034F (CGJ, kept outside [...] for lint).
+const UNSAFE_LABEL_RE = /(?:[\p{Cc}\p{Cf}\u{e0000}-\u{e007f}]|\u034f)+/gu;
 
+export const CHAT_CHANNEL_LOCK_PREFIX = 'meetings.chat_channel';
+export const CHAT_POST_LOCK_PREFIX = 'meetings.chat';
+
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can post its minutes');
 const staleChat = () => new DomainError('STALE_CHAT', 409, 'Biên bản của cuộc họp đã thay đổi từ lúc bạn mở hộp gửi; hãy mở lại để xem nội dung mới');
 const systemOnly = (ctx: { actor: { type: string } }, what: string) => {
   if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, `Only a system actor may ${what}`);
 };
 
+function isValidClockDate(value: Date): boolean {
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext (`ctx.now`) and QueryContext (`new Date()` fallback). */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidClockDate(ctx.now) ? ctx.now : new Date();
+}
+
+/** Canonical lowercase UUID normalizer preventing uppercase/mixed-case bypasses on string comparisons and return values. */
+export function normalizeUuid(id: string): string {
+  return id.trim().toLowerCase();
+}
+
+/** Require a direct authenticated user actor, rejecting system/agent actors and delegated MCP grants. */
+export function directUserOf(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  const userId = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+  if (userId === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  return normalizeUuid(userId);
+}
+
+/**
+ * Strips lone surrogates, control/format/bidi/zero-width/line-separator characters, collapses inline whitespace,
+ * normalizes Vietnamese text to NFC, and rejects empty/invisible-only or over-limit labels with INVALID (422).
+ */
+export function normalizeChannelLabel(raw: string): string {
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(INLINE_BREAK_WS_RE, ' ')
+    .replace(UNSAFE_LABEL_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned === '') {
+    throw new DomainError('INVALID', 422, 'Tên kênh nhận biên bản không được để trống');
+  }
+  if (Array.from(cleaned).length > CHAT_LABEL_MAX) {
+    throw new DomainError('INVALID', 422, `Tên kênh nhận biên bản tối đa ${CHAT_LABEL_MAX} ký tự`);
+  }
+  return cleaned;
+}
+
+function clampNonNegativeInt(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n));
+}
+
+function toIsoTimestamp(raw: unknown): string | null {
+  if (raw instanceof Date) {
+    return Number.isFinite(raw.getTime()) ? raw.toISOString() : null;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+  }
+  return null;
+}
+
+/** Canonical case-folded advisory lock key serializing org-scoped chat channel mutations. */
+export function chatChannelLockKey(orgId: string): string {
+  return `${CHAT_CHANNEL_LOCK_PREFIX}:${orgId.trim().toLowerCase()}`;
+}
+
+async function lockChatChannels(trx: Trx, orgId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${chatChannelLockKey(orgId)}, 0))`.execute(trx);
+}
+
+/** Canonical case-folded advisory lock key serializing per-meeting chat posts. */
+export function chatPostLockKey(orgId: string, meetingId: string): string {
+  return `${CHAT_POST_LOCK_PREFIX}:${orgId.trim().toLowerCase()}:${meetingId.trim().toLowerCase()}`;
+}
+
 // One post per meeting at a time, and the day's count read under the same lock, so two clicks cannot both pass the limit or both queue. Held to the end of the transaction.
 async function lockChat(ctx: { trx: Trx; orgId: string }, meetingId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.chat:${ctx.orgId}:${meetingId.toLowerCase()}`}, 0))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${chatPostLockKey(ctx.orgId, meetingId)}, 0))`.execute(ctx.trx);
 }
+
+// Loads meeting metadata under caller RLS without row locks, failing closed with 404 MEETING_NOT_FOUND
+// when unreadable, deleted, or past its text retention date relative to `now`.
+async function openChatMeeting(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined },
+  meetingId: string,
+  now = clockNow(ctx),
+): Promise<{ id: string; recorder_user_id: string }> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(now))) {
+    throw notFound();
+  }
+  return { id: meeting.id, recorder_user_id: meeting.recorder_user_id };
+}
+
+async function lockMeetingForRecorder(ctx: CommandContext, meetingId: string, userId: string, now: Date): Promise<void> {
+  try {
+    await lockMeeting(ctx.trx, ctx.orgId, meetingId);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+      // FOR NO KEY UPDATE evaluates meeting_update RLS (recorder_user_id = ctx_user_id()).
+      // Re-read unlocked to distinguish a concurrent recorder transfer (403) from deletion or expiry (404).
+      const readable = await openChatMeeting(ctx, meetingId, now);
+      if (normalizeUuid(readable.recorder_user_id) !== userId) throw recorderOnly();
+    }
+    throw error;
+  }
+}
+
+// The message and the key of the facts it was built from. The key digests the published result (its id and time, so a result shared again or unpublished is a different key) with the title and the
+// language and day the message states.
+async function messageOf(trx: Trx, orgId: string, meetingId: string): Promise<{ message: ChatMessage; key: string }> {
+  const published = await publishedFacts(trx, orgId, meetingId);
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['title', 'language', 'started_at', 'created_at'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!row) throw notFound();
+  const lang = row.language === 'en' ? 'en' : 'vi';
+  const day = vnDay(row.started_at ?? row.created_at);
+  const message = buildChatMessage({ lang, title: row.title, day, facts: published.facts });
+  return { message, key: sha256Hex(JSON.stringify([published.key, message.title, message.lang, message.day])) };
+}
+
+export const chatTextHash = (message: ChatMessage): string => sha256Hex(chatMessageCanonical(message));
 
 // ---------------------------------------------------------------------------
 // Channels
@@ -87,14 +222,24 @@ export const chatChannels = defineQuery({
   input: zChatEmpty,
   access: EDITORS,
   handler: async (ctx): Promise<ChatChannelList> => {
+    directUserOf(ctx.actor);
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.chat_channel')
       .select(['id', 'kind', 'label', 'host', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at')
       .orderBy('id')
+      .limit(CHAT_CHANNELS_MAX)
       .execute();
-    return zChatChannelList.parse({ channels: rows.map((r) => ({ id: r.id, kind: r.kind, label: r.label, host: r.host, createdAt: r.created_at.toISOString() })) });
+    return zChatChannelList.parse({
+      channels: rows.map((r) => ({
+        id: normalizeUuid(r.id),
+        kind: r.kind,
+        label: r.label,
+        host: r.host,
+        createdAt: toIsoTimestamp(r.created_at) ?? '',
+      })),
+    });
   },
 });
 
@@ -106,30 +251,48 @@ export const chatChannelSave = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   handler: async (ctx, input): Promise<ChatChannelSaved> => {
-    const userId = userOf(ctx.actor);
-    const existing = await ctx.trx.selectFrom('ludy_meetings.chat_channel').select(['id', 'kind']).where('org_id', '=', ctx.orgId).where('id', '=', input.id).forUpdate().executeTakeFirst();
+    const userId = directUserOf(ctx.actor);
+    const channelId = normalizeUuid(input.id);
+    const label = normalizeChannelLabel(input.label);
+    const now = clockNow(ctx);
+    // Serialize channel saves/removals per org so concurrent inserts cannot exceed CHAT_CHANNELS_MAX or collide on duplicate IDs.
+    await lockChatChannels(ctx.trx, ctx.orgId);
+    const existing = await ctx.trx
+      .selectFrom('ludy_meetings.chat_channel')
+      .select(['id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', channelId)
+      .forUpdate()
+      .executeTakeFirst();
     if (existing && existing.kind !== input.kind) throw new DomainError('CHAT_KIND_FIXED', 409, 'Không đổi được loại kênh; hãy thêm một kênh mới');
     if (!existing) {
-      const count = await ctx.trx.selectFrom('ludy_meetings.chat_channel').select(sql<string>`count(*)`.as('n')).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-      if (Number(count.n) >= CHAT_CHANNELS_MAX) throw new DomainError('CHAT_CHANNELS_LIMIT', 422, `Tối đa ${CHAT_CHANNELS_MAX} kênh nhận biên bản`);
-      await ctx.trx.insertInto('ludy_meetings.chat_channel').values({ org_id: ctx.orgId, id: input.id, kind: input.kind, label: input.label, host: input.host, created_by: userId }).execute();
+      const count = await ctx.trx
+        .selectFrom('ludy_meetings.chat_channel')
+        .select(sql<string>`count(*)::text`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow();
+      if (clampNonNegativeInt(count.n) >= CHAT_CHANNELS_MAX) throw new DomainError('CHAT_CHANNELS_LIMIT', 422, `Tối đa ${CHAT_CHANNELS_MAX} kênh nhận biên bản`);
+      await ctx.trx
+        .insertInto('ludy_meetings.chat_channel')
+        .values({ org_id: ctx.orgId, id: channelId, kind: input.kind, label, host: input.host, created_by: userId, created_at: now, updated_at: now })
+        .execute();
     } else {
       await ctx.trx
         .updateTable('ludy_meetings.chat_channel')
-        .set({ label: input.label, host: input.host, created_by: userId, updated_at: sql<Date>`pg_catalog.now()` })
+        .set({ label, host: input.host, created_by: userId, updated_at: now })
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.id)
+        .where('id', '=', channelId)
         .execute();
     }
     try {
-      await sql`SELECT ludy_meetings.chat_target_put(${input.id}::uuid, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64'))`.execute(ctx.trx);
+      await sql`SELECT ludy_meetings.chat_target_put(${channelId}::uuid, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64'))`.execute(ctx.trx);
     } catch (error) {
       if (error instanceof Error && /CREDENTIAL_FORBIDDEN/.test(error.message)) throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thêm được kênh nhận biên bản');
       throw error;
     }
     // Ids and the kind: no address, no label.
-    ctx.audit({ channelId: input.id, kind: input.kind, created: !existing });
-    return zChatChannelSaved.parse({ id: input.id, kind: input.kind, label: input.label, host: input.host });
+    ctx.audit({ channelId, kind: input.kind, created: !existing });
+    return zChatChannelSaved.parse({ id: channelId, kind: input.kind, label, host: input.host });
   },
 });
 
@@ -142,55 +305,133 @@ export const chatChannelRemove = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   handler: async (ctx, input) => {
-    const removed = await ctx.trx.deleteFrom('ludy_meetings.chat_channel').where('org_id', '=', ctx.orgId).where('id', '=', input.id).returning('id').execute();
+    directUserOf(ctx.actor);
+    const channelId = normalizeUuid(input.id);
+    await lockChatChannels(ctx.trx, ctx.orgId);
+    const removed = await ctx.trx.deleteFrom('ludy_meetings.chat_channel').where('org_id', '=', ctx.orgId).where('id', '=', channelId).returning('id').execute();
     if (removed.length === 0) throw new DomainError('CHAT_CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh này');
-    ctx.audit({ channelId: input.id });
-    return zChatChannelRemoved.parse({ id: input.id });
+    ctx.audit({ channelId });
+    return zChatChannelRemoved.parse({ id: channelId });
   },
 });
 
 // ---------------------------------------------------------------------------
 // The dialog and the click
 // ---------------------------------------------------------------------------
-interface PostRow {
+export interface ChannelPostSummaryRow {
   channel_id: string;
   state: string;
-  created_at: Date;
+  created_at: Date | string;
+  needs_tick: boolean;
 }
 
-// How the recorder's newest post of this meeting to each channel stands, and whether a repeat needs the tick: any earlier post that went or may have gone, whatever the newest one did (the
-// command counts every earlier post). A queued post is `busy`; one dropped (its channel or its text no longer stood) put nothing in the channel, so it reads as failed.
-function lastOf(posts: readonly PostRow[], channelId: string): { last: ChatPreviewChannel['last']; at: Date | null; needsTick: boolean } {
-  const mine = posts.filter((p) => p.channel_id === channelId);
-  const row = mine[0];
-  const needsTick = mine.some((p) => p.state === 'sent' || p.state === 'ambiguous');
-  if (!row) return { last: 'none', at: null, needsTick };
-  const last = row.state === 'queued' ? 'busy' : row.state === 'dropped' ? 'failed' : (row.state as ChatPreviewChannel['last']);
-  return { last, at: row.created_at, needsTick };
+export interface ChannelPostSummary {
+  last: ChatPreviewChannel['last'];
+  lastAt: string | null;
+  needsTick: boolean;
 }
 
-// Posts of the caller's own for this meeting, newest first (row security shows the recorder their own and nobody else's).
-async function postsOf(trx: Trx, orgId: string, meetingId: string): Promise<PostRow[]> {
-  return trx
-    .selectFrom('ludy_meetings.chat_post')
-    .select(['channel_id', 'state', 'created_at'])
-    .where('org_id', '=', orgId)
-    .where('meeting_id', '=', meetingId)
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .execute();
+/** Maps a stored chat_post state to the preview channel summary state (queued -> busy, dropped -> failed). */
+export function previewLastOfState(state: string): ChatPreviewChannel['last'] {
+  if (state === 'queued') return 'busy';
+  if (state === 'dropped') return 'failed';
+  if (state === 'sent' || state === 'ambiguous' || state === 'failed') return state;
+  return 'failed';
 }
 
-async function postsLast24h(trx: Trx, orgId: string, meetingId: string): Promise<number> {
+/** Indexes bounded SQL per-channel summary rows by canonical lowercase channel UUID. */
+export function buildChannelSummaryMap(rows: readonly ChannelPostSummaryRow[]): Map<string, ChannelPostSummary> {
+  const byChannel = new Map<string, ChannelPostSummary>();
+  for (const row of rows) {
+    const channelId = normalizeUuid(row.channel_id);
+    if (byChannel.has(channelId)) continue;
+    byChannel.set(channelId, {
+      last: previewLastOfState(row.state),
+      lastAt: toIsoTimestamp(row.created_at),
+      needsTick: row.needs_tick === true,
+    });
+  }
+  return byChannel;
+}
+
+// Bounded per-channel summary for this recorder's meeting posts: newest post via DISTINCT ON (channel_id) and whether any post reached the channel (sent or ambiguous).
+async function channelSummariesOf(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  channelIds: readonly string[],
+): Promise<Map<string, ChannelPostSummary>> {
+  if (channelIds.length === 0) return new Map();
+  const boundedIds = [...new Set(channelIds.map(normalizeUuid))].slice(0, CHAT_CHANNELS_MAX);
+  const { rows } = await sql<ChannelPostSummaryRow>`
+    WITH latest AS (
+      SELECT DISTINCT ON (channel_id)
+        channel_id,
+        state,
+        created_at
+      FROM ludy_meetings.chat_post
+      WHERE org_id = ${orgId}::uuid
+        AND meeting_id = ${meetingId}::uuid
+        AND user_id = ${userId}::uuid
+        AND channel_id = ANY(${sql.val(boundedIds)}::uuid[])
+      ORDER BY channel_id, created_at DESC, id DESC
+    ),
+    reached AS (
+      SELECT DISTINCT channel_id
+      FROM ludy_meetings.chat_post
+      WHERE org_id = ${orgId}::uuid
+        AND meeting_id = ${meetingId}::uuid
+        AND user_id = ${userId}::uuid
+        AND channel_id = ANY(${sql.val(boundedIds)}::uuid[])
+        AND state IN ('sent', 'ambiguous')
+    )
+    SELECT
+      l.channel_id,
+      l.state,
+      l.created_at,
+      (r.channel_id IS NOT NULL) AS needs_tick
+    FROM latest l
+    LEFT JOIN reached r ON r.channel_id = l.channel_id
+    LIMIT ${CHAT_CHANNELS_MAX}
+  `.execute(trx);
+  return buildChannelSummaryMap(rows);
+}
+
+// Channel-scoped aggregate counts for chatPost: queued rows (busy gate) and sent/ambiguous rows (repeat-confirmation gate).
+async function channelPostCounts(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+  channelId: string,
+  userId: string,
+): Promise<{ queued: number; reached: number }> {
   const row = await trx
     .selectFrom('ludy_meetings.chat_post')
-    .select(sql<string>`count(*)`.as('n'))
+    .select([
+      sql<string>`count(*) filter (where state = 'queued')::text`.as('queued'),
+      sql<string>`count(*) filter (where state in ('sent', 'ambiguous'))::text`.as('reached'),
+    ])
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
-    .where('state', 'in', ['queued', 'sent', 'ambiguous'])
-    .where(sql<boolean>`created_at > pg_catalog.now() - interval '24 hours'`)
+    .where('channel_id', '=', channelId)
+    .where('user_id', '=', userId)
     .executeTakeFirstOrThrow();
-  return Number(row.n);
+  return { queued: clampNonNegativeInt(row.queued), reached: clampNonNegativeInt(row.reached) };
+}
+
+async function postsLast24h(trx: Trx, orgId: string, meetingId: string, userId: string, now: Date): Promise<number> {
+  const cutoff = new Date(now.getTime() - DAY_MS);
+  const row = await trx
+    .selectFrom('ludy_meetings.chat_post')
+    .select(sql<string>`count(*)::text`.as('n'))
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('user_id', '=', userId)
+    .where('state', 'in', ['queued', 'sent', 'ambiguous'])
+    .where('created_at', '>', cutoff)
+    .executeTakeFirstOrThrow();
+  return clampNonNegativeInt(row.n);
 }
 
 export const chatPreview = defineQuery({
@@ -199,26 +440,51 @@ export const chatPreview = defineQuery({
   access: EDITORS,
   // The message is the meeting's text, so a read of it leaves an audit row naming the meeting.
   sensitive: true,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: normalizeUuid(input.meetingId) }),
   handler: async (ctx, input): Promise<ChatPreview> => {
-    const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can post its minutes');
-    const { message, key } = await messageOf(ctx.trx, ctx.orgId, input.meetingId);
-    const channels = await ctx.trx.selectFrom('ludy_meetings.chat_channel').select(['id', 'kind', 'label', 'host']).where('org_id', '=', ctx.orgId).orderBy('created_at').orderBy('id').execute();
-    const posts = await postsOf(ctx.trx, ctx.orgId, input.meetingId);
+    const userId = directUserOf(ctx.actor);
+    const meetingId = normalizeUuid(input.meetingId);
+    const now = clockNow(ctx);
+    const meeting = await openChatMeeting(ctx, meetingId, now);
+    if (normalizeUuid(meeting.recorder_user_id) !== userId) throw recorderOnly();
+    const { message, key } = await messageOf(ctx.trx, ctx.orgId, meetingId);
+    const channels = await ctx.trx
+      .selectFrom('ludy_meetings.chat_channel')
+      .select(['id', 'kind', 'label', 'host'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(CHAT_CHANNELS_MAX)
+      .execute();
+    const summaries = await channelSummariesOf(
+      ctx.trx,
+      ctx.orgId,
+      meetingId,
+      userId,
+      channels.map((c) => normalizeUuid(c.id)),
+    );
+    const usedLast24h = await postsLast24h(ctx.trx, ctx.orgId, meetingId, userId, now);
     return zChatPreview.parse({
-      meetingId: input.meetingId,
+      meetingId,
       factsKey: key,
       message,
       tooLong: chatMessageTooLong(message),
       // The route puts the address in (it holds the app's URL); the module has none.
       link: null,
       channels: channels.map((c): ChatPreviewChannel => {
-        const { last, at, needsTick } = lastOf(posts, c.id);
-        return { id: c.id, kind: c.kind, label: c.label, host: c.host, last, lastAt: at ? at.toISOString() : null, needsTick };
+        const channelId = normalizeUuid(c.id);
+        const summary = summaries.get(channelId);
+        return {
+          id: channelId,
+          kind: c.kind as ChatPreviewChannel['kind'],
+          label: c.label,
+          host: c.host,
+          last: summary ? summary.last : 'none',
+          lastAt: summary ? summary.lastAt : null,
+          needsTick: summary ? summary.needsTick : false,
+        };
       }),
-      postsLeft: Math.max(0, CHAT_POSTS_PER_MEETING_PER_DAY - (await postsLast24h(ctx.trx, ctx.orgId, input.meetingId))),
+      postsLeft: Math.max(0, CHAT_POSTS_PER_MEETING_PER_DAY - usedLast24h),
     });
   },
 });
@@ -232,51 +498,66 @@ export const chatPost = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: EDITORS,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: normalizeUuid(input.meetingId) }),
   handler: async (ctx: CommandContext, input): Promise<ChatPosted> => {
-    const { userId } = await recorderMeeting(ctx, input.meetingId, 'post its minutes');
+    const userId = directUserOf(ctx.actor);
+    const meetingId = normalizeUuid(input.meetingId);
+    const channelId = normalizeUuid(input.channelId);
+    const now = clockNow(ctx);
+    const preMeeting = await openChatMeeting(ctx, meetingId, now);
+    if (normalizeUuid(preMeeting.recorder_user_id) !== userId) throw recorderOnly();
     // The locks of the follow-up send (#5923), in the same order: the follow-up lock a redaction takes (it drops what is queued under it), then the meeting row, so a redaction running at the same moment has
     // committed before the facts are read below (a changed text is refused as STALE_CHAT) and its drop has seen every post this one makes (#7588). An erasure takes the meeting rows first and only tries the
     // follow-up lock: while a post holds it, the erasure answers the retryable PERSONAL_DATA_BUSY and rolls back, and its retry drops the post the click committed. Either way no committed post outlives the erasure with the old text.
-    await lockFollowup(ctx, input.meetingId);
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    await lockChat(ctx, input.meetingId);
-    const { message, key } = await messageOf(ctx.trx, ctx.orgId, input.meetingId);
+    await lockFollowup(ctx, meetingId);
+    await lockMeetingForRecorder(ctx, meetingId, userId, now);
+    await lockChat(ctx, meetingId);
+    // Re-check retention and recorder ownership after acquiring locks.
+    const lockedMeeting = await openChatMeeting(ctx, meetingId, now);
+    if (normalizeUuid(lockedMeeting.recorder_user_id) !== userId) throw recorderOnly();
+    const { message, key } = await messageOf(ctx.trx, ctx.orgId, meetingId);
     if (key !== input.factsKey) throw staleChat();
     if (chatMessageTooLong(message)) throw new DomainError('CHAT_MESSAGE_TOO_LONG', 422, 'Biên bản quá dài để gửi vào kênh; hãy rút gọn tóm tắt rồi chia sẻ lại');
-    const channel = await ctx.trx.selectFrom('ludy_meetings.chat_channel').select(['kind', 'created_by']).where('org_id', '=', ctx.orgId).where('id', '=', input.channelId).executeTakeFirst();
+    // Lock the channel FOR SHARE after lockFollowup -> lockMeeting -> lockChat so a concurrent channel removal waits rather than racing mid-enqueue.
+    const channel = await ctx.trx
+      .selectFrom('ludy_meetings.chat_channel')
+      .select(['kind', 'created_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', channelId)
+      .forShare()
+      .executeTakeFirst();
     if (!channel) throw new DomainError('CHAT_CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh này');
     // The address belongs to the member who saved it: while they are not an owner or admin any more, nothing is posted to it (the database checks again, and also that they are not disabled).
     const saver = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('role').where('org_id', '=', ctx.orgId).where('user_id', '=', channel.created_by).executeTakeFirst();
     if (!saver || (saver.role !== 'owner' && saver.role !== 'admin')) {
       throw new DomainError('CHAT_CHANNEL_OWNER_LEFT', 409, 'Người đã thêm kênh này không còn là chủ sở hữu hoặc quản trị viên; hãy nhờ chủ sở hữu hoặc quản trị viên dán lại địa chỉ');
     }
-    if ((await postsLast24h(ctx.trx, ctx.orgId, input.meetingId)) >= CHAT_POSTS_PER_MEETING_PER_DAY) {
+    if ((await postsLast24h(ctx.trx, ctx.orgId, meetingId, userId, now)) >= CHAT_POSTS_PER_MEETING_PER_DAY) {
       throw new DomainError('CHAT_LIMIT', 429, `Cuộc họp này đã gửi biên bản ${CHAT_POSTS_PER_MEETING_PER_DAY} lần trong 24 giờ qua; hãy thử lại sau`);
     }
-    const posts = (await postsOf(ctx.trx, ctx.orgId, input.meetingId)).filter((p) => p.channel_id === input.channelId);
-    if (posts.some((p) => p.state === 'queued')) throw new DomainError('CHAT_POST_BUSY', 409, 'Biên bản đang chờ được gửi vào kênh này; hãy đợi một chút');
+    const { queued, reached } = await channelPostCounts(ctx.trx, ctx.orgId, meetingId, channelId, userId);
+    if (queued > 0) throw new DomainError('CHAT_POST_BUSY', 409, 'Biên bản đang chờ được gửi vào kênh này; hãy đợi một chút');
     // A post that went, or may have gone (sent, ambiguous), needs the recorder's tick to be repeated; one that failed or was dropped put nothing in the channel.
-    const reachedChannel = posts.filter((p) => p.state === 'sent' || p.state === 'ambiguous');
-    if (reachedChannel.length > 0 && !input.confirmRepeat) {
-      throw new DomainError('CHAT_ALREADY_POSTED', 409, 'Biên bản này đã được gửi (hoặc có thể đã được gửi) vào kênh này; gửi lại cần xác nhận', undefined, { audit: { repeats: reachedChannel.length } });
+    if (reached > 0 && !input.confirmRepeat) {
+      throw new DomainError('CHAT_ALREADY_POSTED', 409, 'Biên bản này đã được gửi (hoặc có thể đã được gửi) vào kênh này; gửi lại cần xác nhận', undefined, { audit: { repeats: reached } });
     }
     const inserted = await ctx.trx
       .insertInto('ludy_meetings.chat_post')
-      .values({ org_id: ctx.orgId, meeting_id: input.meetingId, channel_id: input.channelId, user_id: userId, facts_key: key, text_hash: chatTextHash(message) })
+      .values({ org_id: ctx.orgId, meeting_id: meetingId, channel_id: channelId, user_id: userId, facts_key: key, text_hash: chatTextHash(message) })
       .returning('id')
       .executeTakeFirstOrThrow();
+    const postId = normalizeUuid(inserted.id);
     // The message, kept only while the post is queued (the database deletes it when the post settles). The database refuses a body that does not fit, and a channel that no longer stands.
     const body: ChatBody = { ...message, link: input.link };
     try {
-      await sql`SELECT ludy_meetings.chat_post_enqueue(${inserted.id}::uuid, ${JSON.stringify(body)}::jsonb)`.execute(ctx.trx);
+      await sql`SELECT ludy_meetings.chat_post_enqueue(${postId}::uuid, ${JSON.stringify(body)}::jsonb)`.execute(ctx.trx);
     } catch (error) {
       if (error instanceof Error && /CHAT_POST_NOT_FOUND/.test(error.message)) throw new DomainError('CHAT_CHANNEL_OWNER_LEFT', 409, 'Người đã thêm kênh này không còn là chủ sở hữu hoặc quản trị viên; hãy nhờ chủ sở hữu hoặc quản trị viên dán lại địa chỉ');
       throw error;
     }
     // Ids and counts: no word of the message, no address.
-    ctx.audit({ meetingId: input.meetingId, channelId: input.channelId, postId: inserted.id, kind: channel.kind, repeated: reachedChannel.length });
-    return zChatPosted.parse({ postId: inserted.id, state: 'queued' });
+    ctx.audit({ meetingId, channelId, postId, kind: channel.kind, repeated: reached });
+    return zChatPosted.parse({ postId, state: 'queued' });
   },
 });
 
@@ -286,18 +567,26 @@ export const chatStatus = defineQuery({
   input: zChatStatusInput,
   access: EDITORS,
   handler: async (ctx, input): Promise<ChatStatus> => {
-    userOf(ctx.actor);
+    const userId = directUserOf(ctx.actor);
+    const meetingId = normalizeUuid(input.meetingId);
+    const channelId = normalizeUuid(input.channelId);
+    const now = clockNow(ctx);
+    const meeting = await openChatMeeting(ctx, meetingId, now);
+    if (normalizeUuid(meeting.recorder_user_id) !== userId) throw recorderOnly();
     const row = await ctx.trx
       .selectFrom('ludy_meetings.chat_post')
       .select(['state', 'code', 'http_status', 'created_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('channel_id', '=', input.channelId)
+      .where('meeting_id', '=', meetingId)
+      .where('channel_id', '=', channelId)
+      .where('user_id', '=', userId)
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(1)
       .executeTakeFirst();
-    return zChatStatus.parse(row ? { state: row.state, code: row.code, httpStatus: row.http_status, at: row.created_at.toISOString() } : { state: 'none', code: null, httpStatus: null, at: null });
+    return zChatStatus.parse(
+      row ? { state: row.state, code: row.code, httpStatus: row.http_status, at: toIsoTimestamp(row.created_at) } : { state: 'none', code: null, httpStatus: null, at: null },
+    );
   },
 });
 
@@ -311,10 +600,11 @@ export const chatDelivery = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<ChatDeliveryRow | null> => {
     systemOnly(ctx, 'read a queued post');
+    const postId = normalizeUuid(input.id);
     const { rows } = await sql<{ id: string; channel_id: string; kind: ChatDeliveryRow['kind']; status: ChatDeliveryRow['status']; body: ChatBody | null; attempts: number }>`
-      SELECT id, channel_id, kind, status, body, attempts FROM ludy_meetings.chat_post_get(${ctx.orgId}::uuid, ${input.id}::uuid)`.execute(ctx.trx);
+      SELECT id, channel_id, kind, status, body, attempts FROM ludy_meetings.chat_post_get(${ctx.orgId}::uuid, ${postId}::uuid)`.execute(ctx.trx);
     const r = rows[0];
-    return r ? { id: r.id, channelId: r.channel_id, kind: r.kind, status: r.status, body: r.body, attempts: r.attempts } : null;
+    return r ? { id: normalizeUuid(r.id), channelId: normalizeUuid(r.channel_id), kind: r.kind, status: r.status, body: r.body, attempts: r.attempts } : null;
   },
 });
 
@@ -326,7 +616,8 @@ export const chatTarget = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<ChatTarget | null> => {
     systemOnly(ctx, 'read the address of a channel');
-    const { rows } = await sql<{ key_id: string; envelope: Buffer }>`SELECT key_id, envelope FROM ludy_meetings.chat_target_get(${input.channelId}::uuid)`.execute(ctx.trx);
+    const channelId = normalizeUuid(input.channelId);
+    const { rows } = await sql<{ key_id: string; envelope: Buffer }>`SELECT key_id, envelope FROM ludy_meetings.chat_target_get(${channelId}::uuid)`.execute(ctx.trx);
     const r = rows[0];
     return r ? zChatTarget.parse({ keyId: r.key_id, envelope: Buffer.from(r.envelope).toString('base64') }) : null;
   },
@@ -341,8 +632,9 @@ export const chatQueued = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     systemOnly(ctx, 'note a hand-over');
-    const { rows } = await sql<{ ok: boolean }>`SELECT ludy_meetings.chat_touch(${input.id}::uuid) AS ok`.execute(ctx.trx);
-    return { id: input.id, queued: rows[0]?.ok === true };
+    const postId = normalizeUuid(input.id);
+    const { rows } = await sql<{ ok: boolean }>`SELECT ludy_meetings.chat_touch(${postId}::uuid) AS ok`.execute(ctx.trx);
+    return { id: postId, queued: rows[0]?.ok === true };
   },
 });
 
@@ -355,10 +647,11 @@ export const chatRecord = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     systemOnly(ctx, 'record the outcome of a post');
-    const { rows } = await sql<{ ok: boolean }>`SELECT ludy_meetings.chat_record(${input.id}::uuid, ${input.outcome}, ${input.httpStatus}::int, ${input.code}) AS ok`.execute(ctx.trx);
+    const postId = normalizeUuid(input.id);
+    const { rows } = await sql<{ ok: boolean }>`SELECT ludy_meetings.chat_record(${postId}::uuid, ${input.outcome}, ${input.httpStatus}::int, ${input.code}) AS ok`.execute(ctx.trx);
     // Ids, the outcome and a fixed code: no address, no word of the message.
-    ctx.audit({ postId: input.id, outcome: input.outcome, status: input.httpStatus, code: input.code });
-    return { id: input.id, recorded: rows[0]?.ok === true };
+    ctx.audit({ postId, outcome: input.outcome, status: input.httpStatus, code: input.code });
+    return { id: postId, recorded: rows[0]?.ok === true };
   },
 });
 
@@ -372,10 +665,11 @@ export const chatReseal = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     systemOnly(ctx, 'reseal the address of a channel');
+    const channelId = normalizeUuid(input.channelId);
     const { rows } = await sql<{ ok: boolean }>`
-      SELECT ludy_meetings.chat_target_reseal(${input.channelId}::uuid, ${input.fromKeyId}, ${input.fromSha256}, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64')) AS ok`.execute(ctx.trx);
-    ctx.audit({ channelId: input.channelId, keyId: input.keyId });
-    return { channelId: input.channelId, resealed: rows[0]?.ok === true };
+      SELECT ludy_meetings.chat_target_reseal(${channelId}::uuid, ${input.fromKeyId}, ${input.fromSha256}, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64')) AS ok`.execute(ctx.trx);
+    ctx.audit({ channelId, keyId: input.keyId });
+    return { channelId, resealed: rows[0]?.ok === true };
   },
 });
 
