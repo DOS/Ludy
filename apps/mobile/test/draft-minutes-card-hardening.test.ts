@@ -128,7 +128,10 @@ const runtimeHarness = vi.hoisted(() => {
     boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
     listeners,
     reportKernelError: vi.fn(),
-    clearScope: vi.fn(async () => undefined),
+    clearScope: vi.fn(
+      async (_params?: { serverUrl: string; orgSlug: string; userId?: string | null }) =>
+        undefined,
+    ),
     emitSessionChange() {
       for (const listener of Array.from(listeners)) {
         listener();
@@ -498,11 +501,11 @@ function findBannerWrapperForText(
     }
     if (!isValidElement(cur)) return;
     const el = cur as ReactElement<Record<string, unknown>>;
-    if (el.type === stubComponents.Banner && findBodyText(el, text)) {
+    if ((el.type as unknown) === stubComponents.Banner && findBodyText(el, text)) {
       found = parentView;
       return;
     }
-    const nextParent = el.type === stubComponents.View ? el : parentView;
+    const nextParent = (el.type as unknown) === stubComponents.View ? el : parentView;
     const props = el.props as Record<string, unknown>;
     if ('children' in props) {
       visit(props['children'] as ReactNode, nextParent);

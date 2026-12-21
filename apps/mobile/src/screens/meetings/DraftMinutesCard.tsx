@@ -84,7 +84,13 @@ function isStrippedInvisibleOrControl(code: number): boolean {
     (code >= 0x7f && code <= 0x9f) ||
     code === 0x00ad ||
     code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
     code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
     code === 0x115f ||
     code === 0x1160 ||
     (code >= 0x180b && code <= 0x180e) ||
@@ -107,13 +113,16 @@ function isStrippedSurrogatePair(high: number, low: number): boolean {
   if (high === 0xd834) {
     return low >= 0xdd73 && low <= 0xdd7a;
   }
+  if (high === 0xd804) {
+    return low === 0xdcbd || low === 0xdccd;
+  }
   return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
 }
 
 /**
  * Strips C0/C1 controls, bidi/invisible/format chars, Unicode tags, and lone UTF-16 surrogates
- * using a Hermes-safe UTF-16 code-unit loop (no regex lookbehinds), folds line breaks/whitespace
- * into single spaces, and NFC-normalizes Vietnamese diacritics (#11071).
+ * using a Hermes-safe UTF-16 code-unit loop (no regex lookbehinds or ES2018 \p{...} escapes),
+ * folds line breaks/whitespace into single spaces, and NFC-normalizes Vietnamese diacritics (#11071).
  */
 export function sanitizeDisplayLine(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
@@ -144,11 +153,7 @@ export function sanitizeDisplayLine(raw: unknown): string {
     }
     out += raw.charAt(i);
   }
-  return out
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return out.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 export interface RefreshedMeetingDraftState {
