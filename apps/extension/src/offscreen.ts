@@ -2,9 +2,14 @@
 // The offscreen document: it holds the capture, because a service worker cannot (ADR-0047 point 10). It answers only the
 // background worker's messages and reports the elapsed time once a second for the REC badge.
 import { startCapture, type Running } from './capture-run.ts';
-import { isOwnSender, parseCaptureStart, type Lost, type OffscreenMessage, type PauseReply, type StartReply, type StopReply, type Tick } from './messages.ts';
+import { isOwnSender, parseCaptureStart, type CaptureStart, type Lost, type PauseReply, type StartReply, type StopReply, type Tick } from './messages.ts';
 
-const LOST_TITLE_CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const LOST_TITLE_MAX_CODE_POINTS = 200;
+// Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}, including \u200B-\u200D, \uFEFF, \u2060, \u00AD),
+// lone UTF-16 surrogates (\p{Cs}), combining grapheme joiner (\u034F), Mongolian vowel separator (\u180E),
+// line/paragraph separators (\u2028-\u2029), interlinear annotations (\uFFF9-\uFFFB), and Unicode Tags (\u{E0000}-\u{E007F}).
+const LOST_TITLE_DISALLOWED_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
+const LOST_TITLE_GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 let current: Running | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
@@ -34,13 +39,56 @@ function hasRuntimeContext(): boolean {
   }
 }
 
-export function sanitizeLostTitle(raw: string): string {
-  return raw
-    .toWellFormed()
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function sanitizeNonNegativeNumber(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback;
+  return value === 0 ? 0 : value;
+}
+
+function codePointCountExceeds(text: string, limit: number): boolean {
+  let count = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
+    count += 1;
+    if (count > limit) return true;
+  }
+  return false;
+}
+
+function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
+    count += 1;
+  }
+  return count;
+}
+
+export function sanitizeLostTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(LOST_TITLE_CONTROL_OR_BIDI_RE, '')
-    .replace(/\s+/g, ' ')
+    .replace(LOST_TITLE_DISALLOWED_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
     .trim();
+  if (!codePointCountExceeds(cleaned, LOST_TITLE_MAX_CODE_POINTS)) return cleaned;
+  let result = '';
+  let usedCodePoints = 0;
+  for (const { segment } of LOST_TITLE_GRAPHEME_SEGMENTER.segment(cleaned)) {
+    const segCodePoints = countCodePoints(segment);
+    if (usedCodePoints + segCodePoints > LOST_TITLE_MAX_CODE_POINTS) break;
+    result += segment;
+    usedCodePoints += segCodePoints;
+  }
+  return result.trim();
 }
 
 function safeIsPaused(running: Running): boolean {
@@ -98,13 +146,23 @@ function enqueuePauseOperation(action: 'pause' | 'resume'): Promise<PauseReply> 
         if (current !== target || stopping !== null || seq !== pauseSeq) {
           return { ok: false, reason: 'idle' };
         }
-        return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs };
+        return {
+          ok: true,
+          paused: res.paused === true,
+          elapsedMs: sanitizeNonNegativeNumber(res.elapsedMs, 0),
+        };
       }
       const res = target.resume ? await target.resume() : { paused: false, elapsedMs: target.elapsedMs(), resumedAt: Date.now() };
       if (current !== target || stopping !== null || seq !== pauseSeq) {
         return { ok: false, reason: 'idle' };
       }
-      return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs, resumedAt: res.resumedAt };
+      const fallbackResumedAt = sanitizeNonNegativeNumber(Date.now(), 0);
+      return {
+        ok: true,
+        paused: res.paused === true,
+        elapsedMs: sanitizeNonNegativeNumber(res.elapsedMs, 0),
+        resumedAt: sanitizeNonNegativeNumber(res.resumedAt, fallbackResumedAt),
+      };
     } catch {
       if (current !== target || stopping !== null || seq !== pauseSeq) {
         return { ok: false, reason: 'idle' };
@@ -125,13 +183,19 @@ function enqueuePauseOperation(action: 'pause' | 'resume'): Promise<PauseReply> 
   return resultPromise;
 }
 
-chrome.runtime.onMessage.addListener((raw, sender, respond) => {
-  // Only this extension's own worker commands the capture.
-  if (!isOwnSender(sender, chrome.runtime?.id)) return undefined;
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
-  const message = raw as Partial<OffscreenMessage> & { type?: string };
-  if (message.target !== 'offscreen') return undefined;
-  if (message.type === 'capture-status') {
+function handleMessage(raw: unknown, sender: unknown, respond: (response?: unknown) => void): boolean | undefined {
+  let type: unknown;
+  try {
+    // Only this extension's own worker commands the capture.
+    const ownId = typeof chrome !== 'undefined' ? chrome.runtime?.id : undefined;
+    if (!isOwnSender(sender, ownId)) return undefined;
+    if (!isPlainObject(raw)) return undefined;
+    if (readOwn(raw, 'target') !== 'offscreen') return undefined;
+    type = readOwn(raw, 'type');
+  } catch {
+    return undefined;
+  }
+  if (type === 'capture-status') {
     const activeRunning = current ?? failedStop;
     safeRespond(respond, {
       active: activeRunning !== null || startPromise !== null || stopping !== null,
@@ -139,8 +203,13 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     });
     return undefined;
   }
-  if (message.type === 'capture-start') {
-    const command = parseCaptureStart(raw);
+  if (type === 'capture-start') {
+    let command: CaptureStart | null = null;
+    try {
+      command = parseCaptureStart(raw);
+    } catch {
+      command = null;
+    }
     if (!command) {
       safeRespond(respond, { ok: false, reason: 'invalid' } satisfies StartReply);
       return undefined;
@@ -180,7 +249,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
         // A recording that ends without the member's click (A1, #3159): what was saved is uploaded with the reason code, and the
         // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
         running.onLost((reason) => {
-          if ((current !== running && failedStop !== running) || stopping !== null) return;
+          if (lostClaimed || (current !== running && failedStop !== running) || stopping !== null) return;
           lostClaimed = true;
           current = null;
           failedStop = null;
@@ -216,11 +285,13 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
           if (!settled) stopping = task;
           void task.catch(() => undefined);
         });
-        if (current === running && stopping === null) {
+        // Preserve #9996/#10053 reply contracts (background.ts binds meetingId before 'lost' and capture-stop awaits pendingStart),
+        // while guaranteeing no ticker ever starts when lostClaimed fired synchronously or stopping is already active.
+        if (!lostClaimed && current === running && stopping === null) {
           clearTicker();
           ticker = setInterval(() => {
             try {
-              if (current !== running || stopping !== null || !hasRuntimeContext()) {
+              if (lostClaimed || current !== running || stopping !== null || !hasRuntimeContext()) {
                 clearTicker();
                 return;
               }
@@ -261,21 +332,21 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     startPromise = settledStart;
     return true;
   }
-  if (message.type === 'capture-pause') {
+  if (type === 'capture-pause') {
     void enqueuePauseOperation('pause').then(
       (reply) => safeRespond(respond, reply),
       () => safeRespond(respond, { ok: false, reason: 'error' } satisfies PauseReply),
     );
     return true;
   }
-  if (message.type === 'capture-resume') {
+  if (type === 'capture-resume') {
     void enqueuePauseOperation('resume').then(
       (reply) => safeRespond(respond, reply),
       () => safeRespond(respond, { ok: false, reason: 'error' } satisfies PauseReply),
     );
     return true;
   }
-  if (message.type === 'capture-stop') {
+  if (type === 'capture-stop') {
     void (async (): Promise<StopReply> => {
       if (stopping) return stopping;
       const pendingStart = startPromise;
@@ -318,4 +389,6 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     return true;
   }
   return undefined;
-});
+}
+
+chrome.runtime.onMessage.addListener(handleMessage);
