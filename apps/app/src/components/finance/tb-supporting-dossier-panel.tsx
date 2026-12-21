@@ -510,7 +510,7 @@ export function TbSupportingDossierPanel({
   );
 
   const ai = useAiAvailability('finance', { enabled: ready });
-  const aiAllowed = ai.status !== 'off' && ai.status !== 'budgetStop';
+  const aiAllowed = ai.status === 'ready';
   const readinessBase = orpc.financeMonthEnd.taxAuditDossierReadiness.queryOptions({
     input: {
       ...previewInput,
@@ -523,6 +523,7 @@ export function TbSupportingDossierPanel({
     queryKey: [...readinessBase.queryKey, previewDigest] as const,
     enabled: ready && previewDigest !== null && aiAllowed,
     staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 

@@ -9037,3 +9037,121 @@ export const zSignCaMisaVerifyOtpInput = z.strictObject({
   challengeId: z.string().trim().min(1).max(128).optional(),
 });
 export type SignCaMisaVerifyOtpInput = z.infer<typeof zSignCaMisaVerifyOtpInput>;
+
+// Wave 37A-1 (Slice 103, #11263): 10 offline Vietnam SME starter templates + sign.template.list_starters & install_starter.
+export const SIGN_VN_SME_STARTER_KEYS = [
+  'service_agreement',
+  'nda_mutual',
+  'quote_order',
+  'acceptance_handover',
+  'office_lease',
+  'freelancer_contract',
+  'renewal_addendum',
+  'liquidation_minutes',
+  'goods_purchase',
+  'corporate_poa',
+] as const;
+export type SignVnSmeStarterKey = (typeof SIGN_VN_SME_STARTER_KEYS)[number];
+export const zSignVnSmeStarterKey = z.enum(SIGN_VN_SME_STARTER_KEYS);
+
+export const SIGN_VN_SME_STARTER_CATEGORIES = [
+  'commercial',
+  'confidentiality',
+  'sales',
+  'handover',
+  'lease',
+  'freelance',
+  'amendment',
+  'corporate',
+] as const;
+export type SignVnSmeStarterCategory = (typeof SIGN_VN_SME_STARTER_CATEGORIES)[number];
+export const zSignVnSmeStarterCategory = z.enum(SIGN_VN_SME_STARTER_CATEGORIES);
+
+export const SIGN_VN_SME_VARIABLE_SOURCE_HINTS = [
+  'org_name',
+  'org_tax_code',
+  'org_address',
+  'org_representative',
+  'crm_company',
+  'crm_contact',
+  'crm_tax_code',
+  'crm_address',
+  'today',
+  'manual',
+] as const;
+export type SignVnSmeVariableSourceHint = (typeof SIGN_VN_SME_VARIABLE_SOURCE_HINTS)[number];
+
+export const zSignVnSmeStarterVariable = z.strictObject({
+  key: z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN),
+  labelVi: z.string().min(1).max(160),
+  labelEn: z.string().min(1).max(160),
+  required: z.boolean(),
+  example: z.string().max(240),
+  sourceHint: z.enum(SIGN_VN_SME_VARIABLE_SOURCE_HINTS),
+});
+export type SignVnSmeStarterVariable = z.infer<typeof zSignVnSmeStarterVariable>;
+
+export const zSignVnSmeStarterItem = z.strictObject({
+  key: zSignVnSmeStarterKey,
+  title: z.string().min(1).max(200),
+  titleEn: z.string().min(1).max(200),
+  category: zSignVnSmeStarterCategory,
+  description: z.string().min(1).max(500),
+  descriptionEn: z.string().min(1).max(500),
+  legalBasis: z.string().min(1).max(240),
+  disclaimerVi: z.string().min(1).max(600),
+  disclaimerEn: z.string().min(1).max(600),
+  drafterKind: zSignStarterTemplateKind,
+  variableCount: z.number().int().min(1),
+  fieldCount: z.number().int().min(1),
+  roleCount: z.number().int().min(1),
+  variables: z.array(zSignVnSmeStarterVariable),
+});
+export type SignVnSmeStarterItem = z.infer<typeof zSignVnSmeStarterItem>;
+
+export const zSignTemplateListStartersInput = z.strictObject({
+  category: zSignVnSmeStarterCategory.optional(),
+});
+export type SignTemplateListStartersInput = z.infer<typeof zSignTemplateListStartersInput>;
+
+export const zSignTemplateListStartersResult = z.strictObject({
+  items: z.array(zSignVnSmeStarterItem),
+});
+export type SignTemplateListStartersResult = z.infer<typeof zSignTemplateListStartersResult>;
+
+export const zSignStarterVariableValues = z
+  .record(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN), z.string().max(1000))
+  .refine((obj) => Object.keys(obj).length <= 40, 'At most 40 starter variable values are allowed');
+
+export const zSignTemplateInstallStarterCommandInput = z.strictObject({
+  key: zSignVnSmeStarterKey,
+  sourceFileId: zId,
+  title: z.string().trim().min(1).max(300).optional(),
+  variableValues: zSignStarterVariableValues.optional(),
+  status: z.enum(['draft', 'active']).optional(),
+});
+export type SignTemplateInstallStarterCommandInput = z.infer<typeof zSignTemplateInstallStarterCommandInput>;
+
+export const zSignTemplateInstallStarterRpcInput = z.strictObject({
+  key: zSignVnSmeStarterKey,
+  title: z.string().trim().min(1).max(300).optional(),
+  variableValues: zSignStarterVariableValues.optional(),
+  status: z.enum(['draft', 'active']).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignTemplateInstallStarterRpcInput = z.infer<typeof zSignTemplateInstallStarterRpcInput>;
+
+export const zSignTemplateInstallStarterCommandResult = z.strictObject({
+  templateId: zId,
+  starterKey: zSignVnSmeStarterKey,
+  title: z.string(),
+  sourceFileId: zId,
+  version: z.number().int(),
+  rolesCount: z.number().int().min(1),
+  fieldsCount: z.number().int().min(1),
+  pageCount: z.number().int().min(1),
+  variableCount: z.number().int().min(1),
+  blankVariables: z.array(z.string()),
+  blankClauses: z.array(z.string()),
+});
+export type SignTemplateInstallStarterCommandResult = z.infer<typeof zSignTemplateInstallStarterCommandResult>;

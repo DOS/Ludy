@@ -11,7 +11,11 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CONTACT_PAGE_MAX,
+  FILTER_MAX_CONDITIONS,
+  PARTY_BULK_MAX,
   PARTY_LIFECYCLE_STAGES,
+  PARTY_TAG_MAX_LENGTH,
   TARGET_ACCOUNT_TIERS,
   type Contact,
   type CrmHygieneBatchItem,
@@ -23,6 +27,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -35,13 +40,20 @@ import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
+import { ContactBulkBar, buildContactCsvLabels } from '../components/contact-bulk-bar.tsx';
 import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
-import { DataTable, Empty, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
+import {
+  CONTACT_CSV_FILTERED_MAX,
+  buildContactsCsv,
+  contactsCsvFilename,
+  downloadContactsCsv,
+} from '../lib/contact-csv-export.ts';
 import {
   isPartyViewVisibleForKind,
   normalizeCrmViewId,
@@ -127,6 +139,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const kind = mode === 'companies' ? ('organization' as const) : ('person' as const);
   const screen: CrmViewScreen = mode === 'companies' ? 'companies' : 'contacts';
   const t = useTranslations('contacts');
+  const common = useTranslations('common');
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canManageConnectors = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -211,12 +224,50 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [adding, setAdding] = useState(false);
   const [section, setSection] = useState<'list' | 'enrichment'>('list');
   const [enrichmentMounted, setEnrichmentMounted] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportRunIdRef = useRef(0);
+  const exportNoticeRef = useRef<HTMLDivElement>(null);
+  const shouldFocusExportNoticeRef = useRef(false);
+  useEffect(
+    () => () => {
+      exportRunIdRef.current += 1;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (shouldFocusExportNoticeRef.current && exportNotice !== null) {
+      shouldFocusExportNoticeRef.current = false;
+      exportNoticeRef.current?.focus();
+    }
+  }, [exportNotice]);
   const filters: FilterAst = contactFilterToAst(bar);
-  // The search waits for a pause in typing; the rest of the bar applies at once.
+  // The search and tag inputs wait for a pause in typing; the rest of the bar applies at once.
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
-  const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm });
+  const tagTerm = useDebounced((bar.tag ?? '').trim(), SEARCH_PAUSE_MS);
+  const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm, tag: tagTerm });
+  // Screen-implicit `kind` counts toward FILTER_MAX_CONDITIONS: never silently drop user filters when the limit is hit.
+  const maxUserFilters = FILTER_MAX_CONDITIONS - 1;
+  const tooManyFilters = filters.all.length > maxUserFilters;
+  const appliedTooManyFilters = applied.all.length > maxUserFilters;
   // What is asked of the server: the bar's conditions and the screen's kind, which a picked view cannot change.
-  const asked: FilterAst = { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
+  const asked: FilterAst = appliedTooManyFilters
+    ? { v: 1, all: [{ field: 'kind', op: 'is', value: kind }] }
+    : { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
+  const filterResetKey = JSON.stringify({ scopeKey, asked, sort, appliedTooManyFilters });
+  const prevFilterResetKeyRef = useRef(filterResetKey);
+  useEffect(() => {
+    if (prevFilterResetKeyRef.current === filterResetKey) return;
+    prevFilterResetKeyRef.current = filterResetKey;
+    exportRunIdRef.current += 1;
+    shouldFocusExportNoticeRef.current = false;
+    setSelectedIds(new Set());
+    setExportingCsv(false);
+    setExportNotice(null);
+    setExportError(null);
+  }, [filterResetKey]);
   const listOptions = orpc.crm.contacts.list.infiniteOptions({
     input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
     initialPageParam: undefined as string | undefined,
@@ -225,11 +276,101 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const contacts = useInfiniteQuery({
     ...listOptions,
     queryKey: [...listOptions.queryKey, slug],
+    enabled: !appliedTooManyFilters,
     // Keep the current org's list mounted while a debounced search or filter refetches without leaking rows across org switches (#9125).
     placeholderData: (previousData, previousQuery) =>
       typeof slug === 'string' && slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
   });
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
+  const members = org.data?.members ?? [];
+  const baseCurrency = org.data?.baseCurrency ?? 'VND';
+  const showingArchived = bar.archived === true;
+  const filterPending = contacts.isPlaceholderData || bar.search.trim() !== searchTerm || (bar.tag ?? '').trim() !== tagTerm;
+  const actionsDisabled = filterPending || tooManyFilters;
+  const isBulkSelectable = (c: Contact) => !c.erasedAt;
+  const selectedContacts = useMemo(
+    () => rows.filter((c) => isBulkSelectable(c) && selectedIds.has(c.id)).slice(0, PARTY_BULK_MAX),
+    [rows, selectedIds],
+  );
+  const selectedIdSet = useMemo(() => new Set(selectedContacts.map((c) => c.id)), [selectedContacts]);
+  const selectableIds = useMemo(
+    () => rows.filter(isBulkSelectable).slice(0, PARTY_BULK_MAX).map((c) => c.id),
+    [rows],
+  );
+  const allSelectableChecked = selectableIds.length > 0 && selectableIds.every((id) => selectedIdSet.has(id));
+  const someSelected = selectedIdSet.size > 0 && !allSelectableChecked;
+  const cappedAtMax = selectedIdSet.size >= PARTY_BULK_MAX && (rows.length > PARTY_BULK_MAX || Boolean(contacts.hasNextPage));
+  const toggleSelectAll = (checked: boolean) => {
+    if (actionsDisabled) return;
+    setSelectedIds(checked ? new Set(selectableIds) : new Set());
+  };
+  const toggleSelectContact = (contactId: string, checked: boolean) => {
+    if (actionsDisabled) return;
+    const target = rows.find((r) => r.id === contactId);
+    if (checked && (!target || !isBulkSelectable(target))) return;
+    setSelectedIds((prev) => {
+      const next = new Set(rows.filter((r) => isBulkSelectable(r) && prev.has(r.id)).map((r) => r.id));
+      if (!checked) next.delete(contactId);
+      else if (next.size < PARTY_BULK_MAX) next.add(contactId);
+      return next;
+    });
+  };
+  const handleExportFilteredCsv = async () => {
+    if (exportingCsv || actionsDisabled) return;
+    const runId = exportRunIdRef.current + 1;
+    exportRunIdRef.current = runId;
+    const orgClient = clientForOrg(slug);
+    const exportFilters = asked;
+    setExportingCsv(true);
+    setExportNotice(null);
+    setExportError(null);
+    try {
+      const collected: Contact[] = [];
+      let cursor: string | undefined;
+      let truncated = false;
+      for (;;) {
+        const page = await orgClient.crm.contacts.list({
+          filters: exportFilters,
+          limit: CONTACT_PAGE_MAX,
+          ...(sort ? { sort } : {}),
+          ...(cursor ? { cursor } : {}),
+        });
+        if (exportRunIdRef.current !== runId) return;
+        for (const item of page.items) {
+          if (collected.length >= CONTACT_CSV_FILTERED_MAX) {
+            truncated = true;
+            break;
+          }
+          collected.push(item);
+        }
+        if (truncated || !page.next) break;
+        cursor = page.next;
+      }
+      if (exportRunIdRef.current !== runId) return;
+      const csv = buildContactsCsv(
+        collected,
+        mode,
+        members,
+        buildContactCsvLabels((key, values) => t(key as never, values as never)),
+        baseCurrency,
+      );
+      downloadContactsCsv(contactsCsvFilename(mode, slug), csv);
+      shouldFocusExportNoticeRef.current = true;
+      setExportNotice(
+        truncated
+          ? t('exportedFilteredCsvTruncated', { count: collected.length, limit: CONTACT_CSV_FILTERED_MAX })
+          : t('exportedFilteredCsv', { count: collected.length }),
+      );
+    } catch (error) {
+      if (exportRunIdRef.current === runId) {
+        setExportError(errorMessage(error));
+      }
+    } finally {
+      if (exportRunIdRef.current === runId) {
+        setExportingCsv(false);
+      }
+    }
+  };
   const rowPartyIds = useMemo(() => [...new Set(rows.map((c) => c.id))].slice(0, 100), [rows]);
   const hygieneBatch = useQuery({
     ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: rowPartyIds } }),
@@ -244,6 +385,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
     (bar.lifecycleStage !== '' ? 1 : 0) +
     (bar.targetTier !== '' ? 1 : 0) +
+    ((bar.tag ?? '').trim() !== '' ? 1 : 0) +
+    (bar.archived === true ? 1 : 0) +
     (sort !== null ? 1 : 0);
 
   const openPartyDetail = (id: string) => {
@@ -263,8 +406,21 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   };
 
   const filtered = filters.all.length > 0;
+  const selectAllHeader = (
+    <Checkbox
+      checked={allSelectableChecked}
+      indeterminate={someSelected}
+      disabled={actionsDisabled || selectableIds.length === 0}
+      aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
+      data-testid="contacts-select-all-checkbox"
+      onCheckedChange={(on) => toggleSelectAll(on === true)}
+    />
+  );
   // The name is the open control (#3649), so there is no column of "Mở" buttons; a person's row also says how many deals are open.
-  const head = mode === 'companies' ? [t('columns.name'), t('columns.taxCode'), t('columns.people'), t('columns.openDeals')] : [t('columns.name'), t('columns.company'), t('columns.phone'), t('columns.email'), t('columns.openDeals')];
+  const head =
+    mode === 'companies'
+      ? [selectAllHeader, t('columns.name'), t('columns.taxCode'), t('columns.people'), t('columns.openDeals')]
+      : [selectAllHeader, t('columns.name'), t('columns.company'), t('columns.phone'), t('columns.email'), t('columns.openDeals')];
   const saved = (added: { partyId: string; name: string }, another: boolean) => {
     if (another) return;
     setAdding(false);
@@ -320,16 +476,32 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               </TabsTrigger>
             </TabsList>
           </div>
-          {canEdit && (
-            <Link
-              to={mode === 'companies' ? '/$slug/companies/import' : '/$slug/contacts/import'}
-              params={{ slug }}
-              data-testid={mode === 'companies' ? 'companies-import-btn' : 'contacts-import-btn'}
-              className={buttonVariants({ variant: 'outline', size: 'sm', className: `shrink-0 ${PHONE_TARGET}` })}
-            >
-              {t('importFile')}
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {section === 'list' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={`shrink-0 ${PHONE_TARGET}`}
+                data-testid="contacts-export-filtered-csv-btn"
+                loading={exportingCsv}
+                disabled={exportingCsv || actionsDisabled || (contacts.isPending && rows.length === 0)}
+                onClick={() => void handleExportFilteredCsv()}
+              >
+                {exportingCsv ? t('exportingCsv') : t('exportFilteredCsv')}
+              </Button>
+            )}
+            {canEdit && (
+              <Link
+                to={mode === 'companies' ? '/$slug/companies/import' : '/$slug/contacts/import'}
+                params={{ slug }}
+                data-testid={mode === 'companies' ? 'companies-import-btn' : 'contacts-import-btn'}
+                className={buttonVariants({ variant: 'outline', size: 'sm', className: `shrink-0 ${PHONE_TARGET}` })}
+              >
+                {t('importFile')}
+              </Link>
+            )}
+          </div>
         </header>
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
@@ -436,6 +608,29 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                       </NativeSelect>
                     </div>
                     <div className="flex flex-col gap-1">
+                      <Label htmlFor="contact-tag-filter" className="text-xs text-subtle-foreground">
+                        {t('filters.tag')}
+                      </Label>
+                      <Input
+                        id="contact-tag-filter"
+                        size={1}
+                        maxLength={PARTY_TAG_MAX_LENGTH}
+                        placeholder={t('filters.tagPlaceholder')}
+                        value={bar.tag ?? ''}
+                        data-testid="contact-tag-filter-input"
+                        onChange={(e) => setBar({ ...bar, tag: e.target.value })}
+                      />
+                    </div>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                      <Checkbox
+                        id="contact-archived-filter"
+                        checked={bar.archived === true}
+                        data-testid="contact-archived-filter-checkbox"
+                        onCheckedChange={(checked) => setBar({ ...bar, archived: checked === true })}
+                      />
+                      <span>{t('filters.archived')}</span>
+                    </label>
+                    <div className="flex flex-col gap-1">
                       <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
                         {t('filters.sort')}
                       </Label>
@@ -515,6 +710,50 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               );
             })}
           </div>
+          {tooManyFilters && (
+            <div className="mb-2.5" data-testid="contacts-filter-limit-error">
+              <ErrorText>{t('filters.tooMany', { max: String(maxUserFilters) })}</ErrorText>
+            </div>
+          )}
+          {exportNotice !== null && (
+            <div
+              ref={exportNoticeRef}
+              tabIndex={-1}
+              role="status"
+              aria-live="polite"
+              data-testid="contacts-export-filtered-notice"
+              className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground outline-none"
+            >
+              <span>{exportNotice}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                aria-label={t('bulk.dismissNotice')}
+                onClick={() => setExportNotice(null)}
+              >
+                {common('close')}
+              </Button>
+            </div>
+          )}
+          {exportError !== null && (
+            <div className="mb-2.5">
+              <ErrorText>{exportError}</ErrorText>
+            </div>
+          )}
+          <ContactBulkBar
+            mode={mode}
+            selectedContacts={selectedContacts}
+            cappedAtMax={cappedAtMax}
+            canEdit={canEdit}
+            showingArchived={showingArchived}
+            disabled={actionsDisabled}
+            members={members}
+            orgSlug={slug}
+            baseCurrency={baseCurrency}
+            onClearSelection={() => setSelectedIds(new Set())}
+          />
           {contacts.isPending && rows.length === 0 ? (
             <TableSkeleton columns={head.length} />
           ) : contacts.error && rows.length === 0 ? (
@@ -549,16 +788,35 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             />
           ) : (
             <>
-              <DataTable head={head} stacked>
-                {rows.map((c) => (
-                  <ContactRows
-                    key={c.id}
-                    mode={mode}
-                    contact={c}
-                    hygiene={hygieneByParty.get(c.id) ?? null}
-                    onToggle={() => openPartyDetail(c.id)}
+              <div className="mb-2 flex items-center justify-between gap-2 sm:hidden">
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                  <Checkbox
+                    checked={allSelectableChecked}
+                    indeterminate={someSelected}
+                    disabled={actionsDisabled || selectableIds.length === 0}
+                    aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
+                    onCheckedChange={(on) => toggleSelectAll(on === true)}
                   />
-                ))}
+                  <span>{t('bulk.selectAllShort')}</span>
+                </label>
+              </div>
+              <DataTable head={head} stacked>
+                {rows.map((c) => {
+                  const isSelected = selectedIdSet.has(c.id);
+                  const selectable = isBulkSelectable(c);
+                  return (
+                    <ContactRows
+                      key={c.id}
+                      mode={mode}
+                      contact={c}
+                      hygiene={hygieneByParty.get(c.id) ?? null}
+                      selected={isSelected}
+                      selectDisabled={actionsDisabled || !selectable || (!isSelected && selectedIdSet.size >= PARTY_BULK_MAX)}
+                      onSelect={(checked) => toggleSelectContact(c.id, checked)}
+                      onToggle={() => openPartyDetail(c.id)}
+                    />
+                  );
+                })}
               </DataTable>
               {contacts.error && (
                 <div className="mt-3">
@@ -586,7 +844,23 @@ export function CompaniesPage() {
   return <ContactsPage mode="companies" />;
 }
 
-export function ContactRows({ mode, contact, hygiene, onToggle }: { mode: 'people' | 'companies'; contact: Contact; hygiene?: CrmHygieneBatchItem | null; onToggle: () => void }) {
+export function ContactRows({
+  mode,
+  contact,
+  hygiene,
+  selected,
+  selectDisabled,
+  onSelect,
+  onToggle,
+}: {
+  mode: 'people' | 'companies';
+  contact: Contact;
+  hygiene?: CrmHygieneBatchItem | null;
+  selected?: boolean | undefined;
+  selectDisabled?: boolean | undefined;
+  onSelect?: ((checked: boolean) => void) | undefined;
+  onToggle: () => void;
+}) {
   const t = useTranslations('contacts');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -594,10 +868,23 @@ export function ContactRows({ mode, contact, hygiene, onToggle }: { mode: 'peopl
     <TableRow
       className="cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_none_auto_48px] max-sm:[contain-intrinsic-size:auto_none_auto_160px] not-supports-[content-visibility:auto]:[contain:layout_style_paint]"
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest('a,button,input,select,textarea')) return;
+        if ((e.target as HTMLElement).closest('a,button,input,select,textarea,label,[role="checkbox"]')) return;
         onToggle();
       }}
     >
+      {onSelect !== undefined && (
+        <TableCell className="w-10">
+          <div className={`inline-flex items-center justify-center ${PHONE_TARGET}`}>
+            <Checkbox
+              checked={selected === true}
+              disabled={selectDisabled === true}
+              aria-label={t('bulk.selectRow', { name: contact.name })}
+              data-testid={`contact-select-${contact.id}`}
+              onCheckedChange={(checked) => onSelect(checked === true)}
+            />
+          </div>
+        </TableCell>
+      )}
       <TableCell className="min-w-48">
         {mode === 'companies' ? (
           <div className="flex flex-wrap items-center gap-2">

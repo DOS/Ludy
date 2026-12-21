@@ -3642,6 +3642,47 @@ export type ProjectsPortalDocumentRequestTable = Refine<
   }
 >;
 
+export const PORTAL_NOTIFICATION_TARGET_KINDS = [
+  'deliverable_approval',
+  'change_order',
+  'doc_request',
+  'milestone_payment',
+  'portal_update',
+] as const;
+export type PortalNotificationTargetKind = (typeof PORTAL_NOTIFICATION_TARGET_KINDS)[number];
+
+export const PORTAL_NOTIFICATION_CHANNELS = ['email', 'zns', 'zalo_manual'] as const;
+export type PortalNotificationChannel = (typeof PORTAL_NOTIFICATION_CHANNELS)[number];
+
+export const PORTAL_NOTIFICATION_STATUSES = [
+  'pending_approval',
+  'queued',
+  'claimed',
+  'sent',
+  'failed',
+  'unknown',
+  'suppressed',
+  'dismissed',
+] as const;
+export type PortalNotificationStatus = (typeof PORTAL_NOTIFICATION_STATUSES)[number];
+
+export const PORTAL_NOTIFICATION_SOURCES = ['manual', 'overdue_sweep'] as const;
+export type PortalNotificationSource = (typeof PORTAL_NOTIFICATION_SOURCES)[number];
+
+export const PORTAL_NOTIFICATION_CONSENT_SOURCES = ['portal_manual', 'crm_manual', 'zalo_share_info'] as const;
+export type PortalNotificationConsentSource = (typeof PORTAL_NOTIFICATION_CONSENT_SOURCES)[number];
+
+export type ProjectsPortalNotificationTable = Refine<
+  G.ProjectsPortalNotificationTable,
+  {
+    target_kind: PortalNotificationTargetKind;
+    channel: PortalNotificationChannel;
+    status: Generated<PortalNotificationStatus>;
+    source: Generated<PortalNotificationSource>;
+    pdpl_consent_source: PortalNotificationConsentSource | null;
+  }
+>;
+
 export const PROJECT_CHANGE_ORDER_STATUSES = [
   'draft',
   'sent',
@@ -4646,7 +4687,10 @@ type Refined = Tables<{
   'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
+  'ludy_projects.portal_messaging_settings': G.ProjectsPortalMessagingSettingsTable;
+  'ludy_projects.portal_notification': ProjectsPortalNotificationTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
+  'ludy_projects.portal_zns_consent': G.ProjectsPortalZnsConsentTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;

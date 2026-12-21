@@ -200,6 +200,10 @@ import {
   type SignStarterTemplateKind,
   type SignTemplateInstallStarterInput,
   type SignTemplateInstallStarterResult,
+  type SignTemplateInstallStarterCommandResult,
+  type SignTemplateInstallStarterRpcInput,
+  type SignTemplateListStartersResult,
+  type SignVnSmeStarterCategory,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
   type SignVaultAskResult,
@@ -1545,6 +1549,16 @@ export const signApi = {
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),
+  listStarterTemplates: (
+    input: { category?: SignVnSmeStarterCategory | undefined } = {},
+  ): Promise<SignTemplateListStartersResult> => client.sign.template.list_starters(input),
+  installVnSmeStarter: (
+    input: SignTemplateInstallStarterRpcInput,
+  ): Promise<SignTemplateInstallStarterCommandResult> =>
+    client.sign.template.install_starter({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
   getTemplate: (templateId: string) => client.sign.template.get({ templateId }),

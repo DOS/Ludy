@@ -382,6 +382,27 @@ export function buildInventoryProvisionDraft(
   }
 }
 
+/** Detects 409 / DUPLICATE_PROVISION_PROPOSAL conflicts so the workbench refreshes to show the concurrent pending proposal. */
+export function isInventoryProvisionConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { status?: unknown; code?: unknown; data?: { code?: unknown } };
+  if (e.status === 409) return true;
+  const codes = [e.code, e.data?.code];
+  for (const raw of codes) {
+    if (typeof raw === 'string') {
+      const upper = raw.toUpperCase();
+      if (
+        upper === 'CONFLICT' ||
+        upper === 'DUPLICATE_PROVISION_PROPOSAL' ||
+        upper.includes('DUPLICATE')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Pure decimal.js verifier confirming a TK 2294 draft is balanced (debit === credit === amount > 0) and tagged. */
 export function isBalancedProvisionDraft(
   draft: InventoryProvisionDraftSuccess,
@@ -713,6 +734,9 @@ export function InventoryHealthWorkbench({
       : null;
 
   // Renew the per-draft idempotency key if background poll refreshes asOf / existing2294Balance while idle.
+  // Note: ludy_kernel.idempotency_key is keyed by (org_id, actor_key, key) with 7-day retention and checks
+  // request_sha256, so a per-draft random UUID protects same-attempt retries without locking out post-rejection
+  // resubmissions or note/locale edits; cross-user concurrency is enforced by backend 409 DUPLICATE_PROVISION_PROPOSAL.
   const draftPayloadSignature = validBalancedDraft
     ? JSON.stringify(validBalancedDraft.request)
     : '';
@@ -787,6 +811,12 @@ export function InventoryHealthWorkbench({
           setSubmitError(null);
         },
         onError: (err) => {
+          if (isInventoryProvisionConflictError(err)) {
+            void queryClient.invalidateQueries({
+              queryKey: orpc.financeInventoryHealth.workbench.key(),
+            });
+            void queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() });
+          }
           if (activeScopeRef.current !== submittedScope) return;
           setSubmitError(errorMessage(err));
         },

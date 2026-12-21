@@ -1,67 +1,65 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- eSign Wave 37D Slice 106 (#11286):
---   1. Per-org opt-in BYO PDF Document Sealing certificate config table ludy_sign.org_seal_config
---      (disabled by default for $0 self-signed parity, UNIQUE (org_id), PKCS#12 or CSC Cloud HSM API,
---      RLS via ludy_kernel.apply_tenant_rls, agent/member_vy reads none, owner/admin writes only).
---   2. Carry forward ludy_kernel.org_purge(integer) adding ludy_sign.org_seal_config.
+-- Projects Wave 36B Slice 1 (#11180, Step 0 #11199):
+-- Client Portal omnichannel notifications, approval-reminder queue, and opt-in BYO Zalo ZNS engine.
+-- 1. ludy_projects.portal_messaging_settings (per-org opt-in BYO Zalo ZNS config + reminder sweep settings).
+-- 2. ludy_projects.portal_zns_consent (per-org per-party proven PDPL consent ledger for portal ZNS).
+-- 3. ludy_projects.portal_notification (per-project approval-reminder queue and omnichannel delivery ledger).
+-- 4. Worker-only SECURITY DEFINER sweep helpers (portal_reminder_due_orgs, portal_zns_stale_orgs).
+-- 5. pg-boss queue projects-portal-zns-deliver.
+-- 6. Restated ludy_kernel.org_purge(integer) deleting all 3 new tables ahead of portal_link.
 
 SET LOCAL lock_timeout = '2s';
 
--- ---------------------------------------------------------------------------
--- 1. ludy_sign.org_seal_config
--- ---------------------------------------------------------------------------
+-- ============================================================================
+-- 1. ludy_projects.portal_messaging_settings
+-- ============================================================================
 
-CREATE TABLE IF NOT EXISTS ludy_sign.org_seal_config (
-  org_id uuid NOT NULL,
+CREATE TABLE IF NOT EXISTS ludy_projects.portal_messaging_settings (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  mode text NOT NULL DEFAULT 'self_signed' CHECK (mode IN ('self_signed', 'pkcs12', 'csc')),
-  enabled boolean NOT NULL DEFAULT false,
-  label text CHECK (
-    label IS NULL
-    OR pg_catalog.char_length(label) BETWEEN 1 AND 120
-  ),
-  csc_base_url text CHECK (
-    csc_base_url IS NULL
-    OR (pg_catalog.char_length(csc_base_url) BETWEEN 8 AND 2048 AND csc_base_url LIKE 'https://%')
-  ),
-  csc_credential_id text CHECK (
-    csc_credential_id IS NULL
-    OR pg_catalog.char_length(csc_credential_id) BETWEEN 1 AND 256
-  ),
-  credential_key_id text CHECK (
-    credential_key_id IS NULL
-    OR pg_catalog.char_length(credential_key_id) BETWEEN 1 AND 128
-  ),
-  credential_ciphertext bytea,
-  credential_hint text CHECK (
-    credential_hint IS NULL
-    OR pg_catalog.char_length(credential_hint) BETWEEN 1 AND 64
-  ),
-  cert_subject text CHECK (
-    cert_subject IS NULL
-    OR pg_catalog.char_length(cert_subject) <= 512
-  ),
-  cert_issuer text CHECK (
-    cert_issuer IS NULL
-    OR pg_catalog.char_length(cert_issuer) <= 512
-  ),
-  cert_serial text CHECK (
-    cert_serial IS NULL
-    OR pg_catalog.char_length(cert_serial) <= 128
-  ),
-  cert_valid_from timestamptz,
-  cert_valid_until timestamptz,
+  zns_enabled boolean NOT NULL DEFAULT false,
+  zns_channel_connection_id uuid,
+  zns_deliverable_template_id text
+    CHECK (zns_deliverable_template_id IS NULL OR zns_deliverable_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_change_order_template_id text
+    CHECK (zns_change_order_template_id IS NULL OR zns_change_order_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_doc_request_template_id text
+    CHECK (zns_doc_request_template_id IS NULL OR zns_doc_request_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_payment_template_id text
+    CHECK (zns_payment_template_id IS NULL OR zns_payment_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_update_template_id text
+    CHECK (zns_update_template_id IS NULL OR zns_update_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_unit_cost_vnd numeric(20,4) NOT NULL DEFAULT 0
+    CHECK (zns_unit_cost_vnd >= 0 AND zns_unit_cost_vnd <= 1000000),
+  zns_monthly_cap_vnd numeric(20,4) NOT NULL DEFAULT 0
+    CHECK (zns_monthly_cap_vnd >= 0 AND zns_monthly_cap_vnd <= 100000000000),
+  reminder_sweep_enabled boolean NOT NULL DEFAULT true,
+  reminder_stale_days integer NOT NULL DEFAULT 3
+    CHECK (reminder_stale_days >= 1 AND reminder_stale_days <= 30),
   updated_by uuid,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
-  CONSTRAINT org_seal_config_org_unique UNIQUE (org_id),
-  CONSTRAINT org_seal_config_cred_pair CHECK (
-    (credential_key_id IS NULL) = (credential_ciphertext IS NULL)
-  )
+  UNIQUE (org_id),
+  CONSTRAINT portal_messaging_settings_zns_conn_fk
+    FOREIGN KEY (org_id, zns_channel_connection_id)
+    REFERENCES ludy_kernel.channel_connection (org_id, id)
+    ON DELETE SET NULL (zns_channel_connection_id),
+  CONSTRAINT portal_messaging_settings_updated_by_fk
+    FOREIGN KEY (org_id, updated_by)
+    REFERENCES ludy_kernel.tenant_member (org_id, user_id)
+    ON DELETE SET NULL (updated_by)
 );
 
-CREATE OR REPLACE FUNCTION ludy_sign.org_seal_config_touch_updated_at()
+CREATE INDEX IF NOT EXISTS portal_messaging_settings_zns_conn_idx
+  ON ludy_projects.portal_messaging_settings (org_id, zns_channel_connection_id)
+  WHERE zns_channel_connection_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_messaging_settings_updated_by_idx
+  ON ludy_projects.portal_messaging_settings (org_id, updated_by)
+  WHERE updated_by IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION ludy_projects.portal_messaging_settings_touch_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -71,19 +69,38 @@ BEGIN
   RETURN NEW;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_sign.org_seal_config_touch_updated_at()
+REVOKE ALL ON FUNCTION ludy_projects.portal_messaging_settings_touch_updated_at()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
-DROP TRIGGER IF EXISTS org_seal_config_touch_updated_at ON ludy_sign.org_seal_config;
-CREATE TRIGGER org_seal_config_touch_updated_at
-  BEFORE UPDATE ON ludy_sign.org_seal_config
+DROP TRIGGER IF EXISTS portal_messaging_settings_touch_updated_at
+  ON ludy_projects.portal_messaging_settings;
+CREATE TRIGGER portal_messaging_settings_touch_updated_at
+  BEFORE UPDATE ON ludy_projects.portal_messaging_settings
   FOR EACH ROW
-  EXECUTE FUNCTION ludy_sign.org_seal_config_touch_updated_at();
+  EXECUTE FUNCTION ludy_projects.portal_messaging_settings_touch_updated_at();
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_sign.org_seal_config');
+SELECT ludy_kernel.apply_tenant_rls('ludy_projects.portal_messaging_settings');
 
-DROP POLICY IF EXISTS org_seal_config_select ON ludy_sign.org_seal_config;
-CREATE POLICY org_seal_config_select ON ludy_sign.org_seal_config
+REVOKE ALL ON TABLE ludy_projects.portal_messaging_settings FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_messaging_settings FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_messaging_settings FROM authenticated';
+  END IF;
+END $$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.portal_messaging_settings TO ludy_tenant;
+
+DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.portal_messaging_settings;
+CREATE POLICY briefing_sealed_closed ON ludy_projects.portal_messaging_settings
+  AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
+  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
+
+DROP POLICY IF EXISTS portal_messaging_settings_select ON ludy_projects.portal_messaging_settings;
+CREATE POLICY portal_messaging_settings_select ON ludy_projects.portal_messaging_settings
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
@@ -93,15 +110,15 @@ CREATE POLICY org_seal_config_select ON ludy_sign.org_seal_config
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = org_seal_config.org_id
+        WHERE m.org_id = portal_messaging_settings.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
           AND m.role IN ('owner', 'admin', 'member', 'viewer')
       )
     )
   );
 
-DROP POLICY IF EXISTS org_seal_config_insert ON ludy_sign.org_seal_config;
-CREATE POLICY org_seal_config_insert ON ludy_sign.org_seal_config
+DROP POLICY IF EXISTS portal_messaging_settings_insert ON ludy_projects.portal_messaging_settings;
+CREATE POLICY portal_messaging_settings_insert ON ludy_projects.portal_messaging_settings
   AS RESTRICTIVE FOR INSERT TO ludy_tenant
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
@@ -111,15 +128,15 @@ CREATE POLICY org_seal_config_insert ON ludy_sign.org_seal_config
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = org_seal_config.org_id
+        WHERE m.org_id = portal_messaging_settings.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
           AND m.role IN ('owner', 'admin')
       )
     )
   );
 
-DROP POLICY IF EXISTS org_seal_config_update ON ludy_sign.org_seal_config;
-CREATE POLICY org_seal_config_update ON ludy_sign.org_seal_config
+DROP POLICY IF EXISTS portal_messaging_settings_update ON ludy_projects.portal_messaging_settings;
+CREATE POLICY portal_messaging_settings_update ON ludy_projects.portal_messaging_settings
   AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
@@ -129,7 +146,7 @@ CREATE POLICY org_seal_config_update ON ludy_sign.org_seal_config
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = org_seal_config.org_id
+        WHERE m.org_id = portal_messaging_settings.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
           AND m.role IN ('owner', 'admin')
       )
@@ -143,15 +160,15 @@ CREATE POLICY org_seal_config_update ON ludy_sign.org_seal_config
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = org_seal_config.org_id
+        WHERE m.org_id = portal_messaging_settings.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
           AND m.role IN ('owner', 'admin')
       )
     )
   );
 
-DROP POLICY IF EXISTS org_seal_config_delete ON ludy_sign.org_seal_config;
-CREATE POLICY org_seal_config_delete ON ludy_sign.org_seal_config
+DROP POLICY IF EXISTS portal_messaging_settings_delete ON ludy_projects.portal_messaging_settings;
+CREATE POLICY portal_messaging_settings_delete ON ludy_projects.portal_messaging_settings
   AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
@@ -161,18 +178,650 @@ CREATE POLICY org_seal_config_delete ON ludy_sign.org_seal_config
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = org_seal_config.org_id
+        WHERE m.org_id = portal_messaging_settings.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
           AND m.role IN ('owner', 'admin')
       )
     )
   );
 
--- ---------------------------------------------------------------------------
--- 2. Carry forward ludy_kernel.org_purge(integer) with ludy_sign.org_seal_config
--- ---------------------------------------------------------------------------
+-- ============================================================================
+-- 2. ludy_projects.portal_zns_consent
+-- ============================================================================
 
--- migration-lint: cross-module #11286 org_purge restates the full cross-module table list from 20270603130000_ludy_projects_subcontractor_work_orders.sql to delete ludy_sign.org_seal_config on org purge
+CREATE TABLE IF NOT EXISTS ludy_projects.portal_zns_consent (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
+  party_id uuid NOT NULL,
+  phone_hash text NOT NULL CHECK (phone_hash ~ '^[0-9a-f]{64}$'),
+  phone_last3 text NOT NULL CHECK (phone_last3 ~ '^([0-9]{3}|\*{3})$'),
+  consent_version text NOT NULL CHECK (pg_catalog.char_length(consent_version) BETWEEN 1 AND 64),
+  confirmed_by uuid NOT NULL,
+  confirmed_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  revoked_by uuid,
+  revoked_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (org_id, id),
+  UNIQUE (org_id, party_id),
+  CONSTRAINT portal_zns_consent_party_fk
+    FOREIGN KEY (org_id, party_id)
+    REFERENCES ludy_kernel.party (org_id, id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS portal_zns_consent_phone_hash_idx
+  ON ludy_projects.portal_zns_consent (org_id, phone_hash);
+
+CREATE OR REPLACE FUNCTION ludy_projects.portal_zns_consent_touch_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_zns_consent_touch_updated_at()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS portal_zns_consent_touch_updated_at
+  ON ludy_projects.portal_zns_consent;
+CREATE TRIGGER portal_zns_consent_touch_updated_at
+  BEFORE UPDATE ON ludy_projects.portal_zns_consent
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_projects.portal_zns_consent_touch_updated_at();
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_projects.portal_zns_consent');
+
+REVOKE ALL ON TABLE ludy_projects.portal_zns_consent FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_zns_consent FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_zns_consent FROM authenticated';
+  END IF;
+END $$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.portal_zns_consent TO ludy_tenant;
+
+DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.portal_zns_consent;
+CREATE POLICY briefing_sealed_closed ON ludy_projects.portal_zns_consent
+  AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
+  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
+
+DROP POLICY IF EXISTS portal_zns_consent_select ON ludy_projects.portal_zns_consent;
+CREATE POLICY portal_zns_consent_select ON ludy_projects.portal_zns_consent
+  AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = portal_zns_consent.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member', 'viewer')
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS portal_zns_consent_insert ON ludy_projects.portal_zns_consent;
+CREATE POLICY portal_zns_consent_insert ON ludy_projects.portal_zns_consent
+  AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = portal_zns_consent.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin')
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS portal_zns_consent_update ON ludy_projects.portal_zns_consent;
+CREATE POLICY portal_zns_consent_update ON ludy_projects.portal_zns_consent
+  AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = portal_zns_consent.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin')
+      )
+    )
+  )
+  WITH CHECK (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = portal_zns_consent.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin')
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS portal_zns_consent_delete ON ludy_projects.portal_zns_consent;
+CREATE POLICY portal_zns_consent_delete ON ludy_projects.portal_zns_consent
+  AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = portal_zns_consent.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin')
+      )
+    )
+  );
+
+-- ============================================================================
+-- 3. ludy_projects.portal_notification
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS ludy_projects.portal_notification (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
+  project_id uuid NOT NULL,
+  portal_link_id uuid,
+  party_id uuid,
+  target_kind text NOT NULL
+    CHECK (target_kind IN ('deliverable_approval', 'change_order', 'doc_request', 'milestone_payment', 'portal_update')),
+  target_id uuid NOT NULL,
+  reminder_key text
+    CHECK (reminder_key IS NULL OR pg_catalog.char_length(reminder_key) BETWEEN 1 AND 200),
+  channel text NOT NULL
+    CHECK (channel IN ('email', 'zns', 'zalo_manual')),
+  status text NOT NULL DEFAULT 'pending_approval'
+    CHECK (status IN ('pending_approval', 'queued', 'claimed', 'sent', 'failed', 'unknown', 'suppressed', 'dismissed')),
+  source text NOT NULL DEFAULT 'manual'
+    CHECK (source IN ('manual', 'overdue_sweep')),
+  recipient_hash text NOT NULL CHECK (recipient_hash ~ '^[0-9a-f]{64}$'),
+  recipient_masked text NOT NULL CHECK (pg_catalog.char_length(recipient_masked) BETWEEN 1 AND 256),
+  subject text CHECK (subject IS NULL OR pg_catalog.char_length(subject) <= 300),
+  body_text text CHECK (body_text IS NULL OR pg_catalog.char_length(body_text) <= 4000),
+  zns_channel_connection_id uuid,
+  zns_template_id text CHECK (zns_template_id IS NULL OR zns_template_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  zns_params_json jsonb CHECK (zns_params_json IS NULL OR pg_catalog.jsonb_typeof(zns_params_json) = 'object'),
+  month_key text NOT NULL CHECK (month_key ~ '^\d{4}-(0[1-9]|1[0-2])$'),
+  cost_vnd numeric(20,4) NOT NULL DEFAULT 0 CHECK (cost_vnd >= 0 AND cost_vnd <= 1000000),
+  mail_message_id uuid,
+  provider_msg_id text CHECK (provider_msg_id IS NULL OR pg_catalog.char_length(provider_msg_id) <= 256),
+  error_code text CHECK (error_code IS NULL OR pg_catalog.char_length(error_code) <= 128),
+  pdpl_consent_source text
+    CHECK (pdpl_consent_source IS NULL OR pdpl_consent_source IN ('portal_manual', 'crm_manual', 'zalo_share_info')),
+  tainted boolean NOT NULL DEFAULT false,
+  created_by uuid,
+  approved_by uuid,
+  approved_at timestamptz,
+  claimed_at timestamptz,
+  settled_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT portal_notification_project_fk
+    FOREIGN KEY (org_id, project_id)
+    REFERENCES ludy_projects.project (org_id, id)
+    ON DELETE CASCADE,
+  CONSTRAINT portal_notification_portal_link_fk
+    FOREIGN KEY (org_id, project_id, portal_link_id)
+    REFERENCES ludy_projects.portal_link (org_id, project_id, id)
+    ON DELETE SET NULL (portal_link_id),
+  CONSTRAINT portal_notification_party_fk
+    FOREIGN KEY (org_id, party_id)
+    REFERENCES ludy_kernel.party (org_id, id)
+    ON DELETE SET NULL (party_id),
+  CONSTRAINT portal_notification_mail_message_fk
+    FOREIGN KEY (org_id, mail_message_id)
+    REFERENCES ludy_kernel.mail_message (org_id, id)
+    ON DELETE SET NULL (mail_message_id),
+  CONSTRAINT portal_notification_zns_conn_fk
+    FOREIGN KEY (org_id, zns_channel_connection_id)
+    REFERENCES ludy_kernel.channel_connection (org_id, id)
+    ON DELETE SET NULL (zns_channel_connection_id),
+  CONSTRAINT portal_notification_created_by_fk
+    FOREIGN KEY (org_id, created_by)
+    REFERENCES ludy_kernel.tenant_member (org_id, user_id)
+    ON DELETE SET NULL (created_by),
+  CONSTRAINT portal_notification_approved_by_fk
+    FOREIGN KEY (org_id, approved_by)
+    REFERENCES ludy_kernel.tenant_member (org_id, user_id)
+    ON DELETE SET NULL (approved_by)
+);
+
+-- Supporting btree indexes for all composite FKs and hot lookup paths.
+CREATE INDEX IF NOT EXISTS portal_notification_project_idx
+  ON ludy_projects.portal_notification (org_id, project_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS portal_notification_portal_link_idx
+  ON ludy_projects.portal_notification (org_id, project_id, portal_link_id)
+  WHERE portal_link_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_notification_party_idx
+  ON ludy_projects.portal_notification (org_id, party_id)
+  WHERE party_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_notification_mail_message_idx
+  ON ludy_projects.portal_notification (org_id, mail_message_id)
+  WHERE mail_message_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_notification_created_by_idx
+  ON ludy_projects.portal_notification (org_id, created_by)
+  WHERE created_by IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_notification_approved_by_idx
+  ON ludy_projects.portal_notification (org_id, approved_by)
+  WHERE approved_by IS NOT NULL;
+
+-- Partial unique index for idempotent overdue reminder staging (rls-matrix leaves reminder_key NULL).
+CREATE UNIQUE INDEX IF NOT EXISTS portal_notification_pending_reminder_uq
+  ON ludy_projects.portal_notification (org_id, reminder_key)
+  WHERE reminder_key IS NOT NULL AND status = 'pending_approval';
+
+CREATE INDEX IF NOT EXISTS portal_notification_monthly_cap_idx
+  ON ludy_projects.portal_notification (org_id, month_key, channel, status);
+
+CREATE INDEX IF NOT EXISTS portal_notification_cooldown_idx
+  ON ludy_projects.portal_notification (org_id, project_id, recipient_hash, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS portal_notification_zns_conn_idx
+  ON ludy_projects.portal_notification (org_id, zns_channel_connection_id)
+  WHERE zns_channel_connection_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS portal_notification_zns_stale_idx
+  ON ludy_projects.portal_notification (org_id, (COALESCE(approved_at, created_at)))
+  WHERE channel = 'zns' AND status IN ('queued', 'claimed');
+
+-- Org-wide atomic ZNS monthly VND cap guard (bypasses project_visibility RLS so a member project owner
+-- cannot exceed the org cap via private projects they cannot see; leaks zero private-project data).
+CREATE OR REPLACE FUNCTION ludy_projects.portal_notification_enforce_zns_cap()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_cap numeric(20,4);
+  v_used numeric(20,4);
+BEGIN
+  IF NEW.channel <> 'zns' OR NEW.status NOT IN ('queued', 'claimed', 'sent', 'unknown') THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE'
+     AND OLD.channel = 'zns'
+     AND OLD.status IN ('queued', 'claimed', 'sent', 'unknown')
+     AND OLD.month_key = NEW.month_key
+     AND OLD.cost_vnd = NEW.cost_vnd THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('ludy_projects.portal_zns_cap:' || NEW.org_id::text || ':' || NEW.month_key, 0)
+  );
+
+  SELECT s.zns_monthly_cap_vnd
+    INTO v_cap
+    FROM ludy_projects.portal_messaging_settings s
+   WHERE s.org_id = NEW.org_id;
+
+  SELECT COALESCE(SUM(n.cost_vnd), 0)
+    INTO v_used
+    FROM ludy_projects.portal_notification n
+   WHERE n.org_id = NEW.org_id
+     AND n.month_key = NEW.month_key
+     AND n.channel = 'zns'
+     AND n.status IN ('queued', 'claimed', 'sent', 'unknown')
+     AND n.id <> NEW.id;
+
+  IF v_cap IS NULL OR v_cap <= 0 OR (v_used + NEW.cost_vnd) > v_cap THEN
+    RAISE EXCEPTION 'PORTAL_ZNS_MONTHLY_CAP_REACHED' USING ERRCODE = 'P0001';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_notification_enforce_zns_cap()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS portal_notification_enforce_zns_cap
+  ON ludy_projects.portal_notification;
+CREATE TRIGGER portal_notification_enforce_zns_cap
+  BEFORE INSERT OR UPDATE ON ludy_projects.portal_notification
+  FOR EACH ROW EXECUTE FUNCTION ludy_projects.portal_notification_enforce_zns_cap();
+
+CREATE OR REPLACE FUNCTION ludy_projects.portal_notification_touch_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_notification_touch_updated_at()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS portal_notification_touch_updated_at
+  ON ludy_projects.portal_notification;
+CREATE TRIGGER portal_notification_touch_updated_at
+  BEFORE UPDATE ON ludy_projects.portal_notification
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_projects.portal_notification_touch_updated_at();
+
+-- Prevent attaching notifications to template projects or converting a notification-bearing project into a template.
+CREATE OR REPLACE FUNCTION ludy_projects.portal_notification_not_on_template()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_is_template boolean;
+BEGIN
+  SELECT p.is_template INTO v_is_template
+    FROM ludy_projects.project p
+   WHERE p.org_id = NEW.org_id
+     AND p.id = NEW.project_id
+     FOR SHARE;
+  IF v_is_template IS TRUE THEN
+    RAISE EXCEPTION 'PROJECT_TEMPLATE_FORBIDDEN' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_notification_not_on_template()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS portal_notification_not_on_template
+  ON ludy_projects.portal_notification;
+CREATE TRIGGER portal_notification_not_on_template
+  BEFORE INSERT OR UPDATE OF org_id, project_id ON ludy_projects.portal_notification
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_projects.portal_notification_not_on_template();
+
+CREATE OR REPLACE FUNCTION ludy_projects.project_template_no_portal_notifications()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.is_template THEN
+    PERFORM 1
+      FROM ludy_projects.portal_notification n
+     WHERE n.org_id = NEW.org_id
+       AND n.project_id = NEW.id
+     LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'PROJECT_TEMPLATE_FORBIDDEN' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.project_template_no_portal_notifications()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS project_template_no_portal_notifications
+  ON ludy_projects.project;
+CREATE TRIGGER project_template_no_portal_notifications
+  BEFORE INSERT OR UPDATE OF is_template ON ludy_projects.project
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_projects.project_template_no_portal_notifications();
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_projects.portal_notification');
+
+REVOKE ALL ON TABLE ludy_projects.portal_notification FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_notification FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.portal_notification FROM authenticated';
+  END IF;
+END $$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.portal_notification TO ludy_tenant;
+
+DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.portal_notification;
+CREATE POLICY briefing_sealed_closed ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
+  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
+
+DROP POLICY IF EXISTS project_visibility ON ludy_projects.portal_notification;
+CREATE POLICY project_visibility ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (
+    (SELECT ludy_projects.actor_bypasses_private_projects())
+    OR ludy_projects.project_visible(org_id, project_id)
+  )
+  WITH CHECK (ludy_projects.project_visible(org_id, project_id));
+
+DROP POLICY IF EXISTS portal_notification_user_or_system_read ON ludy_projects.portal_notification;
+CREATE POLICY portal_notification_user_or_system_read ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING ((SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system'));
+
+DROP POLICY IF EXISTS portal_notification_owner_insert ON ludy_projects.portal_notification;
+CREATE POLICY portal_notification_owner_insert ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (ludy_projects.project_owner_write_allowed(org_id, project_id));
+
+DROP POLICY IF EXISTS portal_notification_owner_update ON ludy_projects.portal_notification;
+CREATE POLICY portal_notification_owner_update ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (ludy_projects.project_owner_write_allowed(org_id, project_id))
+  WITH CHECK (ludy_projects.project_owner_write_allowed(org_id, project_id));
+
+DROP POLICY IF EXISTS portal_notification_owner_delete ON ludy_projects.portal_notification;
+CREATE POLICY portal_notification_owner_delete ON ludy_projects.portal_notification
+  AS RESTRICTIVE FOR DELETE TO ludy_tenant
+  USING (ludy_projects.project_owner_write_allowed(org_id, project_id));
+
+-- ============================================================================
+-- 4. Active portal-link check & Worker-only SECURITY DEFINER sweep helpers
+-- ============================================================================
+
+-- Worker-only sealed-context helper: checks whether a portal link in the
+-- caller's sealed org context is currently openable (matches public_page_org /
+-- portal_link_open: unrevoked, unexpired, non-template project, creator is
+-- still an active org member with user_account.disabled_at IS NULL and read
+-- visibility on the project). Granted to ludy_worker only; API-side commands
+-- call the existing ludy_projects.portal_link_open definer directly.
+CREATE OR REPLACE FUNCTION ludy_projects.portal_link_is_active(
+  p_portal_link_id uuid,
+  p_at timestamptz DEFAULT pg_catalog.now()
+)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'PROJECTS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+      FROM ludy_projects.portal_link l
+      JOIN ludy_projects.project p
+        ON p.org_id = l.org_id
+       AND p.id = l.project_id
+       AND p.is_template = false
+      JOIN ludy_kernel.tenant_member tm
+        ON tm.org_id = l.org_id
+       AND tm.user_id = l.created_by
+      JOIN ludy_kernel.user_account u
+        ON u.id = tm.user_id
+       AND u.disabled_at IS NULL
+     WHERE l.org_id = (SELECT ludy_kernel.ctx_org_id())
+       AND l.id = p_portal_link_id
+       AND l.revoked_at IS NULL
+       AND l.expires_at > COALESCE(p_at, pg_catalog.now())
+       AND (
+         p.visibility = 'org'
+         OR tm.role IN ('owner', 'admin')
+         OR p.owner_user_id = l.created_by
+         OR EXISTS (
+           SELECT 1
+             FROM ludy_projects.project_member pm
+            WHERE pm.org_id = p.org_id
+              AND pm.project_id = p.id
+              AND pm.user_id = l.created_by
+         )
+       )
+  );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
+  TO ludy_worker;
+
+CREATE OR REPLACE FUNCTION ludy_projects.portal_reminder_due_orgs(
+  p_after uuid DEFAULT NULL,
+  p_limit integer DEFAULT 200
+)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'PROJECTS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT t.org_id
+    FROM ludy_kernel.tenant t
+   WHERE t.status = 'active'
+     AND (p_after IS NULL OR t.org_id > p_after)
+     AND ludy_kernel.org_app_on(t.org_id, 'projects')
+     AND COALESCE(
+       (SELECT s.reminder_sweep_enabled
+          FROM ludy_projects.portal_messaging_settings s
+         WHERE s.org_id = t.org_id),
+       true
+     ) = true
+     AND EXISTS (
+       SELECT 1
+         FROM ludy_projects.portal_link l
+         JOIN ludy_projects.project p
+           ON p.org_id = l.org_id
+          AND p.id = l.project_id
+         JOIN ludy_kernel.tenant_member tm
+           ON tm.org_id = l.org_id
+          AND tm.user_id = l.created_by
+         JOIN ludy_kernel.user_account u
+           ON u.id = tm.user_id
+          AND u.disabled_at IS NULL
+        WHERE l.org_id = t.org_id
+          AND l.revoked_at IS NULL
+          AND l.expires_at > pg_catalog.now()
+          AND p.status <> 'archived'
+          AND p.is_template = false
+          AND (
+            p.visibility = 'org'
+            OR tm.role IN ('owner', 'admin')
+            OR p.owner_user_id = l.created_by
+            OR EXISTS (
+              SELECT 1
+                FROM ludy_projects.project_member pm
+               WHERE pm.org_id = p.org_id
+                 AND pm.project_id = p.id
+                 AND pm.user_id = l.created_by
+            )
+          )
+     )
+   ORDER BY t.org_id ASC
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_reminder_due_orgs(uuid, integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_projects.portal_reminder_due_orgs(uuid, integer)
+  TO ludy_worker;
+
+CREATE OR REPLACE FUNCTION ludy_projects.portal_zns_stale_orgs(
+  p_before timestamptz,
+  p_after uuid DEFAULT NULL,
+  p_limit integer DEFAULT 200
+)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'PROJECTS_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT DISTINCT n.org_id
+    FROM ludy_projects.portal_notification n
+    JOIN ludy_kernel.tenant t
+      ON t.org_id = n.org_id
+     AND t.status = 'active'
+   WHERE n.channel = 'zns'
+     AND (
+       (n.status = 'claimed' AND n.claimed_at IS NOT NULL AND n.claimed_at < p_before)
+       OR (n.status = 'queued' AND n.claimed_at IS NULL AND COALESCE(n.approved_at, n.created_at) < p_before)
+     )
+     AND (p_after IS NULL OR n.org_id > p_after)
+     AND ludy_kernel.org_app_on(n.org_id, 'projects')
+   ORDER BY n.org_id ASC
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_zns_stale_orgs(timestamptz, uuid, integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_projects.portal_zns_stale_orgs(timestamptz, uuid, integer)
+  TO ludy_worker;
+
+-- ============================================================================
+-- 5. pg-boss queue for opt-in BYO Zalo ZNS delivery (retryLimit: 0 at send)
+-- ============================================================================
+
+-- migration-lint: cross-module #11180 create pg-boss queue projects-portal-zns-deliver for Wave 36B client portal BYO Zalo ZNS delivery
+SELECT ludy_jobs.create_queue('projects-portal-zns-deliver', '{"policy":"stately","deadLetter":"kernel-job.dlq"}'::jsonb);
+
+-- ============================================================================
+-- 6. Restate ludy_kernel.org_purge(integer) to purge Wave 36B tables in FK-safe order
+-- ============================================================================
+-- migration-lint: cross-module #11180 org_purge restates the full cross-module table list from 20270603130000_ludy_projects_subcontractor_work_orders.sql to delete ludy_projects.portal_notification, ludy_projects.portal_zns_consent, and ludy_projects.portal_messaging_settings ahead of ludy_projects.portal_link
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -219,7 +868,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.org_seal_config', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
@@ -238,7 +887,7 @@ DECLARE
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_work_order_attachment', 'ludy_projects.project_work_order_submission', 'ludy_projects.project_work_order',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
+    'ludy_projects.portal_notification', 'ludy_projects.portal_zns_consent', 'ludy_projects.portal_messaging_settings', 'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
@@ -742,9 +1391,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #11286 restated org_purge EXECUTE matrix: revoke from PUBLIC
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
--- migration-lint: cross-module #11286 restated org_purge EXECUTE matrix: revoke from non-owner roles
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -753,9 +1402,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #11286 restated org_purge EXECUTE matrix: revoke from non-owner roles
+    -- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #11286 restated org_purge EXECUTE matrix: grant to ludy_worker only
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
