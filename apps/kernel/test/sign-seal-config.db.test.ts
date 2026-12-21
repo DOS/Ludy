@@ -9,7 +9,6 @@
 //   - org_purge deleting ludy_sign.org_seal_config rows
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -56,6 +55,7 @@ class MemoryStore implements BlobStore {
 
 describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () => {
   const dbName = `ludy_test_seal_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  let testAdminUrl = '';
   let adminPool: pg.Pool;
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
@@ -69,7 +69,7 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     await adminPool.query(`CREATE DATABASE ${dbName}`);
     const baseUrl = new URL(ADMIN!);
     baseUrl.pathname = `/${dbName}`;
-    const testAdminUrl = baseUrl.toString();
+    testAdminUrl = baseUrl.toString();
 
     await migrate({ adminUrl: testAdminUrl, dir: MIGRATIONS });
     const passwords = {
@@ -129,20 +129,32 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     }
   });
 
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: testAdminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
   async function seedOrg(): Promise<{ orgId: string; ownerId: string; memberId: string }> {
     const orgId = randomUUID();
     const ownerId = randomUUID();
     const memberId = randomUUID();
-    await sql`
-      INSERT INTO ludy_kernel.tenant (org_id, slug, name, plan)
-      VALUES (${orgId}::uuid, ${`seal-${orgId.slice(0, 8)}`}, 'Seal Org', 'free')
-    `.execute(workerDb);
-    await sql`
-      INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-      VALUES
-        (${orgId}::uuid, ${ownerId}::uuid, 'owner'),
-        (${orgId}::uuid, ${memberId}::uuid, 'member')
-    `.execute(workerDb);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by)
+         VALUES ($1::uuid, $2, 'Seal Org', $3::uuid)`,
+        [orgId, `seal-${orgId.slice(0, 8)}`, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'member')`,
+        [orgId, ownerId, memberId],
+      );
+    });
     return { orgId, ownerId, memberId };
   }
 
@@ -320,20 +332,38 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     expect(disabled.credentialConfigured).toBe(false);
 
     // org_purge deletes ludy_sign.org_seal_config.
-    await sql`
-      UPDATE ludy_kernel.tenant
-      SET deleted_at = pg_catalog.now() - interval '40 days'
-      WHERE org_id = ${orgId}::uuid
-    `.execute(workerDb);
+    const dayMs = 24 * 60 * 60 * 1000;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid", [orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, $2, 'user', $3::uuid, 'kernel.org.offboard', $4::uuid, 'ok', $5, '{}'::jsonb),
+                ($1::uuid, $6, 'system', NULL, 'kernel.org.export.record', $7::uuid, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+        [
+          orgId,
+          new Date(Date.now() - 40 * dayMs),
+          ownerId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await c.query('COMMIT');
+    });
     const purgeResult = await workerRuntime.execute<{
-      outcome: string;
-      counts?: { deleted?: Record<string, number> };
+      counts: { deleted: Record<string, number> };
     }>(
       'kernel.org.purge',
-      { minDays: 30 },
-      { actor: { type: 'system', component: 'test.seal_purge' }, orgId },
+      { minDays: 30, reason: 'Owner offboarded sign seal config test org' },
+      { actor: { type: 'system', component: 'operator' }, orgId },
     );
-    expect(purgeResult.outcome).toBe('ok');
-    expect(purgeResult.counts?.deleted?.['ludy_sign.org_seal_config']).toBe(1);
+    expect(purgeResult.counts.deleted['ludy_sign.org_seal_config']).toBe(1);
+    const leftRows = await admin(async (c) =>
+      (await c.query('SELECT id FROM ludy_sign.org_seal_config WHERE org_id = $1::uuid', [orgId])).rows,
+    );
+    expect(leftRows).toEqual([]);
   });
 });
