@@ -77,4 +77,21 @@ describe('contact filter (CRM K4)', () => {
     expect(sameSort(null, undefined)).toBe(true);
     expect(sameSort({ field: 'name', dir: 'asc' }, null)).toBe(false);
   });
+
+  it('round-trips tag and archived filters through the crm.party Filter AST (#11198)', () => {
+    const ast = contactFilterToAst({
+      ...EMPTY_CONTACT_FILTER,
+      tag: '  vip ',
+      archived: true,
+    });
+    expect(ast).toEqual({
+      v: 1,
+      all: [
+        { field: 'tag', op: 'is', value: 'vip' },
+        { field: 'archived', op: 'is', value: true },
+      ],
+    });
+    expect(filterIssues('crm.party', ast)).toEqual([]);
+    expect(astToContactFilter(ast)).toMatchObject({ tag: 'vip', archived: true, rest: [] });
+  });
 });

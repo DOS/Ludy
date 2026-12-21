@@ -55,7 +55,7 @@ const same = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim()
 async function findAcross(filters: FilterAst, match: (contact: Contact) => boolean): Promise<Contact | null> {
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const read = await client.crm.contacts.list({ filters, limit: DUPLICATE_READ, ...(cursor ? { cursor } : {}) });
+    const read = await client.crm.contacts.list({ filters, includeArchived: true, limit: DUPLICATE_READ, ...(cursor ? { cursor } : {}) });
     const hit = read.items.find(match);
     if (hit) return hit;
     if (!read.next) return null;

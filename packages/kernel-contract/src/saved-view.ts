@@ -64,6 +64,9 @@ const PARTY_FIELDS = {
   // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2, stored in ludy_crm.party_profile).
   lifecycle_stage: { label: 'Giai đoạn khách hàng', ops: { is: zPartyLifecycleStage } },
   target_tier: { label: 'Hạng khách mục tiêu', ops: { is: zTargetAccountTier } },
+  // Contact & Company tags and soft archive (#11198, stored in ludy_crm.party_profile).
+  tag: { label: 'Thẻ', ops: { is: text } },
+  archived: { label: 'Đã lưu trữ', ops: { is: yesNo } },
   created: { label: 'Ngày tạo', ops: { within_last_days: days } },
 } as const satisfies Record<string, FieldSpec>;
 

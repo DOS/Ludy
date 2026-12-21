@@ -9,6 +9,7 @@
 import { sql } from 'kysely';
 import {
   PARTY_PROFILE_NOTES_MAX,
+  normalizePartyTags,
   vietnamToday,
   zPartyProfileGetInput,
   zPartyProfileSetInput,
@@ -42,6 +43,8 @@ interface PartyProfileRow {
   target_tier: TargetAccountTier | null;
   target_owner_user_id: string | null;
   target_notes: string | null;
+  tags: string[];
+  archived_at: Date | string | null;
   updated_at: Date | string;
 }
 
@@ -169,6 +172,8 @@ function partyProfileView(row: PartyProfileRow): PartyProfile {
     targetTier: row.target_tier,
     targetOwnerUserId: row.target_owner_user_id,
     targetNotes: row.target_notes,
+    tags: row.tags ?? [],
+    archivedAt: row.archived_at ? isoString(row.archived_at) : null,
     updatedAt: isoString(row.updated_at),
   };
 }
@@ -310,7 +315,12 @@ export function computeSalesTargetProgress(params: {
   };
 }
 
-async function resolveCanonicalPartyId(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<string> {
+async function resolveCanonicalPartyId(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  partyId: string,
+  options?: { lock?: boolean },
+): Promise<string> {
+  const lockClause = options?.lock === true ? sql`FOR NO KEY UPDATE OF p` : sql``;
   const res = await sql<{ id: string }>`
     SELECT p.id
     FROM ludy_kernel.party src
@@ -321,6 +331,7 @@ async function resolveCanonicalPartyId(ctx: Pick<QueryContext, 'trx' | 'orgId'>,
       AND p.duplicate_of IS NULL
       AND p.erased_at IS NULL
     LIMIT 1
+    ${lockClause}
   `.execute(ctx.trx);
   const row = res.rows[0];
   if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
@@ -346,7 +357,7 @@ export const partyProfileGet = defineQuery({
   handler: async (ctx, input): Promise<PartyProfile | null> => {
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
     const res = await sql<PartyProfileRow>`
-      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.updated_at
+      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.archived_at, pp.updated_at
       FROM ludy_crm.party_profile pp
       WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
       LIMIT 1
@@ -364,18 +375,28 @@ export const partyProfileSet = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PartyProfile> => {
     const actorUserId = userOf(ctx.actor);
-    const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
+    // Lock the canonical party row with FOR NO KEY UPDATE so concurrent crm.party_profile.set and crm.contact.bulk_update serialize before creating/reading party_profile (#11198).
+    const partyId = await resolveCanonicalPartyId(ctx, input.partyId, { lock: true });
     const hasTier = input.targetTier !== undefined;
     const hasOwner = input.targetOwnerUserId !== undefined;
     const hasNotes = input.targetNotes !== undefined;
+    const hasTags = input.tags !== undefined;
     const targetTier: TargetAccountTier | null = hasTier ? (input.targetTier ?? null) : null;
     const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
     const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
+    let normalizedTags: string[] = [];
+    if (hasTags) {
+      const parsed = normalizePartyTags(input.tags ?? []);
+      if (parsed === null) {
+        throw new DomainError('PARTY_TAG_INVALID', 422, 'Thẻ không hợp lệ (tối đa 50 ký tự, không chứa ký tự điều khiển)');
+      }
+      normalizedTags = parsed;
+    }
     if (targetOwnerUserId !== null) await assertOrgMember(ctx, targetOwnerUserId);
 
     const res = await sql<PartyProfileRow>`
       INSERT INTO ludy_crm.party_profile (
-        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, updated_by, created_at, updated_at
+        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, updated_by, created_at, updated_at
       )
       VALUES (
         ${ctx.orgId}::uuid,
@@ -384,6 +405,7 @@ export const partyProfileSet = defineCommand({
         ${targetTier},
         ${targetOwnerUserId}::uuid,
         ${targetNotes},
+        ${normalizedTags}::text[],
         ${actorUserId}::uuid,
         ${ctx.now},
         ${ctx.now}
@@ -393,9 +415,10 @@ export const partyProfileSet = defineCommand({
         target_tier = CASE WHEN ${hasTier}::boolean THEN EXCLUDED.target_tier ELSE ludy_crm.party_profile.target_tier END,
         target_owner_user_id = CASE WHEN ${hasOwner}::boolean THEN EXCLUDED.target_owner_user_id ELSE ludy_crm.party_profile.target_owner_user_id END,
         target_notes = CASE WHEN ${hasNotes}::boolean THEN EXCLUDED.target_notes ELSE ludy_crm.party_profile.target_notes END,
+        tags = CASE WHEN ${hasTags}::boolean THEN EXCLUDED.tags ELSE ludy_crm.party_profile.tags END,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
-      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, updated_at
+      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, archived_at, updated_at
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
