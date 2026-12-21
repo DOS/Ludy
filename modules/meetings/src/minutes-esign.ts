@@ -6,10 +6,34 @@
 import { zMeetingMinutesEsign, zMeetingMinutesEsignGet, type MeetingMinutesEsignState } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
+/** Require a direct authenticated user actor, rejecting system/agent actors, blank userId, and delegated MCP grants. */
+export function requireDirectEsignUser(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  const userId = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+  if (userId === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  return userId;
+}
+
 /** Whether the org lets minutes be sent for eSign; false for an org whose row cannot be read. */
 export async function readMinutesEsign(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
   const row = await trx.selectFrom('ludy_kernel.tenant').select(['meeting_minutes_esign']).where('org_id', '=', orgId).executeTakeFirst();
   return row?.meeting_minutes_esign === true;
+}
+
+/** Locks the org's tenant row FOR UPDATE and returns the current `meeting_minutes_esign` flag, failing closed with 404 NOT_FOUND when missing. */
+export async function lockMinutesEsign(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
+  const row = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['meeting_minutes_esign'])
+    .where('org_id', '=', orgId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!row) throw new DomainError('NOT_FOUND', 404, 'Organization not found');
+  return row.meeting_minutes_esign === true;
 }
 
 // Every member reads it: the minutes page shows the "Gửi ký" handoff only while it is on.
@@ -29,10 +53,16 @@ export const meetingMinutesEsignSet = defineCommand({
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (ctx, input): Promise<MeetingMinutesEsignState> => {
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
-    const previous = await readMinutesEsign(ctx.trx, ctx.orgId);
-    await ctx.trx.updateTable('ludy_kernel.tenant').set({ meeting_minutes_esign: input.enabled }).where('org_id', '=', ctx.orgId).execute();
+    requireDirectEsignUser(ctx.actor);
+    const previous = await lockMinutesEsign(ctx.trx, ctx.orgId);
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.tenant')
+      .set({ meeting_minutes_esign: input.enabled })
+      .where('org_id', '=', ctx.orgId)
+      .returning('meeting_minutes_esign')
+      .executeTakeFirst();
+    if (!updated) throw new DomainError('NOT_FOUND', 404, 'Organization not found');
     ctx.audit({ enabled: input.enabled, previous });
-    return { enabled: input.enabled };
+    return { enabled: updated.meeting_minutes_esign === true };
   },
 });
