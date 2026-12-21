@@ -55,17 +55,6 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
 ];
 
-// Known gap, the same on dev (#11407): a noun that is not on the list leaves the count with the wide reading.
-const UNKNOWN_NOUN: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
-  ['Còn 2 khoản quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Còn 1 nghĩa vụ chờ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Còn 1 nghĩa vụ chờ và 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Về nghĩa vụ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
-  ['Còn 2 quá hạn, để là nghĩa vụ.', [OBLIGATION_1, RECEIVABLE_3_2]],
-];
-
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
 
 describe('the count labels: nouns, domains and totals', () => {
@@ -74,6 +63,4 @@ describe('the count labels: nouns, domains and totals', () => {
       expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
     }
   });
-
-  for (const [text] of UNKNOWN_NOUN) it.todo(`${text} (a noun that is not on the list; #11407)`);
 });

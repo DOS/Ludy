@@ -216,6 +216,17 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
   out.push(...found);
 }
 
+// The counting word of people directly after a figure: "người", "bên" or "chữ ký", and not the start of a head noun of the documents ("1 bên hóa đơn" is not a count of people).
+function peopleCounted(tokens: readonly Token[], at: number): boolean {
+  const word = tokens[at];
+  if (word === undefined || word.figure || word.barrier) return false;
+  const length = word.text === 'nguoi' || word.text === 'ben' ? 1 : word.text === 'chu' && tokens[at + 1]?.text === 'ky' && !tokens[at + 1]!.figure ? 2 : 0;
+  if (length === 0) return false;
+  const next = tokens[at + length];
+  const hit = next === undefined || next.figure || next.barrier ? null : phraseAt(tokens, at + length);
+  return hit === null || !NOUNS.has(tokens.slice(at + length, at + length + hit.length).map((t) => t.text).join(' '));
+}
+
 interface Around {
   readonly classes: SentenceClass[];
   /** What the head nouns of the window count (empty when there is none): the count must be of that kind of fact, whatever qualifier stands beside the noun. */
@@ -251,7 +262,8 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
   const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
   if (classes.size === 0) return { classes: [], subjects: [] };
-  const subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined).map((hit) => hit.subject as Subject), ...orphanSubjects])];
+  // A counting word of people right after the figure ("1 người", "2 bên", "3 chữ ký") says what the count is of: a head noun elsewhere in the window ("Hợp đồng xuất hóa đơn có 1 người đã ký": the noun is part of a title) narrows nothing.
+  const subjects = peopleCounted(tokens, afterFrom) ? [] : [...new Set([...own.filter((hit) => hit.subject !== undefined).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');

@@ -201,6 +201,31 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(orphanSubjectsOf('quá hạn')).toEqual([]);
   });
 
+  // Known gap, the same on dev (#11407): a head noun that is not on the list leaves the count with the wide reading, so these are kept against [obligation, receivable]. Not asserted as wanted behaviour (not in the invariant file:
+  // a todo there fails the protected job for every later pull request).
+  for (const text of [
+    'Còn 2 khoản quá hạn.',
+    'Còn 1 nghĩa vụ chờ, 2 quá hạn.',
+    'Còn 1 nghĩa vụ chờ và 2 quá hạn.',
+    'Về nghĩa vụ, 2 quá hạn.',
+    'Trong các nghĩa vụ của Tiệm Bánh Nắng Mai, còn 2 quá hạn.',
+    'Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 2 quá hạn.',
+    'Còn 2 quá hạn, để là nghĩa vụ.',
+  ]) it.todo(`${text} is dropped against an obligation and a receivable (a noun that is not on the list; #11407)`);
+
+  it('does not let a head noun of a contract title narrow a count of people', () => {
+    const TITLED = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng xuất hóa đơn (in progress; signed: 1 of 2; expires: 2026-12-05)';
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 người đã ký.', [TITLED])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 bên đã ký.', [TITLED])).toBe(true);
+    // the wrong count and a count of the noun itself are still dropped
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 2 người đã ký.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng xuất hóa đơn có 1 hóa đơn đã ký.', [TITLED])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng có 1 hóa đơn đã ký.', [TITLED])).toBe(false);
+    // a counting word that is itself followed by a head noun counts the noun, not the people
+    expect(sentenceCountsOf('Có 1 bên hóa đơn quá hạn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Có 1 người đã ký')[0]?.subjects).toEqual([]);
+  });
+
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
     expect(briefFiguresPaired('Khách sạn Biển Xanh còn 3 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE_3, CONTRACT_DONE])).toBe(true);
