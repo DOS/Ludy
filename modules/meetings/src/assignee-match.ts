@@ -71,10 +71,13 @@ function isConnector(words: readonly Word[], i: number): boolean {
   const w = words[i]?.plain ?? '';
   return CONNECTOR_SET.has(w) || (w === 'bo' && words[i + 1]?.plain === 'phan');
 }
-// Whether the word right after the honorifics starts a description. A last word is a name ("anh Ben"), and so is a "ben" typed with no marks before another word ("anh Ben Nguyen"): only "bên" is sure.
+// Whether the word right after the honorifics starts a description ("chị bên kho"). A last word is a name ("anh Ben"). A word written with marks must be the connector itself: Bền and Thước are names. With no
+// marks, "ben" and "thuoc" may be a name too ("anh Ben Nguyen"), so they are kept as one.
+const DESCRIPTION_STARTS = new Set(['bên', 'của', 'cua', 'nhóm', 'nhom', 'team', 'thuộc']);
 function startsDescription(words: readonly Word[], i: number): boolean {
-  const w = words[i] as Word;
-  return i < words.length - 1 && isConnector(words, i) && (w.marked || w.plain !== 'ben');
+  const word = words[i]?.exact ?? '';
+  const next = words[i + 1]?.exact;
+  return next !== undefined && (DESCRIPTION_STARTS.has(word) || (word === 'bộ' && next === 'phận') || (word === 'bo' && next === 'phan'));
 }
 // The name in a run of nothing but honorifics: the last word when it is a given name that only looks like one ("chị Chi", "anh Ba", "anh Anh"), else none. A last word that is the honorific itself, marks and all
 // ("anh chị", "ông bà"), "em" ("anh em", "chị em") and the plural pronouns typed with no marks name no one.

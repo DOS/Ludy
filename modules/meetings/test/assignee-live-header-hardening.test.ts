@@ -234,6 +234,10 @@ describe('assignee match on copied and display names', () => {
     expect(saidNameWords('anh chị Hà')).toEqual(['hà']);
     expect(saidNameWords('anh Ben')).toEqual(['ben']);
     expect(saidNameWords('anh Ben Nguyen')).toEqual(['ben', 'nguyen']);
+    expect(saidNameWords('anh Bền bên kho')).toEqual(['bền']);
+    expect(saidNameWords('chú Thước bên bảo vệ')).toEqual(['thước']);
+    expect(saidNameWords('chị Thược bên kế toán')).toEqual(['thược']);
+    expect(saidNameWords('chu Thuoc ben bao ve')).toEqual(['thuoc']);
   });
 
   it('reads a display name past its department tags', () => {
