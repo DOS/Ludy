@@ -33,6 +33,7 @@ import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-ta
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { normalizeCrmViewId, readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
+import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { isDealOverdue, isEmptyBoard, readDealTarget, readDealView, showAllClosed, withDealView, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
@@ -265,6 +266,7 @@ export function DealsPage() {
   // the list read the same filter, so one view shows the same deals as cards and as rows; the sort is the list's.
   const [bar, setBar] = useState<DealFilterState>(EMPTY_DEAL_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
+  const [displayPrefs, displayPrefsActions] = useDealDisplayPrefs(slug);
   // Bumped when the screen sets the filter itself ("Xem tất cả" of a closed column): the saved-view tabs drop the picked view (#3489).
   const [viewClear, setViewClear] = useState(0);
   const scopeKey = `deals:${slug}`;
@@ -326,6 +328,16 @@ export function DealsPage() {
         id: 'preset:closing-soon',
         label: t('presets.closingSoon'),
         filters: { v: 1, all: [{ field: 'expected_close', op: 'within_next_days', value: DEAL_SOON_DAYS }] },
+      },
+      {
+        id: 'preset:closing-this-month',
+        label: t('presets.closingThisMonth'),
+        filters: { v: 1, all: [{ field: 'expected_close', op: 'this_month' }] },
+      },
+      {
+        id: 'preset:stale',
+        label: t('presets.stale'),
+        filters: { v: 1, all: [{ field: 'needs_followup', op: 'is', value: true }] },
       },
     ],
     [t],
@@ -564,6 +576,9 @@ export function DealsPage() {
               stages={stageList}
               members={members}
               view={view === 'board' ? 'board' : 'list'}
+              cardFields={displayPrefs.cardFields}
+              onToggleCardField={displayPrefsActions.toggleCardField}
+              onResetCardFields={displayPrefsActions.resetCardFields}
               onClearAll={() => {
                 setBar(EMPTY_DEAL_FILTER);
                 setSort(null);
@@ -594,6 +609,10 @@ export function DealsPage() {
               enabled={pipelineReady}
               members={members}
               canEdit={canEdit}
+              sort={sort}
+              cardFields={displayPrefs.cardFields}
+              columnCalc={displayPrefs.columnCalc}
+              onColumnCalcChange={displayPrefsActions.setColumnCalc}
               onAdd={(stageId) => setCreateDialog({ open: true, ...(stageId ? { initialStageId: stageId } : {}) })}
               onImportCsv={() => setImportOpen(true)}
               onOpen={(deal) => openDealDetail(deal.id)}

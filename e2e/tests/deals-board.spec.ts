@@ -94,7 +94,8 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     expect(wonBox!.x).toBeLessThan(lostBox!.x);
     await expect(page.getByRole('heading', { level: 2, name: 'Thua' })).toBeVisible();
     await expect(page.getByTestId('deal-filter-button')).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.getByLabel('Phụ trách')).toHaveCount(0);
+    await expect(page.getByLabel('Phụ trách')).toBeVisible();
+    await expect(page.getByTestId('deal-fields-button')).toBeVisible();
     await expect(page.getByLabel('Từ số tiền')).toHaveCount(0);
     // Báo cáo tab holds the KPI strip and SalesWeekCard.
     await page.getByTestId('deals-reports-tab').click();

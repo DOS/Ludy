@@ -10,7 +10,8 @@ import { normalizeAmount } from './vouchers.ts';
 export type DealStatusFilter = '' | 'open' | 'won' | 'lost';
 // '' any, 'me' the asker, 'none' nobody, or a member's user id.
 export type DealOwnerFilter = string;
-export type DealCloseFilter = '' | 'overdue' | 'soon' | 'empty';
+export type DealCloseFilter = '' | 'overdue' | 'soon' | 'this_month' | 'empty';
+export type DealFollowUpFilter = '' | 'yes' | 'no';
 
 export interface DealFilterState {
   search: string;
@@ -18,13 +19,24 @@ export interface DealFilterState {
   status: DealStatusFilter;
   owner: DealOwnerFilter;
   close: DealCloseFilter;
+  needsFollowUp: DealFollowUpFilter;
   amountMin: string;
   amountMax: string;
   // Conditions the bar has no control for, kept as stored.
   rest: FilterCondition[];
 }
 
-export const EMPTY_DEAL_FILTER: DealFilterState = { search: '', stage: '', status: '', owner: '', close: '', amountMin: '', amountMax: '', rest: [] };
+export const EMPTY_DEAL_FILTER: DealFilterState = {
+  search: '',
+  stage: '',
+  status: '',
+  owner: '',
+  close: '',
+  needsFollowUp: '',
+  amountMin: '',
+  amountMax: '',
+  rest: [],
+};
 
 // "Due soon" is the next week.
 export const DEAL_SOON_DAYS = 7;
@@ -44,7 +56,10 @@ export function dealFilterToAst(state: DealFilterState): FilterAst {
   else if (UUID.test(state.owner)) all.push({ field: 'owner', op: 'is', value: state.owner });
   if (state.close === 'overdue') all.push({ field: 'expected_close', op: 'overdue' });
   else if (state.close === 'soon') all.push({ field: 'expected_close', op: 'within_next_days', value: DEAL_SOON_DAYS });
+  else if (state.close === 'this_month') all.push({ field: 'expected_close', op: 'this_month' });
   else if (state.close === 'empty') all.push({ field: 'expected_close', op: 'is_empty' });
+  if (state.needsFollowUp === 'yes') all.push({ field: 'needs_followup', op: 'is', value: true });
+  else if (state.needsFollowUp === 'no') all.push({ field: 'needs_followup', op: 'is', value: false });
   // "1.000.000" and "1 000 000" are read as 1000000, as the deal form reads an amount.
   const min = normalizeAmount(state.amountMin);
   const max = normalizeAmount(state.amountMax);
@@ -65,7 +80,9 @@ export function astToDealFilter(ast: FilterAst): DealFilterState {
     else if (c.field === 'owner' && state.owner === '' && c.op === 'is' && typeof c.value === 'string') state.owner = c.value;
     else if (c.field === 'expected_close' && state.close === '' && c.op === 'overdue') state.close = 'overdue';
     else if (c.field === 'expected_close' && state.close === '' && c.op === 'within_next_days' && c.value === DEAL_SOON_DAYS) state.close = 'soon';
+    else if (c.field === 'expected_close' && state.close === '' && c.op === 'this_month') state.close = 'this_month';
     else if (c.field === 'expected_close' && state.close === '' && c.op === 'is_empty') state.close = 'empty';
+    else if (c.field === 'needs_followup' && c.op === 'is' && typeof c.value === 'boolean' && state.needsFollowUp === '') state.needsFollowUp = c.value ? 'yes' : 'no';
     else if (c.field === 'amount' && c.op === 'gte' && typeof c.value === 'string' && state.amountMin === '') state.amountMin = c.value;
     else if (c.field === 'amount' && c.op === 'lte' && typeof c.value === 'string' && state.amountMax === '') state.amountMax = c.value;
     else state.rest.push(c);
