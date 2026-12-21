@@ -36,11 +36,11 @@ export const DEFAULT_DEAL_DISPLAY_PREFS: DealDisplayPrefs = {
 };
 
 export const DEAL_DISPLAY_PREFS_STORAGE_KEY_PREFIX = 'ludy:crm:deals:display-prefs:';
-const DISPLAY_PREFS_EVENT = 'ludy:deals-display-prefs';
 
 const CALC_MODE_SET: ReadonlySet<string> = new Set(DEAL_COLUMN_CALC_MODES);
 
 const prefsCache = new Map<string, { raw: string | null; value: DealDisplayPrefs; writeFailed?: boolean; storage?: Storage | undefined }>();
+const storeListeners = new Set<() => void>();
 
 function normalizeSlug(slug: string | undefined): string {
   return typeof slug === 'string' ? slug.trim().toLowerCase() : '';
@@ -61,8 +61,7 @@ function safeLocalStorage(): Storage | undefined {
 }
 
 function emitDisplayPrefsEvent(): void {
-  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
-  window.dispatchEvent(new Event(DISPLAY_PREFS_EVENT));
+  for (const listener of storeListeners) listener();
 }
 
 export function parseDealDisplayPrefs(raw: string | null): DealDisplayPrefs {
@@ -175,8 +174,12 @@ export function useDealDisplayPrefs(slug: string | undefined): readonly [DealDis
   const safe = normalizeSlug(slug);
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || !safe) {
-        return () => {};
+      if (!safe) return () => {};
+      storeListeners.add(onStoreChange);
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+        return () => {
+          storeListeners.delete(onStoreChange);
+        };
       }
       const key = dealDisplayPrefsStorageKey(safe);
       const onStorage = (event: StorageEvent) => {
@@ -184,11 +187,10 @@ export function useDealDisplayPrefs(slug: string | undefined): readonly [DealDis
           onStoreChange();
         }
       };
-      window.addEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
       window.addEventListener('storage', onStorage);
       return () => {
+        storeListeners.delete(onStoreChange);
         if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
-        window.removeEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
         window.removeEventListener('storage', onStorage);
       };
     },
