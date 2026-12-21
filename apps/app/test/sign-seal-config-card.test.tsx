@@ -106,7 +106,7 @@ describe('SignSealConfigCard and MISA 2FA OTP UI (#11286)', () => {
     expect(html).toContain('sign-seal-expiry-alert');
     expect(html).toContain('CN=SSL.com Document Signing CA');
     expect(html).toContain('sign-seal-vy-explain-btn');
-    expect(html).toContain('Vy giải thích chứng thư');
+    expect(html).toContain('Giải thích chứng thư');
     assertPairedLabels(html);
   });
 

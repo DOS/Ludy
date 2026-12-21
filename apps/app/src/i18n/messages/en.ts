@@ -53793,7 +53793,7 @@ export const en = {
       certIssuerLabel: 'Issuer',
       certSerialLabel: 'Serial',
       certValidUntilLabel: 'Valid until',
-      vyExplainButton: 'Ask {gm} to explain seal & renewal steps',
+      vyExplainButton: 'Explain seal & renewal steps (AI)',
       offlineGuideButton: 'View standard guide (no AI)',
       stepUpReason: 'update PDF sealing certificate settings',
       modeLabel: 'PDF sealing mode',

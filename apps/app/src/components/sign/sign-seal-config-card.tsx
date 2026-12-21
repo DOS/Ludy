@@ -340,7 +340,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
             onClick={() => explainMutation.mutate({ language })}
             data-testid="sign-seal-vy-explain-btn"
           >
-            {t('vyExplainButton', { gm: 'Vy' })}
+            {t('vyExplainButton')}
           </AiActionButton>
           {aiAvailability.status === 'off' ? (
             <Button

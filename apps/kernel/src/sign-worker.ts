@@ -795,17 +795,17 @@ export async function runSignPdfSealJob(
       const isPermanentDomain = error instanceof DomainError && error.status >= 400 && error.status < 500;
       const isPermanentEgress =
         error instanceof EgressError &&
-        (error.kind === 'blocked' ||
-          error.kind === 'invalid_url' ||
-          error.kind === 'redirects' ||
-          error.kind === 'too_large');
+        (error.code === 'blocked' ||
+          error.code === 'invalid_url' ||
+          error.code === 'redirects' ||
+          error.code === 'too_large');
       const isPermanentCred = error instanceof CredentialError;
       if (isPermanentDomain || isPermanentEgress || isPermanentCred || deps.finalAttempt) {
         const reasonCode =
           error instanceof DomainError
             ? error.code
             : error instanceof EgressError
-              ? `EGRESS_${error.kind.toUpperCase()}`
+              ? `EGRESS_${error.code.toUpperCase()}`
               : error instanceof CredentialError
                 ? 'CREDENTIAL_OPEN_FAILED'
                 : 'BYO_TRANSIENT_EXHAUSTED';

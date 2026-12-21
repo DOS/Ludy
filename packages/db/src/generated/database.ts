@@ -9971,8 +9971,8 @@ export interface SignOrgSealConfigTable {
   cert_subject: string | null;
   cert_issuer: string | null;
   cert_serial: string | null;
-  cert_valid_from: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  cert_valid_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  cert_valid_from: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cert_valid_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

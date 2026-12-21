@@ -53817,7 +53817,7 @@ export const vi = {
       certIssuerLabel: 'Đơn vị cấp (Issuer)',
       certSerialLabel: 'Số sê-ri',
       certValidUntilLabel: 'Hiệu lực đến',
-      vyExplainButton: '{gm} giải thích chứng thư & cách gia hạn',
+      vyExplainButton: 'Giải thích chứng thư & cách gia hạn (AI)',
       offlineGuideButton: 'Xem hướng dẫn chuẩn (không cần AI)',
       stepUpReason: 'thay đổi chứng thư niêm phong PDF',
       modeLabel: 'Chế độ niêm phong PDF',

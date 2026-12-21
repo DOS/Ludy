@@ -87,7 +87,7 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
       workerDb,
       manifests: TEST_MANIFESTS,
       commands: [...buildKernelCommands(), orgPurgeCommand({ store }), ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
+      queries: [...kernelQueries(), ...signQueries],
     });
   }, 120_000);
 

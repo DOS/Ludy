@@ -348,14 +348,14 @@ export async function signDigestWithCscCloudHsm(input: {
   subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
 }> {
   const safeBase = assertSafeCscBaseUrl(input.cscBaseUrl);
-  const fetcher =
-    input.fetchImpl ??
-    egressFetch({
-      httpsOnly: true,
-      timeoutMs: 15_000,
-      maxBytes: MAX_CSC_RESPONSE_BYTES,
-      ...input.egressOptions,
-    });
+  const egressOpts: EgressOptions & { httpsOnly?: boolean } = {
+    httpsOnly: true,
+    timeoutMs: 15_000,
+    maxBytes: MAX_CSC_RESPONSE_BYTES,
+    overLimit: 'fail',
+    ...(input.egressOptions ? input.egressOptions : {}),
+  };
+  const fetcher = input.fetchImpl ?? egressFetch(egressOpts);
 
   const certMeta = input.certPem ? parseAndValidateSealCertPem(input.certPem) : null;
   let signedAttrsDer: Uint8Array | undefined;
@@ -396,7 +396,7 @@ export async function signDigestWithCscCloudHsm(input: {
     }
     throw new DomainError(
       'SIGN_SEAL_CSC_FAILED',
-      502,
+      503,
       `CSC Cloud HSM signing request failed with HTTP ${response.status}`,
     );
   }
