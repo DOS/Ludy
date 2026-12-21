@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // External OIDC org sync UI and accessibility (ADR-0068 Step 3, #8039):
 // - Self-host (EXTERNAL_ORG_SYNC_MODE=off) keeps org switcher, Settings -> General, and '/' landing unchanged.
-// - Externally synced orgs show an accessible badge in Org Switcher and Settings -> General, lock the slug field
-//   read-only with helper text, and route '/' cleanly to activeOrgId when present.
+// - Externally synced orgs render cleanly without badges in Org Switcher, show an accessible badge in Settings -> General,
+//   lock the slug field read-only with helper text, and route '/' cleanly to activeOrgId when present.
 // - WCAG 2.2 AA scan passes in light & dark mode at desktop (1280x800) and mobile (360x800) with >= 44px touch targets.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -92,14 +92,21 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
     await expect(page).toHaveURL(new RegExp(`/${syncedSlug}/vy$`));
   });
 
-  await test.step('Org Switcher displays synced-org badge only on the externally synced org', async () => {
+  await test.step('Org Switcher renders externally synced org cleanly without noisy synced badges (#10996)', async () => {
     const topBar = page.getByRole('banner');
     await accountButton(topBar).click();
-    await expect(topBar.getByTestId('org-menu-synced-badge')).toBeVisible();
-    await expect(topBar.getByTestId('org-menu-synced-badge')).toContainText('Đồng bộ đăng nhập');
-    await orgButton(topBar).click();
+    const trigger = orgButton(topBar);
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveAccessibleName('Tổ chức: Công ty Đồng Bộ OIDC');
+    await expect(trigger).not.toContainText('Đồng bộ đăng nhập');
+    await expect(topBar.getByTestId('org-menu-synced-badge')).toHaveCount(0);
+    await trigger.click();
     const menu = page.getByRole('menu', { name: /^Tổ chức:/ });
-    await expect(menu.getByTestId('org-menu-item-synced-badge')).toHaveCount(1);
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { name: 'Công ty Đồng Bộ OIDC' })).toHaveAttribute('aria-checked', 'true');
+    await expect(menu.getByRole('menuitemradio', { name: 'Công ty Nội Bộ' })).toHaveAttribute('aria-checked', 'false');
+    await expect(menu.getByTestId('org-menu-item-synced-badge')).toHaveCount(0);
+    await expect(menu).not.toContainText('Đồng bộ đăng nhập');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
   });
@@ -141,13 +148,14 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
     await page.evaluate(() => document.documentElement.classList.add('dark'));
     await assertWcag22AA(page, 'mobile 360px dark synced settings');
 
-    // Mobile drawer Org Switcher trigger >= 44px and shows synced badge.
+    // Mobile drawer Org Switcher trigger >= 44px and renders cleanly without synced badge.
     await page.getByRole('button', { name: 'Mở menu' }).click();
     const drawer = page.getByRole('dialog', { name: 'Menu chính' });
     await accountButton(drawer).click();
     const mobileOrgBtn = orgButton(drawer);
     await expect(mobileOrgBtn).toBeVisible();
-    await expect(drawer.getByTestId('org-menu-synced-badge')).toBeVisible();
+    await expect(mobileOrgBtn).toHaveAccessibleName('Tổ chức: Công ty Đồng Bộ OIDC');
+    await expect(drawer.getByTestId('org-menu-synced-badge')).toHaveCount(0);
     const btnBox = await mobileOrgBtn.boundingBox();
     expect(btnBox?.height ?? 0, 'mobile org switcher button height >= 44px').toBeGreaterThanOrEqual(44);
   });

@@ -60,10 +60,10 @@ describe('OrgMenu', () => {
     expect(render('dos', 'en')).toContain(`<span class="sr-only">${en.nav.org}: </span>`);
   });
 
-  it('shows an accessible synced-org badge only when the active org is externally synced (ADR-0068 Step 3)', () => {
+  it('renders externally synced orgs cleanly without noisy synced badges (#10996)', () => {
     const syncedOrgs = [
       { orgId: '00000000-0000-4000-8000-000000000001', slug: 'local-org', name: 'Local Co', externallySynced: false },
-      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'synced-org', name: 'Synced Co', externallySynced: true },
+      { orgId: '00000000-0000-4000-8000-000000000002', slug: 'synced-org', name: 'OIDC Partner Co', externallySynced: true },
     ];
     const renderWith = (slug: string, locale: 'vi' | 'en') =>
       renderToStaticMarkup(
@@ -73,18 +73,22 @@ describe('OrgMenu', () => {
       );
 
     const localHtml = renderWith('local-org', 'vi');
+    expect(localHtml).toContain('Local Co');
     expect(localHtml).not.toContain('data-testid="org-menu-synced-badge"');
-    expect(localHtml).not.toContain(viMessages.nav.orgSynced);
+    expect(localHtml).not.toContain('data-testid="org-menu-item-synced-badge"');
+    expect(localHtml).not.toContain('Đồng bộ đăng nhập');
 
     const syncedVi = renderWith('synced-org', 'vi');
-    expect(syncedVi).toContain('data-testid="org-menu-synced-badge"');
-    expect(syncedVi).toContain(viMessages.nav.orgSynced);
-    expect(syncedVi).toContain(`<span class="sr-only">${viMessages.nav.orgSyncedHint}</span>`);
+    expect(syncedVi).toContain('OIDC Partner Co');
+    expect(syncedVi).not.toContain('data-testid="org-menu-synced-badge"');
+    expect(syncedVi).not.toContain('data-testid="org-menu-item-synced-badge"');
+    expect(syncedVi).not.toContain('Đồng bộ đăng nhập');
 
     const syncedEn = renderWith('synced-org', 'en');
-    expect(syncedEn).toContain('data-testid="org-menu-synced-badge"');
-    expect(syncedEn).toContain(en.nav.orgSynced);
-    expect(syncedEn).toContain(`<span class="sr-only">${en.nav.orgSyncedHint}</span>`);
+    expect(syncedEn).toContain('OIDC Partner Co');
+    expect(syncedEn).not.toContain('data-testid="org-menu-synced-badge"');
+    expect(syncedEn).not.toContain('data-testid="org-menu-item-synced-badge"');
+    expect(syncedEn).not.toContain('Synced');
   });
 });
 

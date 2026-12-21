@@ -172,8 +172,6 @@ export const vi = {
     legalEntity: 'Pháp nhân',
     uploadEntity: 'Ghi sổ vào',
     org: 'Tổ chức',
-    orgSynced: 'Đồng bộ đăng nhập',
-    orgSyncedHint: 'Đồng bộ từ hệ thống đăng nhập',
     allClients: 'Tất cả doanh nghiệp',
     addOrg: 'Thêm tổ chức',
     projectTabs: {
