@@ -157,7 +157,7 @@ export const salesOrderSettlementQuery = defineQuery({
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
           ${asOfFilter}
-        GROUP BY pl.source_id, d.id, d.legal_entity_id, coalesce(x.duplicate_of, x.id), d.total
+        GROUP BY pl.source_id, d.org_id, d.id, d.legal_entity_id, coalesce(x.duplicate_of, x.id), d.total
       `.execute(ctx.trx);
       for (const r of rows) {
         const docTotal = money(r.total);

@@ -3407,15 +3407,20 @@ export const runApprove = defineCommand({
     if (flagged > 0 && !input.acceptFlags) {
       throw new DomainError('HR_FLAGS_NOT_ACCEPTED', 422, `${flagged} dòng có cảnh báo (lương tối thiểu, mức khấu trừ hoặc giới hạn làm thêm giờ); hãy xem và xác nhận đã xem`, { flagged });
     }
-    const unsyncedCommissions = await ctx.trx
-      .selectFrom('ludy_hr.commission_statement_line')
-      .select((eb) => eb.fn.count<string>('id').as('cnt'))
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', run.legal_entity_id)
-      .where('period_month', '=', run.month)
-      .where('status', '=', 'approved')
-      .where('payroll_run_id', 'is', null)
-      .executeTakeFirst();
+    const paidEmployeeIds = [...paidNow];
+    const unsyncedCommissions =
+      paidEmployeeIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.commission_statement_line')
+            .select((eb) => eb.fn.count<string>('id').as('cnt'))
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', run.legal_entity_id)
+            .where('period_month', '=', run.month)
+            .where('employee_id', 'in', paidEmployeeIds)
+            .where('status', '=', 'approved')
+            .where('payroll_run_id', 'is', null)
+            .executeTakeFirst()
+        : undefined;
     const unsyncedCommissionCount = Number(unsyncedCommissions?.cnt ?? '0');
     if (unsyncedCommissionCount > 0) {
       throw new DomainError(

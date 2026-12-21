@@ -287,29 +287,39 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       totalVnd: string;
     }) => {
       const docId = randomUUID();
-      await adminPool.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1, $2, $3, 'C26TAA', $4, $5::date, 'VND', $6, 0, $6, 'sale', $7)`,
-        [orgId, docId, opts.customerPartyId, opts.invoiceNumber, opts.date, opts.totalVnd, entityId],
-      );
-      await adminPool.query(
-        `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
-         VALUES ($1, $2, 1, 'San pham B2B', $3, '511', $4, $5, 1)`,
-        [orgId, docId, opts.totalVnd, ORDER_SOURCE_KIND, opts.orderId],
-      );
       const entryId = randomUUID();
-      await adminPool.query(
-        `WITH e AS (
-           INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)
-           RETURNING id
-         )
-         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         SELECT $1, e.id, 1, '131', $6, 0, $7, $5 FROM e
-         UNION ALL
-         SELECT $1, e.id, 2, '511', 0, $6, NULL, $5 FROM e`,
-        [orgId, entryId, opts.date, docId, entityId, opts.totalVnd, opts.customerPartyId],
-      );
+      const client = await adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'C26TAA', $4, $5::date, 'VND', $6, 0, $6, 'sale', $7)`,
+          [orgId, docId, opts.customerPartyId, opts.invoiceNumber, opts.date, opts.totalVnd, entityId],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
+           VALUES ($1, $2, 1, 'San pham B2B', $3, '511', $4, $5, 1)`,
+          [orgId, docId, opts.totalVnd, ORDER_SOURCE_KIND, opts.orderId],
+        );
+        await client.query(
+          `WITH e AS (
+             INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)
+             RETURNING id
+           )
+           INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           SELECT $1, e.id, 1, '131', $6, 0, $7, $5 FROM e
+           UNION ALL
+           SELECT $1, e.id, 2, '511', 0, $6, NULL, $5 FROM e`,
+          [orgId, entryId, opts.date, docId, entityId, opts.totalVnd, opts.customerPartyId],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
     };
 
     const recordReceipt131 = async (opts: {
@@ -568,11 +578,40 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     expect(gen2.skippedDuplicateCount).toBe(1);
     expect(gen2.totalCreatedCommissionVnd).toBe('0');
 
-    // CRM deal owner reassignment MUST NOT double-attribute Order 1 to repB.
-    await adminPool.query(
-      `UPDATE ludy_crm.deal SET owner_user_id = $3 WHERE org_id = $1 AND id = $2`,
-      [o.orgId, orderPaid.dealId, o.repB],
+    // A non-admin CRM member (including an HR L1 department manager) MUST NOT hijack a confirmed
+    // order's deal owner via crm.deal.update to steer commission into their department.
+    const { rows: dealMetaRows } = await adminPool.query<{
+      party_id: string;
+      title: string;
+      amount: string;
+      version: number;
+    }>(
+      `SELECT party_id, title, amount::text AS amount, version
+       FROM ludy_crm.deal WHERE org_id = $1 AND id = $2`,
+      [o.orgId, orderPaid.dealId],
     );
+    await expect(
+      o.exec(o.deptMgrA, 'crm.deal.update', {
+        dealId: orderPaid.dealId,
+        version: dealMetaRows[0]!.version,
+        partyId: dealMetaRows[0]!.party_id,
+        title: dealMetaRows[0]!.title,
+        amount: dealMetaRows[0]!.amount,
+        expectedClose: null,
+        ownerUserId: o.repB,
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'DEAL_OWNER_LOCKED_BY_ORDER' });
+
+    // Owner deal reassignment succeeds, and MUST NOT double-attribute Order 1 to repB.
+    await o.exec(o.owner, 'crm.deal.update', {
+      dealId: orderPaid.dealId,
+      version: dealMetaRows[0]!.version,
+      partyId: dealMetaRows[0]!.party_id,
+      title: dealMetaRows[0]!.title,
+      amount: dealMetaRows[0]!.amount,
+      expectedClose: null,
+      ownerUserId: o.repB,
+    });
     const genAfterReassign = await o.exec<HrCommissionStatementGenerateResult>(
       o.owner,
       'hr.commission.statement.generate',
@@ -722,31 +761,41 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       subtotalVnd: '50000000',
     });
     const comboDocId = randomUUID();
-    await adminPool.query(
-      `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1, $2, $3, 'C26TAA', '0000199', '2026-12-05'::date, 'VND', 55000000, 0, 55000000, 'sale', $4)`,
-      [o.orgId, comboDocId, custCombo, o.entityId],
-    );
-    await adminPool.query(
-      `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
-       VALUES
-         ($1, $2, 1, 'Don day du', 50000000, '511', $3, $4, 1),
-         ($1, $2, 2, 'Dat coc 10%', 5000000, '511', $3, $5, 1)`,
-      [o.orgId, comboDocId, ORDER_SOURCE_KIND, orderComboFull.orderId, orderComboDeposit.orderId],
-    );
     const comboEntryId = randomUUID();
-    await adminPool.query(
-      `WITH e AS (
-         INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2026-12-05'::date, 'ban hang gop 131', 'finance.purchase_document', $3, $4)
-         RETURNING id
-       )
-       INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-       SELECT $1, e.id, 1, '131', 55000000, 0, $5, $4 FROM e
-       UNION ALL
-       SELECT $1, e.id, 2, '511', 0, 55000000, NULL, $4 FROM e`,
-      [o.orgId, comboEntryId, comboDocId, o.entityId, custCombo],
-    );
+    const comboClient = await adminPool.connect();
+    try {
+      await comboClient.query('BEGIN');
+      await comboClient.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', '0000199', '2026-12-05'::date, 'VND', 55000000, 0, 55000000, 'sale', $4)`,
+        [o.orgId, comboDocId, custCombo, o.entityId],
+      );
+      await comboClient.query(
+        `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
+         VALUES
+           ($1, $2, 1, 'Don day du', 50000000, '511', $3, $4, 1),
+           ($1, $2, 2, 'Dat coc 10%', 5000000, '511', $3, $5, 1)`,
+        [o.orgId, comboDocId, ORDER_SOURCE_KIND, orderComboFull.orderId, orderComboDeposit.orderId],
+      );
+      await comboClient.query(
+        `WITH e AS (
+           INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-12-05'::date, 'ban hang gop 131', 'finance.purchase_document', $3, $4)
+           RETURNING id
+         )
+         INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         SELECT $1, e.id, 1, '131', 55000000, 0, $5, $4 FROM e
+         UNION ALL
+         SELECT $1, e.id, 2, '511', 0, 55000000, NULL, $4 FROM e`,
+        [o.orgId, comboEntryId, comboDocId, o.entityId, custCombo],
+      );
+      await comboClient.query('COMMIT');
+    } catch (err) {
+      await comboClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      comboClient.release();
+    }
     await o.recordReceipt131({
       customerPartyId: custCombo,
       date: '2026-12-06',
@@ -1338,7 +1387,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     }
     expect(inspection.stringValues).toContain('\'=HYPERLINK("https://evil.test","Click")');
     expect(inspection.stringValues).toContain('\'+cmd|\' /C calc\'!A0');
-    expect(inspection.stringValues).toContain('\'\t=SUM(A1:A5) ghi chu doc hai');
+    expect(inspection.stringValues).toContain('\'=SUM(A1:A5) ghi chu doc hai');
 
     // Audit event must carry ZERO raw VND amounts or employee names.
     const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
@@ -1554,6 +1603,24 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
     );
     expect(calledUnderKillSwitch).toBe(false);
     expect(killRes.ai).toEqual({ ok: false, reason: 'off' });
+
+    // 6. Live Finance 131 re-check: once orderUnpaid is paid in full, unpaid_order_commission_risk drops to 0.
+    await o.recordReceipt131({
+      customerPartyId: cust,
+      date: '2026-10-15',
+      amountVnd: '80000000',
+    });
+    const afterPaidRes = await generateHrCommissionBrief(
+      hrCommissionAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
+      buildBriefPorts(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { periodMonth: '2026-10', lang: 'vi' },
+    );
+    expect(afterPaidRes.checks[0]!.code).toBe('unpaid_order_commission_risk');
+    expect(afterPaidRes.checks[0]!.count).toBe(0);
+    expect(afterPaidRes.checks[0]!.severity).toBe('info');
   });
 
   it('surfaces content-free Vy commission watches in hr.action_feed with strict department/payroll isolation and dispatches Stage 37 hr.approval_waiting notifications', async () => {
@@ -1686,7 +1753,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       { eventId: outboxRows[0]!.id },
       { actor: asSystem, orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    expect(dispatchRes.sent).toBeGreaterThanOrEqual(3); // owner, admin, deptMgrA
+    expect(dispatchRes.sent).toBe(2); // admin + deptMgrA (owner created draftA, so actor is skipped)
 
     const { rows: notifRows } = await adminPool.query<{
       user_id: string;
@@ -1700,7 +1767,7 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       [o.orgId],
     );
     const notifiedUsers = new Set(notifRows.map((r) => r.user_id));
-    expect(notifiedUsers.has(o.owner)).toBe(true);
+    expect(notifiedUsers.has(o.owner)).toBe(false);
     expect(notifiedUsers.has(o.admin)).toBe(true);
     expect(notifiedUsers.has(o.deptMgrA)).toBe(true);
     expect(notifiedUsers.has(o.deptMgrB)).toBe(false);

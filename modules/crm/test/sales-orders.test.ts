@@ -16,7 +16,7 @@ describe('the sales order commands', () => {
       'crm.sales_order.deliver',
       'crm.sales_order.undeliver',
     ]);
-    expect(salesOrderQueries.map((q) => q.name)).toEqual(['crm.sales_order.get', 'crm.sales_order.list', 'crm.deal.sales_orders', 'crm.sales_order.handoff']);
+    expect(salesOrderQueries.map((q) => q.name)).toEqual(['crm.sales_order.get', 'crm.sales_order.list', 'crm.deal.sales_orders', 'crm.sales_order.handoff', 'crm.sales_order.commission_facts']);
     for (const command of salesOrderCommands) expect(crmCommands).toContain(command);
     for (const query of salesOrderQueries) expect(crmQueries).toContain(query);
   });

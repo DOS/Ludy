@@ -184,7 +184,7 @@ export interface EvaluateCommissionChecksInput {
   >;
 }
 
-function isPoolMarginSpikeTriggered(spike: HrCommissionPoolMarginSpikeInput): boolean {
+function isPoolMarginSpikeTriggered(spike: EvaluateCommissionChecksInput['poolMarginSpike']): boolean {
   const poolDelta = spike.poolDeltaPct !== null ? new Decimal(spike.poolDeltaPct) : null;
   const rateDelta = spike.rateDeltaPp !== null ? new Decimal(spike.rateDeltaPp) : null;
   return (
