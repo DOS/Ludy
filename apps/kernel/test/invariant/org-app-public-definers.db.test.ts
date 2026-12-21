@@ -70,6 +70,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#10803 (Wave 35A Slice 1 Step 0: public Client Portal handover/milestone CSAT submission RPC enforcing org_app_on(org_id, projects), live portal link, active creator and visibility, allow_handover_csat = true, optional OTP email hash, client-visible target validation, advisory-locked 50-row cap, duplicate 409, and tainted = true)',
     expires: '2027-07-31',
   },
+  // #10875 (Email Huong 2 Slice 2, Step 0): 4-arg resolve_send_context overload supporting explicit fromDomain selection.
+  {
+    fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10875 (Email Huong 2 Slice 2 Step 0: 4-arg resolve_send_context overload supporting explicit fromDomain selection gated by api_key scope email:send, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -134,6 +146,26 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_email.api_guard_resume(timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)',
+    { reason: '#10875 (Email Huong 2 Slice 2 Step 0: human-only R2 External API deliverability guard resume definer)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)',
+    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: zero-downtime org API key rotation definer)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_email.webhook_deliveries_list(uuid,integer,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); status-filtered webhook delivery listing returning PII-minimal payload JSON only after Runtime enforces MODULE_OFF and entitlement (#10876)',
+    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: 3-arg status-filtered webhook deliveries list definer)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_email.webhook_replay(uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id, owner/admin role, and human user actor); enqueues a fresh queued delivery row for a failed delivery on an enabled endpoint with 10/min and 100/hr per-org caps only after Runtime enforces MODULE_OFF and entitlement (#10876)',
+    { reason: '#10876 (Email Huong 2 Slice 3 Step 0: manual dead-letter webhook replay definer)', expires: '2027-07-31' },
   ],
 ];
 
