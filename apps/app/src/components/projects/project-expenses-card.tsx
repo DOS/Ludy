@@ -818,10 +818,14 @@ export function ProjectExpensesCard({
               effectiveCanManage &&
               expense.canManage &&
               effectiveFinanceEnabled &&
+              !isWorkOrderLinked &&
               expense.voucherHandoffStatus === 'none' &&
               expense.financeVoucherProposalId === null;
             const showResetProposal =
-              effectiveCanManage && expense.canManage && liveItem?.canResetProposal === true;
+              effectiveCanManage &&
+              expense.canManage &&
+              !isWorkOrderLinked &&
+              liveItem?.canResetProposal === true;
             const showUnmarkBilled =
               effectiveCanManage && expense.canManage && canUnmarkExpenseBilled(expense, liveItem);
 
