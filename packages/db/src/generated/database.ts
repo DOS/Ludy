@@ -552,6 +552,7 @@ export interface LudySignSchema {
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
   'ludy_sign.reminder_settings': SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
+  'ludy_sign.signer_page_view': SignSignerPageViewTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
   'ludy_sign.template_approver': SignTemplateApproverTable;
@@ -10064,6 +10065,20 @@ export interface SignReminderSettingsTable {
   approval_threshold_enabled: Generated<boolean>;
   approval_threshold_vnd: string | null;
   reminder_templates_json: ColumnType<unknown, string | undefined, string>;
+}
+
+/** ludy_sign.signer_page_view */
+export interface SignSignerPageViewTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  page_number: number;
+  view_count: Generated<number>;
+  dwell_ms: Generated<number>;
+  last_viewed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.signer */

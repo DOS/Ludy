@@ -8988,17 +8988,20 @@ export function createRpcHandler(
       commentary: os.financeWorkingCapital.commentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, asOf, legalEntityId, lang } = input;
-          const workbench = await runtime.query<FinanceWorkingCapitalOut>(
-            'finance.working_capital.workbench',
-            {
-              ...(period !== undefined ? { period } : {}),
-              ...(asOf !== undefined ? { asOf } : {}),
-              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [workbench, org] = await Promise.all([
+            runtime.query<FinanceWorkingCapitalOut>(
+              'finance.working_capital.workbench',
+              {
+                ...(period !== undefined ? { period } : {}),
+                ...(asOf !== undefined ? { asOf } : {}),
+                ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeWorkingCapitalAi);
-          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9011,17 +9014,20 @@ export function createRpcHandler(
       commentary: os.financeInventoryHealth.commentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, asOf, legalEntityId, lang } = input;
-          const workbench = await runtime.query<FinanceInventoryHealthOut>(
-            'finance.inventory_health.workbench',
-            {
-              ...(period !== undefined ? { period } : {}),
-              ...(asOf !== undefined ? { asOf } : {}),
-              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [workbench, org] = await Promise.all([
+            runtime.query<FinanceInventoryHealthOut>(
+              'finance.inventory_health.workbench',
+              {
+                ...(period !== undefined ? { period } : {}),
+                ...(asOf !== undefined ? { asOf } : {}),
+                ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeInventoryHealthAi);
-          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9669,17 +9675,20 @@ export function createRpcHandler(
       ),
       proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const source = await runtime.query<AdvanceSettleCandidates>(
-            'finance.advance.settle_candidates',
-            {
-              partyId: input.partyId,
-              ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
-              ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
-            },
-            { actor, orgId },
-          );
+          const [source, org] = await Promise.all([
+            runtime.query<AdvanceSettleCandidates>(
+              'finance.advance.settle_candidates',
+              {
+                partyId: input.partyId,
+                ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+                ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+              },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
-          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9772,7 +9781,9 @@ export function createRpcHandler(
       draftAction: os.financeLy.draftAction.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const todayIso = vietnamToday();
-          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso);
+          const org = await runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' }));
+          const bookCurrency = org?.baseCurrency ?? 'VND';
+          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso, bookCurrency);
           let draft: LyActionDraft | null = tier1;
           let aiStatus: 'not_needed' | 'ok' | 'off' | 'budget_exceeded' | 'failed' = 'not_needed';
 
@@ -9788,6 +9799,7 @@ export function createRpcHandler(
               prompt: input.prompt,
               todayIso,
               language: input.language ?? 'vi',
+              currency: bookCurrency,
             });
             aiStatus = aiRes.aiStatus;
             draft = aiRes.draft;
@@ -9911,9 +9923,12 @@ export function createRpcHandler(
       // The facts are summed here from the list read in the caller's own transaction, so what the model is told comes from the books, never from the caller; the sentence is a read and asks for nothing.
       payableLine: os.supplierPayment.payableLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const list = await runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId });
+          const [list, org] = await Promise.all([
+            runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const payableAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi);
-          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi');
+          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
@@ -10264,13 +10279,16 @@ export function createRpcHandler(
         brief: os.einvoice.recurringSales.brief.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const { lang, ...summaryInput } = input ?? {};
-            const summary = await runtime.query<RecurringSalesInvoiceSummary>(
-              'finance.recurring_sales_invoice.summary',
-              summaryInput,
-              { actor, orgId },
-            );
+            const [summary, org] = await Promise.all([
+              runtime.query<RecurringSalesInvoiceSummary>(
+                'finance.recurring_sales_invoice.summary',
+                summaryInput,
+                { actor, orgId },
+              ),
+              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+            ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi');
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
@@ -11162,11 +11180,14 @@ export function createRpcHandler(
       statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { period, legalEntityId, lang } = input;
-          const statements = await runtime.query<FinancialStatements>(
-            'finance.statements.period',
-            { period, ...(legalEntityId ? { legalEntityId } : {}) },
-            { actor, orgId },
-          );
+          const [statements, org] = await Promise.all([
+            runtime.query<FinancialStatements>(
+              'finance.statements.period',
+              { period, ...(legalEntityId ? { legalEntityId } : {}) },
+              { actor, orgId },
+            ),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeStatementVarianceAi);
           return explainStatementVariance(
             ai,
@@ -11175,6 +11196,8 @@ export function createRpcHandler(
             actor.userId,
             statements,
             lang ?? 'vi',
+            Date.now,
+            org?.baseCurrency ?? 'VND',
           );
         }),
       ),
@@ -15574,6 +15597,7 @@ export function createRpcHandler(
           }),
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
+        engagement: os.sign.envelope.engagement.handler(signQuery('sign.envelope.engagement')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         counterparty_lineage: os.sign.envelope.counterparty_lineage.handler(

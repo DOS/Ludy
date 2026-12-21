@@ -939,6 +939,7 @@ export function SignCeremonyPage() {
     setPdfRendered(false);
     setViewerRenderError(null);
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       const view = await publicSignApi.view(activeToken);
       if (requestGenRef.current !== requestId) return;
@@ -1200,6 +1201,70 @@ export function SignCeremonyPage() {
     setViewerRenderError(status.error);
   }, []);
 
+  const flushEngagementRef = useRef<((useBeacon: boolean) => void) | null>(null);
+
+  // Privacy-preserving per-page dwell tracking (#11285): fires only when the ceremony is unlocked & ready,
+  // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, before submit/decline, and unmount.
+  useEffect(() => {
+    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || pageNumber < 1) {
+      flushEngagementRef.current = null;
+      return;
+    }
+    const activeToken = token;
+    const activePage = pageNumber;
+    let startedAt = document.visibilityState === 'hidden' ? 0 : Date.now();
+    let lastFlushAt = 0;
+
+    const flush = (useBeacon: boolean) => {
+      if (startedAt <= 0) return;
+      const now = Date.now();
+      const dwellMs = now - startedAt;
+      startedAt = document.visibilityState === 'hidden' ? 0 : now;
+      if (dwellMs < 100) return;
+      if (!useBeacon && now - lastFlushAt < 1000) return;
+      lastFlushAt = now;
+      publicSignApi.recordEngagement({
+        token: activeToken,
+        pageNumber: activePage,
+        dwellMs,
+        beacon: useBeacon,
+      });
+    };
+
+    flushEngagementRef.current = flush;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flush(true);
+      } else if (startedAt === 0) {
+        startedAt = Date.now();
+      }
+    };
+
+    const onPageHide = () => {
+      flush(true);
+    };
+
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        flush(false);
+      }
+    }, 30_000);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      if (flushEngagementRef.current === flush) {
+        flushEngagementRef.current = null;
+      }
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      flush(true);
+    };
+  }, [token, inPersonMode, viewState?.state, pdfRendered, pageNumber]);
+
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
   const readyDependencyValues = viewState?.state === 'ready' ? viewState.dependencyValues : undefined;
   const readyLogicEval = useMemo(
@@ -1331,6 +1396,7 @@ export function SignCeremonyPage() {
       return copy;
     });
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       const file = await prepareSignCaptureFile(rawFile);
       if (file.size > SIGN_ATTACHMENT_MAX_BYTES) {
@@ -1589,6 +1655,7 @@ export function SignCeremonyPage() {
     submitInFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       await submitCeremonyWithGenerationGuard({
         getGeneration: () => requestGenRef.current,
@@ -1675,6 +1742,7 @@ export function SignCeremonyPage() {
     declineInFlightRef.current = true;
     setDeclining(true);
     setDeclineError(null);
+    flushEngagementRef.current?.(true);
     try {
       await publicSignApi.decline({ token, reason: declineReason.trim() });
       const wasInPerson = Boolean(inPersonMode || viewState.inPerson);

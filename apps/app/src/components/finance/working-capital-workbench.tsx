@@ -36,6 +36,7 @@ import {
 } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../../i18n/locale.ts';
+import { useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
@@ -189,12 +190,13 @@ export function buildDeterministicFallbackCommentary(
   data: FinanceWorkingCapitalOut,
   locale: Locale,
   t: WorkingCapitalTranslator,
+  bookCurrency: string = 'VND',
 ): string {
   const parts: string[] = [
     t('commentary.fallbackLead', {
       asOf: formatDate(data.asOf, locale),
-      ar: formatMoney(data.ratios.closingAr, locale, 'VND'),
-      ap: formatMoney(data.ratios.closingAp, locale, 'VND'),
+      ar: formatMoney(data.ratios.closingAr, locale, bookCurrency),
+      ap: formatMoney(data.ratios.closingAp, locale, bookCurrency),
     }),
   ];
 
@@ -237,7 +239,7 @@ export function buildDeterministicFallbackCommentary(
     parts.push(
       t('commentary.fallbackOverdueAr', {
         pct: formatDecimal(data.arAging.overdueSharePct, locale, 1),
-        amount: formatMoney(data.arAging.overdueTotal, locale, 'VND'),
+        amount: formatMoney(data.arAging.overdueTotal, locale, bookCurrency),
       }),
     );
   }
@@ -250,7 +252,7 @@ export function buildDeterministicFallbackCommentary(
     parts.push(
       t('commentary.fallbackWatchlist', {
         count: String(data.watchlistSummary.totalCount),
-        amount: formatMoney(data.watchlistSummary.totalOverdueVnd, locale, 'VND'),
+        amount: formatMoney(data.watchlistSummary.totalOverdueVnd, locale, bookCurrency),
       }),
     );
   } else if (!data.concentration.anyHighConcentration && isZeroMoney(data.arAging.overdueTotal)) {
@@ -306,6 +308,7 @@ function AgingBreakdownCard({
   t: WorkingCapitalTranslator;
 }) {
   const headingId = useId();
+  const bookCurrency = useOrgCurrency();
   const hasOverdue = !isZeroMoney(side.overdueTotal);
   const overdueShareNum = Number.parseFloat(side.overdueSharePct);
   const overdueBadgeVariant = !hasOverdue
@@ -327,7 +330,7 @@ function AgingBreakdownCard({
           <p className="text-xs text-muted-foreground">
             {t('aging.totalOpen')}:{' '}
             <span className="font-semibold text-foreground">
-              <MoneyText>{formatMoney(side.totalOpen, locale, 'VND')}</MoneyText>
+              <MoneyText>{formatMoney(side.totalOpen, locale, bookCurrency)}</MoneyText>
             </span>
           </p>
         </div>
@@ -339,7 +342,7 @@ function AgingBreakdownCard({
           {hasOverdue
             ? t('aging.overdueBadge', {
                 pct: formatDecimal(side.overdueSharePct, locale, 1),
-                amount: formatMoney(side.overdueTotal, locale, 'VND'),
+                amount: formatMoney(side.overdueTotal, locale, bookCurrency),
               })
             : t('aging.noOverdueBadge')}
         </Badge>
@@ -418,7 +421,7 @@ function AgingBreakdownCard({
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      <MoneyText>{formatMoney(amount, locale, 'VND')}</MoneyText>
+                      <MoneyText>{formatMoney(amount, locale, bookCurrency)}</MoneyText>
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
                       {formatDecimal(shareStr, locale, 1)}%
@@ -442,7 +445,7 @@ function AgingBreakdownCard({
                 {kind === 'ar' ? t('aging.undatedAr') : t('aging.undatedAp')}
               </dt>
               <dd className="font-medium text-foreground">
-                <MoneyText>{formatMoney(side.undated, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(side.undated, locale, bookCurrency)}</MoneyText>
               </dd>
             </div>
           )}
@@ -452,7 +455,7 @@ function AgingBreakdownCard({
                 {kind === 'ar' ? t('aging.advancesAr') : t('aging.advancesAp')}
               </dt>
               <dd className="font-medium text-foreground">
-                <MoneyText>{formatMoney(side.advances, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(side.advances, locale, bookCurrency)}</MoneyText>
               </dd>
             </div>
           )}
@@ -480,6 +483,7 @@ function ConcentrationCard({
   t: WorkingCapitalTranslator;
 }) {
   const badge = concentrationBadge(metric, t);
+  const bookCurrency = useOrgCurrency();
   const unnamedFallback =
     role === 'supplier' ? t('concentration.unnamedSupplier') : t('concentration.unnamedCustomer');
 
@@ -502,7 +506,7 @@ function ConcentrationCard({
           </p>
           <p className="text-xs text-subtle-foreground">
             {t('concentration.totalLabel', {
-              amount: formatMoney(metric.totalAmount, locale, 'VND'),
+              amount: formatMoney(metric.totalAmount, locale, bookCurrency),
             })}
           </p>
         </div>
@@ -534,7 +538,7 @@ function ConcentrationCard({
                       ) : null}
                     </div>
                     <span className="shrink-0 tabular-nums text-muted-foreground">
-                      <MoneyText>{formatMoney(party.amount, locale, 'VND')}</MoneyText>{' '}
+                      <MoneyText>{formatMoney(party.amount, locale, bookCurrency)}</MoneyText>{' '}
                       <span>({formatDecimal(party.sharePct, locale, 1)}%)</span>
                     </span>
                   </div>
@@ -590,6 +594,7 @@ export function WorkingCapitalWorkbench({
 }: WorkingCapitalWorkbenchProps) {
   const t = useTranslations('financeOverview.workingCapital');
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const periodSelectId = useId();
   const watchlistHeadingId = useId();
 
@@ -654,8 +659,8 @@ export function WorkingCapitalWorkbench({
   const aiUsed = liveCommentary?.ai === 'used' && Boolean(liveCommentary.summary.trim());
 
   const fallbackCommentary = useMemo(
-    () => (data && !isEmpty ? buildDeterministicFallbackCommentary(data, locale, t) : ''),
-    [data, isEmpty, locale, t],
+    () => (data && !isEmpty ? buildDeterministicFallbackCommentary(data, locale, t, bookCurrency) : ''),
+    [data, isEmpty, locale, t, bookCurrency],
   );
   const commentaryText = aiUsed ? (liveCommentary?.summary.trim() ?? fallbackCommentary) : fallbackCommentary;
 
@@ -810,7 +815,7 @@ export function WorkingCapitalWorkbench({
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
-                <MoneyText>{formatMoney(data.ratios.closingAr, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(data.ratios.closingAr, locale, bookCurrency)}</MoneyText>
               </p>
               <p className="text-xs text-subtle-foreground">
                 {t('kpi.partyCount', { count: String(data.arAging.openPartyCount) })}
@@ -826,7 +831,7 @@ export function WorkingCapitalWorkbench({
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
-                <MoneyText>{formatMoney(data.ratios.closingAp, locale, 'VND')}</MoneyText>
+                <MoneyText>{formatMoney(data.ratios.closingAp, locale, bookCurrency)}</MoneyText>
               </p>
               <p className="text-xs text-subtle-foreground">
                 {t('kpi.partyCount', { count: String(data.apAging.openPartyCount) })}
@@ -849,7 +854,7 @@ export function WorkingCapitalWorkbench({
               <p className="text-xs text-subtle-foreground">
                 {data.ratios.dsoDays !== null
                   ? t('kpi.dsoBasis', {
-                      amount: formatMoney(data.ratios.periodRevenue, locale, 'VND'),
+                      amount: formatMoney(data.ratios.periodRevenue, locale, bookCurrency),
                     })
                   : t('kpi.noDataHint')}
               </p>
@@ -871,11 +876,11 @@ export function WorkingCapitalWorkbench({
               <p className="text-xs text-subtle-foreground">
                 {data.ratios.dpoDenominatorSource === 'cogs'
                   ? t('kpi.dpoBasisCogs', {
-                      amount: formatMoney(data.ratios.dpoDenominator, locale, 'VND'),
+                      amount: formatMoney(data.ratios.dpoDenominator, locale, bookCurrency),
                     })
                   : data.ratios.dpoDenominatorSource === 'purchases'
                     ? t('kpi.dpoBasisPurchases', {
-                        amount: formatMoney(data.ratios.dpoDenominator, locale, 'VND'),
+                        amount: formatMoney(data.ratios.dpoDenominator, locale, bookCurrency),
                       })
                     : t('kpi.dpoBasisNone')}
               </p>
@@ -1042,7 +1047,7 @@ export function WorkingCapitalWorkbench({
                   {!isZeroMoney(data.watchlistSummary.totalOverdueVnd) && (
                     <Badge variant="outline" className={WRAP_BADGE_CLASS}>
                       {t('watchlist.summaryOverdue', {
-                        amount: formatMoney(data.watchlistSummary.totalOverdueVnd, locale, 'VND'),
+                        amount: formatMoney(data.watchlistSummary.totalOverdueVnd, locale, bookCurrency),
                       })}
                     </Badge>
                   )}
@@ -1140,11 +1145,11 @@ export function WorkingCapitalWorkbench({
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right align-top">
                               <div className="font-semibold text-destructive">
-                                <MoneyText>{formatMoney(row.overdueTotal, locale, 'VND')}</MoneyText>
+                                <MoneyText>{formatMoney(row.overdueTotal, locale, bookCurrency)}</MoneyText>
                               </div>
                               <div className="text-xs text-muted-foreground">
                                 {t('watchlist.openArSub', {
-                                  amount: formatMoney(row.totalOpenAr, locale, 'VND'),
+                                  amount: formatMoney(row.totalOpenAr, locale, bookCurrency),
                                 })}
                               </div>
                             </TableCell>
@@ -1169,7 +1174,7 @@ export function WorkingCapitalWorkbench({
                                   {row.grossProfit !== null ? (
                                     <div className="text-xs text-muted-foreground">
                                       {t('watchlist.margin.grossProfitSub', {
-                                        amount: formatMoney(row.grossProfit, locale, 'VND'),
+                                        amount: formatMoney(row.grossProfit, locale, bookCurrency),
                                       })}
                                     </div>
                                   ) : null}
