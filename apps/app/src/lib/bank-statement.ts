@@ -66,6 +66,39 @@ export function statementRows(rows: SheetRows, mapping: StatementMapping): BankS
 }
 
 export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;
+export const MAX_PDF_STATEMENT_BYTES = 10 * 1024 * 1024;
+
+export function isPdfStatementFile(file: { name: string; type?: string }): boolean {
+  return /\.pdf$/i.test(file.name) || file.type?.toLowerCase() === 'application/pdf';
+}
+
+export interface StatementBalanceVerification {
+  status: 'verified' | 'mismatch' | 'unknown';
+  mismatchCount: number;
+}
+
+export function resolveStatementBalanceVerification(options: {
+  hasBalances: boolean;
+  breakCount: number;
+  pdfBalanceVerified?: boolean | undefined;
+  pdfBalanceMismatchCount?: number | undefined;
+}): StatementBalanceVerification {
+  const safeBreaks = Math.max(0, options.breakCount);
+  if (options.pdfBalanceVerified !== undefined) {
+    const totalMismatch = Math.max(Math.max(0, options.pdfBalanceMismatchCount ?? 0), safeBreaks);
+    if (options.pdfBalanceVerified && safeBreaks === 0) {
+      return { status: 'verified', mismatchCount: 0 };
+    }
+    return { status: 'mismatch', mismatchCount: Math.max(1, totalMismatch) };
+  }
+  if (!options.hasBalances) {
+    return { status: 'unknown', mismatchCount: 0 };
+  }
+  if (safeBreaks === 0) {
+    return { status: 'verified', mismatchCount: 0 };
+  }
+  return { status: 'mismatch', mismatchCount: safeBreaks };
+}
 
 // A picked file as rows: an .xlsx workbook's first sheet, else CSV (UTF-8, or UTF-16 with its byte order mark, as
 // Excel saves "Unicode text").

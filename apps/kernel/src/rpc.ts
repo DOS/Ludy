@@ -540,7 +540,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -1346,6 +1346,8 @@ export function createRpcHandler(
   const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Per-org cap on deterministic GNT XML/PDF tax receipt parse requests (#10904).
   const receiptParsesPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
+  // Per-org cap on deterministic PDF bank statement parse requests (#10905).
+  const pdfStatementParsesPerOrg = new RateLimiter({ perMinute: 20, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
@@ -10771,6 +10773,49 @@ export function createRpcHandler(
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.preview', input, { actor, orgId })),
+      ),
+      parsePdf: os.bank.parsePdf.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const target = await runtime.query<BankStatementParsePdfTarget>('finance.bank.statement_parse_pdf', input, { actor, orgId });
+          const limit = pdfStatementParsesPerOrg.take(orgId);
+          if (!limit.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, 'Đã đọc quá nhiều sao kê PDF trong phút này; hãy đợi một lát rồi thử lại', {
+              retryAfterSeconds: limit.retryAfterSeconds,
+            });
+          }
+          // Defense-in-depth (#10905): enforce kernel.file.get and exact file ID + SHA-256 + storage binding at the RPC edge.
+          const file = await runtime.query<{
+            id: string;
+            sha256: string;
+            storage_key: string;
+            generation: string | null;
+            size_bytes: string;
+            source: string;
+          }>('kernel.file.get', { id: target.fileId }, { actor, orgId });
+          if (
+            file.id.toLowerCase() !== target.fileId.toLowerCase() ||
+            file.source !== 'upload' ||
+            file.sha256.toLowerCase() !== target.sha256.toLowerCase() ||
+            file.storage_key !== target.storageKey ||
+            file.generation !== target.generation ||
+            Number(file.size_bytes) !== target.sizeBytes
+          ) {
+            throw new DomainError('FORBIDDEN', 403, 'Tệp sao kê PDF không khớp với bản lưu trữ hợp lệ');
+          }
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          const extractClient = extract ?? getRuntimeExtractClient(runtime);
+          return parseUploadedBankStatementPdf(
+            { store, ...(extractClient ? { extract: extractClient } : {}) },
+            {
+              ...target,
+              sha256: file.sha256.toLowerCase(),
+              storageKey: file.storage_key,
+              generation: file.generation,
+            },
+          );
+        }),
       ),
       statementLines: os.bank.statementLines.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.statement_lines', input, { actor, orgId })),

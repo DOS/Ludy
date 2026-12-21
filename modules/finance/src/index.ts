@@ -41,7 +41,18 @@ import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } fro
 import { bankBalanceCheck } from './bank-balance-check.ts';
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
-import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
+import {
+  bankStatementConfirm,
+  bankStatementLines,
+  bankStatementParsePdfTarget,
+  bankStatementReject,
+  bankStatementStage,
+} from './bank-statement-file.ts';
+export {
+  parseUploadedBankStatementPdf,
+  type BankStatementParsePdfTarget,
+  type ParseUploadedBankStatementPdfDeps,
+} from './bank-statement-file.ts';
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
 import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
@@ -691,6 +702,7 @@ export const financeQueries: FinanceQueryList = [
   ...bankAccountNumberQueries,
   bankStatementStage,
   bankStatementLines,
+  bankStatementParsePdfTarget,
   ...statementsHtkkQueries,
   fileForExtraction,
   purchaseLookup,

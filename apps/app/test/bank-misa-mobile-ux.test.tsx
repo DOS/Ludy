@@ -70,6 +70,7 @@ vi.mock('../src/lib/api.ts', () => {
     getCurrentOrg: () => 'demo',
     errorMessage: String,
     isStepUpRequired: () => false,
+    uploadFiles: () => Promise.resolve({ files: [] }),
   };
 });
 

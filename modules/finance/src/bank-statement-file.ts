@@ -21,6 +21,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
+import { readAccessibleOrgFile } from '@ludy/kernel';
 import {
   BANK_IMPORT_MAX_ROWS,
   BANK_STATEMENT_SKIPPED_MAX,
@@ -29,9 +30,11 @@ import {
   statementAmountText,
   zBankStatementRow,
   zId,
+  zPdfBankCode,
   zSkippedStatementRow,
   zStatementSummary,
   type BankImportResult,
+  type BankStatementParsePdfResult,
   type BankStatementRow,
   type StatementLines,
 } from '@ludy/kernel-contract';
@@ -59,6 +62,9 @@ const zStatementFile = z.strictObject({
   rows: z.array(zBankStatementRow).min(1).max(BANK_IMPORT_MAX_ROWS),
   skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).optional(),
   skippedRowCount: z.number().int().nonnegative().optional(),
+  bankCode: zPdfBankCode.optional(),
+  balanceVerified: z.boolean().optional(),
+  balanceMismatchCount: z.number().int().nonnegative().optional(),
 });
 
 // What the stage keeps with the file's read, next to the summary the Inbox shows: where the lines go when a member
@@ -139,6 +145,9 @@ export const bankStatementStage = defineQuery({
           feed: preview.feed ?? null,
           skippedRows,
           skippedRowCount,
+          ...(input.bankCode !== undefined ? { bankCode: input.bankCode } : {}),
+          ...(input.balanceVerified !== undefined ? { balanceVerified: input.balanceVerified } : {}),
+          ...(input.balanceMismatchCount !== undefined ? { balanceMismatchCount: input.balanceMismatchCount } : {}),
           from: preview.from,
           to: preview.to,
           totalIn: totalIn.toFixed(),
@@ -454,6 +463,9 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
         filename: file.filename.slice(0, 255),
         accountNumber: parsed.accountNumber,
         rows,
+        bankCode: parsed.bankCode,
+        balanceVerified: parsed.balanceVerified,
+        balanceMismatchCount: parsed.balanceMismatchCount,
       },
       { actor, orgId },
     );
@@ -540,4 +552,148 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     summary: `Sao kê tài khoản ${summary.bankAccount} chờ nhập: ${summary.lines} dòng, ${summary.newLines} dòng mới${summary.feed && summary.feed.leftOut > 0 ? `, ${summary.feed.leftOut} dòng bỏ qua (nguồn tự động từ ${summary.feed.from})` : ''}${summary.skippedRowCount > 0 ? `, ${vnNumber(summary.skippedRowCount)} dòng thiếu ngày bị bỏ qua` : ''}`.slice(0, 500),
   });
   return { handled: true };
+}
+
+export interface BankStatementParsePdfTarget {
+  legalEntityId: string;
+  fileId: string;
+  fileName: string;
+  sha256: string;
+  storageKey: string;
+  generation: string | null;
+  sizeBytes: number;
+}
+
+export const bankStatementParsePdfTarget = defineQuery({
+  name: 'finance.bank.statement_parse_pdf',
+  input: z.object({
+    fileId: zId,
+    legalEntityId: zId.optional(),
+  }),
+  access: IMPORTERS,
+  handler: async (ctx, input): Promise<BankStatementParsePdfTarget> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đọc được sao kê PDF');
+    }
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const file = await readAccessibleOrgFile(ctx, input.fileId);
+    if (file.id.toLowerCase() !== input.fileId.toLowerCase()) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp sao kê trong kho lưu trữ');
+    }
+    if (file.source !== 'upload') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được đọc tệp sao kê PDF vừa tải lên trực tiếp');
+    }
+    if (!file.created_by || file.created_by.toLowerCase() !== ctx.actor.userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người đã tải tệp lên mới được đọc tệp sao kê này');
+    }
+    if (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp sao kê thuộc pháp nhân khác');
+    }
+    const sizeBytes = Number(file.size_bytes);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > EXTRACT_LIMITS.maxStatementBytes) {
+      throw new DomainError('INVALID', 422, TOO_LARGE);
+    }
+    if (file.content_type !== PDF) {
+      throw new DomainError('INVALID', 422, 'Chỉ hỗ trợ đọc tệp sao kê định dạng PDF (.pdf)');
+    }
+    const fileName = (file.filename ?? 'sao-ke.pdf').trim().slice(0, 255) || 'sao-ke.pdf';
+    return {
+      legalEntityId,
+      fileId: file.id,
+      fileName,
+      sha256: file.sha256.toLowerCase(),
+      storageKey: file.storage_key,
+      generation: file.generation,
+      sizeBytes,
+    };
+  },
+});
+
+export interface ParseUploadedBankStatementPdfDeps {
+  store: BlobStore;
+  extract?: ExtractClient;
+}
+
+function isPdfMagicBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
+
+/**
+ * Reads a verified uploaded PDF bank statement from BlobStore outside any DB transaction,
+ * extracts text in the sandbox, and runs the deterministic VCB/TCB/ACB/MB/generic parser.
+ * Read-only: returns rows and balance verification metadata for human preview; never auto-posts.
+ */
+export async function parseUploadedBankStatementPdf(
+  deps: ParseUploadedBankStatementPdfDeps,
+  target: BankStatementParsePdfTarget,
+): Promise<BankStatementParsePdfResult> {
+  if (target.sizeBytes <= 0 || target.sizeBytes > EXTRACT_LIMITS.maxStatementBytes) {
+    throw new DomainError('INVALID', 422, TOO_LARGE);
+  }
+  const bytes = await readVerified(
+    deps.store,
+    { key: target.storageKey, generation: target.generation, sha256: target.sha256 },
+    target.sizeBytes,
+  );
+  if (!isPdfMagicBytes(bytes)) {
+    throw new DomainError('INVALID', 422, 'Nội dung tệp không phải định dạng PDF hợp lệ');
+  }
+  if (!deps.extract) {
+    throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF chưa sẵn sàng');
+  }
+  let pdfRead;
+  try {
+    pdfRead = await deps.extract.extract('pdf_text', bytes);
+  } catch (error) {
+    if (error instanceof ExtractServiceError) {
+      throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF tạm thời không sẵn sàng');
+    }
+    throw error;
+  }
+  if (!pdfRead.ok) {
+    throw new DomainError('INVALID', 422, pdfRead.message || 'Không thể đọc nội dung văn bản từ tệp sao kê PDF');
+  }
+  const parsed = parseBankStatementText(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });
+  if (!parsed.recognized) {
+    throw new DomainError('INVALID', 422, 'Không nhận ra bảng sao kê ngân hàng trong tệp PDF (hỗ trợ VCB, TCB, ACB, MB hoặc bảng ngày/phát sinh/số dư)');
+  }
+  if (pdfRead.text.length >= EXTRACT_LIMITS.maxTextChars || parsed.truncated) {
+    throw new DomainError('INVALID', 422, 'Sao kê PDF quá dài nên nội dung văn bản bị cắt bớt; hãy chia thành nhiều tệp theo tháng rồi tải lại');
+  }
+  if (parsed.tooMany) {
+    throw new DomainError('INVALID', 422, TOO_MANY);
+  }
+  if (parsed.skippedRowCount > 0) {
+    throw new DomainError(
+      'INVALID',
+      422,
+      `Sao kê PDF có ${vnNumber(parsed.skippedRowCount)} dòng giao dịch không đọc được; hãy kiểm tra lại tệp hoặc xuất tệp Excel/CSV từ ngân hàng để nhập đầy đủ`,
+    );
+  }
+  if (parsed.rows.length === 0) {
+    throw new DomainError('INVALID', 422, 'Không tìm thấy dòng giao dịch nào trong tệp sao kê PDF');
+  }
+  const rows = pdfStatementFileRows(parsed.rows);
+  if ('tooLongRow' in rows) {
+    throw new DomainError('INVALID', 422, `Dòng ${rows.tooLongRow} của tệp có số tiền quá dài (tối đa ${AMOUNT_TEXT_MAX} ký tự); hãy kiểm tra lại tệp`);
+  }
+  return {
+    fileId: target.fileId,
+    fileName: target.fileName,
+    bankCode: parsed.bankCode,
+    accountNumberMask: parsed.accountNumber ? maskAccountNumber(parsed.accountNumber) : null,
+    openingBalance: parsed.openingBalance,
+    closingBalance: parsed.closingBalance,
+    balanceVerified: parsed.balanceVerified,
+    balanceMismatchCount: parsed.balanceMismatchCount,
+    rows,
+    warnings: parsed.warnings.slice(0, 120),
+  };
 }

@@ -30,6 +30,7 @@ vi.mock('../src/lib/api.ts', async () => {
     isStepUpRequired: () => false,
     apiFetch: () => undefined,
     getCurrentOrg: () => 'acme',
+    uploadFiles: () => Promise.resolve({ files: [] }),
   };
 });
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
