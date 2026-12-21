@@ -784,6 +784,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
   it('runs Ly hr.budget_brief outside DB trx with D1..Dn/B1..Bn aliases, meter tracking, and AI-off/kill-switch/budget fallbacks', async () => {
     expect(AI_FEATURES['hr.budget_brief']).toBe('hr');
     const o = await setupOrg('lybrief');
+    // A generic "Nhân sự" department name must not cause Ly's ordinary VI output ("... nhân sự.") to be falsely refused.
+    await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Nhân sự',
+      code: 'HR',
+      payFunction: 'admin',
+    });
     await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
       displayName: 'Tran Van Secret Name',
@@ -1249,7 +1255,8 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       effectiveFrom: '2027-01-01',
     });
 
-    // 2. Piece-rate employee whose latest locked run had 12,000,000 VND gross.
+    // 2. Piece-rate employee whose latest locked run had 12,000,000 VND base piece pay + 1M allowance + 2M one-off bonus (= 15M gross),
+    //    plus a 1,000,000 VND non-contract allowance (namedInContract: false -> NOT counted twice and NOT insured!).
     const pieceEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
       displayName: 'Nhan Vien Khoan San Pham',
@@ -1262,6 +1269,14 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
         payBasis: 'piece_rate',
         pieceRate: '10000',
       },
+    });
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: pieceEmp.employeeId,
+      code: 'other',
+      label: 'Phu cap ngoai hop dong',
+      amount: '1000000',
+      namedInContract: false,
+      effectiveFrom: '2026-10-01',
     });
     const pieceEmploymentId = (
       await adminPool.query<{ id: string }>(
@@ -1277,10 +1292,28 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
-         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 12000000, 14820000, $6)`,
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, breakdown, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{"pieceCount":"1200"}'::jsonb, 15000000, 17820000, '{"pay":{"baseWage":"12000000","bonus":"2000000"}}'::jsonb, $6)`,
       [o.orgId, o.legalEntityId, lockedRunId, pieceEmp.employeeId, pieceEmploymentId, o.owner],
     );
+
+    // 2b. Hourly worker in probation (45,000 VND/h probation -> 7,920,000/mo, NOT 45,000 VND/mo; full 50,000 VND/h -> 8,800,000/mo after 2026-12-31).
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Vien Thu Viec Theo Gio',
+      departmentId: o.deptAId!,
+      jobTitle: 'Junior Barista',
+      employment: {
+        effectiveFrom: '2026-11-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        payBasis: 'hourly',
+        hourlyRate: '50000',
+        scheduledHoursPerDay: '8',
+        probationEndOn: '2026-12-31',
+        probationWage: '45000',
+      },
+    });
 
     // 3. Expired 'sent' offer MUST NOT count in committed pipeline or outflow.
     const openId = randomUUID();
@@ -1309,7 +1342,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       scopeType: 'department',
       departmentId: o.deptAId!,
       roleTitle: 'New Dev 2026',
-      approvedHeadcount: 3, // 2 existing in deptA -> 1 unfilled in 2026-12
+      approvedHeadcount: 4, // 3 existing in deptA -> 1 unfilled in 2026-12
       plannedStartMonth: '2026-12',
       plannedMonthlyGrossVnd: '10000000',
     });
@@ -1318,7 +1351,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       fiscalYear: 2027,
       scopeType: 'org',
       roleTitle: 'Org Growth 2027',
-      approvedHeadcount: 3, // 2 existing in org -> 1 unfilled in 2027-01 (must NOT add 2026 dept hire on top!)
+      approvedHeadcount: 4, // 3 existing in org -> 1 unfilled in 2027-01 (must NOT add 2026 dept hire on top!)
       plannedStartMonth: '2027-01',
       plannedMonthlyGrossVnd: '15000000',
     });
@@ -1331,16 +1364,25 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       includePlannedHeadcount: true,
     });
 
-    // Dec 2026: hourly (8,800,000 + 1,000,000 expiring allowance = 9,800,000) + piece-rate (12,000,000) = 21,800,000 active gross;
-    // 0 committed offers (expired offer excluded); 1 planned hire (10,000,000).
-    expect(forecast.months[0]!.activeGrossVnd).toBe('21800000');
+    // Dec 2026:
+    // - hourlyEmp: 8,800,000 + 1,000,000 (named_in_contract=true) = 9,800,000 gross & insurable
+    // - pieceEmp: 12,000,000 (base piece pay from breakdown, NOT 15M gross!) + 1,000,000 (named_in_contract=false) = 13,000,000 gross, 12,000,000 insurable
+    // - hourlyProb: 45,000 * 8 * 22 = 7,920,000 probation gross & insurable (NOT 45,000!)
+    // Total Dec active gross = 9,800,000 + 13,000,000 + 7,920,000 = 30,720,000.
+    // Total Dec insurable = 9,800,000 + 12,000,000 + 7,920,000 = 29,720,000 -> 23.5% burden = 6,984,200 (1M non-contract allowance excluded!).
+    expect(forecast.months[0]!.activeGrossVnd).toBe('30720000');
+    expect(forecast.months[0]!.activeEmployerBurdenVnd).toBe('6984200');
     expect(forecast.months[0]!.committedOfferHeadcount).toBe(0);
     expect(forecast.months[0]!.plannedHireHeadcount).toBe(1);
     expect(forecast.months[0]!.plannedHireGrossVnd).toBe('10000000');
 
-    // Jan 2027: hourly addendum (14,080,000 + 2,000,000 new allowance, 1,000,000 expired = 16,080,000) + piece-rate (12,000,000) = 28,080,000 active gross;
-    // planned hires = ONLY 1 from 2027 org line (15,000,000), NOT 2!
-    expect(forecast.months[1]!.activeGrossVnd).toBe('28080000');
+    // Jan 2027:
+    // - hourlyEmp: 14,080,000 + 2,000,000 new allowance (expiring 1M dropped) = 16,080,000
+    // - pieceEmp: 12,000,000 + 1,000,000 = 13,000,000
+    // - hourlyProb converted to full 50,000 * 8 * 22 = 8,800,000
+    // Total Jan active gross = 16,080,000 + 13,000,000 + 8,800,000 = 37,880,000.
+    // Planned hires = ONLY 1 from 2027 org line (15,000,000), NOT 2!
+    expect(forecast.months[1]!.activeGrossVnd).toBe('37880000');
     expect(forecast.months[1]!.plannedHireHeadcount).toBe(1);
     expect(forecast.months[1]!.plannedHireGrossVnd).toBe('15000000');
 

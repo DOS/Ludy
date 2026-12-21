@@ -1475,7 +1475,7 @@ interface PayBasisTerms {
 function monthlyWageFromTerms(
   terms: PayBasisTerms,
   overrideRate?: string | null,
-  latestLockedPieceGross?: string | null,
+  latestLockedPieceBasePay?: string | null,
 ): ReturnType<typeof money> {
   if (terms.pay_basis === 'hourly') {
     const hourly = money(overrideRate ?? terms.hourly_rate ?? '0');
@@ -1485,13 +1485,102 @@ function monthlyWageFromTerms(
     return hourly.times(hoursPerDay).times(DEFAULT_PER_DAY_WORKDAYS).toDecimalPlaces(0);
   }
   if (terms.pay_basis === 'piece_rate') {
-    if (latestLockedPieceGross !== undefined && latestLockedPieceGross !== null) {
-      const locked = money(latestLockedPieceGross).toDecimalPlaces(0);
-      if (locked.greaterThan(ZERO)) return locked;
+    const lockedBase =
+      latestLockedPieceBasePay !== undefined && latestLockedPieceBasePay !== null
+        ? money(latestLockedPieceBasePay).toDecimalPlaces(0)
+        : ZERO;
+    if (lockedBase.greaterThan(ZERO)) {
+      if (
+        overrideRate !== undefined &&
+        overrideRate !== null &&
+        terms.piece_rate !== null &&
+        money(terms.piece_rate).greaterThan(ZERO)
+      ) {
+        return lockedBase.times(money(overrideRate)).div(money(terms.piece_rate)).toDecimalPlaces(0);
+      }
+      return lockedBase;
     }
     return money(terms.base_wage).toDecimalPlaces(0);
   }
   return money(overrideRate ?? terms.base_wage).toDecimalPlaces(0);
+}
+
+function monthlyProbationWageFromTerms(
+  terms: PayBasisTerms,
+  probationWage: string,
+  latestLockedPieceBasePay?: string | null,
+): ReturnType<typeof money> {
+  if (terms.pay_basis === 'hourly') {
+    return monthlyWageFromTerms(terms, probationWage);
+  }
+  if (terms.pay_basis === 'piece_rate') {
+    return monthlyWageFromTerms(terms, probationWage, latestLockedPieceBasePay);
+  }
+  return money(probationWage).toDecimalPlaces(0);
+}
+
+function extractLockedPieceBasePay(
+  row: { gross: string | null; breakdown: unknown; inputs: unknown },
+  pieceRate: string | null,
+): string | null {
+  if (row.breakdown && typeof row.breakdown === 'object') {
+    const pay = (row.breakdown as { pay?: unknown }).pay;
+    if (pay && typeof pay === 'object') {
+      const baseWage = (pay as { baseWage?: unknown }).baseWage;
+      if (typeof baseWage === 'string' && /^\d+(\.\d+)?$/.test(baseWage.trim())) {
+        return baseWage.trim();
+      }
+    }
+  }
+  if (row.inputs && typeof row.inputs === 'object' && pieceRate !== null) {
+    const pieceCount = (row.inputs as { pieceCount?: unknown }).pieceCount;
+    if (typeof pieceCount === 'string' && /^\d+(\.\d+)?$/.test(pieceCount.trim())) {
+      return dongStr(money(pieceCount.trim()).times(money(pieceRate)).toDecimalPlaces(0));
+    }
+  }
+  return row.gross;
+}
+
+const GENERIC_SCOPE_WORDS = new Set<string>([
+  'nhân sự',
+  'nhan su',
+  'tài chính',
+  'tai chinh',
+  'kế toán',
+  'ke toan',
+  'kinh doanh',
+  'bán hàng',
+  'ban hang',
+  'vận hành',
+  'van hanh',
+  'hành chính',
+  'hanh chinh',
+  'quỹ lương',
+  'quy luong',
+  'tuyển dụng',
+  'tuyen dung',
+  'công ty',
+  'cong ty',
+  'phòng ban',
+  'phong ban',
+  'chi nhánh',
+  'chi nhanh',
+  'hr',
+  'finance',
+  'payroll',
+  'budget',
+  'sales',
+  'operations',
+  'admin',
+  'marketing',
+  'engineering',
+  'product',
+  'support',
+]);
+
+function isSafeScopeForbiddenTerm(raw: string): boolean {
+  if (!isSafeBudgetForbiddenTerm(raw)) return false;
+  return !GENERIC_SCOPE_WORDS.has(raw.trim().toLowerCase());
 }
 
 function deriveDefaultTetPayoutMonth(
@@ -2112,6 +2201,7 @@ async function computeBudgetForecastSnapshotInner(
           .select([
             'employee_id',
             'amount',
+            'named_in_contract',
             'calc_basis',
             'prorate_cap_days',
             'effective_from',
@@ -2194,7 +2284,7 @@ async function computeBudgetForecastSnapshotInner(
             j.onRef('pr.org_id', '=', 'pl.org_id').onRef('pr.id', '=', 'pl.run_id'),
           )
           .distinctOn('pl.employee_id')
-          .select(['pl.employee_id', 'pl.gross'])
+          .select(['pl.employee_id', 'pl.gross', 'pl.breakdown', 'pl.inputs'])
           .where('pl.org_id', '=', ctx.orgId)
           .where('pl.legal_entity_id', '=', legalEntityId)
           .where('pl.employee_id', 'in', employeeIds)
@@ -2208,26 +2298,37 @@ async function computeBudgetForecastSnapshotInner(
       : Promise.resolve([]),
   ]);
 
-  const latestLockedGrossByEmp = new Map<string, string>();
+  const latestLockedLineByEmp = new Map<
+    string,
+    { gross: string | null; breakdown: unknown; inputs: unknown }
+  >();
   for (const row of latestLockedPieceLinesRaw) {
-    if (row.gross !== null) {
-      latestLockedGrossByEmp.set(row.employee_id, row.gross);
-    }
+    latestLockedLineByEmp.set(row.employee_id, {
+      gross: row.gross,
+      breakdown: row.breakdown,
+      inputs: row.inputs,
+    });
   }
 
   const deptNameMap = new Map<string, string>(activeDepts.map((d) => [d.id, d.name]));
   const locNameMap = new Map<string, string>(activeLocs.map((l) => [l.id, l.name]));
 
-  // Group recurring allowances per employee so each month resolves exact effective_from / effective_to bounds.
+  // Group recurring allowances per employee so each month resolves exact effective_from / effective_to bounds
+  // and separates contract-named (insurable) allowances from non-insurable allowances.
   const allowanceRowsByEmp = new Map<string, typeof allowancesRaw>();
   for (const a of allowancesRaw) {
     const list = allowanceRowsByEmp.get(a.employee_id) ?? [];
     list.push(a);
     allowanceRowsByEmp.set(a.employee_id, list);
   }
-  const allowanceTotalOnDate = (employeeId: string, onDate: string): ReturnType<typeof money> => {
+  const allowanceTotalOnDate = (
+    employeeId: string,
+    onDate: string,
+    insurableOnly = false,
+  ): ReturnType<typeof money> => {
     let total = ZERO;
     for (const a of allowanceRowsByEmp.get(employeeId) ?? []) {
+      if (insurableOnly && !a.named_in_contract) continue;
       const effFrom = a.effective_from ? isoDate(a.effective_from) : null;
       const effTo = a.effective_to ? isoDate(a.effective_to) : null;
       if (effFrom !== null && effFrom > onDate) continue;
@@ -2293,7 +2394,10 @@ async function computeBudgetForecastSnapshotInner(
       }
     }
 
-    const latestPieceGross = latestLockedGrossByEmp.get(emp.id) ?? null;
+    const lockedLine = latestLockedLineByEmp.get(emp.id);
+    const latestPieceBasePay = lockedLine
+      ? extractLockedPieceBasePay(lockedLine, current.piece_rate)
+      : null;
     const empAddenda = addendaByEmp.get(emp.id) ?? [];
     const empAllowances = allowanceRowsByEmp.get(emp.id) ?? [];
 
@@ -2327,31 +2431,44 @@ async function computeBudgetForecastSnapshotInner(
     const baseWageOnDate = (onDate: string): ReturnType<typeof money> => {
       const activeRow = termsOnDate(onDate);
       const activeEff = isoDate(activeRow.effective_from);
-      let wage = monthlyWageFromTerms(activeRow, null, latestPieceGross);
+      let wage = monthlyWageFromTerms(activeRow, null, latestPieceBasePay);
       for (const add of empAddenda) {
         if (add.new_pay_rate === null) continue;
         const addEff = isoDate(add.effective_on);
         if (addEff <= activeEff || addEff > onDate) continue;
         if (endedOn !== null && addEff > endedOn) continue;
-        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceGross);
+        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceBasePay);
       }
       return wage;
     };
 
     const totalGrossOnDate = (onDate: string): ReturnType<typeof money> =>
-      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate)).toDecimalPlaces(0);
+      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, false)).toDecimalPlaces(0);
 
-    const baseAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate);
+    const insurableGrossOnDate = (onDate: string): ReturnType<typeof money> =>
+      baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, true)).toDecimalPlaces(0);
+
+    const baseAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate, false);
+    const baseInsurableAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate, true);
     const baseGross = totalGrossOnDate(baseRefDate);
+    const baseInsurableGross = insurableGrossOnDate(baseRefDate);
     const region = normalizeRegion(current.region);
     const insured = current.contract_type !== 'none';
-    const probationGross =
+    const probationBaseMonthly =
       current.probation_wage !== null
-        ? money(current.probation_wage).plus(baseAllowanceMonthly).toDecimalPlaces(0)
+        ? monthlyProbationWageFromTerms(current, current.probation_wage, latestPieceBasePay)
+        : null;
+    const probationGross =
+      probationBaseMonthly !== null
+        ? probationBaseMonthly.plus(baseAllowanceMonthly).toDecimalPlaces(0)
+        : null;
+    const probationInsurableGross =
+      probationBaseMonthly !== null
+        ? probationBaseMonthly.plus(baseInsurableAllowanceMonthly).toDecimalPlaces(0)
         : null;
 
     // Collect every exact date inside (baseRefDate..horizonEndLastDay] where pay terms,
-    // unsynced addenda, or recurring allowance windows change the monthly gross.
+    // unsynced addenda, or recurring allowance windows change gross or insurable pay.
     const changeDates = new Set<string>();
     const addChangeDate = (d: string) => {
       if (d > baseRefDate && d <= horizonEndLastDay && (endedOn === null || d <= endedOn)) {
@@ -2374,10 +2491,13 @@ async function computeBudgetForecastSnapshotInner(
     for (const d of sortedChangeDates) {
       const prevGross = totalGrossOnDate(prevIsoDay(d));
       const nextGross = totalGrossOnDate(d);
-      if (!nextGross.equals(prevGross)) {
+      const prevIns = insurableGrossOnDate(prevIsoDay(d));
+      const nextIns = insurableGrossOnDate(d);
+      if (!nextGross.equals(prevGross) || !nextIns.equals(prevIns)) {
         scheduledRaises.push({
           effectiveOn: d,
           newMonthlyGrossVnd: dongStr(nextGross),
+          newInsurableMonthlyGrossVnd: dongStr(nextIns),
         });
         if (nextGross.greaterThan(prevGross)) {
           raiseMonths.add(d.slice(0, 7));
@@ -2392,27 +2512,29 @@ async function computeBudgetForecastSnapshotInner(
       status: string;
       prevGross: ReturnType<typeof money>;
       nextGross: ReturnType<typeof money>;
+      prevInsurable: ReturnType<typeof money>;
+      nextInsurable: ReturnType<typeof money>;
     }) => {
       const grossDelta = params.nextGross.minus(params.prevGross);
-      const beforeCost = calculateEmployerStatutoryBurden({
+      const beforeBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(params.prevGross),
+        monthlyGrossVnd: dongStr(params.prevInsurable),
         region,
         insured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
-      const afterCost = calculateEmployerStatutoryBurden({
+      const afterBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(params.nextGross),
+        monthlyGrossVnd: dongStr(params.nextInsurable),
         region,
         insured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
-      const costDelta = money(afterCost.employerTotalCostVnd).minus(
-        money(beforeCost.employerTotalCostVnd),
-      );
+      const costDelta = params.nextGross
+        .plus(money(afterBurden.employerBurdenTotalVnd))
+        .minus(params.prevGross.plus(money(beforeBurden.employerBurdenTotalVnd)));
       committedPipeline.push({
         itemKind: 'contract_addendum_raise',
         id: params.id,
@@ -2448,6 +2570,8 @@ async function computeBudgetForecastSnapshotInner(
         status: 'synced',
         prevGross,
         nextGross,
+        prevInsurable: insurableGrossOnDate(prevIsoDay(hEff)),
+        nextInsurable: insurableGrossOnDate(hEff),
       });
     }
 
@@ -2466,6 +2590,8 @@ async function computeBudgetForecastSnapshotInner(
         status: add.status,
         prevGross,
         nextGross,
+        prevInsurable: insurableGrossOnDate(prevIsoDay(effOn)),
+        nextInsurable: insurableGrossOnDate(effOn),
       });
     }
 
@@ -2473,6 +2599,7 @@ async function computeBudgetForecastSnapshotInner(
     if (
       probationEndOn !== null &&
       probationGross !== null &&
+      probationInsurableGross !== null &&
       probReview?.decision !== 'terminate' &&
       (endedOn === null || endedOn > probationEndOn) &&
       probationEndOn >= startMonthFirstDay &&
@@ -2481,17 +2608,17 @@ async function computeBudgetForecastSnapshotInner(
     ) {
       const stepUpDate = nextIsoDay(probationEndOn);
       raiseMonths.add(stepUpDate.slice(0, 7));
-      const beforeCost = calculateEmployerStatutoryBurden({
+      const beforeBurden = calculateEmployerStatutoryBurden({
         month: stepUpDate.slice(0, 7),
-        monthlyGrossVnd: dongStr(probationGross),
+        monthlyGrossVnd: dongStr(probationInsurableGross),
         region,
-        insured: false,
+        insured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
-      const afterCost = calculateEmployerStatutoryBurden({
+      const afterBurden = calculateEmployerStatutoryBurden({
         month: stepUpDate.slice(0, 7),
-        monthlyGrossVnd: dongStr(baseGross),
+        monthlyGrossVnd: dongStr(baseInsurableGross),
         region,
         insured,
         isForeign: emp.is_foreign,
@@ -2513,7 +2640,9 @@ async function computeBudgetForecastSnapshotInner(
         effectiveOn: stepUpDate,
         monthlyGrossDeltaVnd: dongStr(baseGross.minus(probationGross)),
         monthlyEmployerCostDeltaVnd: dongStr(
-          money(afterCost.employerTotalCostVnd).minus(money(beforeCost.employerTotalCostVnd)),
+          baseGross
+            .plus(money(afterBurden.employerBurdenTotalVnd))
+            .minus(probationGross.plus(money(beforeBurden.employerBurdenTotalVnd))),
         ),
         status: probReview?.decision ?? 'scheduled',
       });
@@ -2522,9 +2651,10 @@ async function computeBudgetForecastSnapshotInner(
     // Track scheduled exit inside horizon window.
     if (endedOn !== null && endedOn >= startMonthFirstDay && endedOn <= horizonEndLastDay) {
       const exitGross = totalGrossOnDate(endedOn);
-      const exitCost = calculateEmployerStatutoryBurden({
+      const exitInsurable = insurableGrossOnDate(endedOn);
+      const exitBurden = calculateEmployerStatutoryBurden({
         month: endedOn.slice(0, 7),
-        monthlyGrossVnd: dongStr(exitGross),
+        monthlyGrossVnd: dongStr(exitInsurable),
         region,
         insured,
         isForeign: emp.is_foreign,
@@ -2545,7 +2675,9 @@ async function computeBudgetForecastSnapshotInner(
         workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
         effectiveOn: endedOn,
         monthlyGrossDeltaVnd: dongStr(exitGross.negated()),
-        monthlyEmployerCostDeltaVnd: dongStr(money(exitCost.employerTotalCostVnd).negated()),
+        monthlyEmployerCostDeltaVnd: dongStr(
+          exitGross.plus(money(exitBurden.employerBurdenTotalVnd)).negated(),
+        ),
         status: emp.status,
       });
     }
@@ -2554,13 +2686,16 @@ async function computeBudgetForecastSnapshotInner(
       forecast: {
         id: emp.id,
         monthlyGrossVnd: dongStr(baseGross),
+        insurableMonthlyGrossVnd: dongStr(baseInsurableGross),
         region,
         insured,
         isForeign: emp.is_foreign,
         startOn,
         probationEndOn,
         probationMonthlyGrossVnd: probationGross !== null ? dongStr(probationGross) : null,
-        probationInsured: false,
+        probationInsurableMonthlyGrossVnd:
+          probationInsurableGross !== null ? dongStr(probationInsurableGross) : null,
+        probationInsured: insured,
         scheduledRaises,
         endedOn,
       },
@@ -2635,7 +2770,7 @@ async function computeBudgetForecastSnapshotInner(
         region,
         probationMonths,
         probationWagePct,
-        probationInsured: false,
+        probationInsured: insured,
         insured,
       },
       departmentId: offer.opening_department_id,
@@ -3086,6 +3221,29 @@ async function computeBudgetForecastSnapshotInner(
           .toFixed(2)
       : null;
 
+  // For an unfinished current month with live MTD ledger revenue, avoid false early-month target breaches
+  // by evaluating exceedsTargetRatio against max(MTD ledger, monthly target, prior 3-month avg revenue).
+  let exceedsTargetRatio = ratioResult?.exceedsTarget ?? false;
+  if (isUnfinishedCurrentMonthLedger && exceedsTargetRatio && monthlyRevenueVnd !== null) {
+    let refRev = money(monthlyRevenueVnd);
+    if (
+      startMonthOrgPlan.monthlyTargetRevenueVnd !== null &&
+      money(startMonthOrgPlan.monthlyTargetRevenueVnd).greaterThan(refRev)
+    ) {
+      refRev = money(startMonthOrgPlan.monthlyTargetRevenueVnd);
+    }
+    if (prior3MonthAvgRevenueVnd !== null && money(prior3MonthAvgRevenueVnd).greaterThan(refRev)) {
+      refRev = money(prior3MonthAvgRevenueVnd);
+    }
+    if (refRev.greaterThan(money(monthlyRevenueVnd))) {
+      exceedsTargetRatio = calculatePayrollRevenueRatio({
+        payrollCostVnd: currentMonthVariance.actualPlusCommittedVnd,
+        revenueVnd: dongStr(refRev),
+        targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
+      }).exceedsTarget;
+    }
+  }
+
   const revenueBridge: HrBudgetRevenueBridge = {
     revenueSource,
     financeAppEnabled: financeData.financeAppEnabled,
@@ -3096,7 +3254,7 @@ async function computeBudgetForecastSnapshotInner(
     payrollPctOfRevenue: ratioResult?.payrollPctOfRevenue ?? null,
     targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
     variancePctPoints: ratioResult?.variancePctPoints ?? null,
-    exceedsTargetRatio: ratioResult?.exceedsTarget ?? false,
+    exceedsTargetRatio,
     prior3MonthAvgPayrollPct,
     ratioSpikePp,
   };
@@ -3208,10 +3366,10 @@ async function computeBudgetForecastSnapshotInner(
     forbiddenSet.add(entityRow.name.trim());
   }
   for (const d of activeDepts) {
-    if (isSafeBudgetForbiddenTerm(d.name)) forbiddenSet.add(d.name.trim());
+    if (isSafeScopeForbiddenTerm(d.name)) forbiddenSet.add(d.name.trim());
   }
   for (const l of activeLocs) {
-    if (isSafeBudgetForbiddenTerm(l.name)) forbiddenSet.add(l.name.trim());
+    if (isSafeScopeForbiddenTerm(l.name)) forbiddenSet.add(l.name.trim());
   }
   for (const e of employees) {
     if (isSafeBudgetForbiddenTerm(e.display_name)) forbiddenSet.add(e.display_name.trim());
