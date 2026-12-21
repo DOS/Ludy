@@ -9,6 +9,7 @@ import {
   createClock,
   createBrowserLiveRecorder,
   createIndexedDbChunkStore,
+  isRecordingStopReason,
   prepareCapture,
   RECORDING_NOTICE,
   stopReasonForUpload,
@@ -33,8 +34,85 @@ const VIDEO_BITS_PER_SECOND = 1_500_000;
 const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1_500;
 const STOP_EVENT_TIMEOUT_MS = 5_000;
 const MAX_HELD_SINCE_LENGTH = 64;
+const MAX_IDENTIFIER_LENGTH = 256;
+const MAX_BUFFERED_STARTUP_CHUNKS = 32;
+const MAX_BUFFERED_STARTUP_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_ERROR_MESSAGE_CHARS = 240;
+const DEFAULT_UPLOAD_ERROR_MESSAGE = 'Không tải lên được';
+// Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}), lone UTF-16 surrogates (\p{Cs}),
+// combining grapheme joiner (\u034F), Mongolian vowel separator (\u180E), line/paragraph separators (\u2028-\u2029),
+// interlinear annotations (\uFFF9-\uFFFB), and Unicode Tags (\u{E0000}-\u{E007F}).
+const DISALLOWED_TEXT_CHAR_TEST_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
+const DISALLOWED_TEXT_CHARS_RE = /[\p{Cc}\p{Cf}\p{Cs}\u034F\u180E\u2028\u2029\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
 const ISO_TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|([+-])(\d{2}):?(\d{2}))$/i;
+
+function sanitizeSingleLineText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+    .replace(DISALLOWED_TEXT_CHARS_RE, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function truncateCodePoints(text: string, maxCodePoints: number): string {
+  let count = 0;
+  let index = 0;
+  while (index < text.length) {
+    const step = (text.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+    if (count + 1 > maxCodePoints) {
+      return text.slice(0, index).trimEnd();
+    }
+    count += 1;
+    index += step;
+  }
+  return text;
+}
+
+function normalizeOrgId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (DISALLOWED_TEXT_CHAR_TEST_RE.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_IDENTIFIER_LENGTH || /\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function isValidIdentifier(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed !== value || value.length > MAX_IDENTIFIER_LENGTH) return false;
+  return !DISALLOWED_TEXT_CHAR_TEST_RE.test(value) && !/\s/.test(value);
+}
+
+function normalizeStopReason(raw: unknown): 'user' | RecordingStopReason {
+  if (raw === undefined) return 'user';
+  return isRecordingStopReason(raw) ? raw : 'unknown';
+}
+
+function sanitizeUploadErrorText(raw: unknown): string {
+  const cleaned = sanitizeSingleLineText(raw);
+  if (cleaned.length === 0) return DEFAULT_UPLOAD_ERROR_MESSAGE;
+  const capped = truncateCodePoints(cleaned, MAX_UPLOAD_ERROR_MESSAGE_CHARS);
+  return capped.length > 0 ? capped : DEFAULT_UPLOAD_ERROR_MESSAGE;
+}
+
+function formatUploadErrorMessage(error: unknown): string {
+  return sanitizeUploadErrorText(error instanceof Error ? error.message : '');
+}
+
+function safeTimestamp(readNow: () => number): number {
+  try {
+    const value = readNow();
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      return value === 0 ? 0 : value;
+    }
+  } catch {
+    // Fall back to wall clock when injected clock throws or returns non-finite values.
+  }
+  const fallback = Date.now();
+  return Number.isFinite(fallback) && fallback >= 0 ? fallback : 0;
+}
 
 function hasAsciiControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -185,8 +263,12 @@ function warnMarkStoppedFailure(err: unknown): void {
 }
 
 export async function startCapture(params: CaptureParams, deps: CaptureDeps = browserDeps()): Promise<{ ok: true; running: Running } | { ok: false; reason: Failure; held?: CaptureHeld }> {
-  const blocker = consentBlocker({ title: params.title, consentMethod: params.consentMethod, consentAgreed: params.consentAgreed });
+  const normalizedTitle = sanitizeSingleLineText(params.title);
+  const blocker = consentBlocker({ title: normalizedTitle, consentMethod: params.consentMethod, consentAgreed: params.consentAgreed });
   if (blocker) return { ok: false, reason: blocker };
+  const orgId = normalizeOrgId(params.orgId);
+  if (orgId === null) return { ok: false, reason: 'setup' };
+  const safeNow = (): number => safeTimestamp(() => deps.now());
   const isTypeSupported = (t: string): boolean => {
     if (typeof MediaRecorder !== 'function' || typeof MediaRecorder.isTypeSupported !== 'function') return false;
     try {
@@ -265,6 +347,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const currentLost = (): RecordingStopReason | null => lost;
   // The meeting made for this start, if one was: a capture that fails after it leaves a meeting nobody records into (#3196).
   let createdMeetingId: string | null = null;
+  let sessionStartedAt: number | null = null;
   let tabStream: MediaStream | null = null;
   const tabHasEndedTrack = (target: MediaStream | null): boolean =>
     target !== null &&
@@ -279,7 +362,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     return false;
   };
   const prepared = await prepareCapture<MediaStream & { getTracks(): MediaStreamTrack[] }, MediaRecorder>({
-    openStore: async () => void (await deps.store.list(params.orgId)),
+    openStore: async () => void (await deps.store.list(orgId)),
     async getStream() {
       try {
         const tab = await deps.getTabStream(plan.tabConstraints);
@@ -343,7 +426,15 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         }
         // The tab goes quiet for the member when captured; it is played again through the mix's context.
         const context = new AudioContext();
+        const audioNodes: Array<{ disconnect?: () => void }> = [];
         cleanups.push(() => {
+          for (const node of audioNodes.splice(0)) {
+            try {
+              if (typeof node.disconnect === 'function') node.disconnect();
+            } catch {
+              // Ignore AudioNode disconnect errors.
+            }
+          }
           try {
             void Promise.resolve(context.close()).catch(() => undefined);
           } catch {
@@ -354,10 +445,15 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         cleanups.push(() => stopStreamTracks(mix.stream));
         if (tabAudioTracks.length > 0) {
           const source = context.createMediaStreamSource(tab);
+          audioNodes.push(source);
           source.connect(mix);
           source.connect(context.destination);
         }
-        if (mic) context.createMediaStreamSource(mic).connect(mix);
+        if (mic) {
+          const micSource = context.createMediaStreamSource(mic);
+          audioNodes.push(micSource);
+          micSource.connect(mix);
+        }
         if (context.state === 'suspended' && typeof context.resume === 'function') {
           let timer: ReturnType<typeof setTimeout> | undefined;
           const outcome = await Promise.race([
@@ -387,7 +483,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     createMeeting: async () => {
       createdMeetingId = (
         await client.createMeeting({
-          title: params.title,
+          title: normalizedTitle,
           keepVideo: effectiveKind === 'video',
           consentMethod: params.consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
@@ -419,16 +515,17 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     async begin(meetingId, recorder) {
       const selectedAttempt = attempts[selectedAttemptIndex];
       const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
+      sessionStartedAt = safeNow();
       return beginRecording(
         deps.store,
         {
           id: crypto.randomUUID(),
-          scope: params.orgId,
+          scope: orgId,
           meetingId,
-          title: params.title.trim(),
+          title: normalizedTitle,
           kind: effectiveKind,
           mimeType: recorder.mimeType || selectedAttempt?.mimeType || defaultMime,
-          startedAt: deps.now(),
+          startedAt: sessionStartedAt,
         },
         {
           onMarkStoppedError: (err) => {
@@ -470,7 +567,15 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     return { ok: false, reason: prepared.status === 'aborted' ? 'setup' : prepared.reason };
   }
   const { recorder: initialRecorder, writer: initialWriter, stream } = prepared;
-  const startedAt = deps.now();
+  const metaStartedAt = initialWriter.meta().startedAt;
+  const startedAt =
+    sessionStartedAt !== null
+      ? sessionStartedAt
+      : typeof metaStartedAt === 'number' && Number.isFinite(metaStartedAt) && metaStartedAt >= 0
+        ? metaStartedAt === 0
+          ? 0
+          : metaStartedAt
+        : safeNow();
   clock.start(startedAt);
   const meetingId = initialWriter.meta().meetingId;
   const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
@@ -478,10 +583,16 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   let activeWriter: RecordingWriter = initialWriter;
   let syncingMime = false;
   const bufferedChunks: Array<{ data: Blob; elapsedMs: number }> = [];
+  let bufferedBytes = 0;
   let pendingWrites: Promise<void> = Promise.resolve();
   let stoppedPromise: Promise<void> | null = null;
   let resolveStopped: () => void = () => undefined;
   let detachLifecycle: () => void = () => undefined;
+
+  const clearBufferedChunks = (): void => {
+    bufferedChunks.length = 0;
+    bufferedBytes = 0;
+  };
 
   const enqueueChunkWrite = (data: Blob | null | undefined, elapsedMs: number): void => {
     if (!data || data.size === 0) return;
@@ -496,6 +607,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   };
 
   const flushBufferedChunks = (): void => {
+    bufferedBytes = 0;
     for (const chunk of bufferedChunks.splice(0)) {
       enqueueChunkWrite(chunk.data, chunk.elapsedMs);
     }
@@ -504,10 +616,20 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const attachDataHandler = (rec: MediaRecorder): void => {
     rec.ondataavailable = (event) => {
       if (activeRecorder !== rec) return;
-      if (!event?.data || event.data.size === 0) return;
-      const elapsedMs = clock.elapsedMs(deps.now());
+      if (!event?.data || typeof event.data.size !== 'number' || !Number.isFinite(event.data.size) || event.data.size <= 0) return;
+      const elapsedMs = clock.elapsedMs(safeNow());
       if (syncingMime) {
+        if (lost !== null) return;
+        if (
+          bufferedChunks.length >= MAX_BUFFERED_STARTUP_CHUNKS ||
+          bufferedBytes + event.data.size > MAX_BUFFERED_STARTUP_BYTES
+        ) {
+          clearBufferedChunks();
+          fireLost('storage_full');
+          return;
+        }
         bufferedChunks.push({ data: event.data, elapsedMs });
+        bufferedBytes += event.data.size;
         return;
       }
       enqueueChunkWrite(event.data, elapsedMs);
@@ -553,9 +675,9 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       deps.store,
       {
         id: activeWriter.meta().id,
-        scope: params.orgId,
+        scope: orgId,
         meetingId,
-        title: params.title.trim(),
+        title: normalizedTitle,
         kind: effectiveKind,
         mimeType,
         startedAt: activeWriter.meta().startedAt,
@@ -571,7 +693,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const cleanupFailedStart = async (runningRec?: MediaRecorder): Promise<{ ok: false; reason: 'setup' }> => {
     stopRequested = true;
     syncingMime = false;
-    bufferedChunks.length = 0;
+    clearBufferedChunks();
     activeRecorder = null;
     if (runningRec) {
       runningRec.ondataavailable = null;
@@ -587,6 +709,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     detachLifecycle();
     runCleanups();
     lostListeners.length = 0;
+    // Wait for any in-flight chunk writes to settle before deleting the recording so late writes cannot recreate orphan rows.
+    await pendingWrites.catch(() => undefined);
     await deps.store.remove(activeWriter.meta().id).catch(() => undefined);
     try {
       void Promise.resolve(client.captureHeartbeat({ meetingId, end: true })).catch(() => undefined);
@@ -617,7 +741,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     resolveStopped = () => undefined;
     detachLifecycle = () => undefined;
     syncingMime = false;
-    bufferedChunks.length = 0;
+    clearBufferedChunks();
     activeRecorder = null;
     initialRecorder.ondataavailable = null;
     if (initialRecorder.state !== 'inactive') {
@@ -676,7 +800,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         resolveStopped = () => undefined;
         detachLifecycle = () => undefined;
         syncingMime = false;
-        bufferedChunks.length = 0;
+        clearBufferedChunks();
         activeRecorder = null;
         candidate.ondataavailable = null;
         if (candidate.state !== 'inactive') {
@@ -721,11 +845,27 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     );
     return run;
   };
+  const drainPauseResumeQueue = async (): Promise<void> => {
+    let pendingTurn = pauseResumeQueue;
+    await pendingTurn.catch(() => undefined);
+    while (pauseResumeQueue !== pendingTurn) {
+      pendingTurn = pauseResumeQueue;
+      await pendingTurn.catch(() => undefined);
+    }
+  };
+  let heartbeatInFlight = false;
   // The capture tells the server it is alive; an answer of "not open" (another capture took the call over after a long silence) never stops this recording, and a failed beat is only missed.
   const heartbeat = setInterval(() => {
+    if (heartbeatInFlight || stopRequested || stopPending || stopInFlight !== null) return;
+    heartbeatInFlight = true;
     try {
-      void Promise.resolve(client.captureHeartbeat({ meetingId })).catch(() => undefined);
+      void Promise.resolve(client.captureHeartbeat({ meetingId }))
+        .catch(() => undefined)
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
     } catch {
+      heartbeatInFlight = false;
       // Ignore best-effort heartbeat errors so a missed beat never crashes the recording.
     }
   }, HEARTBEAT_MS);
@@ -749,20 +889,20 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       startedAt,
       micMissing,
       ...(videoMissing ? { videoMissing: true } : {}),
-      elapsedMs: () => clock.elapsedMs(deps.now()),
+      elapsedMs: () => clock.elapsedMs(safeNow()),
       isPaused: () => paused,
       async pause() {
         if (isStoppingOrInactive()) {
           paused = false;
-          return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+          return { paused: false, elapsedMs: clock.elapsedMs(safeNow()) };
         }
         return serializePauseResume(async () => {
           if (isStoppingOrInactive()) {
             paused = false;
-            return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+            return { paused: false, elapsedMs: clock.elapsedMs(safeNow()) };
           }
           if (!paused) {
-            const nowTs = deps.now();
+            const nowTs = safeNow();
             if (recorderState() === 'recording' && typeof recorder.pause === 'function') {
               try {
                 recorder.pause();
@@ -780,7 +920,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             }
             if (isStoppingOrInactive()) {
               paused = false;
-              return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+              return { paused: false, elapsedMs: clock.elapsedMs(safeNow()) };
             }
             paused = true;
             clock.pause(nowTs);
@@ -795,25 +935,25 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             await activeWriter.touch(clock.elapsedMs(nowTs)).catch(() => undefined);
             if (isStoppingOrInactive()) {
               paused = false;
-              return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+              return { paused: false, elapsedMs: clock.elapsedMs(safeNow()) };
             }
           }
-          return { paused, elapsedMs: clock.elapsedMs(deps.now()) };
+          return { paused, elapsedMs: clock.elapsedMs(safeNow()) };
         });
       },
       async resume() {
         if (isStoppingOrInactive()) {
           paused = false;
-          const at = deps.now();
+          const at = safeNow();
           return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
         }
         return serializePauseResume(async () => {
           if (isStoppingOrInactive()) {
             paused = false;
-            const at = deps.now();
+            const at = safeNow();
             return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
           }
-          const resumedAt = deps.now();
+          const resumedAt = safeNow();
           if (paused) {
             if (recorderState() === 'paused' && typeof recorder.resume === 'function') {
               try {
@@ -834,7 +974,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             }
             if (isStoppingOrInactive()) {
               paused = false;
-              const at = deps.now();
+              const at = safeNow();
               return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
             }
             paused = false;
@@ -865,15 +1005,18 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       async stop(stopReason) {
         if (stopInFlight) return stopInFlight;
         stopPending = true;
+        const normalizedStopReason = normalizeStopReason(stopReason);
         const task = (async () => {
+          // Wait for any in-flight pause/resume turn to settle while stopPending short-circuits queued pause/resume steps.
+          await drainPauseResumeQueue();
           // Persist stopReason before releasing devices if still active so pre-stop IDB errors stay retryable without losing heartbeats or device guards (#4725).
           try {
             if (recorderState() !== 'inactive') {
-              await activeWriter.markStopped(stopReason ?? 'user');
+              await activeWriter.markStopped(normalizedStopReason);
             } else {
               warnMarkStoppedRetry = true;
               try {
-                await activeWriter.markStopped(stopReason ?? 'user').catch(warnMarkStoppedFailure);
+                await activeWriter.markStopped(normalizedStopReason).catch(warnMarkStoppedFailure);
               } finally {
                 warnMarkStoppedRetry = false;
               }
@@ -895,7 +1038,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
               } catch {
                 // Ignore best-effort heartbeat lock release errors.
               }
-              clock.pause(deps.now());
+              clock.pause(safeNow());
               try {
                 await live?.halt();
               } catch {
@@ -938,14 +1081,18 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             // Wait for every queued chunk write (including the final dataavailable emitted on stop) before touching meta and uploading.
             await pendingWrites.catch(() => undefined);
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
-            await activeWriter.touch(clock.elapsedMs(deps.now())).catch(() => undefined);
+            await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
             // The live pieces are refused once the final recording is stored, so they finish (or give up) first.
             const uploaded = await uploadAfterLive(live, () => uploadSaved(deps, client, params.uploads, activeWriter.meta())).catch(
-              (err) => ({ ok: false as const, message: err instanceof Error ? err.message : 'Không tải lên được' }),
+              (err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }),
             );
-            return { uploaded: uploaded.ok, meetingId, ...(uploaded.ok ? {} : { message: uploaded.message }) };
+            return {
+              uploaded: uploaded.ok,
+              meetingId,
+              ...(uploaded.ok ? {} : { message: sanitizeUploadErrorText(uploaded.message) }),
+            };
           } catch (err) {
-            return { uploaded: false, meetingId, message: err instanceof Error ? err.message : 'Không tải lên được' };
+            return { uploaded: false, meetingId, message: formatUploadErrorMessage(err) };
           }
         })();
         stopInFlight = task;
@@ -970,6 +1117,15 @@ const stopReasonOf = (meta: RecordingMeta): { stopReason?: RecordingStopReason }
 // The recording ended and no media reached the server: tell it, best effort, so the app's recording chip lets go at once (#3196). A stop the member asked
 // for carries no code; any other carries its code ('unknown' when nobody saw it end). Never throws: the server ignores it when a recording exists.
 export async function reportEnded(client: Client, meta: RecordingMeta): Promise<void> {
+  if (
+    typeof meta !== 'object' ||
+    meta === null ||
+    Array.isArray(meta) ||
+    !Object.hasOwn(meta, 'meetingId') ||
+    !isValidIdentifier(meta.meetingId)
+  ) {
+    return;
+  }
   const reason = stopReasonForUpload(meta);
   // The server takes at most a day (a longer one would be refused and the report lost); non-finite values default to 0.
   const lengthSeconds =
@@ -985,6 +1141,17 @@ export async function reportEnded(client: Client, meta: RecordingMeta): Promise<
 
 // The saved recording to the meeting; the device copy goes only after the server has it.
 export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Client, uploads: 'presigned' | 'direct', meta: RecordingMeta): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (
+    typeof meta !== 'object' ||
+    meta === null ||
+    Array.isArray(meta) ||
+    !Object.hasOwn(meta, 'id') ||
+    !Object.hasOwn(meta, 'meetingId') ||
+    !isValidIdentifier(meta.id) ||
+    !isValidIdentifier(meta.meetingId)
+  ) {
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+  }
   try {
     const recording = await assembleRecording(deps.store, meta);
     if (!recording) {
@@ -1004,6 +1171,6 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
   } catch (error) {
     // The copy stays on the device for a retry, but the recording itself is over.
     await reportEnded(client, meta);
-    return { ok: false, message: error instanceof Error ? error.message : 'Không tải lên được' };
+    return { ok: false, message: formatUploadErrorMessage(error) };
   }
 }
