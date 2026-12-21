@@ -6,6 +6,7 @@
 // imports only the code under test.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../../src/member-vy/brief-figure-pairing.ts';
+import { spokenCountsAsDigits } from '../../src/member-vy/brief-count-labels.ts';
 import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
@@ -54,10 +55,27 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   // a figure glued to a word, as the grounding check reads it
   ['Hợp đồng cung cấp bơ có 2người đã ký.', [SIGN]],
   ['Khách sạn Biển Xanh có 2hóa đơn quá hạn.', [RECEIVABLE]],
+  // the wording may come before the count, and the count may be far from its wording
+  ['Khách sạn Biển Xanh có quá hạn 2 hóa đơn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh: Quá hạn: 2 hóa đơn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh đã quá hạn thanh toán 2 hóa đơn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 trong số các hóa đơn đã quá hạn.', [RECEIVABLE]],
+  // "mười hai" is twelve, not the two in it
+  ['Khách sạn Biển Xanh có mười hai hóa đơn quá hạn.', [RECEIVABLE]],
+  // all of them signed needs a fact whose signed count is its total
+  ['Cả hai bên ký.', [SIGN]],
+  ['Hợp đồng cung cấp bơ: đủ hai bên ký.', [SIGN]],
+  ['Hợp đồng cung cấp bơ: 2 bên đều ký.', [SIGN]],
   // another way to say overdue is overdue, not open
   ['Khách sạn Biển Xanh có 2 hóa đơn trễ.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có 2 hóa đơn chậm thanh toán.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm.', [RECEIVABLE]],
+];
+
+// The figure rules read the sentence as written; only the count labels read counts in words as digits. Read as digits for every rule, the subject word "hai" of this sentence disappears, the cross-fact check changes its mind
+// and dev's drop is lost (dropped on dev, kept by the first version of #9403): the text of dev's rules must stay the original.
+const SUBJECT_IS_A_WORD: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
+  ['Còn hai hóa đơn mở 12.000.000 VND.', [RECEIVABLE, 'Decision of the last meeting: Khách sạn Biển Xanh hai 5%']],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
@@ -65,6 +83,12 @@ const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ 
 describe('the count labels of a brief sentence', () => {
   it('drops a count that the cited fact gives to another label, through the check of the brief', () => {
     for (const [text, facts] of WRONG_LABEL) {
+      expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
+    }
+  });
+
+  it('keeps dev\'s drops: the figure rules read the sentence as written, not with its counts in words as digits', () => {
+    for (const [text, facts] of SUBJECT_IS_A_WORD) {
       expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
     }
   });
@@ -85,6 +109,9 @@ describe('the count labels of a brief sentence', () => {
     expect(briefFiguresPaired('Hợp đồng có 2 người đã ký.', [fact])).toBe(false);
     const manyCounts = `Hợp đồng ${'2 người đã ký '.repeat(30)}.`;
     expect(briefFiguresPaired(manyCounts, [SIGN])).toBe(false);
+    // counts in words, 100000 of them: the rewrite is built once
+    const words = spokenCountsAsDigits('cả hai người đã ký '.repeat(20_000));
+    expect(words.startsWith('cả 2 người đã ký')).toBe(true);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

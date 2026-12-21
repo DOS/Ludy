@@ -89,6 +89,11 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Còn 2 việc cần làm.', OBLIGATION],
     ['Có 2 việc đang chờ trong hợp đồng.', OBLIGATION],
     ['Hợp đồng cung cấp bơ có 1 trên 2 người đã ký, hết hạn ký 2026-12-05.', SIGN],
+    ['Khách sạn Biển Xanh có quá hạn 1 hóa đơn.', RECEIVABLE],
+    ['Khách sạn Biển Xanh: quá hạn: 1 hóa đơn.', RECEIVABLE],
+    ['Khách sạn Biển Xanh còn 2 hóa đơn mở trong đó 1 quá hạn.', RECEIVABLE],
+    ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng 1 đã quá hạn.', RECEIVABLE],
+    ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
     // a number the title writes, with a wording that is not on the list, is left to the other rules
     ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],
     ['Hợp đồng 2 bên cung cấp bơ.', SIGN_TITLE],
@@ -98,6 +103,13 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
   });
 
   const SIGN_MILK = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 2 of 2; expires: 2026-12-20)';
+  it('keeps "all of them signed" for a fact whose signed count is its total, and drops it for another', () => {
+    const done = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 2 of 2; expires: 2026-12-20)';
+    expect(briefFiguresPaired('Cả 2 người đã ký.', [done])).toBe(true);
+    expect(briefFiguresPaired('Cả hai bên ký.', [done])).toBe(true);
+    expect(briefFiguresPaired('Cả 2 người đã ký.', [SIGN])).toBe(false);
+  });
+
   it('keeps the count of the fact the sentence is about, beside a fact that is not labelled and beside another labelled fact', () => {
     const decision = 'Decision of the last meeting: họp với 2 người đã ký';
     expect(briefFiguresPaired('Hợp đồng cung cấp bơ có 1 trên 2 người đã ký.', [SIGN, decision])).toBe(true);
@@ -113,6 +125,9 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     // a digit word that is no count of a wording of the list is an ordinary word
     expect(briefFiguresPaired('Họp lại vào thứ hai, hợp đồng 1 trên 2 người đã ký.', [SIGN])).toBe(true);
     expect(spokenCountsAsDigits('Cả hai người đã ký, họp thứ hai, hai bên, năm nay, hai mươi hóa đơn.')).toBe('Cả 2 người đã ký, họp thứ hai, hai bên, năm nay, hai mươi hóa đơn.');
+    // "mười" is ten and "mười hai" is twelve; a digit word far from its wording is an ordinary word ("tám giờ")
+    expect(spokenCountsAsDigits('Có mười hai hóa đơn quá hạn, mười hóa đơn mở.')).toBe('Có 12 hóa đơn quá hạn, 10 hóa đơn mở.');
+    expect(spokenCountsAsDigits('Còn 1 việc chờ: giao bơ trước tám giờ.')).toBe('Còn 1 việc chờ: giao bơ trước tám giờ.');
   });
 
   // Written down, not hidden: wordings that are honest but give a count with no wording of the list ("mới có 1", "còn 1 người chưa ký", "2 chữ ký"). They are dropped, as every count of a labelled fact without a

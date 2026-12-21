@@ -94,8 +94,6 @@ interface FactInfo {
   noDays: string;
   days: Day[];
   figures: Figure[];
-  /** The counts the fact labels (#9403), or null when it writes none of the labels of the brief facts. */
-  labelled: LabelledFact | null;
   tokens: Map<string, number>;
   swapped: (text: string) => boolean;
 }
@@ -114,10 +112,15 @@ function hasAtMostOneDistinctiveToken(leader: FactInfo, others: readonly FactInf
 /**
  * Whether every date and figure in a brief or digest sentence is grounded in the cited facts and paired with the
  * cited fact that owns it.
+ *
+ * The figure rules proper (`figuresPaired`, unchanged since before #9403) read the sentence AS WRITTEN. The count labels (#9403) are a second pass that can only drop more: it reads a rewrite of the sentence (counts in words as
+ * digits) and the labelled facts, and never feeds the rewrite to the figure rules, whose subject words and clauses would change with it.
  */
-export function briefFiguresPaired(originalSentenceText: string, citedTexts: readonly string[]): boolean {
-  // A count written in words next to a wording of the count labels is read as a digit, for every rule below (#9403), when a cited fact is a labelled one: the sentences of the other features are read as before.
-  const sentenceText = citedTexts.some((text) => labelledFactOf(withoutDays(text)) !== null) ? spokenCountsAsDigits(originalSentenceText) : originalSentenceText;
+export function briefFiguresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
+  return figuresPaired(sentenceText, citedTexts) && countLabelsAgree(sentenceText, citedTexts);
+}
+
+function figuresPaired(sentenceText: string, citedTexts: readonly string[]): boolean {
   const sentenceDays = daysIn(sentenceText);
   const sentenceNoDays = withoutDays(sentenceText);
   const sentenceFigures = figuresIn(sentenceNoDays);
@@ -129,7 +132,6 @@ export function briefFiguresPaired(originalSentenceText: string, citedTexts: rea
       noDays,
       days: daysIn(text),
       figures: figuresIn(noDays),
-      labelled: labelledFactOf(noDays),
       tokens: subjectTokens(noDays),
       swapped: amountPairingGuard(noDays),
     };
@@ -170,9 +172,6 @@ export function briefFiguresPaired(originalSentenceText: string, citedTexts: rea
 
     // Intra-fact swap check: reject swapped amounts within every holding fact.
     if (holders.every((h) => h.swapped(clauseNoDays))) return false;
-
-    // The facts the clause is about, when the leader of the cross-fact check below is sure of it (#9403): the counts are judged against them. Otherwise against every labelled holder.
-    let subject: readonly FactInfo[] | null = null;
 
     // Cross-fact pairing check when multiple cited facts exist.
     if (factInfos.length > 1) {
@@ -215,7 +214,6 @@ export function briefFiguresPaired(originalSentenceText: string, citedTexts: rea
             ));
 
         if (confident) {
-          subject = leaders;
           if (!leaderHolds) return false;
           if (leaders.length < competitors.length) {
             if (clauseFigures.length > 0 && clauseDays.length === 0) {
@@ -240,18 +238,77 @@ export function briefFiguresPaired(originalSentenceText: string, citedTexts: rea
         }
       }
     }
-
-    // Count labels (#9403): each count of the clause is judged against the labelled facts that hold the clause, the ones the leader is sure of when there is such a leader and every one of them otherwise. A fact that is
-    // not labelled and holds the clause too does not excuse a labelled fact whose count is another.
-    const labelledHolders = holders.filter((h) => h.labelled !== null);
-    if (labelledHolders.length > 0) {
-      const counts = sentenceCountsOf(clauseNoDays);
-      if (counts.length > 0) {
-        const named = subject === null ? [] : labelledHolders.filter((h) => subject?.includes(h) === true);
-        if (!(named.length > 0 ? named : labelledHolders).every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
-      }
-    }
   }
 
+  return true;
+}
+
+// ---- the count labels (#9403): a second pass, on the facts that write labelled counts. See brief-count-labels.ts.
+interface LabelFact extends FactInfo {
+  labelled: LabelledFact | null;
+}
+
+// The facts the leader of the clause is sure of (the same scoring as the cross-fact check of `figuresPaired`), or null when it is not sure or there is no leader to speak of.
+function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], clauseDays: readonly Day[], holders: readonly FactInfo[], facts: readonly FactInfo[]): readonly FactInfo[] | null {
+  if (facts.length <= 1) return null;
+  const competitors =
+    clauseFigures.length > 0 && clauseDays.length > 0
+      ? facts.filter((f) => f.figures.length > 0 || f.days.length > 0)
+      : clauseFigures.length > 0
+        ? facts.filter((f) => f.figures.length > 0)
+        : facts.filter((f) => f.days.length > 0);
+  if (competitors.length < 2) return null;
+  const clauseTokens = subjectTokens(clauseNoDays);
+  let bestScore = 0;
+  let leaders: FactInfo[] = [];
+  for (const c of competitors) {
+    let score = 0;
+    for (const [tok, cw] of clauseTokens) {
+      const fw = c.tokens.get(tok);
+      if (fw !== undefined) score += Math.max(cw, fw);
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      leaders = [c];
+    } else if (score === bestScore && score > 0) {
+      leaders.push(c);
+    }
+  }
+  const leaderHolds = leaders.some((l) => holders.includes(l));
+  const confident =
+    bestScore >= 2 ||
+    (bestScore === 1 && leaders.length < competitors.length && leaders.every((l) => hasAtMostOneDistinctiveToken(l, leaderHolds ? competitors.filter((c) => !leaders.includes(c)) : holders)));
+  return confident ? leaders : null;
+}
+
+/**
+ * Whether the counts of a sentence are the counts that the labelled facts it cites give to those labels. Only adds drops. A count in words next to a wording of the labels is read as a digit here (and only here). A clause is judged
+ * against the labelled facts that hold it: the ones its leader is sure of when there is such a leader, every one of them otherwise; a fact that is not labelled does not excuse them.
+ */
+function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): boolean {
+  const facts: LabelFact[] = citedTexts.map((text) => {
+    const noDays = withoutDays(text);
+    return { noDays, days: daysIn(text), figures: figuresIn(noDays), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOf(noDays) };
+  });
+  if (!facts.some((f) => f.labelled !== null)) return true;
+  const parts = spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
+  for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
+    const clause = (parts[i] ?? '').trim();
+    if (clause === '') continue;
+    const clauseDays = daysIn(clause);
+    const clauseNoDays = withoutDays(clause);
+    const clauseFigures = figuresIn(clauseNoDays);
+    if (clauseDays.length === 0 && clauseFigures.length === 0) continue;
+    const holders = facts.filter((f) => clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) && clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))));
+    // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
+    if (holders.length === 0) return false;
+    const labelledHolders = holders.filter((h) => h.labelled !== null);
+    if (labelledHolders.length === 0) continue;
+    const counts = sentenceCountsOf(clauseNoDays);
+    if (counts.length === 0) continue;
+    const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
+    const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
+    if (!(named.length > 0 ? named : labelledHolders).every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
+  }
   return true;
 }

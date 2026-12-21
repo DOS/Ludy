@@ -9,7 +9,7 @@
 /** What a count of a labelled fact counts. */
 export type FactClass = 'signed' | 'signers' | 'open_invoices' | 'unpaid_bills' | 'overdue_invoices' | 'overdue_obligations' | 'pending_obligations' | 'other_currencies';
 /** What a sentence says a count counts: one of the wordings of the allow-list, or nothing the list knows ('unknown'). */
-export type SentenceClass = 'signed' | 'signers' | 'signing' | 'open_docs' | 'overdue' | 'pending' | 'other_currencies' | 'unknown';
+export type SentenceClass = 'signed' | 'all_signed' | 'signers' | 'signing' | 'open_docs' | 'overdue' | 'pending' | 'other_currencies' | 'unknown';
 
 export interface LabelledFact {
   /** The counts the fact labels, by value (digits, no leading zero): the classes it gives to a count of that value. */
@@ -76,7 +76,8 @@ const fold = (text: string): string => text.toLowerCase().normalize('NFKD').repl
 // ("2 người ký") are said of the people who sign and of the people who have signed alike, so they carry either; "đã ký", "ký rồi" and "ký xong" say signed, "tổng" and "trên tổng" say the total.
 const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> = [
   ['overdue', ['qua han', 'tre han', 'cham thanh toan', 'cham tra', 'tre', 'cham', 'past due', 'overdue']],
-  ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'deu ky', 'deu da ky', 'signed']],
+  ['all_signed', ['deu ky', 'deu da ky', 'ky het', 'da ky het', 'all signed']],
+  ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'signed']],
   ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'nghia vu', 'pending', 'obligations', 'obligation']],
   ['open_docs', ['hoa don', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
   ['other_currencies', ['loai tien khac', 'tien te khac', 'other currencies', 'other currency']],
@@ -85,13 +86,20 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
 ];
 const PHRASES: ReadonlyArray<readonly [SentenceClass, readonly string[]]> = WORDINGS.flatMap(([cls, list]) => list.map((phrase) => [cls, phrase.split(' ')] as const));
 
-// How far from a figure its wording may stand: up to four words after it, up to three before it, never across another figure.
-const AFTER = 4;
-const BEFORE = 3;
+// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "và", and "trong đó", "nhưng", "còn", which open another count).
+const AFTER = 12;
+const BEFORE = 6;
+// A digit word is an ordinary word unless its wording is close: up to four words after it, up to three before it.
+const AFTER_WORD = 4;
+const BEFORE_WORD = 3;
+// Said in front of the count of "signed": all of them signed ("cả 2 người đã ký", "đủ 2 người ký", "tất cả 2 bên ký").
+const ALL_BEFORE: ReadonlyArray<readonly string[]> = [['ca'], ['du'], ['tat', 'ca'], ['toan', 'bo']];
 const FRACTION_CONNECTORS: ReadonlyArray<readonly string[]> = [['tren'], ['tren', 'tong'], ['tren', 'tong', 'so'], ['trong'], ['cua'], ['of'], ['out', 'of']];
 
 interface Token {
   readonly text: string;
+  /** The word as written (lower case): "mười" and "mươi" are one word once the marks are gone. */
+  readonly raw: string;
   readonly figure: boolean;
   /** A count (see COUNT_FIGURE) rather than a number that is part of something else. */
   readonly count: boolean;
@@ -111,9 +119,13 @@ function tokensOf(clause: string): Token[] {
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
     const word = figure ? match[0] : fold(match[0]);
-    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and';
-    tokens.push({ text: word, figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
+    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but';
+    tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
+  // "trong đó" ("of which") opens another count: it ends the window of the count before it.
+  tokens.forEach((token, i) => {
+    if (token.text === 'trong' && tokens[i + 1]?.text === 'do' && !token.figure) tokens[i] = { ...token, barrier: true };
+  });
   return tokens;
 }
 
@@ -124,25 +136,32 @@ function phraseAt(tokens: readonly Token[], at: number): SentenceClass | null {
   return null;
 }
 
-// The class of the first wording found in a window, by the order of WORDINGS among the wordings of the window.
-function classIn(tokens: readonly Token[], from: number, to: number): SentenceClass | null {
-  const found = new Set<SentenceClass>();
+// The classes of the wordings found in a window, which ends at a figure or at the end of the clause.
+function classesIn(tokens: readonly Token[], from: number, to: number, found: Set<SentenceClass>): void {
   for (let at = from; at <= to; at += 1) {
     if (tokens[at] === undefined || tokens[at]!.figure || tokens[at]!.barrier) break;
     const cls = phraseAt(tokens, at);
     if (cls !== null) found.add(cls);
   }
-  for (const [cls] of WORDINGS) if (found.has(cls)) return cls;
-  return null;
 }
 
-// The wording of the figure at `i`: after it, else before it. A window ends at another figure.
-function classAround(tokens: readonly Token[], i: number, afterFrom: number): SentenceClass | null {
-  const after = classIn(tokens, afterFrom, afterFrom + AFTER - 1);
-  if (after !== null) return after;
-  let from = Math.max(0, i - BEFORE);
+// The wording of the figure at `i`: the wordings after it and before it (a qualifier may come first: "quá hạn 2 hóa đơn"), the first class of WORDINGS among them. A window ends at another figure or the end of the clause.
+// "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them.
+function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass | null {
+  const found = new Set<SentenceClass>();
+  classesIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, found);
+  let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
   for (let k = from; k < i; k += 1) if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
-  return from < i ? classIn(tokens, from, i - 1) : null;
+  if (from < i) classesIn(tokens, from, i - 1, found);
+  let cls: SentenceClass | null = null;
+  for (const [candidate] of WORDINGS) {
+    if (found.has(candidate)) {
+      cls = candidate;
+      break;
+    }
+  }
+  if (quantifier && (cls === 'signed' || cls === 'signing') && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) return 'all_signed';
+  return cls;
 }
 
 export interface SentenceCount {
@@ -161,8 +180,8 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const cls = classAround(tokens, i, next + 1);
-        const pair = cls === 'signed' || cls === 'signers' || cls === 'signing';
+        const cls = classAround(tokens, i, next + 1, false);
+        const pair = cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
         out.push({ value: noZeros(token.text), cls: pair ? 'signed' : 'unknown' });
         out.push({ value: noZeros(tokens[next]!.text), cls: pair ? 'signers' : 'unknown' });
         taken.add(next);
@@ -179,7 +198,7 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
 // the number check of #9390), a known limit. The words are the ones of the number reader of the guards (`numberWordsIn`: một hai ba bốn tư năm sáu bảy tám chín mười), with "tư" for 4; "mười" is left out, it folds to the same letters as "mươi" of "hai mươi".
 const DIGIT_WORDS: Readonly<Record<string, string>> = { hai: '2', ba: '3', bon: '4', tu: '4', nam: '5', sau: '6', bay: '7', tam: '8', chin: '9' };
 // A word in front of a digit word that makes it a day, a month, a quarter or an order ("thứ hai", "tháng năm", "quý ba", "lần hai"), and a word after it that makes it part of a bigger number ("hai mươi", "hai trăm", "ba rưỡi").
-const NOT_A_COUNT_AFTER = new Set(['thu', 'ngay', 'thang', 'quy', 'lan', 'nam', 'tuan']);
+const NOT_A_COUNT_AFTER = new Set(['thu', 'ngay', 'thang', 'quy', 'lan', 'nam', 'tuan', 'muoi', 'chuc', 'tram', 'nghin', 'ngan', 'trieu', 'linh', 'le']);
 const NOT_A_COUNT_BEFORE = new Set(['muoi', 'chuc', 'tram', 'nghin', 'ngan', 'trieu', 'ty', 'ti', 'ruoi', 'lam', 'linh', 'le']);
 
 /** The text with each count written in words, next to a wording of the allow-list, written as a digit ("cả hai người đã ký" is "cả 2 người đã ký"). The text itself when there is none. Linear. */
@@ -188,31 +207,50 @@ export function spokenCountsAsDigits(text: string): string {
   const tokens = tokensOf(read);
   const swaps: Array<{ start: number; end: number; digits: string }> = [];
   tokens.forEach((token, i) => {
-    const digits = token.figure || token.barrier ? undefined : DIGIT_WORDS[token.text];
-    if (digits === undefined) return;
+    if (token.figure || token.barrier) return;
     const before = tokens[i - 1];
     const after = tokens[i + 1];
-    if ((before !== undefined && NOT_A_COUNT_AFTER.has(before.text)) || (after !== undefined && NOT_A_COUNT_BEFORE.has(after.text))) return;
+    // "mười" (ten) and "mười hai" (twelve) are read as the number they are: 10 and 12, not as the "hai" in them; "mươi" ("hai mươi") is a tens word and makes no count of its own.
+    let digits = DIGIT_WORDS[token.text];
+    let start = token.start;
+    if (token.raw === 'mười') {
+      // "mười hai", "mười lăm", "mười một": read at the word that follows ("mười lăm" and "mười một" are not read at all).
+      if (after !== undefined && !after.figure && !after.barrier && (DIGIT_WORDS[after.text] !== undefined || after.text === 'lam' || after.text === 'mot')) return;
+      digits = '10';
+    } else if (digits !== undefined && before?.raw === 'mười' && !before.figure) {
+      digits = String(10 + Number(digits));
+      start = before.start;
+    }
+    if (digits === undefined) return;
+    const first = start === token.start ? before : tokens[i - 2];
+    if ((first !== undefined && NOT_A_COUNT_AFTER.has(first.text) && first.raw !== 'mười') || (after !== undefined && NOT_A_COUNT_BEFORE.has(after.text))) return;
     // "hai trên 2 người đã ký": the wording that follows the total is the one of the first count too.
     let wording: SentenceClass | null = null;
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const cls = classAround(tokens, i, next + 1);
-        if (cls === 'signed' || cls === 'signers' || cls === 'signing') wording = cls;
+        const cls = classAround(tokens, i, next + 1, false, true);
+        if (cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing') wording = cls;
       }
     }
-    wording ??= classAround(tokens, i, i + 1);
-    if (wording !== null) swaps.push({ start: token.start, end: token.end, digits });
+    wording ??= classAround(tokens, start === token.start ? i : i - 1, i + 1, true, true);
+    if (wording !== null) swaps.push({ start, end: token.end, digits });
   });
   if (swaps.length === 0) return text;
-  let out = read;
-  for (const swap of swaps.reverse()) out = `${out.slice(0, swap.start)}${swap.digits}${out.slice(swap.end)}`;
-  return out;
+  // Built once, in order (a rebuild of the string for each swap would be quadratic).
+  const pieces: string[] = [];
+  let at = 0;
+  for (const swap of swaps) {
+    pieces.push(read.slice(at, swap.start), swap.digits);
+    at = swap.end;
+  }
+  pieces.push(read.slice(at));
+  return pieces.join('');
 }
 
 const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
   signed: ['signed'],
+  all_signed: ['signed'],
   signers: ['signers'],
   signing: ['signed', 'signers'],
   open_docs: ['open_invoices', 'unpaid_bills'],
@@ -231,6 +269,8 @@ export function countsAgreeWith(counts: readonly SentenceCount[], fact: Labelled
   return counts.every((count) => {
     const held = fact.byValue.get(count.value);
     if (count.cls === 'unknown') return held === undefined || fact.free.has(count.value);
+    // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
+    if (count.cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers');
     return held !== undefined && COMPATIBLE[count.cls].some((cls) => held.has(cls));
   });
 }
