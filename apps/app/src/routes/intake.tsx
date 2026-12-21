@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Universal Multi-File Intake Dropzone, 3-Tier Classifier & 1-Click Clean Batch Approval (Wave 66a, #7989).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
+  IntakeBatchSpotCheckContract,
   IntakeItemContract,
   IntakeRuleMatchKindContract,
   IntakeRuleTargetKindContract,
 } from '@ludy/kernel-contract';
+import { requiresBatchSpotCheck } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -18,6 +20,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import {
+  ShortcutLegendDialog,
+  SpotCheckConfirmDialog,
+  type SpotCheckItem,
+} from '../components/finance/spot-check-dialog.tsx';
+import { useKeyboardBatchGrid } from '../components/finance/use-keyboard-batch-grid.ts';
 import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { XmlPreviewDrawer } from '../components/xml-preview-drawer.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
@@ -61,21 +69,48 @@ function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'su
   return 'outline';
 }
 
+function toSpotCheckItem(item: IntakeItemContract, targetKindLabel: string): SpotCheckItem {
+  const preview = item.extractedPreview;
+  const invoiceRef = [preview?.series, preview?.number].filter(Boolean).join(' / ');
+  const counterparty =
+    item.targetKind === 'sale_invoice'
+      ? preview?.buyerName || preview?.sellerName
+      : preview?.sellerName || preview?.buyerName;
+  return {
+    id: item.id,
+    reference: invoiceRef || item.filename,
+    counterpartyOrDescription: counterparty || item.reason || item.filename,
+    amount: preview?.total ?? null,
+    currency: preview?.currency ?? 'VND',
+    proposedAccountOrTarget: targetKindLabel,
+  };
+}
+
 export function IntakePage() {
   const t = useTranslations('financeIntake');
   const chosenEntity = useChosenEntity();
   const legalEntityId = chosenEntity.legalEntityId ?? undefined;
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canManageRules = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
+  // Fail-closed RBAC matching modules/finance/src/intake.ts EDITORS (owner, admin, member).
+  const canApproveBatch =
+    orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const approveTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editTargetSelectRef = useRef<HTMLSelectElement | null>(null);
   const uploadingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<IntakeUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [approveSnapshotIds, setApproveSnapshotIds] = useState<string[] | null>(null);
+  const [singleApproveOpen, setSingleApproveOpen] = useState(false);
+  const [spotCheckSnapshot, setSpotCheckSnapshot] = useState<{
+    batchId: string;
+    items: SpotCheckItem[];
+  } | null>(null);
 
   // Slide-over XML preview drawer state
   const [previewItem, setPreviewItem] = useState<IntakeItemContract | null>(null);
@@ -195,10 +230,20 @@ export function IntakePage() {
   });
 
   const approveBatchMutation = useMutation({
-    mutationFn: async (input: { batchId: string; itemIds: string[] }) =>
-      client.financeIntake.approveBatch({ batchId: input.batchId, itemIds: input.itemIds }),
+    mutationFn: async (input: {
+      batchId: string;
+      itemIds: string[];
+      spotCheck?: IntakeBatchSpotCheckContract | undefined;
+    }) =>
+      client.financeIntake.approveBatch({
+        batchId: input.batchId,
+        itemIds: input.itemIds,
+        ...(input.spotCheck ? { spotCheck: input.spotCheck } : {}),
+      }),
     onSuccess: async (res) => {
       setApproveSnapshotIds(null);
+      setSingleApproveOpen(false);
+      setSpotCheckSnapshot(null);
       toast(t('approveSuccess', { count: String(res.approvedIds.length) }), 'success');
       await refreshIntake();
     },
@@ -234,13 +279,91 @@ export function IntakePage() {
     },
   });
 
-  const items = batchDetailQuery.data?.items ?? [];
+  const items = useMemo(() => batchDetailQuery.data?.items ?? [], [batchDetailQuery.data?.items]);
   const cleanHighCount = batchDetailQuery.data?.cleanHighCount ?? 0;
-  const cleanHighIds = items
-    .filter((item) => item.cleanHighConfidence)
-    .slice(0, MAX_APPROVE_BATCH_ITEMS)
-    .map((item) => item.id);
+  const cleanHighItems = useMemo(
+    () => items.filter((item) => item.cleanHighConfidence).slice(0, MAX_APPROVE_BATCH_ITEMS),
+    [items],
+  );
+  const cleanHighIds = useMemo(() => cleanHighItems.map((item) => item.id), [cleanHighItems]);
+  const needsSpotCheck = requiresBatchSpotCheck(cleanHighItems.length);
   const confirmApproveCount = approveSnapshotIds?.length ?? Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS);
+
+  const startEditingItem = useCallback((item: IntakeItemContract) => {
+    setEditingItemId(item.id);
+    setEditTargetKind(item.targetKind === 'unknown' ? 'purchase_invoice' : item.targetKind);
+    setTeachMatchText(item.filename.replace(/\.[^.]+$/, ''));
+  }, []);
+
+  useEffect(() => {
+    if (editingItemId) {
+      editTargetSelectRef.current?.focus();
+    }
+  }, [editingItemId]);
+
+  useEffect(() => {
+    setActiveBatchId(null);
+  }, [legalEntityId]);
+
+  useEffect(() => {
+    setSpotCheckSnapshot(null);
+    setApproveSnapshotIds(null);
+    setSingleApproveOpen(false);
+    setEditingItemId(null);
+    setPreviewItem(null);
+  }, [legalEntityId, selectedBatchId]);
+
+  useEffect(() => {
+    if (needsSpotCheck && singleApproveOpen) {
+      setSingleApproveOpen(false);
+      setApproveSnapshotIds(null);
+    }
+  }, [needsSpotCheck, singleApproveOpen]);
+
+  const openBatchApprove = useCallback(() => {
+    if (!canApproveBatch || !selectedBatchId || approveBatchMutation.isPending || cleanHighItems.length === 0) {
+      return;
+    }
+    if (requiresBatchSpotCheck(cleanHighItems.length)) {
+      setSpotCheckSnapshot({
+        batchId: selectedBatchId,
+        items: cleanHighItems.map((item) => toSpotCheckItem(item, t(`targetKinds.${item.targetKind}`))),
+      });
+    } else {
+      setApproveSnapshotIds(cleanHighIds);
+      setSingleApproveOpen(true);
+    }
+  }, [canApproveBatch, selectedBatchId, approveBatchMutation.isPending, cleanHighItems, cleanHighIds, t]);
+
+  const rowIds = useMemo(() => items.map((item) => item.id), [items]);
+  const { legendOpen, setLegendOpen, legendTriggerRef, getRowProps } = useKeyboardBatchGrid({
+    rowIds,
+    onPreview: useCallback(
+      (rowId: string) => {
+        const found = items.find((item) => item.id === rowId);
+        if (found) setPreviewItem(found);
+      },
+      [items],
+    ),
+    onEdit: useCallback(
+      (rowId: string) => {
+        if (!canApproveBatch) return;
+        const found = items.find((item) => item.id === rowId);
+        if (found && found.status !== 'approved') {
+          startEditingItem(found);
+        }
+      },
+      [canApproveBatch, items, startEditingItem],
+    ),
+    onApproveBatch: openBatchApprove,
+    onEscape: useCallback(() => {
+      if (editingItemId) {
+        setEditingItemId(null);
+        return true;
+      }
+      return false;
+    }, [editingItemId]),
+  });
 
   return (
     <div className="space-y-6">
@@ -252,6 +375,17 @@ export function IntakePage() {
             <Badge variant={ai.status === 'ready' ? 'secondary' : 'outline'}>
               {ai.status === 'ready' ? t('aiStatusReady') : t('aiStatusOffline')}
             </Badge>
+            <Button
+              ref={legendTriggerRef}
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              aria-label={t('shortcuts.buttonAria')}
+              data-testid="intake-shortcuts-btn"
+              onClick={() => setLegendOpen(true)}
+            >
+              {t('shortcuts.buttonLabel')}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -344,48 +478,69 @@ export function IntakePage() {
         </CardContent>
       </Card>
 
-      {selectedBatchId && cleanHighCount > 0 ? (
+      {selectedBatchId && cleanHighCount > 0 && canApproveBatch ? (
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-foreground">
                 {t('cleanGroupTitle', { count: String(cleanHighCount) })}
               </p>
               <p className="text-xs text-subtle-foreground">{t('cleanGroupHint')}</p>
             </div>
-            <ConfirmDialog
-              disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
-              onOpenChange={(nextOpen) => {
-                setApproveSnapshotIds(nextOpen ? cleanHighIds : null);
-              }}
-              title={t('approveConfirmTitle', { count: String(confirmApproveCount) })}
-              description={t('approveConfirmDesc', { count: String(confirmApproveCount) })}
-              confirm={t('approveConfirmBtn', { count: String(confirmApproveCount) })}
-              render={
-                <Button
-                  type="button"
-                  className="min-h-11"
-                  loading={approveBatchMutation.isPending}
-                  disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
-                  data-testid="approve-clean-batch-btn"
-                />
-              }
-              onConfirm={() => {
-                const ids = approveSnapshotIds ?? cleanHighIds;
-                if (!approveBatchMutation.isPending && ids.length > 0) {
-                  approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds: ids });
+            {needsSpotCheck ? (
+              <Button
+                ref={approveTriggerRef}
+                type="button"
+                className="min-h-11"
+                loading={approveBatchMutation.isPending}
+                disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+                data-testid="approve-clean-batch-btn"
+                onClick={openBatchApprove}
+              >
+                {t('approveCleanGroup', { count: String(Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS)) })}
+              </Button>
+            ) : (
+              <ConfirmDialog
+                open={singleApproveOpen}
+                disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+                onOpenChange={(nextOpen) => {
+                  setSingleApproveOpen(nextOpen);
+                  setApproveSnapshotIds(nextOpen ? cleanHighIds : null);
+                }}
+                title={t('approveConfirmTitle', { count: String(confirmApproveCount) })}
+                description={t('approveConfirmDesc', { count: String(confirmApproveCount) })}
+                confirm={t('approveConfirmBtn', { count: String(confirmApproveCount) })}
+                render={
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    loading={approveBatchMutation.isPending}
+                    disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+                    data-testid="approve-clean-batch-btn"
+                  />
                 }
-              }}
-            >
-              {t('approveCleanGroup', { count: String(Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS)) })}
-            </ConfirmDialog>
+                onConfirm={() => {
+                  const ids = approveSnapshotIds ?? cleanHighIds;
+                  if (
+                    !approveBatchMutation.isPending &&
+                    ids.length > 0 &&
+                    !requiresBatchSpotCheck(ids.length)
+                  ) {
+                    approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds: ids });
+                  }
+                }}
+              >
+                {t('approveCleanGroup', { count: String(Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS)) })}
+              </ConfirmDialog>
+            )}
           </CardContent>
         </Card>
       ) : null}
 
       <Card>
-        <CardHeader>
+        <CardHeader className="space-y-1">
           <CardTitle>{t('queueTitle')}</CardTitle>
+          <p className="hidden text-xs text-subtle-foreground sm:block">{t('shortcuts.inlineHint')}</p>
         </CardHeader>
         <CardContent>
           {batchDetailQuery.isError ? (
@@ -411,15 +566,24 @@ export function IntakePage() {
                   {items.map((item) => {
                     const isEditing = editingItemId === item.id;
                     return (
-                      <TableRow key={item.id}>
+                      <TableRow key={item.id} {...getRowProps(item.id)}>
                         <TableCell>
                           <div className="font-medium text-foreground">{item.filename}</div>
                           {item.reason ? <div className="text-xs text-subtle-foreground">{item.reason}</div> : null}
                         </TableCell>
                         <TableCell>
                           {isEditing ? (
-                            <div className="space-y-2 py-1">
+                            <div
+                              className="space-y-2 py-1"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.stopPropagation();
+                                  setEditingItemId(null);
+                                }
+                              }}
+                            >
                               <NativeSelect
+                                ref={editTargetSelectRef}
                                 aria-label={t('colTargetKind')}
                                 value={editTargetKind}
                                 onChange={(e) => setEditTargetKind(e.target.value as IntakeRuleTargetKindContract)}
@@ -526,19 +690,13 @@ export function IntakePage() {
                             >
                               {t('previewBtn')}
                             </Button>
-                            {item.status !== 'approved' && !isEditing ? (
+                            {canApproveBatch && item.status !== 'approved' && !isEditing ? (
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
                                 className="min-h-11"
-                                onClick={() => {
-                                  setEditingItemId(item.id);
-                                  setEditTargetKind(
-                                    item.targetKind === 'unknown' ? 'purchase_invoice' : item.targetKind,
-                                  );
-                                  setTeachMatchText(item.filename.replace(/\.[^.]+$/, ''));
-                                }}
+                                onClick={() => startEditingItem(item)}
                               >
                                 {t('reclassifyBtn')}
                               </Button>
@@ -629,6 +787,32 @@ export function IntakePage() {
         contentType={previewItem?.contentType ?? ''}
         extractedPreview={previewItem?.extractedPreview ?? null}
         legalEntityId={legalEntityId}
+      />
+
+      <SpotCheckConfirmDialog
+        open={spotCheckSnapshot !== null && spotCheckSnapshot.batchId === selectedBatchId}
+        onOpenChange={(next) => {
+          if (!next) setSpotCheckSnapshot(null);
+        }}
+        items={spotCheckSnapshot?.items ?? []}
+        pending={approveBatchMutation.isPending}
+        finalFocus={() => (approveTriggerRef.current?.isConnected ? approveTriggerRef.current : true)}
+        onConfirm={({ itemIds, spotCheck }) => {
+          if (
+            spotCheckSnapshot &&
+            spotCheckSnapshot.batchId === selectedBatchId &&
+            !approveBatchMutation.isPending &&
+            itemIds.length > 0
+          ) {
+            approveBatchMutation.mutate({ batchId: spotCheckSnapshot.batchId, itemIds, spotCheck });
+          }
+        }}
+      />
+
+      <ShortcutLegendDialog
+        open={legendOpen}
+        onOpenChange={setLegendOpen}
+        finalFocus={() => (legendTriggerRef.current?.isConnected ? legendTriggerRef.current : true)}
       />
     </div>
   );

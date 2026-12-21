@@ -4,7 +4,7 @@
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -45,6 +45,8 @@ import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { BANK_SHORTCUT_ENTRIES, ShortcutLegendDialog } from '../components/finance/spot-check-dialog.tsx';
+import { useKeyboardBatchGrid } from '../components/finance/use-keyboard-batch-grid.ts';
 import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -807,6 +809,7 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
 
 export function BankPage() {
   const t = useTranslations('bank');
+  const tShortcuts = useTranslations('financeIntake.shortcuts');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
@@ -1110,6 +1113,53 @@ export function BankPage() {
     () => filterBankLinesByConfidence(statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady),
     [statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady],
   );
+  const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
+  const bankShortcutEntries = useMemo(
+    () =>
+      BANK_SHORTCUT_ENTRIES.map((entry) =>
+        entry.id === 'preview' ? { ...entry, label: tShortcuts('bankPreviewLabel') } : entry,
+      ),
+    [tShortcuts],
+  );
+  const {
+    legendOpen: bankLegendOpen,
+    setLegendOpen: setBankLegendOpen,
+    legendTriggerRef: bankLegendTriggerRef,
+    getRowProps: getBankRowProps,
+  } = useKeyboardBatchGrid({
+    rowIds: visibleBankLineIds,
+    onPreview: useCallback(
+      (lineId: string) => {
+        if (!canImport) return;
+        const found = visibleBankLines.find((l) => l.id === lineId);
+        if (!found || found.state.status !== 'open') return;
+        setEnteringDeposit(null);
+        setEnteringTransfer(null);
+        setLinking(null);
+        setEntering(found);
+      },
+      [canImport, visibleBankLines],
+    ),
+    onEscape: useCallback(() => {
+      if (entering) {
+        setEntering(null);
+        return true;
+      }
+      if (linking) {
+        setLinking(null);
+        return true;
+      }
+      if (enteringDeposit) {
+        setEnteringDeposit(null);
+        return true;
+      }
+      if (enteringTransfer) {
+        setEnteringTransfer(null);
+        return true;
+      }
+      return false;
+    }, [entering, linking, enteringDeposit, enteringTransfer]),
+  });
   const allBankLines = rawBankLines ?? [];
   const hasLines = allBankLines.length > 0;
   const allLinesMatched = hasLines && allBankLines.every((l) => l.state.status === 'matched');
@@ -1206,8 +1256,23 @@ export function BankPage() {
             />
           )}
           <Card className="overflow-hidden gap-0 py-0">
-            <CardHeader className="border-b py-3">
-              <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
+              <div className="min-w-0">
+                <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>
+                <p className="hidden text-xs text-subtle-foreground sm:block">{tShortcuts('bankInlineHint')}</p>
+              </div>
+              <Button
+                ref={bankLegendTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 shrink-0"
+                aria-label={tShortcuts('buttonAria')}
+                data-testid="bank-shortcuts-btn"
+                onClick={() => setBankLegendOpen(true)}
+              >
+                {tShortcuts('buttonLabel')}
+              </Button>
             </CardHeader>
             <FilterBar
               variant="embedded"
@@ -1445,7 +1510,7 @@ export function BankPage() {
                   {visibleBankLines.map((line) => {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
-                <TableRow key={line.id}>
+                <TableRow key={line.id} {...getBankRowProps(line.id)}>
                   {canImport && (
                     <TableCell>
                       {line.state.status === 'open' && !isZeroAmount(line.amount) && (
@@ -1808,6 +1873,12 @@ export function BankPage() {
           });
           toast(t('feeSettlement.queuedToast', { invoice: invoiceRef }), 'success');
         }}
+      />
+      <ShortcutLegendDialog
+        open={bankLegendOpen}
+        onOpenChange={setBankLegendOpen}
+        shortcuts={bankShortcutEntries}
+        finalFocus={() => (bankLegendTriggerRef.current?.isConnected ? bankLegendTriggerRef.current : true)}
       />
     </PageCanvas>
   );
