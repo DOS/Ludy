@@ -439,8 +439,7 @@ export const advanceRequestCreate = defineCommand({
         due_date: dueDate,
         amount,
         settled_amount: '0',
-        // Widened from 'VND' in packages/db/src/schema.ts alongside the DB CHECK migration in Slice 4 (#11185).
-        currency: bookCurrency as 'VND',
+        currency: bookCurrency,
         payout_account: input.payoutAccount,
         purpose: input.purpose.trim(),
         status: 'draft',

@@ -139,10 +139,19 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       taxCode: null,
     });
 
-    // Non-VND Global org starts with Vietnam Finance switched off and refuses turning it back on until Global Finance Slice 2 lands.
-    await expect(
-      runtime.execute('kernel.org.set_app', { module: 'finance', enabled: true }, { actor: asUser(ownerId), orgId: usOrg.orgId }),
-    ).rejects.toMatchObject({ code: 'FINANCE_REQUIRES_VND', status: 422 });
+    // Non-VND Global org starts with Finance enabled (#11185) and can switch it off and back on.
+    const disabled = await runtime.execute<{ module: string; enabled: boolean }>(
+      'kernel.org.set_app',
+      { module: 'finance', enabled: false },
+      { actor: asUser(ownerId), orgId: usOrg.orgId },
+    );
+    expect(disabled).toMatchObject({ module: 'finance', enabled: false });
+    const reenabled = await runtime.execute<{ module: string; enabled: boolean }>(
+      'kernel.org.set_app',
+      { module: 'finance', enabled: true },
+      { actor: asUser(ownerId), orgId: usOrg.orgId },
+    );
+    expect(reenabled).toMatchObject({ module: 'finance', enabled: true });
   });
 
   it('enforces CHECK constraints on country_code and localization_pack', async () => {

@@ -64,11 +64,16 @@ export function setAppCommand(options: { shipped?: readonly string[]; busy?: Rea
       // The tenant row first, so two switches meet on it and each version is used once.
       const before = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['apps_off', 'apps_version', 'base_currency'])
+        .select(['apps_off', 'apps_version', 'base_currency', 'localization_pack'])
         .where('org_id', '=', ctx.orgId)
         .forUpdate()
         .executeTakeFirstOrThrow();
-      if (input.module === 'finance' && input.enabled && before.base_currency !== 'VND') {
+      if (
+        input.module === 'finance' &&
+        input.enabled &&
+        before.localization_pack !== 'global' &&
+        before.base_currency !== 'VND'
+      ) {
         throw new DomainError(
           'FINANCE_REQUIRES_VND',
           422,
