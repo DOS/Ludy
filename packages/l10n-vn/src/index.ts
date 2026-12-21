@@ -35,3 +35,4 @@ export * from './sop-playbook-schedule.ts';
 export * from './confidence-tier.ts';
 export * from './legal-registry.ts';
 export * from './commission.ts';
+export * from './batch-spot-check.ts';

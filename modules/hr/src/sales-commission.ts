@@ -1541,6 +1541,34 @@ export const commissionStatementApprove = defineCommand({
     const role = requireStage6bRole(ctx.role);
     const isOwnerOrAdmin = role === 'owner' || role === 'admin';
 
+    // Peek without locking first so employee lock is always acquired BEFORE locking the
+    // statement line (same lock order as employeeErase, preventing deadlocks).
+    const peek = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .executeTakeFirst();
+    if (!peek) throw lineNotFound();
+
+    if (isOwnerOrAdmin) {
+      await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+    } else {
+      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+      const managedSet = new Set(managedDepts.map((d) => d.id));
+      if (!peek.department_id || !managedSet.has(peek.department_id)) {
+        throw departmentForbidden();
+      }
+    }
+
+    await lockAndVerifyActiveEmployeeForReviewer(
+      ctx.trx,
+      ctx.orgId,
+      peek.employee_id,
+      peek.department_id,
+      isOwnerOrAdmin,
+    );
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1559,27 +1587,9 @@ export const commissionStatementApprove = defineCommand({
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
 
-    if (isOwnerOrAdmin) {
-      await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
-    } else {
-      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
-      const managedSet = new Set(managedDepts.map((d) => d.id));
-      if (!existing.department_id || !managedSet.has(existing.department_id)) {
-        throw departmentForbidden();
-      }
-    }
-
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ duyệt được dòng sao kê hoa hồng đang ở trạng thái nháp');
     }
-
-    await lockAndVerifyActiveEmployeeForReviewer(
-      ctx.trx,
-      ctx.orgId,
-      existing.employee_id,
-      existing.department_id,
-      isOwnerOrAdmin,
-    );
 
     const allowSoleOwnerApprove =
       isOwnerOrAdmin &&
@@ -1671,6 +1681,33 @@ export const commissionStatementReject = defineCommand({
     const role = requireStage6bRole(ctx.role);
     const isOwnerOrAdmin = role === 'owner' || role === 'admin';
 
+    // Peek without locking first so employee lock is always acquired BEFORE locking the
+    // statement line (same lock order as employeeErase, preventing deadlocks).
+    const peek = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'employee_id', 'department_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .executeTakeFirst();
+    if (!peek) throw lineNotFound();
+
+    if (isOwnerOrAdmin) {
+      await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
+    } else {
+      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
+      const managedSet = new Set(managedDepts.map((d) => d.id));
+      if (!peek.department_id || !managedSet.has(peek.department_id)) {
+        throw departmentForbidden();
+      }
+      await verifyL1CurrentDepartmentForReject(
+        ctx.trx,
+        ctx.orgId,
+        peek.employee_id,
+        peek.department_id,
+      );
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1688,22 +1725,6 @@ export const commissionStatementReject = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
-
-    if (isOwnerOrAdmin) {
-      await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
-    } else {
-      const managedDepts = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
-      const managedSet = new Set(managedDepts.map((d) => d.id));
-      if (!existing.department_id || !managedSet.has(existing.department_id)) {
-        throw departmentForbidden();
-      }
-      await verifyL1CurrentDepartmentForReject(
-        ctx.trx,
-        ctx.orgId,
-        existing.employee_id,
-        existing.department_id,
-      );
-    }
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ từ chối được dòng sao kê hoa hồng đang ở trạng thái nháp');
