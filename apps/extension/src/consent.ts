@@ -104,7 +104,8 @@ function readOwn(record: Record<string, unknown>, key: string): unknown {
 // A plain NFC title comes back unchanged.
 function visibleTitle(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(INVISIBLE_RE, '').replace(WHITESPACE_RUN_RE, ' ').trim().normalize('NFC');
+  // Fold whitespace first so a tab or newline (a control character) separates words instead of gluing them.
+  return raw.replace(WHITESPACE_RUN_RE, ' ').replace(INVISIBLE_RE, '').replace(WHITESPACE_RUN_RE, ' ').trim().normalize('NFC');
 }
 
 // Why a recording cannot start yet, or null. An unknown consent method counts as none.

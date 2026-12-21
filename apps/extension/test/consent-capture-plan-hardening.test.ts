@@ -41,27 +41,27 @@ function revokedProxy<T>(): T {
 describe('consent gate hardening (#10982)', () => {
   it('treats titles made only of invisible fillers or lone surrogates as missing', () => {
     const blanks = [
-      'ᅟ',
-      'ᅠ',
-      'ㅤ',
-      'ﾠ',
-      '⠀',
-      '᠋᠌᠍᠎',
-      '͏',
-      '️',
+      '\u115F',
+      '\u1160',
+      '\u3164',
+      '\uFFA0',
+      '\u2800',
+      '\u180B\u180C\u180D\u180E',
+      '\u034F',
+      '\uFE0F',
       '\u{E0100}',
-      '  ',
-      '￹￺￻',
+      '\u2028\u2029',
+      '\uFFF9\uFFFA\uFFFB',
       '\uD800',
       '\uDFFF',
-      ' ㅤ ⠀ ​ ',
+      ' \u3164 \u2800 \u200B ',
     ];
     for (const title of blanks) {
       expect(consentBlocker({ ...ok, title })).toBe('title');
       expect(startFormBlocker({ ...ok, title }, false)).toBe('title');
       expect(startFormBlocker({ ...ok, title }, true)).toBe('title');
     }
-    expect(consentBlocker({ ...ok, title: 'Họpㅤ tuần' })).toBeNull();
+    expect(consentBlocker({ ...ok, title: 'Họp\u3164 tuần' })).toBeNull();
   });
 
   it('keeps a valid surrogate pair (emoji) as a visible title', () => {
@@ -100,13 +100,13 @@ describe('consent gate hardening (#10982)', () => {
   });
 
   it('returns a clean NFC title from resolveStartConsent and leaves a plain NFC title unchanged', () => {
-    const nfd = 'Họp tuần';
-    const cleaned = resolveStartConsent({ ...ok, title: `‮ ${nfd}​   ㅤ` }, true).title;
+    const nfd = 'Ho\u0323p tua\u0302\u0300n';
+    const cleaned = resolveStartConsent({ ...ok, title: `\u202E ${nfd}\u200B\u2028  \u3164` }, true).title;
     expect(cleaned).toBe('Họp tuần');
     expect(cleaned).toBe(cleaned.normalize('NFC'));
     expect(resolveStartConsent({ ...ok, title: 'Họp  giao\tban' }, false).title).toBe('Họp giao ban');
     expect(resolveStartConsent({ ...ok, title: 'Họp tuần' }, false).title).toBe('Họp tuần');
-    expect(resolveStartConsent({ ...ok, title: 'ㅤ⠀' }, false).title).toBe('');
+    expect(resolveStartConsent({ ...ok, title: '\u3164\u2800' }, false).title).toBe('');
   });
 });
 
@@ -115,11 +115,11 @@ describe('capture plan hardening (#10982)', () => {
     const bad = [
       'stream\u0085id',
       'stream\u009Fid',
-      'stream id',
-      'stream id',
-      'stream‮id',
-      'stream​id',
-      'stream﻿id',
+      'stream\u2028id',
+      'stream\u2029id',
+      'stream\u202Eid',
+      'stream\u200Bid',
+      'stream\uFEFFid',
       'stream\uD800id',
       ' stream',
       'stream ',
@@ -167,5 +167,12 @@ describe('capture plan hardening (#10982)', () => {
       expect((mime as string).length).toBeLessThanOrEqual(128);
     }
     expect(accepted.at(-1)).toBeUndefined();
+  });
+});
+
+describe('consent title whitespace (#10982)', () => {
+  it('turns a newline or tab between words into a single space', () => {
+    expect(resolveStartConsent({ ...ok, title: 'Họp\nKH' }, true).title).toBe('Họp KH');
+    expect(resolveStartConsent({ ...ok, title: 'Họp\r\n\tKH' }, false).title).toBe('Họp KH');
   });
 });
