@@ -10,6 +10,7 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
+import { countsAgreeWith, labelledFactOf, sentenceCountsOf, type LabelledFact } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -93,6 +94,8 @@ interface FactInfo {
   noDays: string;
   days: Day[];
   figures: Figure[];
+  /** The counts the fact labels (#9403), or null when it writes none of the labels of the brief facts. */
+  labelled: LabelledFact | null;
   tokens: Map<string, number>;
   swapped: (text: string) => boolean;
 }
@@ -124,6 +127,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
       noDays,
       days: daysIn(text),
       figures: figuresIn(noDays),
+      labelled: labelledFactOf(noDays),
       tokens: subjectTokens(noDays),
       swapped: amountPairingGuard(noDays),
     };
@@ -161,6 +165,12 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
         clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))),
     );
     if (holders.length === 0) return false;
+
+    // Count labels (#9403): when every fact that holds the clause is a labelled fact, a count of the clause must be the fact's count under the same label. A clause that one unlabelled fact holds is left to the rules below.
+    if (holders.every((h) => h.labelled !== null)) {
+      const counts = sentenceCountsOf(clauseNoDays);
+      if (counts.length > 0 && !holders.some((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
+    }
 
     // Intra-fact swap check: reject swapped amounts within every holding fact.
     if (holders.every((h) => h.swapped(clauseNoDays))) return false;

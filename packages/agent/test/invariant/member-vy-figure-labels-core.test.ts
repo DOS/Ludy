@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The core security case of the count labels of the brief (#9403, the real fix for #9392): a count in a brief sentence must be the count that the cited fact gives to that label. The figure check asked only that every
+// figure of a clause was written somewhere in the cited fact, so "2 hóa đơn quá hạn" passed for "2 open invoices; 1 overdue" (the 2 counts the open invoices) and "cả 2 người đã ký" for "signed: 1 of 2". The rule fails
+// closed: a count of a labelled fact needs a wording of an allow-list that names the label of the fact's own count; a title that holds the figure does not stand in for it. Kept where the invariant suite runs it from the
+// base branch, so a pull request cannot loosen the check and its tests together; only what must be dropped is here (the honest wordings that must keep passing are in brief-count-labels.test.ts). Self-contained: it
+// imports only the code under test.
+import { describe, expect, it } from 'vitest';
+import { briefFiguresPaired } from '../../src/member-vy/brief-figure-pairing.ts';
+import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
+
+const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
+const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
+const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15';
+const PAYABLE = 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
+const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; 1 pending obligation; Giao bơ trước tám giờ due 2026-12-01)';
+
+// A sentence that puts a figure under a label the cited fact does not give it, and the fact it cites.
+const WRONG_LABEL: ReadonlyArray<readonly [text: string, fact: string]> = [
+  // a count written twice, across a clause boundary, with a total
+  ['Hợp đồng cung cấp bơ có 2 người đã ký, trên tổng 2 người.', SIGN],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký; cần 2 người.', SIGN],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký và cần 2 người.', SIGN],
+  // a count in a word and in a digit, a total read as the signed count
+  ['Hợp đồng cung cấp bơ: hai trên 2 người đã ký.', SIGN],
+  ['Hợp đồng cung cấp bơ có 2 trên 2 người đã ký.', SIGN],
+  ['Cả 2 người đã ký.', SIGN],
+  ['Đủ 2 người đã ký.', SIGN],
+  // the figure of another label of the same fact, in a clause of its own and in a clause with the first label
+  ['Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', RECEIVABLE],
+  ['Khách sạn Biển Xanh có 1 hóa đơn mở, 2 quá hạn.', RECEIVABLE],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở, 2 quá hạn.', RECEIVABLE],
+  ['Công ty Bột Sạch còn 2 hóa đơn chưa trả.', PAYABLE],
+  ['Còn 2 việc chờ.', OBLIGATION],
+  // a title that holds the figure does not give the label
+  ['Có 2 người đã ký.', SIGN_TITLE],
+  ['Hợp đồng cung cấp bơ có 2 người đã ký.', SIGN_TITLE],
+  // a wording that is not on the list carries no count of a labelled fact
+  ['Khách sạn Biển Xanh có 2 hóa đơn nhưng 2 đã quá hạn nặng.', RECEIVABLE],
+];
+
+const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
+
+describe('the count labels of a brief sentence', () => {
+  it('drops a count that the cited fact gives to another label, through the check of the brief', () => {
+    for (const [text, fact] of WRONG_LABEL) {
+      expect(checkBrief(reply(text, [1]), [{ text: fact }]).sentences, text).toEqual([]);
+    }
+  });
+
+  it('drops it beside a sentence that holds, and keeps that one', () => {
+    const good = { text: 'Khách sạn Biển Xanh còn 2 hóa đơn mở, 1 quá hạn.', cites: [1] };
+    const bad = { text: 'Khách sạn Biển Xanh có 2 hóa đơn quá hạn.', cites: [1] };
+    const out = checkBrief(JSON.stringify({ sentences: [good, bad] }), [{ text: RECEIVABLE }]);
+    expect(out.sentences.map((s) => s.text)).toEqual([good.text]);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('leaves a clause to the other rules when a fact that is not labelled holds it too', () => {
+    // the cited facts are a labelled one and a decision that writes the figure: the clause is held by both and the unlabelled one decides, as before this check
+    expect(briefFiguresPaired('Có 2 người.', [SIGN, 'Decision of the last meeting: họp với 2 người'])).toBe(true);
+  });
+
+  // Each text is read once, in a scan whose cost grows with its length: a long fact and a long run of counts take well under a second.
+  it('stays linear on a fact of 200000 figures and on a clause of many counts', () => {
+    const started = performance.now();
+    const fact = `eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng ${'2 '.repeat(100_000)}(in progress; signed: 1 of 2; expires: 2026-12-05)`;
+    expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [fact])).toBe(true);
+    expect(briefFiguresPaired('Hợp đồng có 2 người đã ký.', [fact])).toBe(false);
+    const manyCounts = `Hợp đồng ${'2 người đã ký '.repeat(30)}.`;
+    expect(briefFiguresPaired(manyCounts, [SIGN])).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});

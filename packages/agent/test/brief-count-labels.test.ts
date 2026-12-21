@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The count labels of the brief sentences (#9403): what the label of a count is on the fact side (the fixed grammar of `briefLines`) and on the sentence side (an allow-list of wordings), and the honest wordings
+// that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
+import { describe, expect, it } from 'vitest';
+import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
+import { labelledFactOf, sentenceCountsOf } from '../src/member-vy/brief-count-labels.ts';
+
+const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
+const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
+const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15';
+const RECEIVABLE_CURRENCY = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; +1 other currency; 2 open invoices';
+const PAYABLE = 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
+const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
+
+describe('labelledFactOf: the counts a brief fact labels', () => {
+  it('reads the labels of the four kinds of fact that write them', () => {
+    const sign = labelledFactOf(SIGN.replace(/2026-12-05/u, ' '));
+    expect([...(sign?.byValue.get('1') ?? [])]).toEqual(['signed']);
+    expect([...(sign?.byValue.get('2') ?? [])]).toEqual(['signers']);
+    expect([...(labelledFactOf(RECEIVABLE)?.byValue.get('2') ?? [])]).toEqual(['open_invoices']);
+    expect([...(labelledFactOf(RECEIVABLE)?.byValue.get('1') ?? [])]).toEqual(['overdue_invoices']);
+    expect([...(labelledFactOf(RECEIVABLE_CURRENCY)?.byValue.get('1') ?? [])]).toEqual(['other_currencies']);
+    expect([...(labelledFactOf(PAYABLE)?.byValue.get('3') ?? [])]).toEqual(['unpaid_bills']);
+    expect([...(labelledFactOf(OBLIGATION)?.byValue.get('2') ?? [])]).toEqual(['pending_obligations']);
+    expect([...(labelledFactOf(OBLIGATION)?.byValue.get('1') ?? [])]).toEqual(['overdue_obligations']);
+  });
+
+  it('keeps the count that a title writes apart from the labelled ones', () => {
+    const fact = labelledFactOf(SIGN_TITLE.replace(/2026-12-05/u, ' '));
+    expect(fact?.free.has('2')).toBe(true);
+    expect(fact?.free.has('1')).toBe(false);
+  });
+
+  it('labels no other kind of line, whatever its text says', () => {
+    expect(labelledFactOf('Decision of the last meeting: signed: 1 of 2 và 3 open invoices')).toBeNull();
+    expect(labelledFactOf('Open item: Gửi 2 open invoices (not given to anyone yet)')).toBeNull();
+    expect(labelledFactOf('Recent sales invoice for Khách sạn Biển Xanh: number: BH-2201; total: 8.000.000 VND; overdue')).toBeNull();
+    expect(labelledFactOf('assigned: 1 of 2')).toBeNull();
+  });
+});
+
+describe('sentenceCountsOf: the label a sentence gives a count', () => {
+  it('reads the wordings of the allow-list, after the figure or before it, and a fraction as signed over total', () => {
+    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', cls: 'overdue' }]);
+    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', cls: 'open_docs' }]);
+    expect(sentenceCountsOf('1 trên 2 người đã ký')).toEqual([
+      { value: '1', cls: 'signed' },
+      { value: '2', cls: 'signers' },
+    ]);
+    expect(sentenceCountsOf('Đã ký: 1 trên 2')).toEqual([
+      { value: '1', cls: 'signed' },
+      { value: '2', cls: 'signers' },
+    ]);
+    expect(sentenceCountsOf('Ký được 1 trên tổng số 2 người')).toEqual([
+      { value: '1', cls: 'signed' },
+      { value: '2', cls: 'signers' },
+    ]);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', cls: 'signers' }]);
+  });
+
+  it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', cls: 'unknown' }]);
+    expect(sentenceCountsOf('Hóa đơn HD-0415 trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
+  });
+});
+
+describe('briefFiguresPaired with count labels: the honest wordings stay', () => {
+  const KEPT: ReadonlyArray<readonly [text: string, fact: string]> = [
+    ['Hợp đồng cung cấp bơ sáu tháng đang ký dở, 1 trên 2 người đã ký, hết hạn ký 2026-12-05.', SIGN],
+    ['Hợp đồng bơ mới có 1 trên 2 người đã ký.', SIGN],
+    ['Mới có 1 trong 2 người ký xong.', SIGN],
+    ['Hợp đồng có 2 bên ký, mới 1 bên ký xong.', SIGN],
+    ['Ký được 1 trên tổng số 2 người.', SIGN],
+    ['Đã ký: 1 trên 2.', SIGN],
+    ['1 trên 2 người đã ký hợp đồng.', SIGN],
+    ['Hợp đồng có 2 người ký.', SIGN],
+    ['Mới có 1 người đã ký.', SIGN],
+    ['Khách sạn Biển Xanh còn 2 hóa đơn chưa thanh toán, trong đó 1 hóa đơn quá hạn.', RECEIVABLE],
+    ['Còn 2 hóa đơn đang mở, 1 hóa đơn trễ hạn.', RECEIVABLE],
+    ['Khách có 2 hoá đơn mở và 1 hoá đơn quá hạn.', RECEIVABLE],
+    ['Có 2 hóa đơn mở (1 quá hạn).', RECEIVABLE],
+    ['Khách sạn Biển Xanh có 1 hóa đơn quá hạn.', RECEIVABLE],
+    ['Khách còn 1 loại tiền khác ngoài VND, 2 hóa đơn mở.', RECEIVABLE_CURRENCY],
+    ['Công ty Bột Sạch còn 3 hóa đơn chưa trả.', PAYABLE],
+    ['Công ty Bột Sạch còn 36.500.000 VND chưa trả, 3 hóa đơn, từ 2026-10-02.', PAYABLE],
+    ['Chưa trả 3 hóa đơn.', PAYABLE],
+    ['Còn 2 nghĩa vụ chờ xử lý, 1 quá hạn.', OBLIGATION],
+    ['Có 2 việc chờ, trong đó 1 việc quá hạn.', OBLIGATION],
+    ['Còn 2 việc cần làm.', OBLIGATION],
+    ['Có 2 việc đang chờ trong hợp đồng.', OBLIGATION],
+    // a number the title writes, with a wording that is not on the list, is left to the other rules
+    ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],
+    ['Hợp đồng 2 bên cung cấp bơ.', SIGN_TITLE],
+  ];
+  it.each(KEPT.map(([text, fact]) => [text, fact] as const))('keeps "%s"', (text, fact) => {
+    expect(briefFiguresPaired(text, [fact])).toBe(true);
+  });
+
+  // Written down, not hidden: wordings that are honest but give a count with no wording of the list ("mới có 1", "còn 1 người chưa ký", "2 chữ ký"). They are dropped, as every count of a labelled fact without a
+  // wording of the allow-list is (fail closed); a model that is asked to repeat the fact's own counts writes the wordings above. The list grows where a measured honest wording is dropped.
+  it('drops a count that has no wording of the list: a second count of the same fact without its own wording, a count "of signatures"', () => {
+    expect(briefFiguresPaired('Mới 1 người ký, còn 1 người chưa ký.', [SIGN])).toBe(false);
+    expect(briefFiguresPaired('Hợp đồng cần 2 chữ ký, mới có 1.', [SIGN])).toBe(false);
+  });
+
+  it('leaves the facts that are not labelled to the other rules', () => {
+    const decision = 'Decision of the last meeting: Giữ 2 hóa đơn quá hạn và 3 hóa đơn mở';
+    expect(briefFiguresPaired('Giữ 2 hóa đơn mở.', [decision])).toBe(true);
+    expect(briefFiguresPaired('Giữ 3 hóa đơn quá hạn.', [decision])).toBe(true);
+  });
+});
