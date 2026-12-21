@@ -234,7 +234,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     ).link.id;
     await rt.execute(
       'projects.portal.link.revoke',
-      { projectId: publicProjectId, linkId: revokedPortalLinkId },
+      { portalLinkId: revokedPortalLinkId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -283,10 +283,10 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.task (org_id, id, title, due_on, source, created_by_type, source_ref)
+        `INSERT INTO ludy_kernel.task (org_id, id, title, due, source, created_by_type, source_ref)
          VALUES
-           ($1, $2, 'Internal UI Task Secret', '2026-12-24', 'human', 'user', NULL),
-           ($1, $3, 'Confidential Meeting Action Item', '2026-12-26', 'human', 'user', '{"type":"meetings.meeting","id":"01900000-0000-7000-8000-000000000001"}'::jsonb)`,
+           ($1, $2, 'Internal UI Task Secret', '2026-12-24T10:00:00+07:00', 'human', 'user', NULL),
+           ($1, $3, 'Confidential Meeting Action Item', '2026-12-26T10:00:00+07:00', 'human', 'user', '{"type":"meetings.meeting","id":"01900000-0000-7000-8000-000000000001"}'::jsonb)`,
         [orgId, normalTaskId, meetingTaskId],
       );
       await c.query(
@@ -367,7 +367,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
       403,
     );
 
-    // Cross-org isolation -> 404
+    // Cross-org isolation -> 404 PROJECT_NOT_FOUND
     await expectErrorCode(
       rt.query(
         'projects.portal.notification.vy_draft_source',
@@ -380,11 +380,11 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
         },
         { actor: asUser(otherOrgOwner), orgId: otherOrgId },
       ),
-      'NOT_FOUND',
+      'PROJECT_NOT_FOUND',
       404,
     );
 
-    // Private project denied for non-member plainMember
+    // Private project denied for non-member plainMember -> 404 PROJECT_NOT_FOUND
     await expectErrorCode(
       rt.query(
         'projects.portal.notification.vy_draft_source',
@@ -396,7 +396,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
         },
         { actor: asUser(plainMember), orgId },
       ),
-      'NOT_FOUND',
+      'PROJECT_NOT_FOUND',
       404,
     );
 
@@ -483,6 +483,46 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
       404,
     );
 
+    // deliverable_approval respects show_due_date (default true -> shows VN date; when false -> null)
+    const delivSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: portalTaskId,
+        channel: 'email',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(delivSource.itemTitle).toBe('Giao dien trang chu v2');
+    expect(delivSource.dueOn).toBe('2026-12-24');
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.portal_link SET show_due_date = false WHERE org_id = $1 AND id = $2`,
+        [orgId, portalLinkId],
+      );
+    });
+    const delivHiddenDue = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: portalTaskId,
+        channel: 'email',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(delivHiddenDue.dueOn).toBeNull();
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.portal_link SET show_due_date = true WHERE org_id = $1 AND id = $2`,
+        [orgId, portalLinkId],
+      );
+    });
+
     // Manager sees money on sent change_order & milestone_payment
     const mgrCoSource = await rt.query<PortalNotificationVyDraftSource>(
       'projects.portal.notification.vy_draft_source',
@@ -498,7 +538,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     expect(mgrCoSource.isManager).toBe(true);
     expect(mgrCoSource.moneyRedacted).toBe(false);
     expect(mgrCoSource.itemCode).toBe('CO-001');
-    expect(mgrCoSource.amountDelta).toBe('15000000.00');
+    expect(mgrCoSource.amountDelta).toBe('15000000');
     expect(mgrCoSource.currency).toBe('VND');
     expect(mgrCoSource.scheduleDeltaDays).toBe(5);
     expect(JSON.stringify(mgrCoSource)).not.toContain('secret-client@minhanh.test');
@@ -551,7 +591,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
       { actor: asUser(projectOwnerMember), orgId },
     );
     expect(mgrMsSource.moneyRedacted).toBe(false);
-    expect(mgrMsSource.remainingAmount).toBe('15000000.00');
+    expect(mgrMsSource.remainingAmount).toBe('15000000');
     expect(mgrMsSource.currency).toBe('VND');
   });
 

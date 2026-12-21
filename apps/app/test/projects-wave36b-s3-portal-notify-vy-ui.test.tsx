@@ -86,10 +86,39 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     });
 
+  const makeOrpcProxy = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get(_target, prop: string) {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => {
+            const key = args && 'input' in args ? [...path, args.input] : path;
+            return {
+              queryKey: key,
+              queryFn: () => Promise.resolve(state.queryClient.getQueryData(key) ?? null),
+            };
+          };
+        }
+        if (prop === 'mutationOptions') {
+          return (opts: Record<string, unknown> = {}) => ({
+            ...opts,
+            mutationFn: () => Promise.resolve({}),
+          });
+        }
+        if (prop === 'key') return () => path;
+        return makeOrpcProxy([...path, prop]);
+      },
+    });
+
   const clientProxy = makeClientProxy([]);
   return {
+    orpc: makeOrpcProxy([]),
     client: clientProxy,
     clientForOrg: () => clientProxy,
+    queryClient: state.queryClient,
+    getCurrentOrg: () => state.currentOrg,
+    setCurrentOrg: (slug: string | null) => {
+      state.currentOrg = slug;
+    },
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
   };
 });
@@ -195,6 +224,7 @@ describe('Wave 36B Slice 3: @Vy Omnichannel Portal Notification Drafter UI (#111
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as HTMLElement);
+    dom.setMountedRoot(root);
     act(() => {
       root.render(
         <QueryClientProvider client={state.queryClient}>

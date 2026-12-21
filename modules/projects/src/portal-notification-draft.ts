@@ -152,7 +152,7 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
     // Select ONLY allowlisted portal_link columns (never token_hash or allowed_emails).
     const link = await ctx.trx
       .selectFrom('ludy_projects.portal_link')
-      .select(['id', 'label', 'revoked_at', 'expires_at'])
+      .select(['id', 'label', 'show_due_date', 'revoked_at', 'expires_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.portalLinkId)
@@ -167,10 +167,8 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
       throw new DomainError('PORTAL_LINK_EXPIRED', 409, 'Liên kết cổng khách hàng đã hết hạn');
     }
 
-    const [vyAccess, aiMeta] = await Promise.all([
-      checkProjectsVyAccess(ctx, { requireNotes: false }),
-      loadProjectsAiMeta(ctx.trx, ctx.orgId),
-    ]);
+    const vyAccess = await checkProjectsVyAccess(ctx, { requireNotes: false });
+    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
 
     const aiAllowed = vyAccess.reason !== 'forbidden';
     const aiStopped = vyAccess.reason === 'paused' || aiMeta.aiStopped;
@@ -209,6 +207,7 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
     };
 
     if (input.targetKind === 'deliverable_approval') {
+      const showDueDate = Boolean(link.show_due_date);
       if (input.targetId) {
         const { rows } = await sql<{
           id: string;
@@ -221,7 +220,11 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
             pt.id,
             pt.client_title,
             t.title AS task_title,
-            t.due_on::text AS due_on,
+            CASE
+              WHEN ${showDueDate}::boolean AND t.due IS NOT NULL
+                THEN pg_catalog.to_char(t.due AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+              ELSE NULL
+            END AS due_on,
             t.source_ref
           FROM ludy_projects.portal_task pt
           JOIN ludy_kernel.task t
@@ -256,12 +259,28 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
         task_title: string;
         due_on: string | null;
         source_ref: unknown;
+        has_meeting_roadmap_signal: boolean;
       }>`
         SELECT
           pt.client_title,
           t.title AS task_title,
-          t.due_on::text AS due_on,
-          t.source_ref
+          CASE
+            WHEN ${showDueDate}::boolean AND t.due IS NOT NULL
+              THEN pg_catalog.to_char(t.due AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+            ELSE NULL
+          END AS due_on,
+          t.source_ref,
+          (
+            t.source_ref->>'type' = 'projects.roadmap_item'
+            AND (t.source_ref->>'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_projects.roadmap_signal rs
+              WHERE rs.org_id = pt.org_id
+                AND rs.roadmap_item_id = (t.source_ref->>'id')::uuid
+                AND rs.source_type = 'meetings.meeting'
+            )
+          ) AS has_meeting_roadmap_signal
         FROM ludy_projects.portal_task pt
         JOIN ludy_kernel.task t
           ON t.org_id = pt.org_id AND t.id = pt.task_id
@@ -269,21 +288,26 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
           AND pt.project_id = ${project.id}::uuid
           AND pt.portal_link_id = ${link.id}::uuid
           AND pt.approval_required = true
-          AND NOT EXISTS (
-            SELECT 1
+          AND NOT COALESCE((
+            SELECT (
+              pf.verdict = 'approved'
+              OR (pf.verdict = 'changes_requested' AND pf.resolution_status <> 'resolved')
+            )
             FROM ludy_projects.portal_feedback pf
             WHERE pf.org_id = pt.org_id
               AND pf.portal_task_id = pt.id
-              AND pf.verdict = 'approved'
-          )
-        ORDER BY t.due_on ASC NULLS LAST, pt.sort_order ASC, pt.id ASC
+              AND pf.verdict IN ('approved', 'changes_requested')
+            ORDER BY pf.created_at DESC, pf.id DESC
+            LIMIT 1
+          ), false)
+        ORDER BY t.due ASC NULLS LAST, pt.sort_order ASC, pt.id ASC
         LIMIT ${RELATED_ITEMS_LIMIT}
       `.execute(ctx.trx);
 
       const safeItems: PortalNotificationVyDraftSourceItem[] = [];
       for (const r of rows) {
         const cleanClientTitle = clampSingleLine(r.client_title, TITLE_MAX);
-        if (!cleanClientTitle && (await taskNeedsClientTitle(ctx.trx, ctx.orgId, r.source_ref))) {
+        if (!cleanClientTitle && (taskFromMeetingRef(r.source_ref) || r.has_meeting_roadmap_signal)) {
           continue;
         }
         const title = cleanClientTitle || clampSingleLine(r.task_title, TITLE_MAX);
@@ -464,10 +488,12 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
           const collectedDec = money(row.collected_amount ?? '0');
           const diff = billedDec.minus(collectedDec);
           const remainingDec = diff.gt(0) ? diff : new Decimal(0);
-          base.currency = toBudgetCurrency(row.billing_currency);
           if (billedDec.gt(0)) base.billedAmount = toMoney(billedDec);
           if (collectedDec.gt(0)) base.collectedAmount = toMoney(collectedDec);
           if (remainingDec.gt(0)) base.remainingAmount = toMoney(remainingDec);
+          if (billedDec.gt(0) || collectedDec.gt(0) || remainingDec.gt(0)) {
+            base.currency = toBudgetCurrency(row.billing_currency);
+          }
         }
         return base;
       }
@@ -512,10 +538,12 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
           const collectedDec = money(rows[0].collected_amount ?? '0');
           const diff = billedDec.minus(collectedDec);
           const remainingDec = diff.gt(0) ? diff : new Decimal(0);
-          base.currency = toBudgetCurrency(rows[0].billing_currency);
           if (billedDec.gt(0)) base.billedAmount = toMoney(billedDec);
           if (collectedDec.gt(0)) base.collectedAmount = toMoney(collectedDec);
           if (remainingDec.gt(0)) base.remainingAmount = toMoney(remainingDec);
+          if (billedDec.gt(0) || collectedDec.gt(0) || remainingDec.gt(0)) {
+            base.currency = toBudgetCurrency(rows[0].billing_currency);
+          }
         }
       }
       return base;

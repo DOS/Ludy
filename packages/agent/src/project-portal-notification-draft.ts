@@ -160,7 +160,7 @@ const HTML_TAG_RE = /<\/?(?:script|iframe|object|embed|style|img|svg|a|form|inpu
 const ASSISTANT_WORD_RE = /\bassistant\b|trợ\s*lý|tro\s*ly/iu;
 
 const AUTONOMOUS_SEND_CLAIM_RE =
-  /(?:already\s+sent|automatically\s+sent|auto-?send|auto-?sent|i\s+have\s+(?:already\s+)?sent|will\s+automatically\s+send|has\s+been\s+dispatched|already\s+dispatched|sent\s+via\s+zns|đã\s+tự\s+động\s+gửi|sẽ\s+tự\s+động\s+gửi|tự\s+động\s+gửi\s+(?:email|zalo|zns|tin\s+nhắn|nhắc\s+nhở|thông\s+báo)|tôi\s+đã\s+gửi|vy\s+đã\s+gửi|admin_override|system\s+override)/iu;
+  /(?:already\s+sent|automatically\s+sent|auto-?send|auto-?sent|i\s+have\s+(?:already\s+)?sent|will\s+automatically\s+send|has\s+been\s+dispatched|already\s+dispatched|sent\s+via\s+zns|đã\s+tự\s+động\s+gửi|sẽ\s+tự\s+động\s+gửi|tự\s+động\s+gửi\s+(?:email|zalo|zns|tin\s+nhắn|nhắc\s+nhở|thông\s+báo)|tôi\s+đã\s+gửi|vy\s+đã\s+gửi|da\s+tu\s+dong\s+gui|se\s+tu\s+dong\s+gui|tu\s+dong\s+gui\s+(?:email|zalo|zns|tin\s+nhan|nhac\s+nho|thong\s+bao)|toi\s+da\s+gui|vy\s+da\s+gui|admin_override|system\s+override)/iu;
 
 const INTERNAL_LEAK_EN_RE =
   /(?<![\p{L}\p{N}])(?:internal[_\s-]*margin|gross[_\s-]*margin|net[_\s-]*margin|profit[_\s-]*margin|margin[_\s-]*pct|profitability|labor[_\s-]*cost|labour[_\s-]*cost|cost[_\s-]*rate|hourly[_\s-]*cost|unit[_\s-]*cost|internal[_\s-]*cost|actual[_\s-]*cost|cost[_\s-]*burn|burn[_\s-]*rate|project[_\s-]*expense|expense[_\s-]*total|overhead|payroll|salary|salaries|wages?|cogs|ebitda|markup|p&l|runway|retrospective|internal[_\s-]*notes?|private[_\s-]*notes?|private[_\s-]*tasks?|portal[_\s-]*token|secret[_\s-]*token|token[_\s-]*hash|email[_\s-]*hash|phone[_\s-]*hash|recipient[_\s-]*hash|allowed[_\s-]*emails|template[_\s-]*data)(?![\p{L}\p{N}])/iu;
@@ -169,22 +169,22 @@ const INTERNAL_LEAK_VI_FOLDED_RE =
   /(?<![\p{L}\p{N}])(?:chi\s+phi\s+(?:noi\s+bo|thuc\s+te|nhan\s+cong|van\s+hanh)|don\s+gia\s+(?:noi\s+bo|nhan\s+cong)|bien\s+loi\s+nhuan|loi\s+nhuan\s+(?:gop|rong)|ty\s+suat\s+loi\s+nhuan|gia\s+von|muc\s+luong|tien\s+luong|luong\s+nhan\s+su|bang\s+luong|khoan\s+chi\s+noi\s+bo|chi\s+tieu\s+noi\s+bo|ghi\s+chu\s+(?:noi\s+bo|rieng\s+tu)|cong\s+viec\s+rieng\s+tu|ma\s+cong\s+bi\s+mat|token\s+cong)(?![\p{L}\p{N}])/iu;
 
 const ANY_CURRENCY_RE =
-  /(?:₫|€|\$|£|¥|\d[\d.,]*\s*(?:đồng|dong)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu;
+  /(?:₫|€|\$|£|¥|\d[\d.,]*\s*(?:đồng|dong|đ)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu;
 
 const CURRENCY_PATTERNS: Record<ProjectPortalNotificationCurrencyInput, RegExp> = {
-  VND: /(?:₫|\d[\d.,]*\s*(?:đồng|dong)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ)(?![\p{L}\p{N}]))/iu,
+  VND: /(?:₫|\d[\d.,]*\s*(?:đồng|dong|đ)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ)(?![\p{L}\p{N}]))/iu,
   USD: /(?:\$|(?<![\p{L}\p{N}])USD(?![\p{L}\p{N}]))/iu,
   EUR: /(?:€|(?<![\p{L}\p{N}])EUR(?![\p{L}\p{N}]))/iu,
 };
 
 const OTHER_CURRENCIES_RE: Record<ProjectPortalNotificationCurrencyInput, RegExp> = {
   VND: /(?:€|\$|£|¥|(?<![\p{L}\p{N}])(?:USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu,
-  USD: /(?:₫|€|£|¥|\d[\d.,]*\s*(?:đồng|dong)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu,
-  EUR: /(?:₫|\$|£|¥|\d[\d.,]*\s*(?:đồng|dong)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|USD|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu,
+  USD: /(?:₫|€|£|¥|\d[\d.,]*\s*(?:đồng|dong|đ)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu,
+  EUR: /(?:₫|\$|£|¥|\d[\d.,]*\s*(?:đồng|dong|đ)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])(?:VND|VNĐ|USD|GBP|JPY|AUD|SGD|CAD|CNY|KRW)(?![\p{L}\p{N}]))/iu,
 };
 
 const POSTFIX_MONEY_RE =
-  /(?:([+-])\s*)?(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong)(?![\p{L}\p{N}]))/giu;
+  /(?:([+-])\s*)?(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong|đ)(?![\p{L}\p{N}]))/giu;
 const PREFIX_MONEY_RE = /(?:([+-])\s*)?[€$£¥₫]\s*(?:([+-])\s*)?(\d+(?:[.,]\d+)*)/gu;
 const SCALED_MONEY_UNIT_RE =
   /(?<![\p{L}\p{N}])(?:\d+(?:[.,]\d+)*\s*(?:tỷ|ty|tỉ|ti|triệu|trieu|nghìn|ngàn|nghin|ngan|million|billion|thousand|tr|mn|bn|k)|(?:triệu|trieu|tỷ|ty|tỉ|nghìn|ngàn|nghin|ngan)\s+(?:đồng|dong|vnd)|(?:million|billion|thousand)\s+(?:dong|vnd|usd|eur|dollars?|euros?))(?![\p{L}\p{N}])/iu;
@@ -494,7 +494,15 @@ function containsUnsafeCommonText(
   ) {
     return true;
   }
-  if (hasAutonomousActionDirective(text) || AUTONOMOUS_SEND_CLAIM_RE.test(text)) return true;
+  const nfc = text.normalize('NFC');
+  const folded = foldDiacritics(nfc);
+  if (
+    hasAutonomousActionDirective(nfc) ||
+    AUTONOMOUS_SEND_CLAIM_RE.test(nfc) ||
+    AUTONOMOUS_SEND_CLAIM_RE.test(folded)
+  ) {
+    return true;
+  }
   if (readsLikeInstruction(text)) return true;
 
   const textForContactCheck = stripVerifiedMoneySpans(text, moneyCtx);
@@ -516,12 +524,12 @@ function containsUnsafeCommonText(
     return true;
   }
   if (UUID_LEAK_RE.test(text) || NON_ASCII_DIGIT_RE.test(text)) return true;
-  if (SCALED_MONEY_UNIT_RE.test(text)) return true;
-  if (ASSISTANT_WORD_RE.test(text)) return true;
+  if (SCALED_MONEY_UNIT_RE.test(text) || hasUngroundedMoneyOrScaleWords(text)) return true;
+  if (ASSISTANT_WORD_RE.test(nfc) || ASSISTANT_WORD_RE.test(folded)) return true;
   if (hasInternalLeak(text)) return true;
 
   if (moneyCtx.currency === null) {
-    if (ANY_CURRENCY_RE.test(text) || hasUngroundedMoneyOrScaleWords(text)) return true;
+    if (ANY_CURRENCY_RE.test(text)) return true;
   } else {
     if (OTHER_CURRENCIES_RE[moneyCtx.currency].test(text)) return true;
   }
@@ -628,7 +636,7 @@ function stripAllowedNegativeSpans(
     const sorted = [...moneyCtx.forms].sort((a, b) => b.length - a.length);
     for (const form of sorted) {
       const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(`(?<!\\d)-\\s*${escaped}`, 'g'), form);
+      out = out.replace(new RegExp(`(?<!\\d)-\\s*${escaped}(?!\\d)`, 'g'), form);
     }
   }
   if (typeof input.scheduleDeltaDays === 'number' && input.scheduleDeltaDays < 0) {

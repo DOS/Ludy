@@ -253,6 +253,28 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
     });
     expect(foreignCurrencyOut.source).toBe('deterministic');
     expect(foreignCurrencyOut.fallbackReason).toBe('leak_refused');
+
+    const writtenScaleOut = await draftProjectPortalNotification(managerInput, {
+      generate: async () => ({
+        output: {
+          subject: 'Thông báo thanh toán Cột mốc Giai đoạn 2',
+          bodyText: 'Cột mốc Giai đoạn 2 còn khoản mười lăm triệu đến hạn 28/12/2026.',
+        },
+      }),
+    });
+    expect(writtenScaleOut.source).toBe('deterministic');
+    expect(writtenScaleOut.fallbackReason).toBe('leak_refused');
+
+    const vnShortCurrencyRedacted = await draftProjectPortalNotification(redactedInput, {
+      generate: async () => ({
+        output: {
+          subject: 'Xác nhận phụ lục CO-003',
+          bodyText: 'Phụ lục CO-003 điều chỉnh 4đ trên Cổng khách hàng Minh Anh.',
+        },
+      }),
+    });
+    expect(vnShortCurrencyRedacted.source).toBe('deterministic');
+    expect(vnShortCurrencyRedacted.fallbackReason).toBe('leak_refused');
   });
 
   it('produces clean deterministic VI/EN fallbacks for all 5 target kinds, both tones, and handles errors', async () => {

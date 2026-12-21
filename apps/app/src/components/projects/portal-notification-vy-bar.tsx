@@ -129,6 +129,7 @@ export function PortalNotificationVyBar({
   const [result, setResult] = useState<PortalNotificationVyDraftResult | null>(null);
 
   const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
   const requestSeqRef = useRef(0);
   const scopeRef = useRef({ slug, projectId, portalLinkId, targetKind, targetId, channel });
   scopeRef.current = { slug, projectId, portalLinkId, targetKind, targetId, channel };
@@ -137,11 +138,13 @@ export function PortalNotificationVyBar({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      inFlightRef.current = false;
       requestSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    inFlightRef.current = false;
     requestSeqRef.current += 1;
     setPending(false);
     setErrorText(null);
@@ -163,7 +166,8 @@ export function PortalNotificationVyBar({
   const isDisabled = disabled || pending;
 
   const handleDraft = async () => {
-    if (isDisabled) return;
+    if (isDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     const reqSeq = requestSeqRef.current + 1;
     requestSeqRef.current = reqSeq;
 
@@ -206,11 +210,13 @@ export function PortalNotificationVyBar({
 
       if (!isFresh) {
         if (mountedRef.current && requestSeqRef.current === reqSeq) {
+          inFlightRef.current = false;
           setPending(false);
         }
         return;
       }
 
+      inFlightRef.current = false;
       setResult(response);
       setPending(false);
     } catch (err: unknown) {
@@ -227,17 +233,20 @@ export function PortalNotificationVyBar({
 
       if (!isFresh) {
         if (mountedRef.current && requestSeqRef.current === reqSeq) {
+          inFlightRef.current = false;
           setPending(false);
         }
         return;
       }
 
+      inFlightRef.current = false;
       setErrorText(safeErrorMessage(err));
       setPending(false);
     }
   };
 
   const handleDismiss = () => {
+    inFlightRef.current = false;
     requestSeqRef.current += 1;
     setPending(false);
     setErrorText(null);
