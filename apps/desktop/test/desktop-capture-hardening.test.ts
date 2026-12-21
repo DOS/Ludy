@@ -542,8 +542,9 @@ describe('desktop-capture defensive IPC payload boundaries (#11024)', () => {
     const startP1 = mod.start('microphone', 'meeting-ready-sanitize');
     await flushMicrotasks();
     mock.emitReady({ ok: false, error: longSpoofedError });
-    const err1 = await startP1.catch((e: unknown) => e as Error);
+    const err1: unknown = await startP1.catch((e: unknown) => e);
     expect(err1).toBeInstanceOf(Error);
+    if (!(err1 instanceof Error)) throw new Error('expected Error');
     expect(err1.message).toMatch(/^FAIL LINE2 x+$/);
     expect(Array.from(err1.message).length).toBe(512);
     expect(/[\p{Cc}\p{Cf}]/u.test(err1.message)).toBe(false);
@@ -575,13 +576,14 @@ describe('desktop-capture defensive IPC payload boundaries (#11024)', () => {
       },
     });
 
-    const probeErr = await noisyMod
+    const probeErr: unknown = await noisyMod
       .probe?.('system-audio', 'meeting-probe-stderr', { targetPid: 6301 })
-      .catch((e: unknown) => e as Error);
+      .catch((e: unknown) => e);
     expect(probeErr).toBeInstanceOf(Error);
-    expect(probeErr?.message).toContain('TAIL_MARKER');
-    expect(/[\p{Cc}\p{Cf}]/u.test(probeErr?.message ?? '')).toBe(false);
-    const detailPart = (probeErr?.message ?? '').split(': ').slice(1).join(': ');
+    if (!(probeErr instanceof Error)) throw new Error('expected Error');
+    expect(probeErr.message).toContain('TAIL_MARKER');
+    expect(/[\p{Cc}\p{Cf}]/u.test(probeErr.message)).toBe(false);
+    const detailPart = probeErr.message.split(': ').slice(1).join(': ');
     expect(Array.from(detailPart).length).toBeLessThanOrEqual(512);
   });
 
