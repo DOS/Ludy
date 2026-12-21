@@ -675,7 +675,7 @@ CREATE TRIGGER project_template_no_cash_advances_or_materials
 -- ---------------------------------------------------------------------------
 -- 6. Restate ludy_kernel.org_purge(integer) to purge all 4 Wave 36C tables in FK-safe order
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #11385 org_purge restates the full cross-module table list from 20270604060000_ludy_hr_stage39d_payroll_budget_planner.sql to delete ludy_projects.project_cash_advance_settlement, ludy_projects.project_cash_advance, ludy_projects.project_material_return, and ludy_projects.project_material_issue ahead of ludy_projects.project_expense and ludy_projects.project
+-- migration-lint: cross-module #11385 org_purge restates the full cross-module table list from 20270604070000_ludy_sign_org_seal_config.sql to delete ludy_projects.project_cash_advance_settlement, ludy_projects.project_cash_advance, ludy_projects.project_material_return, and ludy_projects.project_material_issue ahead of ludy_projects.project_expense and ludy_projects.project
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -722,7 +722,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.org_seal_config', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
