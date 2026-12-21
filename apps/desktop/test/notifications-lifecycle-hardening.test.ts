@@ -72,7 +72,7 @@ describe('notifications lifecycle hardening (#11313)', () => {
     let getSessionCalls = 0;
     let timerStarts = 0;
     let activeTimers = 0;
-    let capturedTick: (() => void) | null = null;
+    const tickBox: { cb: (() => void) | null } = { cb: null };
     const shown: Array<{ title: string; body: string; onClick: () => void }> = [];
     const opened: string[] = [];
 
@@ -99,7 +99,7 @@ describe('notifications lifecycle hardening (#11313)', () => {
       setInterval: (cb) => {
         timerStarts += 1;
         activeTimers += 1;
-        capturedTick = cb;
+        tickBox.cb = cb;
         return timerStarts;
       },
       clearInterval: () => {
@@ -130,7 +130,8 @@ describe('notifications lifecycle hardening (#11313)', () => {
     poller.resume();
     poller.suspend();
     await poller.pollNow();
-    capturedTick?.();
+    expect(tickBox.cb).not.toBeNull();
+    tickBox.cb!();
     shown[0]!.onClick();
     poller.stop();
     await flushMicrotasks();
@@ -312,10 +313,12 @@ describe('notifications lifecycle hardening (#11313)', () => {
 
   it('guards onUnauthorized against stopped state and overlapping 401 re-entrancy', async () => {
     let unauthorizedCalls = 0;
-    let releaseUnauthorized: (() => void) | null = null;
-    let notifyEntered: (() => void) | null = null;
-    let enteredFirst = new Promise<void>((resolve) => {
-      notifyEntered = resolve;
+    const unauthGate: { release: (() => void) | null; notifyEntered: (() => void) | null } = {
+      release: null,
+      notifyEntered: null,
+    };
+    let entered = new Promise<void>((resolve) => {
+      unauthGate.notifyEntered = resolve;
     });
     let poller!: ReturnType<typeof createNotificationPoller>;
 
@@ -327,9 +330,9 @@ describe('notifications lifecycle hardening (#11313)', () => {
       openExternal: async () => undefined,
       onUnauthorized: async () => {
         unauthorizedCalls += 1;
-        notifyEntered?.();
+        unauthGate.notifyEntered?.();
         await new Promise<void>((resolve) => {
-          releaseUnauthorized = resolve;
+          unauthGate.release = resolve;
         });
       },
       setInterval: () => 1,
@@ -337,7 +340,7 @@ describe('notifications lifecycle hardening (#11313)', () => {
     });
 
     const firstPoll = poller.pollNow();
-    await enteredFirst;
+    await entered;
     expect(unauthorizedCalls).toBe(1);
 
     // While first onUnauthorized() is still in flight, suspend -> resume triggers a second 401 poll.
@@ -347,26 +350,28 @@ describe('notifications lifecycle hardening (#11313)', () => {
     expect(unauthorizedCalls).toBe(1);
 
     // Once first onUnauthorized() resolves, a subsequent 401 invokes it cleanly again.
-    releaseUnauthorized?.();
+    expect(unauthGate.release).not.toBeNull();
+    unauthGate.release!();
     await firstPoll;
-    releaseUnauthorized = null;
-    enteredFirst = new Promise<void>((resolve) => {
-      notifyEntered = resolve;
+    unauthGate.release = null;
+    entered = new Promise<void>((resolve) => {
+      unauthGate.notifyEntered = resolve;
     });
 
     const thirdPoll = poller.pollNow();
-    await enteredFirst;
+    await entered;
     expect(unauthorizedCalls).toBe(2);
-    releaseUnauthorized?.();
+    expect(unauthGate.release).not.toBeNull();
+    unauthGate.release!();
     await thirdPoll;
 
     // Stopping while 401 fetch is in flight prevents onUnauthorized() from firing.
-    let releaseFetch!: (res: Response) => void;
+    const fetchGate: { resolve: ((res: Response) => void) | null } = { resolve: null };
     let stoppedUnauthorizedCalls = 0;
     const stopPoller = createNotificationPoller({
       fetch: () =>
         new Promise<Response>((resolve) => {
-          releaseFetch = resolve;
+          fetchGate.resolve = resolve;
         }),
       getSession: () => ({ ludyUrl: LUDY, token: 'crx_401_stop', orgSlug: 'acme', notificationsEnabled: true }),
       isOptedIn: () => true,
@@ -381,7 +386,8 @@ describe('notifications lifecycle hardening (#11313)', () => {
 
     const pending401 = stopPoller.pollNow();
     stopPoller.stop();
-    releaseFetch(json(401, { code: 'UNAUTHORIZED' }));
+    expect(fetchGate.resolve).not.toBeNull();
+    fetchGate.resolve!(json(401, { code: 'UNAUTHORIZED' }));
     await pending401;
     expect(stoppedUnauthorizedCalls).toBe(0);
     poller.stop();

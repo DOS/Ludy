@@ -391,7 +391,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   let baselineDone = false;
   let inFlight: Promise<void> | null = null;
   let inFlightKey: string | null = null;
-  let unauthorizedInFlight = false;
+  let unauthorizedInFlightKey: string | null = null;
   const seenSet = new Set<string>();
 
   const promoteSeen = (id: string) => {
@@ -461,6 +461,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     inFlight = null;
     inFlightKey = null;
     activeKey = null;
+    unauthorizedInFlightKey = null;
     resetBaseline();
     stopTimer();
   };
@@ -686,8 +687,8 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
             }
             return;
           }
-          if (unauthorizedInFlight) return;
-          unauthorizedInFlight = true;
+          if (unauthorizedInFlightKey === key) return;
+          unauthorizedInFlightKey = key;
           safeLog('notification poll returned 401; triggering session recheck');
           try {
             await Promise.resolve().then(() => {
@@ -697,7 +698,9 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
           } catch (unauthError: unknown) {
             safeLog(`notification onUnauthorized failed: ${formatErrorForLog(unauthError)}`);
           } finally {
-            unauthorizedInFlight = false;
+            if (unauthorizedInFlightKey === key) {
+              unauthorizedInFlightKey = null;
+            }
           }
           return;
         }
