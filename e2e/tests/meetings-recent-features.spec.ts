@@ -185,8 +185,7 @@ async function meetingFromRecording(page: Page, slug: string, title: string, sec
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Tiêu đề cuộc họp').fill(title);
   await dialog.getByLabel(/Tệp âm thanh/).setInputFiles({ name: 'hop.wav', mimeType: 'audio/wav', buffer: wav(seconds) });
-  await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-  await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+  await expect(dialog.locator('#consent-method')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeEnabled();
   await dialog.getByLabel('Tiêu đề cuộc họp').press('Control+Enter');
   await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 90_000 });

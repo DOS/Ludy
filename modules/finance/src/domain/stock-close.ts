@@ -6,6 +6,7 @@
 // - A month cannot close while any item is below zero at its end (a sale entered before the purchase): the items are named so a person can enter the purchase or count.
 import type { StockCostingMethod } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { minorUnits } from './money.ts';
 import { monthFiguresWithLayers, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './stock-cost.ts';
 
 // The advisory lock every writer of a move of an entity takes shared and a close takes alone, so a close reads every move that committed before it and none is written meanwhile.
@@ -65,12 +66,18 @@ const plain = (value: { toFixed(): string }): string => {
 };
 
 // `month` is YYYY-MM.
-export function closeMonth(items: readonly CloseItem[], month: string, method: StockCostingMethod = 'monthly_weighted_average'): CloseResult {
+export function closeMonth(
+  items: readonly CloseItem[],
+  month: string,
+  method: StockCostingMethod = 'monthly_weighted_average',
+  bookCurrency = 'VND',
+): CloseResult {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const figured: CloseItemFigures[] = [];
   const unpricedIds = new Set<string>();
   for (const item of items) {
     const res = monthFiguresWithLayers(item.moves, month, {
-      scale: 0,
+      scale,
       method,
       ...(item.opening ? { opening: item.opening } : {}),
       ...(item.openingLayers ? { openingLayers: item.openingLayers } : {}),

@@ -117,3 +117,51 @@
     opacity: 1;
   }
 }
+
+/* Vy Floating Bottom Dock suggestion tray entry/exit (#10345).
+   Compositor-only opacity + translate with @starting-style and discrete transition support. */
+.ludy-vy-dock-chips {
+  opacity: 1;
+  translate: 0 0;
+  transform-origin: bottom center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ludy-vy-dock-chips {
+    transition-property: opacity, translate, display;
+    transition-duration: 180ms, 240ms, 180ms;
+    transition-timing-function: ease-out, ease-out, ease-out;
+    transition-timing-function: ease-out, linear(0, 0.45 15%, 1.08 35%, 0.97 55%, 1.01 75%, 1), ease-out;
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .ludy-vy-dock-chips {
+      opacity: 0;
+      translate: 0 8px;
+    }
+  }
+}
+
+/* Vy Floating Bottom Dock live running status pill (#10345).
+   Semantic tokens only (tools/ui-colors.mjs): calm pulse slower than 1 cycle / 3s. */
+.ludy-vy-dock-running {
+  border-color: color-mix(in oklch, var(--proposal) 55%, var(--border));
+  box-shadow: 0 4px 16px -4px color-mix(in oklch, var(--proposal) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ludy-vy-dock-running {
+    animation: ludy-vy-dock-pulse 3.6s ease-in-out infinite;
+  }
+}
+
+@keyframes ludy-vy-dock-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.88;
+  }
+}

@@ -12,6 +12,8 @@ import {
   zLocalDate,
   zMoney,
   zVoucherFxSettlement,
+  zVoucherInvoiceAllocation,
+  zVoucherBankFeeSettlement,
   zVoucherLineRequest,
   zVoucherType,
   type VoucherType,
@@ -35,6 +37,11 @@ export const zCashVoucherRequest = z.object({
   // Lý do thu / lý do chi.
   description: z.string().trim().min(1).max(300),
   lines: z.array(zVoucherLineRequest).min(1).max(VOUCHER_MAX_LINES),
+  // Optional per-invoice VND allocations (e.g. from multi-invoice bank reconciliation, #9193), persisted on the proposal
+  // and re-checked under the party and document locks when approved.
+  invoiceAllocations: z.array(zVoucherInvoiceAllocation).min(1).max(VOUCHER_MAX_LINES).optional(),
+  // Optional net-of-fee bank settlement split (#10432, Wave 6B-1): posts a balanced 3-line entry on approval.
+  feeSettlement: zVoucherBankFeeSettlement.optional(),
   // The bank statement line a báo Có or báo Nợ settles (#326), when it is made from one: the voucher then has the
   // line's bank account, date, direction and amount.
   bankLineId: zId.optional(),

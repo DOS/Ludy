@@ -25,8 +25,9 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
+import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { lockMeeting, userOf } from './transcript.ts';
 
 export const DEAL_UPDATE_FEATURE = 'meetings.deal_update';
 
@@ -47,6 +48,17 @@ export interface DealUpdateMinutes {
 }
 
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
+// A meeting holds at most this many published action items for deal-update facts and key hashing; real meetings hold a few dozen.
+const DEAL_UPDATE_ITEMS_MAX = 300;
+
+function isValidCalendarDay(value: string): boolean {
+  if (!DAY.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
+}
 
 // The published minutes only: a draft is the recorder's to review first, and a deal's history is never written from an unreviewed text. The key covers the minutes and the deal the proposal was made for (its id,
 // version, title and stage, which fed the model too): a deal renamed or moved since makes the proposal stale, not only a change of the minutes (#5928).
@@ -74,14 +86,15 @@ async function publishedMinutes(
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    .limit(DEAL_UPDATE_ITEMS_MAX)
     .execute();
   if (!result && items.length === 0) return null;
   const minutes: DealUpdateMinutes = {
     summary: result?.summary ?? '',
-    decisions: Array.isArray(result?.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string') : [],
-    items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '', whenDate: i.when_parsed !== null && DAY.test(i.when_parsed) ? i.when_parsed : null })),
+    decisions: Array.isArray(result?.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string' && d.trim() !== '') : [],
+    items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '', whenDate: i.when_parsed !== null && isValidCalendarDay(i.when_parsed) ? i.when_parsed : null })),
   };
-  if (minutes.summary.trim() === '' && minutes.decisions.every((d) => d.trim() === '') && minutes.items.length === 0) return null;
+  if (minutes.summary.trim() === '' && minutes.decisions.length === 0 && minutes.items.length === 0) return null;
   const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
   const key = sha256Hex(JSON.stringify(['deal_update', stamp, minutes, items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`), [deal.id, deal.version, deal.title, deal.stage]]));
   return { minutes, key };
@@ -97,27 +110,58 @@ async function linkedDeal(ctx: { trx: Trx; orgId: string; query: QueryContext['q
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .where('deal_id', 'is not', null)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
     .executeTakeFirst();
   if (!link?.deal_id) return { ok: false, reason: 'no_deal' };
   let deal;
   try {
     deal = await ctx.query<{ id: string; title: string; stageId: string; stageKind: string; closedAt: string | null; version: number; partyId: string }>('crm.deal.get', { dealId: link.deal_id });
   } catch (error: unknown) {
-    if (error instanceof DomainError && error.code === 'DEAL_NOT_FOUND') return { ok: false, reason: 'no_deal' };
+    if (error instanceof DomainError && (error.code === 'DEAL_NOT_FOUND' || error.code === 'FORBIDDEN')) return { ok: false, reason: 'no_deal' };
     throw error;
   }
   if (deal.status !== 'ok') return { ok: false, reason: 'no_crm' };
   if (deal.value.closedAt !== null || deal.value.stageKind !== 'open') return { ok: false, reason: 'deal_closed' };
-  const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
-  const stage = stages.status === 'ok' ? (stages.value.find((s) => s.id === deal.value.stageId)?.name ?? '') : '';
+  let stage = '';
+  try {
+    const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
+    if (stages.status === 'ok') {
+      stage = stages.value.find((s) => s.id === deal.value.stageId)?.name ?? '';
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) throw error;
+  }
   return { ok: true, deal: { id: deal.value.id, title: deal.value.title, stage, version: deal.value.version, partyId: deal.value.partyId } };
 }
 
+// Single round-trip on ludy_meetings.meeting enforcing the same RLS and text-retention gate as openMeeting().
+async function readMeetingForRecorder(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+): Promise<{ recorderUserId: string; language: 'vi' | 'en'; orgVisible: boolean }> {
+  const row = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', 'language', 'visibility', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!row || (row.text_day !== null && dayText(row.text_day) <= vnDay(new Date()))) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  return {
+    recorderUserId: row.recorder_user_id,
+    language: row.language === 'en' ? 'en' : 'vi',
+    orgVisible: row.visibility === 'org',
+  };
+}
+
 async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, userId: string): Promise<{ language: 'vi' | 'en'; orgVisible: boolean }> {
-  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
-  if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to update the deal');
-  const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['language', 'visibility']).where('org_id', '=', ctx.orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
-  return { language: row.language === 'en' ? 'en' : 'vi', orgVisible: row.visibility === 'org' };
+  const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, meetingId);
+  if (meeting.recorderUserId !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to update the deal');
+  return { language: meeting.language, orgVisible: meeting.orgVisible };
 }
 
 // Whether the card shows, and whether Vy may be asked now. A member who did not record the meeting gets 'not_recorder' and nothing about the deal.
@@ -127,10 +171,10 @@ export const dealUpdateStatus = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<DealUpdateStatus> => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await readMeetingForRecorder(ctx.trx, ctx.orgId, input.meetingId);
     const none = (reason: NonNullable<DealUpdateStatus['reason']>): DealUpdateStatus =>
       zDealUpdateStatus.parse({ meetingId: input.meetingId, available: false, enabled: false, reason, deal: null, minutesKey: null, orgVisible: false });
-    if (meeting.recorder_user_id !== userId) return none('not_recorder');
+    if (meeting.recorderUserId !== userId) return none('not_recorder');
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) return none(linked.reason);
     const published = await publishedMinutes(ctx.trx, ctx.orgId, input.meetingId, linked.deal);
@@ -143,7 +187,7 @@ export const dealUpdateStatus = defineQuery({
       reason,
       deal: { id: linked.deal.id, title: linked.deal.title, stage: linked.deal.stage },
       minutesKey: published.key,
-      orgVisible: (await recorderOf(ctx, input.meetingId, userId)).orgVisible,
+      orgVisible: meeting.orgVisible,
     });
   },
 });
@@ -191,7 +235,12 @@ export const dealUpdateStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    // Recorder check first so a non-recorder always gets FORBIDDEN (or 404 when unreadable) before feature state or locking.
+    await recorderOf(ctx, input.meetingId, userId);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // Re-read recorder state, linked deal and published minutes under the meeting lock so a concurrent unpublish, deal unlink,
+    // retention expiry, or recorder/visibility change cannot slip in before the Vy run starts.
     await recorderOf(ctx, input.meetingId, userId);
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) throw noDeal(linked.reason);
@@ -245,7 +294,7 @@ export const dealUpdateConfirm = defineCommand({
     if (stepText === null && note === null) throw new DomainError('DEAL_UPDATE_EMPTY', 422, 'Cần ít nhất một bước tiếp theo hoặc một ghi chú');
     // The day is one the meeting wrote for one of its action items, never one typed or made up: the minutes are the only source of a date.
     const dueOn = input.nextStep?.dueOn ?? null;
-    if (dueOn !== null && !published.minutes.items.some((i) => i.whenDate === dueOn)) {
+    if (dueOn !== null && (!isValidCalendarDay(dueOn) || !published.minutes.items.some((i) => i.whenDate === dueOn))) {
       throw new DomainError('DEAL_UPDATE_DATE_INVALID', 422, 'Ngày hạn phải là ngày được ghi trong việc cần làm của cuộc họp');
     }
     const due = dueOn === null ? null : new Date(zonedInstant('Asia/Ho_Chi_Minh', dueOn, 23 * 60 + 59)).toISOString();

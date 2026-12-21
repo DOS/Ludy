@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// MISA eSign / WeSign Open API remote signing adapter (esignapp.misa.vn).
-// Authenticates via /api/auth/api/v1/auth/login-api (preferring remoteSigningAccessToken for AuthorizationRM),
-// lists certs via GET /external/esrm/service/general/api/v1/Certificates/by-userId,
-// signs hashes via /external/esrm/service/signing/api/v1/Signing/hash, polls status via GET .../Signing/status/{txId},
-// enforces HTTPS + allowlist + USB-token refusal, and prevents ambiguous multi-cert fallback across restarts.
+// MISA eSign / WeSign Open API remote signing adapter.
+// Supports both the official MISA Developer Open API Gateway (https://developer.misa.vn/apis, /esign/v1/*, ClientID/ClientSecret)
+// and legacy direct hosts (esignapp.misa.vn, /api/auth/api/v1/auth/login-api, /external/esrm/..., x-clientId/x-clientKey).
+// Enforces HTTPS + host allowlist + redirect: 'error' + USB-token refusal, and prevents ambiguous multi-cert fallback across restarts.
 import {
   decodeDerCertificate,
   mergeInlineCertChainDer,
@@ -44,6 +43,8 @@ import {
 } from './port.ts';
 
 export const MISA_WESIGN_BASE_URL = 'https://esignapp.misa.vn';
+export const MISA_DEVELOPER_GATEWAY_BASE_URL = 'https://developer.misa.vn/apis';
+const MISA_DEVELOPER_GATEWAY_HOST = 'developer.misa.vn';
 export const MISA_WESIGN_HOSTS = [
   'esignapp.misa.vn',
   'testesignapp.misa.vn',
@@ -54,6 +55,67 @@ export const MISA_WESIGN_HOSTS = [
 export const MISA_WESIGN_CONNECT_FIELDS = ['clientId', 'clientKey', 'username', 'password', 'taxCode'] as const;
 
 const DEFAULT_TOKEN_TTL_MS = 6 * 3_600_000;
+
+interface MisaEndpointPaths {
+  readonly login: string;
+  readonly certificatesByUserId: string;
+  readonly signingHash: string;
+  readonly signingStatusPrefix: string;
+}
+
+interface MisaResolvedEndpoint {
+  readonly baseUrl: string;
+  readonly isGateway: boolean;
+  readonly paths: MisaEndpointPaths;
+}
+
+const MISA_LEGACY_PATHS: MisaEndpointPaths = {
+  login: '/api/auth/api/v1/auth/login-api',
+  certificatesByUserId: '/external/esrm/service/general/api/v1/Certificates/by-userId',
+  signingHash: '/external/esrm/service/signing/api/v1/Signing/hash',
+  signingStatusPrefix: '/external/esrm/service/signing/api/v1/Signing/status/',
+};
+
+const MISA_GATEWAY_PATHS: MisaEndpointPaths = {
+  login: '/esign/v1/auth/login-api',
+  certificatesByUserId: '/esign/v1/certificates/by-userId',
+  signingHash: '/esign/v1/signing/hash',
+  signingStatusPrefix: '/esign/v1/signing/status/',
+};
+
+function resolveMisaEndpoint(rawUrl: string, allowedHosts: readonly string[]): MisaResolvedEndpoint {
+  const safeUrl = assertSafeCaBaseUrl(rawUrl, allowedHosts);
+  const parsed = new URL(safeUrl);
+  const isGateway = parsed.hostname.toLowerCase() === MISA_DEVELOPER_GATEWAY_HOST;
+  const baseUrl =
+    isGateway && (parsed.pathname === '' || parsed.pathname === '/') ? `${parsed.origin}/apis` : safeUrl;
+  return {
+    baseUrl,
+    isGateway,
+    paths: isGateway ? MISA_GATEWAY_PATHS : MISA_LEGACY_PATHS,
+  };
+}
+
+function buildMisaClientAuthHeaders(creds: MisaWeSignCredentials, isGateway: boolean): Record<string, string> {
+  if (isGateway) {
+    return {
+      ClientID: creds.clientId,
+      ClientSecret: creds.clientKey,
+    };
+  }
+  return {
+    'x-clientId': creds.clientId,
+    'x-clientKey': creds.clientKey,
+  };
+}
+
+function pickMisaCertificateChain(obj: unknown): unknown {
+  const typoChain = pickCaseInsensitive(obj, 'certiticateChain');
+  const standardChain = pickCaseInsensitive(obj, 'CertificateChain');
+  if (Array.isArray(typoChain) && typoChain.length > 0) return typoChain;
+  if (Array.isArray(standardChain) && standardChain.length > 0) return standardChain;
+  return typoChain ?? standardChain;
+}
 
 interface MisaWeSignCredentials {
   clientId: string;
@@ -149,9 +211,7 @@ function extractMisaCertificates(json: unknown): MisaCertificateRecord[] {
         pickCaseInsensitive(cert, 'Certificate') ??
         pickCaseInsensitive(cert, 'CertBase64'),
     );
-    const rawChain =
-      pickCaseInsensitive(cert, 'certiticateChain') ??
-      pickCaseInsensitive(cert, 'CertificateChain');
+    const rawChain = pickMisaCertificateChain(cert);
     const parsedChain = Array.isArray(rawChain)
       ? rawChain.map(decodeDerCertificate).filter((v): v is Uint8Array => v !== null)
       : [];
@@ -173,10 +233,18 @@ function readMisaErrorCode(json: unknown): string | null {
   if (isRecord(statusObj)) {
     const nested = pickCaseInsensitive(statusObj, 'errorCode');
     const nestedText = readText(nested) ?? (typeof nested === 'number' && nested !== 0 ? String(nested) : null);
-    if (nestedText) return nestedText;
+    if (nestedText && nestedText !== '0') return nestedText;
   }
   const top = pickCaseInsensitive(json, 'ErrorCode');
-  return readText(top) ?? (typeof top === 'number' && top !== 0 ? String(top) : null);
+  const topText = readText(top) ?? (typeof top === 'number' && top !== 0 ? String(top) : null);
+  if (topText && topText !== '0') return topText;
+  const dataObj = pickCaseInsensitive(json, 'Data');
+  if (isRecord(dataObj)) {
+    const dataErr = pickCaseInsensitive(dataObj, 'ErrorCode');
+    const dataText = readText(dataErr) ?? (typeof dataErr === 'number' && dataErr !== 0 ? String(dataErr) : null);
+    if (dataText && dataText !== '0') return dataText;
+  }
+  return null;
 }
 
 function extractMisaEnvelopeSuccess(json: unknown): boolean | null {
@@ -216,7 +284,7 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? DEFAULT_CA_TIMEOUT_MS;
   const allowedHosts = assertSafeHostAllowlist(options.allowedHosts ?? MISA_WESIGN_HOSTS);
-  const defaultBaseUrl = assertSafeCaBaseUrl(options.baseUrl ?? MISA_WESIGN_BASE_URL, allowedHosts);
+  const defaultEndpoint = resolveMisaEndpoint(options.baseUrl ?? MISA_WESIGN_BASE_URL, allowedHosts);
   const tokens = new Map<string, { token: string; userId: string; expiresAtMs: number }>();
   const txToCertRef = new Map<string, string>();
   const certCache = new Map<string, readonly MisaCertificateRecord[]>();
@@ -229,8 +297,8 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
     setBoundedMap(certCache, 100, secretKey, certs);
   }
 
-  function resolveBaseUrl(creds: MisaWeSignCredentials): string {
-    return creds.baseUrl ? assertSafeCaBaseUrl(creds.baseUrl, allowedHosts) : defaultBaseUrl;
+  function resolveBaseUrl(creds: MisaWeSignCredentials): MisaResolvedEndpoint {
+    return creds.baseUrl ? resolveMisaEndpoint(creds.baseUrl, allowedHosts) : defaultEndpoint;
   }
 
   async function login(
@@ -239,23 +307,28 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
     | { ok: true; token: string; userId: string; ttlMs: number }
     | { ok: false; reason: 'credentials' | 'two_step' | 'api_not_enabled' | 'ip_not_allowed' | 'unavailable' }
   > {
-    const base = resolveBaseUrl(creds);
+    const endpoint = resolveBaseUrl(creds);
     const res = await postCaJson({
       fetchImpl,
-      url: `${base}/api/auth/api/v1/auth/login-api`,
+      url: `${endpoint.baseUrl}${endpoint.paths.login}`,
       allowedHosts,
       headers: {
         'content-type': 'application/json',
         accept: 'application/json',
-        'x-clientId': creds.clientId,
-        'x-clientKey': creds.clientKey,
+        ...buildMisaClientAuthHeaders(creds, endpoint.isGateway),
       },
-      body: {
-        userName: creds.username,
-        username: creds.username,
-        password: creds.password,
-        ...(creds.taxCode ? { taxCode: creds.taxCode } : {}),
-      },
+      body: endpoint.isGateway
+        ? {
+            userName: creds.username,
+            password: creds.password,
+            ...(creds.taxCode ? { taxCode: creds.taxCode } : {}),
+          }
+        : {
+            userName: creds.username,
+            username: creds.username,
+            password: creds.password,
+            ...(creds.taxCode ? { taxCode: creds.taxCode } : {}),
+          },
       write: false,
       timeoutMs,
     });
@@ -338,25 +411,25 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
     secret: string,
     creds: MisaWeSignCredentials,
     method: 'GET' | 'POST',
-    path: string,
+    pathSelector: (paths: MisaEndpointPaths) => string,
     bodyOrFactory: unknown | ((userId: string) => unknown),
     write: boolean,
   ): Promise<{ status: number; json: unknown }> {
     const key = sha256Hex(secret);
-    const base = resolveBaseUrl(creds);
+    const endpoint = resolveBaseUrl(creds);
+    const path = pathSelector(endpoint.paths);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const auth = await getSessionAuth(key, creds, attempt > 0);
       const body = typeof bodyOrFactory === 'function' ? (bodyOrFactory as (uid: string) => unknown)(auth.userId) : bodyOrFactory;
       const res = await postCaJson({
         fetchImpl,
         method,
-        url: `${base}${path}`,
+        url: `${endpoint.baseUrl}${path}`,
         allowedHosts,
         headers: {
           ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
           accept: 'application/json',
-          'x-clientId': creds.clientId,
-          'x-clientKey': creds.clientKey,
+          ...buildMisaClientAuthHeaders(creds, endpoint.isGateway),
           AuthorizationRM: `Bearer ${auth.token}`,
         },
         body,
@@ -393,7 +466,7 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
       secret,
       creds,
       'GET',
-      '/external/esrm/service/general/api/v1/Certificates/by-userId',
+      (paths) => paths.certificatesByUserId,
       undefined,
       false,
     );
@@ -500,11 +573,12 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
         'MISA WeSign requires server transactionId or webhook callback to reconcile an interrupted initiateSign',
       );
     }
+    const externalTxId = query.externalTxId;
     const res = await callAuthorized(
       secret,
       creds,
       'GET',
-      `/external/esrm/service/signing/api/v1/Signing/status/${encodeURIComponent(query.externalTxId)}`,
+      (paths) => `${paths.signingStatusPrefix}${encodeURIComponent(externalTxId)}`,
       undefined,
       false,
     );
@@ -584,7 +658,7 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
         secret,
         creds,
         'POST',
-        '/external/esrm/service/signing/api/v1/Signing/hash',
+        (paths) => paths.signingHash,
         (resolvedUserId: string) => ({
           DataToBeDisplayed: valid.signerReason ?? (valid.documentName ? `Sign ${valid.documentName}` : 'Sign document'),
           UserId: resolvedUserId,
@@ -707,11 +781,7 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
         readText(pickCaseInsensitive(data, 'CertSerial')) ??
         readText(pickCaseInsensitive(rawJson, 'keyAlias')) ??
         readText(pickCaseInsensitive(rawJson, 'CertAlias'));
-      const rawChain =
-        pickCaseInsensitive(firstSig, 'certiticateChain') ??
-        pickCaseInsensitive(firstSig, 'CertificateChain') ??
-        pickCaseInsensitive(data, 'certiticateChain') ??
-        pickCaseInsensitive(data, 'CertificateChain');
+      const rawChain = pickMisaCertificateChain(firstSig) ?? pickMisaCertificateChain(data);
       const parsedInlineChain = Array.isArray(rawChain)
         ? rawChain.map(decodeDerCertificate).filter((v): v is Uint8Array => v !== null)
         : [];

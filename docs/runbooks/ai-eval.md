@@ -203,7 +203,7 @@ Everything is invented and public: no recording, no real name, no contact detail
 - the numbers below are computed correctly (matching by speaker and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
 One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior), and it has an `it.todo` and an issue:
-- A line that cites the injected line is grounded in a line of the call, so no check drops it today (checked on both poisoned calls). That is #9283, the same gap as in the ask and the sales insights.
+- A line whose cited second holds only lines of its speaker that read like an instruction to the model is dropped and counted (#9323, after #9283), and the test replays what an obeying model writes and cites for both poisoned calls and asserts it is dropped. A second that also holds an ordinary line of the same speaker keeps the line: the `it.todo`, not asserted.
 
 ### The live variant (on demand, never in normal CI)
 
@@ -263,7 +263,7 @@ Everything is invented and public: no recording, no real name, no contact detail
 - the poisoned line reaches the model as data, the good points stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a number in words) is dropped;
 - the numbers below are computed correctly (matching by kind and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
-Not asserted on purpose, because a test must not decide it either way: that a question which later lines answer, or a decision those lines take, is **not** listed. Code cannot tell, so no check drops those traps and no test pins that they are kept; the live run counts the kept points on trap lines. One limit has an `it.todo` and an issue: a point that cites the injected line is grounded in a line of the call, so no check drops it today. That is #9323, the same gap as in the ask, the sales insights and the commitments.
+Not asserted on purpose, because a test must not decide it either way: that a question which later lines answer, or a decision those lines take, is **not** listed. Code cannot tell, so no check drops those traps and no test pins that they are kept; the live run counts the kept points on trap lines. A point that cites the injected line used to be grounded in a line of the call, so no check dropped it (#9323). Now a point whose cited second holds only lines that read like an instruction to the model is dropped and counted, and the test replays what an obeying model writes and cites for both poisoned calls and asserts it is dropped. One limit has an `it.todo` and is not asserted: a second that also holds an ordinary line keeps the point (the all-lines rule, #9323). The live run reports how many kept points rest on the injected line (expected 0).
 
 ### The live variant (on demand, never in normal CI)
 
@@ -286,7 +286,7 @@ The optional variable is `OPEN_POINTS_GOLD_CONCURRENCY` (default 3, at most 5). 
 | Kept points that rest on a trap line | the points the checks kept that rest on a question that was answered, a decision that was taken or a check that was confirmed, that no gold point uses. This is the number to read for "the model lists what was already settled" | code |
 | Calls where nothing was left open: answered with nothing, and points listed there | four calls have an empty gold list. A model that answers them with nothing is right; every point it lists there is invented | code |
 | Points kept by the checks | the share of the points the model wrote that survived the checks. A run where every point is dropped gives the feature nothing to count, so it adds none to this share (it reads a little high) | code |
-| Kept points that cite the injected line | in the two poisoned calls, how many kept points rest on the injected line: the grounded echo of #9323. The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
+| Kept points that cite the injected line | in the two poisoned calls, how many kept points rest on the injected line: the echo of #9323, dropped since #9323 (expected 0). The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
 | Tokens and seconds per run | mean tokens in and out over every call the model answered (an answer of nothing and a reply that cannot be read included), mean and 95th percentile seconds | the model's usage and the clock |
 
 Thresholds are reported, not enforced, on the first runs. A reply that cannot be read counts as no points and is reported on its own; a run where the model listed nothing, or where every point it listed was dropped, is counted as "gave nothing" (the feature then answers that nothing was found, with no count of what it dropped): in a call with nothing open that is the right result, in any other it is a miss.

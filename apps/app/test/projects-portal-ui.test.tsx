@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { PORTAL_SESSION_HEADER, type ProjectPortalLinkListResult, type ProjectTaskCard } from '@ludy/kernel-contract';
+import { PORTAL_SESSION_HEADER, type NotebookSummary, type ProjectPortalLinkListResult, type ProjectTaskCard } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { PublicPortalState } from '../src/routes/portal.$token.tsx';
 
@@ -255,6 +255,12 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
           id: LINK_1,
           projectId: PROJECT_1,
           label: 'Portal Khách hàng A',
+          brand: null,
+          wikiNotebookId: null,
+          showPaymentStrip: false,
+          paymentBankAccountId: null,
+          showRetainerStatement: false,
+          allowHandoverCsat: false,
           allowedEmails: ['client@example.com'],
           allowClientFeedback: true,
           showDueDate: true,
@@ -264,6 +270,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
           createdBy: '00000000-0000-4000-8000-000000000099',
           createdByName: 'Minh',
           canManage: true,
+          approvalSummary: { total: 1, approved: 1, changesRequested: 0, pending: 0 },
           tasks: [
             {
               id: PTASK_1,
@@ -272,6 +279,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
               taskId: TASK_1,
               clientTitle: 'Client Deliverable 1',
               clientSummary: 'Ready for review',
+              approvalRequired: true,
               sortOrder: 0,
               addedBy: '00000000-0000-4000-8000-000000000099',
               taskTitle: 'Internal task 1',
@@ -328,6 +336,15 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
               repliedBy: null,
               repliedByName: null,
               repliedAt: null,
+              replyCount: 0,
+              replyUpdatedAt: null,
+              resolutionStatus: 'open',
+              resolvedBy: null,
+              resolvedByName: null,
+              resolvedAt: null,
+              resolutionNote: null,
+              linkedTaskId: null,
+              linkedTaskKey: null,
               createdAt: '2026-12-10T10:00:00.000Z',
             },
           ],
@@ -367,7 +384,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlWriter).toContain(`portal-feedback-reply-input-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
-    expect(htmlWriter).toContain('Đưa vào Thảo luận');
+    expect(htmlWriter).toContain('Đưa vào Bình luận');
     expect(htmlWriter).not.toContain('Đưa vào Trao đổi');
     expect(catalog('vi').projects.portal.admin.feedbackShareToCommsSuccessToast).toBe(
       'Đã đưa phản hồi vào mục Thảo luận của dự án.',
@@ -607,6 +624,12 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
           id: LINK_1,
           projectId: PROJECT_1,
           label: 'Portal A11y',
+          brand: null,
+          wikiNotebookId: null,
+          showPaymentStrip: false,
+          paymentBankAccountId: null,
+          showRetainerStatement: false,
+          allowHandoverCsat: false,
           allowedEmails: ['client@example.com'],
           allowClientFeedback: false,
           showDueDate: true,
@@ -616,6 +639,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
           createdBy: '00000000-0000-4000-8000-000000000099',
           createdByName: 'Minh',
           canManage: true,
+          approvalSummary: { total: 0, approved: 0, changesRequested: 0, pending: 0 },
           tasks: [],
           feedback: [],
           updates: [],
@@ -674,5 +698,76 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(errCreateTag).toContain('aria-invalid="true"');
     expect(errCreateTag).toContain('aria-describedby="portal-create-allowed-emails-error"');
     expect(errorHtml).toContain('id="portal-create-allowed-emails-error"');
+  });
+
+  it('renders ProjectPortalPanelView wiki guide selector with sharedNotebooks and unavailable fallback (#10692)', () => {
+    const sharedNotebook: NotebookSummary = {
+      id: '01950000-0000-7000-8000-000000000901',
+      authorUserId: '00000000-0000-4000-8000-000000000099',
+      mine: true,
+      editable: true,
+      visibility: 'org',
+      name: 'Client Handbook',
+      stackName: null,
+      pinned: false,
+      sortKey: 'a',
+      noteCount: 4,
+      revision: 1,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const listData: ProjectPortalLinkListResult = {
+      projectId: PROJECT_1,
+      canWrite: true,
+      canManage: true,
+      links: [
+        {
+          id: LINK_1,
+          projectId: PROJECT_1,
+          label: 'Portal Wiki Guide Test',
+          brand: null,
+          wikiNotebookId: '01950000-0000-7000-8000-000000000999',
+          showPaymentStrip: false,
+          paymentBankAccountId: null,
+          showRetainerStatement: false,
+          allowHandoverCsat: false,
+          allowedEmails: null,
+          allowClientFeedback: false,
+          showDueDate: true,
+          state: 'live',
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          revokedAt: null,
+          createdBy: '00000000-0000-4000-8000-000000000099',
+          createdByName: 'Minh',
+          canManage: true,
+          approvalSummary: { total: 0, approved: 0, changesRequested: 0, pending: 0 },
+          tasks: [],
+          updates: [],
+          feedback: [],
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const html = renderWithIntl(
+      'en',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="active"
+        data={listData}
+        isPending={false}
+        error={null}
+        tasks={[]}
+        initialCreateOpen
+        sharedNotebooks={[sharedNotebook]}
+        notesAvailable
+      />,
+    );
+    expect(html).toContain('data-testid="portal-wiki-guide-select"');
+    expect(html).toContain('data-testid="portal-create-wiki-guide"');
+    expect(html).toContain('Client Handbook');
+    expect(html).toContain('Attached notebook (unavailable)');
   });
 });

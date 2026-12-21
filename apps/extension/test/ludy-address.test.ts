@@ -42,6 +42,10 @@ describe('default Ludy Cloud split origins and parseAddress', () => {
   });
 });
 
+const MEETING_ID = '11111111-1111-4111-8111-111111111111';
+const FILE_ID = '22222222-2222-4222-8222-222222222222';
+const EXPIRES_AT = '2027-01-01T00:00:00.000Z';
+
 describe('no request goes anywhere but the configured API origin', () => {
   it.each(['https://evil.example/api/config', '//evil.example/x', '/\\evil.example', 'api/config', 'http://api.ludy.vn/x'])('ludyUrl refuses %s', (path) => {
     expect(() => ludyUrl('https://api.ludy.vn', path)).toThrow(/Refused/);
@@ -52,14 +56,14 @@ describe('no request goes anywhere but the configured API origin', () => {
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       urls.push(input);
       expect(init?.credentials).toBe('omit');
-      return Response.json({ json: { meetingId: 'm1' }, uploads: 'direct', fileId: 'f1', features: {}, token: 't', tokenId: 'i', orgId: 'o', scopes: ['meetings'], expiresAt: 'x' });
+      return Response.json({ json: { meetingId: MEETING_ID }, uploads: 'direct', fileId: FILE_ID, features: {}, token: 't', tokenId: 'i', orgId: 'o', scopes: ['meetings'], expiresAt: EXPIRES_AT });
     });
     const client = createClient('https://api.ludy.vn', 'crx_abc', fetchImpl);
     await client.config();
     await client.exchangeCode('crc_x', 'v'.repeat(43));
     await client.me();
     await client.createMeeting({ title: 'Họp', keepVideo: false, consentMethod: 'in_invite', liveNotes: false });
-    await client.uploadMedia({ meetingId: '11111111-1111-4111-8111-111111111111', kind: 'audio', file: new File(['a'], 'a.webm'), lengthSeconds: 1, uploads: 'direct' });
+    await client.uploadMedia({ meetingId: MEETING_ID, kind: 'audio', file: new File(['a'], 'a.webm'), lengthSeconds: 1, uploads: 'direct' });
     expect(urls).toHaveLength(5);
     for (const url of urls) expect(new URL(url).origin).toBe('https://api.ludy.vn');
   });
@@ -69,29 +73,33 @@ describe('no request goes anywhere but the configured API origin', () => {
     let status = 200;
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       seen.push({ url: input, init });
-      return status === 200 ? Response.json({ meetingId: 'm', seq: 3, duplicate: false }) : Response.json({ code: 'LIVE_CLOSED', message: 'closed' }, { status });
+      return status === 200 ? Response.json({ meetingId: MEETING_ID, seq: 3, duplicate: false }) : Response.json({ code: 'LIVE_CLOSED', message: 'closed' }, { status });
     });
     const client = createClient('https://api.ludy.vn', 'crx_abc', fetchImpl);
-    await client.sendLiveChunk({ meetingId: 'm 1', seq: 3, lengthSeconds: 15, blob: new Blob(['a'], { type: 'audio/webm;codecs=opus' }) });
+    await expect(
+      client.sendLiveChunk({ meetingId: 'm 1', seq: 3, lengthSeconds: 15, blob: new Blob(['a'], { type: 'audio/webm;codecs=opus' }) }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+    expect(seen).toHaveLength(0);
+    await client.sendLiveChunk({ meetingId: MEETING_ID, seq: 3, lengthSeconds: 15, blob: new Blob(['a'], { type: 'audio/webm;codecs=opus' }) });
     const url = new URL(seen[0]!.url);
-    expect(url.origin + url.pathname).toBe('https://api.ludy.vn/api/meetings/m%201/live-chunk');
+    expect(url.origin + url.pathname).toBe(`https://api.ludy.vn/api/meetings/${MEETING_ID}/live-chunk`);
     expect(url.searchParams.get('seq')).toBe('3');
     expect(url.searchParams.get('lengthSeconds')).toBe('15');
     const headers = new Headers(seen[0]!.init?.headers);
     expect(headers.get('content-type')).toBe('audio/webm');
     expect(headers.get('authorization')).toBe('Bearer crx_abc');
     expect(seen[0]!.init?.credentials).toBe('omit');
-    await client.sendLiveChunk({ meetingId: 'm', seq: 0, lengthSeconds: 1, blob: new Blob(['a']) });
+    await client.sendLiveChunk({ meetingId: MEETING_ID, seq: 0, lengthSeconds: 1, blob: new Blob(['a']) });
     expect(new Headers(seen[1]!.init?.headers).get('content-type')).toBe('application/octet-stream');
     status = 409;
-    await expect(client.sendLiveChunk({ meetingId: 'm', seq: 1, lengthSeconds: 1, blob: new Blob(['a']) })).rejects.toMatchObject({ status: 409, code: 'LIVE_CLOSED' });
+    await expect(client.sendLiveChunk({ meetingId: MEETING_ID, seq: 1, lengthSeconds: 1, blob: new Blob(['a']) })).rejects.toMatchObject({ status: 409, code: 'LIVE_CLOSED' });
   });
 
   it('createMeeting sends liveNotes as given', async () => {
     const bodies: unknown[] = [];
     const fetchImpl = vi.fn(async (_input: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ json: { meetingId: 'm1' } });
+      return Response.json({ json: { meetingId: MEETING_ID } });
     });
     const client = createClient('https://api.ludy.vn', 'crx_abc', fetchImpl);
     await client.createMeeting({ title: 'Họp', keepVideo: false, consentMethod: 'in_invite', liveNotes: true });
@@ -117,10 +125,10 @@ describe('no request goes anywhere but the configured API origin', () => {
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       calls.push({ url: input, auth: new Headers(init?.headers).get('authorization') });
       if (input.endsWith('/api/files/uploads')) return Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: { key: 'k' } });
-      return Response.json({ fileId: 'f1' });
+      return Response.json({ fileId: FILE_ID });
     });
-    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: '11111111-1111-4111-8111-111111111111', kind: 'video', file: new File(['v'], 'v.webm'), lengthSeconds: 5, uploads: 'presigned' });
-    expect(calls.map((c) => c.url)).toEqual(['https://api.ludy.vn/api/files/uploads', 'https://bucket.example/stage', 'https://api.ludy.vn/api/meetings/11111111-1111-4111-8111-111111111111/media']);
+    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: MEETING_ID, kind: 'video', file: new File(['v'], 'v.webm'), lengthSeconds: 5, uploads: 'presigned' });
+    expect(calls.map((c) => c.url)).toEqual(['https://api.ludy.vn/api/files/uploads', 'https://bucket.example/stage', `https://api.ludy.vn/api/meetings/${MEETING_ID}/media`]);
     expect(calls[1]!.auth).toBeNull();
   });
 
@@ -143,16 +151,16 @@ describe('no request goes anywhere but the configured API origin', () => {
     const seen: Array<{ url: string; type: string | null; body: unknown }> = [];
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       seen.push({ url: input, type: new Headers(init?.headers).get('content-type'), body: init?.body });
-      return Response.json({ fileId: 'f1' });
+      return Response.json({ fileId: FILE_ID });
     });
     const file = new File(['abc'], 'a.webm', { type: 'video/webm' });
-    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: '11111111-1111-4111-8111-111111111111', kind: 'video', file, lengthSeconds: 90, uploads: 'direct' });
+    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: MEETING_ID, kind: 'video', file, lengthSeconds: 90, uploads: 'direct' });
     expect(seen).toHaveLength(1);
-    expect(seen[0]!.url).toBe('https://api.ludy.vn/api/meetings/11111111-1111-4111-8111-111111111111/media?kind=video&lengthSeconds=90');
+    expect(seen[0]!.url).toBe(`https://api.ludy.vn/api/meetings/${MEETING_ID}/media?kind=video&lengthSeconds=90`);
     expect(seen[0]!.type).toBe('video/webm');
     expect(seen[0]!.body).toBe(file);
     // A type that is not audio or video goes as an opaque body.
-    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: '11111111-1111-4111-8111-111111111111', kind: 'audio', file: new File(['x'], 'a.bin', { type: 'text/html' }), lengthSeconds: 1, uploads: 'direct' });
+    await createClient('https://api.ludy.vn', 'crx_t', fetchImpl).uploadMedia({ meetingId: MEETING_ID, kind: 'audio', file: new File(['x'], 'a.bin', { type: 'text/html' }), lengthSeconds: 1, uploads: 'direct' });
     expect(seen[1]!.type).toBe('application/octet-stream');
   });
 
@@ -161,13 +169,13 @@ describe('no request goes anywhere but the configured API origin', () => {
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       seen.push(init);
       if (input.endsWith('/api/files/uploads')) return Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: {} });
-      return Response.json({ fileId: 'f1', json: { meetingId: 'm' }, uploads: 'direct', features: {} });
+      return Response.json({ fileId: FILE_ID, json: { meetingId: MEETING_ID }, uploads: 'direct', features: {}, tokenId: 'i', orgId: 'o', scopes: ['meetings'], expiresAt: EXPIRES_AT });
     });
     const client = createClient('https://api.ludy.vn', 'crx_t', fetchImpl);
     await client.config();
     await client.me();
     await client.createMeeting({ title: 'Họp', keepVideo: false, consentMethod: 'in_invite', liveNotes: false });
-    await client.uploadMedia({ meetingId: '11111111-1111-4111-8111-111111111111', kind: 'audio', file: new File(['a'], 'a.webm'), lengthSeconds: 1, uploads: 'presigned' });
+    await client.uploadMedia({ meetingId: MEETING_ID, kind: 'audio', file: new File(['a'], 'a.webm'), lengthSeconds: 1, uploads: 'presigned' });
     expect(seen.length).toBeGreaterThanOrEqual(6);
     for (const init of seen) expect(init?.redirect).toBe('error');
   });

@@ -79,16 +79,36 @@ function fxDiffMemo(fx: VoucherFxSettlement): string {
 
 export interface VoucherJournalEntryLine extends JournalLineDraft {
   isFxDiff?: boolean;
+  isFeeLine?: boolean;
   voucherLineNo?: number;
 }
 
-// The journal of a voucher, keeping track of auto-generated 515/635 FX difference lines so party_id stays null on P&L lines.
+// The journal of a voucher, keeping track of auto-generated 515/635 FX difference lines and net-of-fee bank
+// settlement expense lines so party_id stays null on P&L lines.
 export function buildVoucherJournalEntries(
-  voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>,
+  voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description' | 'feeSettlement'>,
 ): VoucherJournalEntryLine[] {
   const total = voucherTotal(voucher.lines);
   const cash = { accountCode: voucher.cashAccount, memo: voucher.description };
   const inflow = isInflow(voucher.type);
+  if (voucher.feeSettlement && voucher.lines.length === 1) {
+    const fee = voucher.feeSettlement;
+    const only = voucher.lines[0]!;
+    const feeMemo = `Phí ngân hàng / cổng thanh toán`.slice(0, 300);
+    const controlMemo = lineMemo(only, voucher.description);
+    const lines: Array<Omit<VoucherJournalEntryLine, 'lineNo'>> = inflow
+      ? [
+          { ...cash, debit: total, credit: '0' },
+          { accountCode: fee.feeAccount, debit: toMoney(money(fee.feeAmount)), credit: '0', memo: feeMemo, isFeeLine: true, voucherLineNo: 1 },
+          { accountCode: only.account, debit: '0', credit: toMoney(money(fee.invoiceOpenAmount)), memo: controlMemo, voucherLineNo: 1 },
+        ]
+      : [
+          { accountCode: only.account, debit: toMoney(money(fee.invoiceOpenAmount)), credit: '0', memo: controlMemo, voucherLineNo: 1 },
+          { accountCode: fee.feeAccount, debit: toMoney(money(fee.feeAmount)), credit: '0', memo: feeMemo, isFeeLine: true, voucherLineNo: 1 },
+          { ...cash, debit: '0', credit: total },
+        ];
+    return lines.map((l, i) => ({ lineNo: i + 1, ...l }));
+  }
   const lineEntries = (line: VoucherProposalLine, idx: number): Array<Omit<VoucherJournalEntryLine, 'lineNo'>> => {
     const voucherLineNo = idx + 1;
     const fx = line.fxSettlement;
@@ -127,8 +147,8 @@ export function buildVoucherJournalEntries(
 // The journal of a voucher. The cash or bank line carries the total; each voucher line is its own journal line, in the
 // order entered, so a voucher settling two invoices of one vendor shows both. Money in is written debit first (the
 // cash line), money out debit first too (the lines, then the cash line), as accountants write them.
-export function buildVoucherJournal(voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>): JournalLineDraft[] {
-  return buildVoucherJournalEntries(voucher).map(({ isFxDiff: _isFxDiff, voucherLineNo: _voucherLineNo, ...line }) => line);
+export function buildVoucherJournal(voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description' | 'feeSettlement'>): JournalLineDraft[] {
+  return buildVoucherJournalEntries(voucher).map(({ isFxDiff: _isFxDiff, isFeeLine: _isFeeLine, voucherLineNo: _voucherLineNo, ...line }) => line);
 }
 
 // The journal entry's description: the voucher's code and reason, and the party when there is one.
@@ -137,10 +157,18 @@ export function voucherEntryDescription(code: string, voucher: { description: st
   return `${code} ${voucher.description}${party}`.slice(0, 500);
 }
 
-// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". The amount is grouped by
-// dots, as Vietnamese amounts are written; no number yet (it is given when the proposal is approved).
-export function voucherTitle(voucher: Pick<CashVoucherProposal, 'type' | 'total' | 'description'> & { party: { name: string } | null }): string {
-  const amount = voucher.total.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". For VND, the integer part is
+// grouped by dots; for non-VND currencies, thousands use commas and decimals use dots (so "1,234 KWD" and "1.234 KWD" stay distinct).
+export function voucherTitle(
+  voucher: Pick<CashVoucherProposal, 'type' | 'total' | 'description'> & { party: { name: string } | null },
+  bookCurrency = 'VND',
+): string {
+  const currency = bookCurrency.trim().toUpperCase();
+  const [intPart = '0', decPart] = voucher.total.split('.');
+  const thousandsSep = currency === 'VND' ? '.' : ',';
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
+  const unit = currency === 'VND' ? 'đ' : currency;
   const party = voucher.party ? ` (${voucher.party.name})` : '';
-  return `${VOUCHER_LABELS[voucher.type]} ${amount} đ: ${voucher.description}${party}`.slice(0, 300);
+  return `${VOUCHER_LABELS[voucher.type]} ${amount} ${unit}: ${voucher.description}${party}`.slice(0, 300);
 }

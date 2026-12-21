@@ -19,6 +19,7 @@ const named = (defs: readonly { name: string; runsWhenOff?: string }[]) => defs.
 describe('definitions that run while their app is off for an org (ADR-0053)', () => {
   // The commands that record the outcome of an external write already made (slice c).
   const RECORDS = [
+    'email.hook.record',
     'finance.einvoice.notice_mail_settle',
     'meetings.hook.record',
     'sign.anchor.record',
@@ -83,10 +84,12 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.shred.replay',
       'meetings.translation.transcript_stop',
       'notes.member_items.purge',
+      'notes.notebook_share_link.revoke',
       'notes.share_link.revoke',
       'notes.todo_feed.revoke',
       'notes.todo_feed.revoke_for_member',
       'notes.trash.empty',
+      'projects.calendar_feed.revoke',
       'projects.intake_form.revoke',
       'social.calendar_feed.revoke',
       'social.chat_alert.reseal',
@@ -94,7 +97,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), and sign.anchor.record (#9180 -> #9230) graduated.
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), and email.hook.record (#10370) graduated.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',

@@ -47,6 +47,7 @@ const zRequest = zBookingRequest.refine((r) => noNul(r.name) && noNul(r.note ?? 
 
 interface PageRow {
   orgName: string;
+  znsAvailable?: boolean;
   eventType: {
     slug: string;
     title: string;
@@ -124,6 +125,7 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
   const slots = teamSlots(row.assignment === 'collective' ? 'all' : 'any', perHost);
   return {
     orgName: row.orgName,
+    znsAvailable: row.znsAvailable ?? true,
     eventType: { slug: t.slug, title: t.title, description: t.description, durationMin: t.durationMin, locationKind: t.locationKind },
     slots: slots.map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
   };

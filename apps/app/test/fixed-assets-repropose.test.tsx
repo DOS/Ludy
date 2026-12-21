@@ -26,6 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('../src/components/entity-switcher.tsx', () => ({ useChosenEntity: () => ({ ready: true, legalEntityId: undefined }) }));
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'demo' }),
+  useLocation: () => ({ searchStr: '', hash: '', pathname: '/demo/fixed-assets' }),
   Link: ({ children, className }: { children: ReactNode; className?: string }) => <a className={className}>{children}</a>,
 }));
 vi.mock('../src/components/form-panel.tsx', () => ({

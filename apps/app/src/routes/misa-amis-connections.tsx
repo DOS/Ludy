@@ -248,7 +248,7 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
             id={codeKey}
             className="min-w-48 min-h-11"
             maxLength={500}
-            autoComplete="off"
+            autoComplete="new-password"
             type="password"
             value={accessCode}
             onChange={(e) => {

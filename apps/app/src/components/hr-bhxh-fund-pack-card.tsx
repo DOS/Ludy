@@ -14,10 +14,12 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { HrHubSkeleton } from './hr/hr-skeletons.tsx';
 import { DataTable, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage } from '../lib/api.ts';
 import { saveBase64File } from '../lib/save-file.ts';
+import { toast } from '../lib/toast.ts';
 
 const MONTH_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -51,6 +53,8 @@ export function HrBhxhFundPackCard({
 
   const monthValid = MONTH_RE.test(month);
   const activeEntityId = selectedEntityOverride ?? legalEntityId;
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
 
   const entitiesQuery = useQuery({
     queryKey: ['legalEntities', 'list', orgSlug],
@@ -84,8 +88,14 @@ export function HrBhxhFundPackCard({
       });
       return res;
     },
-    onSuccess: (res) => {
-      setActionNotice(t('downloadSuccess', { filename: res.filename }));
+    onSuccess: (res, vars) => {
+      if (vars.orgSlug !== orgSlugRef.current) return;
+      const msg = t('downloadSuccess', { filename: res.filename });
+      setActionNotice(msg);
+      toast(msg);
+    },
+    onError: (err, vars) => {
+      if (vars.orgSlug === orgSlugRef.current) toast(errorMessage(err), 'error');
     },
   });
 
@@ -199,7 +209,16 @@ export function HrBhxhFundPackCard({
       </div>
 
       {summaryQuery.isLoading && !summary && (
-        <p className="mt-3 text-sm text-muted-foreground">{t('loading')}</p>
+        <div className="mt-4">
+          <HrHubSkeleton
+            columns={7}
+            rows={4}
+            hasReadinessBanner
+            hasStatStrip
+            hasToolbar={false}
+            testId="hr-bhxh-pack-skeleton"
+          />
+        </div>
       )}
 
       {summary && (
@@ -233,7 +252,7 @@ export function HrBhxhFundPackCard({
             </Badge>
           </div>
 
-          <dl className="grid grid-cols-1 gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm sm:grid-cols-4">
+          <dl className="grid grid-cols-1 gap-3 rounded-md bg-muted/30 p-3 text-sm sm:grid-cols-4">
             <div>
               <dt className="text-muted-foreground">{t('social3383Label')}</dt>
               <dd className="font-medium tabular-nums text-foreground">{f.money(summary.expectedSocialTotal, 'VND')}</dd>
@@ -257,7 +276,7 @@ export function HrBhxhFundPackCard({
           </dl>
 
           {summary.c12Imported && (
-            <dl className="grid grid-cols-1 gap-3 rounded-md border border-border bg-muted/20 p-3 text-sm sm:grid-cols-3">
+            <dl className="grid grid-cols-1 gap-3 rounded-md bg-muted/30 p-3 text-sm sm:grid-cols-3">
               <div>
                 <dt className="text-muted-foreground">{t('c12WageLabel')}</dt>
                 <dd className="font-medium tabular-nums text-foreground">{f.money(summary.c12TotalWage, 'VND')}</dd>
@@ -283,6 +302,8 @@ export function HrBhxhFundPackCard({
                 {t('glTieOutTitle', { month: summary.month })}
               </h3>
               <DataTable
+                scrollFade
+                stickyFirstCol
                 head={[
                   t('cols.account'),
                   t('cols.label'),

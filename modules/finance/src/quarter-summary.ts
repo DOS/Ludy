@@ -34,6 +34,7 @@ import { buildB01, buildB02, type B01Setup } from './domain/tt133-reports.ts';
 import { b01For } from './domain/tt99-reports.ts';
 import { booksRows } from './expense-variance.ts';
 import { householdCnkd } from './household-return.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { loadCustomers } from './payment-reminders.ts';
 import { databaseToday, periodLockState } from './period-lock.ts';
@@ -77,14 +78,14 @@ async function summaryRows(ctx: QueryContext, entity: string, period: LedgerPeri
   return split;
 }
 
-function results(rows: Rows, name: string, period: LedgerPeriod, entity: string): ResultColumn {
-  const report = buildB02(asEntries(rows[name] ?? [], period.from, entity), entity, period.from, period.to);
+function results(rows: Rows, name: string, period: LedgerPeriod, entity: string, bookCurrency = 'VND'): ResultColumn {
+  const report = buildB02(asEntries(rows[name] ?? [], period.from, entity, bookCurrency), entity, period.from, period.to, bookCurrency);
   return resultColumn(report.lines, report.unmapped);
 }
 
 // The balance sheet lines are read under the regime of the quarter's last day (#5204), so a TT99 entity's cash counts 113, money in transit.
-function balancesAt(rows: Rows, name: string, period: LedgerPeriod, entity: string, setup: B01Setup): BalanceColumn {
-  return balanceColumn(buildB01(asEntries(rows[name] ?? [], period.to, entity), entity, period.to, 'VND', setup).lines);
+function balancesAt(rows: Rows, name: string, period: LedgerPeriod, entity: string, setup: B01Setup, bookCurrency = 'VND'): BalanceColumn {
+  return balanceColumn(buildB01(asEntries(rows[name] ?? [], period.to, entity, bookCurrency), entity, period.to, bookCurrency, setup).lines);
 }
 
 // The VAT working of the quarter, from the VAT screen's own read: the indicators [35] (VAT on sales) and [24] (VAT on purchases), their difference before any carry-forward, and whether the return is marked filed.
@@ -121,7 +122,10 @@ async function stockValueAt(ctx: QueryContext, entity: string, quarter: LedgerPe
 }
 
 export async function financeQuarterSummary(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceQuarterSummary> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
   const today = await databaseToday(ctx.trx);
   const period = ledgerPeriod(input.quarter);
   // Only a quarter that has ended is summed: a quarter in progress against whole quarters would read as a drop.
@@ -143,9 +147,9 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
   const household = entityRow.kind === 'household';
   const books = booksOnDate(await booksRows(ctx, entity), period.to);
 
-  const now = results(rows, 'res_now', period, entity);
-  const previous = previousPeriod ? results(rows, 'res_previous', previousPeriod, entity) : null;
-  const lastYear = lastYearPeriod ? results(rows, 'res_last_year', lastYearPeriod, entity) : null;
+  const now = results(rows, 'res_now', period, entity, bookCurrency);
+  const previous = previousPeriod ? results(rows, 'res_previous', previousPeriod, entity, bookCurrency) : null;
+  const lastYear = lastYearPeriod ? results(rows, 'res_last_year', lastYearPeriod, entity, bookCurrency) : null;
 
   // Stock only where it is kept: an entity with no item has no row, and its two reads of the moves are not made.
   const keepsStock = (await ctx.trx.selectFrom('ludy_finance.stock_item').select('id').where('org_id', '=', ctx.orgId).where('legal_entity_id', '=', entity).limit(1).executeTakeFirst()) !== undefined;
@@ -156,9 +160,9 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
     household,
     results: { now, previous, lastYear },
     balances: {
-      now: balancesAt(rows, 'bal_now', period, entity, b01For(books.regime)),
-      previous: previousPeriod ? balancesAt(rows, 'bal_previous', previousPeriod, entity, b01For(books.regime)) : null,
-      lastYear: lastYearPeriod ? balancesAt(rows, 'bal_last_year', lastYearPeriod, entity, b01For(books.regime)) : null,
+      now: balancesAt(rows, 'bal_now', period, entity, b01For(books.regime), bookCurrency),
+      previous: previousPeriod ? balancesAt(rows, 'bal_previous', previousPeriod, entity, b01For(books.regime), bookCurrency) : null,
+      lastYear: lastYearPeriod ? balancesAt(rows, 'bal_last_year', lastYearPeriod, entity, b01For(books.regime), bookCurrency) : null,
     },
     stock: stockNow ? { now: stockNow.value, previous: stockBefore ? stockBefore.value : null } : null,
   });

@@ -85,6 +85,7 @@ describe('Email E4 UI panels (#541)', () => {
           id: '11111111-1111-1111-1111-111111111111',
           kind: 'transactional',
           slot: 'kernel.member.invite',
+          apiSlug: null,
           locale: 'vi',
           name: 'Mời thành viên',
           subject: 'Lời mời tham gia {{org_name}}',
@@ -574,6 +575,7 @@ describe('Email E4 UI panels (#541)', () => {
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -590,6 +592,7 @@ describe('Email E4 UI panels (#541)', () => {
         effectiveDailyCap: 200,
         sentThisMonth: 1200,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     });
@@ -628,6 +631,28 @@ describe('Email E4 UI panels (#541)', () => {
     expect(person).toContain('no-reply');
     expect(person).toContain('Không có (người nhận không phản hồi được)');
     expect(person).not.toContain('data-testid="coworker-attribution"');
+
+    const inboxDefault = renderWithIntl(
+      'vi',
+      <CampaignSenderSummary
+        campaign={{ fromLocalPart: 'news', replyTo: null, aiDrafted: false }}
+        conversationAddress="hoa-mai@in.example.com"
+        orgSlug="hoa-mai"
+      />,
+    );
+    expect(inboxDefault).toContain('Hộp thư (hoa-mai@in.example.com)');
+    expect(inboxDefault).not.toContain('email-campaign-reply-to-setup-guide');
+
+    const noInbox = renderWithIntl(
+      'en',
+      <CampaignSenderSummary
+        campaign={{ fromLocalPart: 'news', replyTo: null, aiDrafted: false }}
+        conversationAddress={null}
+        orgSlug="hoa-mai"
+      />,
+    );
+    expect(noInbox).toContain('Connect inbound address in Inbox');
+    expect(noInbox).toContain('/hoa-mai/social/inbox');
   });
 
   it('renders A/B campaign and winner badges in list view in Vietnamese and English (#8769)', () => {
@@ -768,8 +793,14 @@ describe('Email E4 UI panels (#541)', () => {
     expect(parseEmailSearch({ tab: 'import' })).toEqual({ tab: 'import' });
     expect(parseEmailSearch({ tab: 'domains' })).toEqual({ tab: 'domains' });
     expect(parseEmailSearch({ tab: 'messages' })).toEqual({ tab: 'messages' });
+    expect(parseEmailSearch({ tab: 'api' })).toEqual({ tab: 'api' });
     expect(parseEmailSearch({ tab: 'unknown-tab' })).toEqual({});
     expect(parseEmailSearch({ tab: 123 })).toEqual({});
+
+    const routeSource = readFileSync(new URL('../src/routes/email.tsx', import.meta.url), 'utf8');
+    expect(routeSource).toContain("case 'api':");
+    expect(routeSource).toContain("tab === 'api'");
+    expect(routeSource).toContain('<EmailApiUsagePanel');
   });
 
   it('renders compact 3-step SME quick-start banner in VI and EN with role-gated domain action (#8767)', () => {

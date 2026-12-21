@@ -10,6 +10,11 @@ export const financeManifest = defineModule({
   tables: {
     ludy_finance: {
       account: columns(['code', 'name', 'parent_code', 'standard']),
+      ad_invoice_posting: columns(['org_id', 'id', 'legal_entity_id', 'ad_invoice_id', 'journal_voucher_id', 'proposal_id', 'created_at']),
+      balance_confirmation_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'direction', 'from_date', 'as_of_date', 'currency', 'opening_balance', 'period_debit', 'period_credit', 'closing_balance', 'unlinked_balance', 'open_invoices', 'status', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'viewed_at', 'responded_at', 'dispute_note', 'dispute_claimed_amount', 'triage_status', 'triage_result', 'triaged_at', 'note', 'created_by', 'created_at', 'updated_at'],
+        { entity_name: 'pii', entity_tax_code: 'national_id_if_individual', party_name: 'pii', party_tax_code: 'national_id_if_individual', responder_name: 'pii' },
+      ),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
       bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
       bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
@@ -41,13 +46,27 @@ export const financeManifest = defineModule({
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
+      document_request: columns(['org_id', 'id', 'legal_entity_id', 'channel', 'status', 'due_date', 'remind_every_days', 'next_remind_at', 'last_reminded_at', 'note', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'max_uploads', 'upload_count', 'general_file_ids', 'created_by', 'created_at', 'updated_at'], { recipient_name: 'pii', recipient_email: 'contact' }),
+      document_request_item: columns(['org_id', 'id', 'legal_entity_id', 'request_id', 'bank_line_id', 'status', 'matched_document_id', 'resolved_at', 'received_file_ids', 'received_at', 'public_upload_count', 'created_at']),
       einvoice_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'last_test_state', 'last_tested_at', 'created_by', 'created_at'], { seller_tax_code: 'national_id_if_individual' }),
       einvoice_draft: columns(['org_id', 'id', 'legal_entity_id', 'state', 'series_id', 'invoice_date', 'currency', 'buyer_kind', 'buyer_party_id', 'subtotal', 'vat_amount', 'total', 'idempotency_key', 'provider_ref', 'issued_number', 'issued_at', 'authority_code', 'signed_file_id', 'pdf_file_id', 'error_code', 'submitted_at', 'next_check_at', 'check_attempts', 'channel_connection_id', 'created_by', 'created_at', 'updated_at', 'sale_date', 'buyer_identity_kind', 'correction_kind', 'original_draft_id', 'reason_code', 'agreement_file_id', 'correction_rate_basis', 'eod_transmission_state', 'eod_transmitted_at'], { pinned_seller_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', buyer_identity: 'national_id', buyer_nationality: 'national_id', late_reason: 'pii' }),
       einvoice_draft_line: columns(['org_id', 'id', 'legal_entity_id', 'draft_id', 'line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'source_kind', 'source_id', 'source_line_no']),
       einvoice_notice: columns(['org_id', 'id', 'legal_entity_id', 'draft_id', 'field', 'buyer_notice_state', 'buyer_notified_at', 'buyer_notice_mail_id', 'form_state', 'form_filed_at', 'created_by', 'created_at'], { correct_text: 'pii' }),
       einvoice_series: columns(['org_id', 'id', 'legal_entity_id', 'provider', 'template_no', 'symbol', 'description', 'is_default', 'created_by', 'created_at']),
+      employee_advance: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'advance_date', 'due_date', 'amount', 'settled_amount', 'currency', 'payout_account', 'status', 'proposal_id', 'payout_voucher_id', 'payout_journal_entry_id', 'created_by', 'created_at', 'updated_at'],
+        { purpose: 'pii' },
+      ),
       entry_review_mark: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'rule', 'marked_by', 'created_at']),
       expense_budget: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'category', 'budget_amount', 'created_by', 'created_at', 'updated_at']),
+      expense_claim: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'kind', 'advance_id', 'claim_date', 'total_net', 'total_vat', 'total_amount', 'delta_amount', 'delta_mode', 'payout_account', 'has_vat_non_cash_risk', 'has_missing_invoice', 'ly_flags', 'status', 'proposal_id', 'settlement_journal_entry_id', 'delta_voucher_id', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii' },
+      ),
+      expense_claim_line: columns(
+        ['org_id', 'id', 'legal_entity_id', 'claim_id', 'line_no', 'expense_date', 'expense_account', 'amount_net', 'vat_amount', 'vat_deductible', 'total', 'payment_method', 'invoice_series', 'invoice_number', 'invoice_date', 'purchase_document_id', 'receipt_file_id', 'vat_non_cash_risk', 'missing_vat_invoice'],
+        { description: 'pii', vendor_name: 'pii', vendor_tax_code: 'national_id_if_individual' },
+      ),
       export_template: columns(['org_id', 'id', 'legal_entity_id', 'name', 'voucher_kind', 'sheet_name', 'date_format', 'columns', 'updated_by', 'created_by', 'created_at', 'updated_at']),
       fct_assessment: columns(['org_id', 'id', 'legal_entity_id', 'period', 'purchase_document_id', 'party_id', 'contract_mode', 'service_category', 'currency', 'foreign_amount', 'exchange_rate', 'base_vnd', 'cit_rate', 'vat_rate', 'cit_taxable_vnd', 'cit_amount_vnd', 'vat_taxable_vnd', 'vat_amount_vnd', 'deductible_vat', 'status', 'journal_entry_id', 'created_by', 'created_at', 'updated_at']),
       fixed_asset: columns(['org_id', 'id', 'kind', 'name', 'cost', 'asset_account', 'accumulated_account', 'expense_account', 'start_month', 'months', 'source_document_id', 'source_line_no', 'ended_month', 'end_reason', 'ended_by', 'created_by', 'created_at', 'legal_entity_id', 'regime', 'chart_version', 'brought_forward_amount', 'brought_forward_months']),
@@ -100,6 +119,9 @@ export const financeManifest = defineModule({
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Append-only 1-page owner tax confirmation brief sign-offs (#8732, BRIEF-1): PII-free snapshot + SHA-256 fingerprints kept with the books.
       owner_tax_confirmation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'ledger_fingerprint', 'brief_sha256', 'brief_snapshot', 'confirmed_by', 'confirmed_at', 'risk_level']),
+      // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log.
+      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount'], { virtual_account_number: 'payment', description: 'pii' }),
+      payment_collection_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'intent_id', 'va_assignment_id', 'reference_id', 'amount', 'currency', 'paid_at', 'signature_sha512', 'processing_status', 'proposal_id', 'received_at', 'legal_entity_id'], { account_number: 'payment', raw_payload: 'pii' }),
       payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
       // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
       period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
@@ -116,6 +138,9 @@ export const financeManifest = defineModule({
       // Recurring fixed-expense voucher generation log and templates (#7929, Wave 65a; Refs #7892): label is the owner's own words and may name a person (landlord, contractor), so it is classified pii.
       recurring_expense_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'proposal_id', 'created_by', 'created_at']),
       recurring_expense_template: columns(['org_id', 'id', 'legal_entity_id', 'category', 'voucher_type', 'amount', 'party_id', 'expense_account', 'cash_account', 'day_of_month', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
+      // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099): name, buyer details, and note may name a person and are classified accordingly.
+      recurring_sales_invoice: columns(['org_id', 'id', 'legal_entity_id', 'status', 'cadence', 'day_of_month', 'start_date', 'end_date', 'next_run_on', 'last_run_on', 'series_id', 'currency', 'buyer_kind', 'buyer_party_id', 'lines', 'created_by', 'created_at', 'updated_at'], { name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', note: 'pii' }),
+      recurring_sales_invoice_run: columns(['org_id', 'id', 'legal_entity_id', 'schedule_id', 'billing_period', 'run_date', 'trigger_kind', 'status', 'einvoice_draft_id', 'error_code', 'created_by', 'created_at']),
       stock_alias: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_by', 'created_at']),
       stock_costing_policy: columns(['org_id', 'id', 'legal_entity_id', 'fiscal_year', 'method', 'set_by', 'created_at', 'updated_at']),
       stock_count: columns(['org_id', 'id', 'legal_entity_id', 'count_date', 'status', 'note', 'loss_norm_percent', 'created_by', 'created_at', 'confirmed_by', 'confirmed_at', 'voucher_id', 'warehouse_id']),
@@ -138,6 +163,7 @@ export const financeManifest = defineModule({
       tax_risk_explanation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'finding_key', 'finding_code', 'version', 'supersedes_id', 'disposition', 'evidence_fingerprint', 'evidence_snapshot', 'attachment_file_id', 'recorded_by', 'created_at'], { explanation: 'pii' }),
       vat_return_filed: columns(['org_id', 'id', 'period', 'status', 'source', 'carried_in_amount', 'deductible_amount', 'carried_out_amount', 'marked_by', 'created_at', 'legal_entity_id']),
       vendor_account_rule: columns(['org_id', 'party_id', 'debit_account', 'confirmed_by', 'updated_at']),
+      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id'], { account_number: 'payment', account_name: 'pii' }),
     },
   },
   permissions: [
@@ -154,16 +180,20 @@ export const financeManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'finance.balance_confirmation_request', table: 'balance_confirmation_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_account_rule', table: 'bank_account_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_party_rule', table: 'bank_party_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.cash_voucher', table: 'cash_voucher', legalEntityScoped: true, numbering: { docType: 'finance.cash_voucher.<voucher_type>' }, audit: 'append_only' },
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.channel_order_line', table: 'channel_order_line', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.customer_collection', table: 'customer_collection', legalEntityScoped: false, audit: 'command' },
+    { type: 'finance.document_request', table: 'document_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_connection', table: 'einvoice_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_draft', table: 'einvoice_draft', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_notice', table: 'einvoice_notice', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_series', table: 'einvoice_series', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.employee_advance', table: 'employee_advance', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.expense_claim', table: 'expense_claim', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.export_template', table: 'export_template', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.fct_assessment', table: 'fct_assessment', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.fixed_asset', table: 'fixed_asset', legalEntityScoped: true, audit: 'command' },
@@ -177,9 +207,13 @@ export const financeManifest = defineModule({
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.owner_tax_confirmation', table: 'owner_tax_confirmation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.payment_collection_intent', table: 'payment_collection_intent', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.recurring_sales_invoice', table: 'recurring_sales_invoice', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.recurring_sales_invoice_run', table: 'recurring_sales_invoice_run', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_lot', table: 'stock_lot', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_move', table: 'stock_move', legalEntityScoped: true, audit: 'append_only' },
@@ -191,6 +225,7 @@ export const financeManifest = defineModule({
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.tax_risk_explanation', table: 'tax_risk_explanation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.virtual_account_assignment', table: 'virtual_account_assignment', legalEntityScoped: true, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.finance,

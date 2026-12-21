@@ -18,6 +18,7 @@ export const kernelManifest = defineModule({
       ai_budget_reservation: columns(['org_id', 'id', 'module', 'agent_id', 'actor_user_id', 'feature', 'amount', 'expires_at', 'created_at']),
       ai_run: columns(['org_id', 'id', 'agent_id', 'module', 'status', 'tainted', 'request_depth', 'cost', 'started_at', 'expires_at', 'finished_at', 'error', 'private_read', 'feature']),
       ai_step: columns(['org_id', 'id', 'feature', 'module', 'agent_id', 'member_run_id', 'outcome', 'input_tokens', 'output_tokens', 'audio_seconds', 'cost', 'model_id', 'gateway_request_id', 'created_at', 'prompt_hash', 'toolset_hash']),
+      api_key: columns(['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'request_count', 'rotated_from_id', 'created_at', 'updated_at'], { key_sha256: 'sensitive' }),
       approval_preset: columns(['key', 'ledger_chief_accountant_only']),
       archive_batch: columns(['seq', 'window_from', 'window_to', 'row_count', 'batch_sha256', 'chain_sha256', 'object_key', 'written_at']),
       archive_verification: columns(['id', 'ok', 'batches', 'rows_checked', 'problems', 'verified_at', 'excused', 'restore_ack']),
@@ -42,12 +43,12 @@ export const kernelManifest = defineModule({
       ),
       context_key: columns(['id', 'created_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       context_token_key: columns(['slot', 'installed_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
-      conversation: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'parent_conversation_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status', 'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'opened_at', 'resolved_at', 'resolved_by', 'intent', 'intent_set_by', 'intent_set_at', 'referral_ad_id', 'away_reply_last_day', 'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no', 'created_at', 'updated_at'], { external_thread_id: 'pii', external_post_id: 'pii', subject: 'pii' }),
-      // A customer's image of a message (#2357): its platform address, or the reference its adapter turns into bytes with the connection's token (#3131), is personal
-      // data (cleared when the bytes are stored), the rest is metadata.
+      conversation: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'parent_conversation_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status', 'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'opened_at', 'resolved_at', 'resolved_by', 'intent', 'intent_set_by', 'intent_set_at', 'referral_ad_id', 'away_reply_last_day', 'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no', 'campaign_id', 'campaign_mail_message_id', 'created_at', 'updated_at'], { external_thread_id: 'pii', external_post_id: 'pii', subject: 'pii' }),
+      // A customer's media attachment of a message (#2357, #9833): its platform address, provider media ref (#3131),
+      // sender-provided file name, and Dy's tainted transcript/summary are personal data; the rest is metadata.
       conversation_attachment: columns(
-        ['org_id', 'id', 'message_id', 'channel_connection_id', 'kind', 'state', 'storage_key', 'generation', 'sha256', 'content_type', 'size_bytes', 'width', 'height', 'requested_at', 'fetch_attempts', 'created_at', 'stored_at'],
-        { source_url: 'pii', source_ref: 'pii' },
+        ['org_id', 'id', 'message_id', 'channel_connection_id', 'kind', 'media_kind', 'state', 'storage_key', 'generation', 'sha256', 'content_type', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code', 'failed_at', 'requested_at', 'fetch_attempts', 'created_at', 'stored_at', 'ai_state', 'ai_tainted', 'ai_error_code', 'ai_requested_at', 'ai_completed_at'],
+        { source_url: 'pii', source_ref: 'pii', file_name: 'pii', ai_note: 'pii' },
       ),
       // The "you are replying" marker (CV3, #2306): who is typing and until when; ids and times only.
       conversation_composing: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'user_id', 'expires_at', 'updated_at']),
@@ -57,10 +58,10 @@ export const kernelManifest = defineModule({
         { body: 'pii' },
       ),
       conversation_identity: columns(['org_id', 'id', 'provider', 'account_scope', 'party_id', 'created_at', 'updated_at', 'erased_at', 'profile_checked_at', 'profile_requested_at'], { external_user_id: 'contact', display_name: 'pii' }),
-      conversation_message: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'sent_at', 'received_at', 'author_kind', 'author_user_id', 'attachments', 'author_identity_id', 'send_state', 'send_attempt', 'send_error_code', 'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_uncheckable', 'hide_recheck_after', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'tainted', 'sender_verified', 'is_auto_reply', 'template_kind', 'reply_assist_mode', 'reply_draft_id', 'reply_active_ms', 'reply_elapsed_ms'], { external_message_id: 'pii', body: 'pii', email_refs: 'pii' }),
+      conversation_message: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'sent_at', 'received_at', 'author_kind', 'author_user_id', 'attachments', 'author_identity_id', 'send_state', 'send_attempt', 'send_error_code', 'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_uncheckable', 'hide_recheck_after', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'tainted', 'sender_verified', 'is_auto_reply', 'from_bot', 'is_history_sync', 'template_kind', 'reply_assist_mode', 'reply_draft_id', 'reply_active_ms', 'reply_elapsed_ms'], { external_message_id: 'pii', body: 'pii', email_refs: 'pii' }),
       conversation_note: columns(['org_id', 'id', 'conversation_id', 'author_user_id', 'created_at', 'actor_origin', 'tainted'], { body: 'pii' }),
       conversation_read: columns(['org_id', 'id', 'conversation_id', 'user_id', 'last_read_seq', 'updated_at']),
-      conversation_setting: columns(['org_id', 'id', 'retention_months', 'auto_draft', 'wake_unanswered_hours', 'wake_reply_window_hours', 'wake_quote_days', 'wake_read_faults', 'away_reply_enabled', 'away_reply_text', 'away_reply_approved_at', 'away_reply_approved_by', 'away_reply_timezone', 'away_reply_work_days', 'away_reply_start_minute', 'away_reply_end_minute', 'away_reply_channels', 'zalo_share_info_title', 'zalo_share_info_subtitle', 'set_by', 'created_at', 'updated_at']),
+      conversation_setting: columns(['org_id', 'id', 'retention_months', 'auto_draft', 'auto_attachment_ai', 'wake_unanswered_hours', 'wake_reply_window_hours', 'wake_quote_days', 'wake_read_faults', 'away_reply_enabled', 'away_reply_text', 'away_reply_approved_at', 'away_reply_approved_by', 'away_reply_timezone', 'away_reply_work_days', 'away_reply_start_minute', 'away_reply_end_minute', 'away_reply_channels', 'zalo_share_info_title', 'zalo_share_info_subtitle', 'set_by', 'created_at', 'updated_at']),
       credential: columns(['org_id', 'connection_id', 'key_id', 'created_at', 'sealed_at'], { envelope: 'sensitive' }),
       currency: columns(['code', 'minor_units']),
       ddl_event: columns(['id', 'occurred_at', 'session_role', 'set_role', 'command_tag', 'object_type', 'schema_name', 'object_identity', 'backend_pid', 'backend_start', 'alerted_at'], { client_addr: 'pii' }),
@@ -146,7 +147,7 @@ export const kernelManifest = defineModule({
       tax_obligation_done: columns(['org_id', 'id', 'obligation', 'period', 'done_by', 'done_at', 'legal_entity_id']),
       tax_profile: columns(['org_id', 'id', 'obligations', 'pit_filing_period', 'fiscal_year_end_month', 'updated_by', 'created_at', 'updated_at']),
       telegram_webhook_lock: columns(['lock_key', 'owner_id', 'locked_until']),
-      tenant: columns(['org_id', 'slug', 'name', 'status', 'base_currency', 'created_by', 'created_at', 'vat_filing_period', 'missing_invoice_reminder_day', 'approval_preset', 'approval_policy_version', 'meeting_audio_retention_days', 'meeting_video_retention_days', 'meeting_text_retention_days', 'meeting_consent_policy', 'meeting_hooks', 'meeting_minutes_esign', 'meeting_minutes_link', 'hr_overtime_require_l1', 'hr_overtime_annual_cap_hours', 'hr_advance_cap_percent', 'hr_advance_cap_mode', 'hr_minutes_attach', 'mcp_member_grants', 'apps_off', 'apps_version', 'tax_lookup_enabled', 'marketplace_confirmed_profiles', 'projects_goals_enabled'], { inbound_token: 'sensitive', conversation_token: 'sensitive', tax_code: 'national_id_if_individual', address: 'contact', contact_email: 'contact' }),
+      tenant: columns(['org_id', 'slug', 'name', 'status', 'base_currency', 'country_code', 'localization_pack', 'created_by', 'created_at', 'vat_filing_period', 'missing_invoice_reminder_day', 'approval_preset', 'approval_policy_version', 'meeting_audio_retention_days', 'meeting_video_retention_days', 'meeting_text_retention_days', 'meeting_consent_policy', 'meeting_hooks', 'meeting_minutes_esign', 'meeting_minutes_link', 'hr_overtime_require_l1', 'hr_overtime_annual_cap_hours', 'hr_advance_cap_percent', 'hr_advance_cap_mode', 'hr_minutes_attach', 'mcp_member_grants', 'apps_off', 'apps_version', 'tax_lookup_enabled', 'marketplace_confirmed_profiles', 'projects_goals_enabled'], { inbound_token: 'sensitive', conversation_token: 'sensitive', tax_code: 'national_id_if_individual', address: 'contact', contact_email: 'contact' }),
       tenant_member: columns(['org_id', 'user_id', 'role', 'created_at']),
       // The members who opted in to the daily brief by email (#2406); last_sent_day is the Vietnam day of the last mail.
       today_mail: columns(['org_id', 'id', 'user_id', 'created_at', 'last_sent_day', 'language']),
@@ -221,6 +222,7 @@ export const kernelManifest = defineModule({
   entities: [
     { type: 'kernel.agent', table: 'agent', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.channel_connection', table: 'channel_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_point', table: 'contact_point', legalEntityScoped: false, audit: 'command' },

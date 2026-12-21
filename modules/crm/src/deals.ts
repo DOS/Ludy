@@ -48,6 +48,7 @@ import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 import { dealHasQuotes } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -68,8 +69,18 @@ const day = (value: Date | string | null): string | null => (value === null ? nu
 // ---------------------------------------------------------------------------------------------------------------
 
 export async function loadStages(ctx: Reader): Promise<PipelineStage[]> {
-  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
-  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position }));
+  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position', 'win_probability']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
+  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position, winProbability: stageWinProbability(r.kind as DealStageKind, r.name, r.win_probability) }));
+}
+
+// What the weighted forecast counts of a stage (#9551): Won is always 100 and Lost 0, whatever the column holds; an open
+// stage the percent an owner or admin set, else (NULL: every stage is born unset, see the migration) the default of the
+// default stage of that name, else 0.
+export function stageWinProbability(kind: DealStageKind, name: string, stored: number | null): number {
+  if (kind === 'won') return 100;
+  if (kind === 'lost') return 0;
+  if (stored !== null) return Math.min(100, Math.max(0, Math.trunc(stored)));
+  return DEFAULT_PIPELINE_STAGES.find((s) => s.kind === 'open' && s.name === name)?.winProbability ?? 0;
 }
 
 // One lock per org for everything that places a deal or touches the pipeline (creating the defaults, creating a deal,
@@ -165,7 +176,7 @@ export function view(r: Row, canDelete: boolean): Deal {
     partyName: r.party_name,
     title: r.title,
     amount: r.amount,
-    currency: 'VND',
+    currency: r.currency,
     stageId: r.stage_id,
     stageKind: r.stage_kind as DealStageKind,
     expectedClose: day(r.expected_close),
@@ -264,10 +275,34 @@ async function assertReferrer(ctx: CommandContext, partyId: string, referredByPa
   }
 }
 
-async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
+export async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
   if (userId === null) return;
   const member = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst();
   if (!member) throw new DomainError('DEAL_OWNER_INVALID', 422, 'Người phụ trách phải là thành viên của tổ chức');
+}
+
+// Once a deal has a confirmed sales order, only an owner or admin may change its owner_user_id (#11017, #11073).
+export async function assertDealOwnersNotLockedByOrder(ctx: CommandContext, dealIds: readonly string[]): Promise<void> {
+  if (dealIds.length === 0) return;
+  if (ctx.role === 'owner' || ctx.role === 'admin') return;
+  let q = ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'confirmed');
+  if (dealIds.length === 1) {
+    q = q.where('deal_id', '=', dealIds[0]!);
+  } else {
+    q = q.where(sql<boolean>`deal_id = ANY(${[...dealIds]}::uuid[])`);
+  }
+  const confirmedOrder = await q.limit(1).executeTakeFirst();
+  if (confirmedOrder) {
+    throw new DomainError(
+      'DEAL_OWNER_LOCKED_BY_ORDER',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới được đổi người phụ trách sau khi cơ hội đã có đơn hàng xác nhận',
+    );
+  }
 }
 
 // The stage's keys in order, for placing a deal between two others.
@@ -341,6 +376,9 @@ export const dealCreate = defineCommand({
     const stage = input.stageId ? stages.find((s) => s.id === input.stageId) : stages.find((s) => s.kind === 'open');
     if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
     if (stage.kind !== 'open') throw new DomainError('DEAL_STAGE_CLOSED', 422, 'Cơ hội mới chỉ tạo ở một giai đoạn đang mở');
+    const currency = input.currency !== undefined
+      ? await assertSupportedCurrency(ctx, input.currency)
+      : await loadOrgBaseCurrency(ctx);
     const sortKey = await keyFor(ctx, stage.id, null, null, null);
     const row = await ctx.trx
       .insertInto('ludy_crm.deal')
@@ -349,6 +387,7 @@ export const dealCreate = defineCommand({
         party_id: input.partyId,
         title,
         amount: input.amount,
+        currency,
         stage_id: stage.id,
         sort_key: sortKey,
         expected_close: input.expectedClose,
@@ -361,7 +400,18 @@ export const dealCreate = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, ...(referredByPartyId ? { referredByPartyId } : {}) });
+    await ctx.trx
+      .insertInto('ludy_crm.deal_stage_history')
+      .values({
+        org_id: ctx.orgId,
+        deal_id: row.id,
+        from_stage_id: null,
+        to_stage_id: stage.id,
+        changed_by: userId,
+        changed_at: ctx.now,
+      })
+      .execute();
+    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
   },
@@ -392,7 +442,10 @@ export const dealUpdate = defineCommand({
     if (nextReferrer !== null && (nextReferrer !== before.referred_by_party_id || input.partyId !== before.party_id)) {
       await assertReferrer(ctx, input.partyId, nextReferrer);
     }
-    if (input.ownerUserId !== before.owner_user_id) await assertOwner(ctx, input.ownerUserId);
+    if (input.ownerUserId !== before.owner_user_id) {
+      await assertDealOwnersNotLockedByOrder(ctx, [input.dealId]);
+      await assertOwner(ctx, input.ownerUserId);
+    }
     const titleChanged = title !== before.title;
     await ctx.trx
       .updateTable('ludy_crm.deal')
@@ -522,6 +575,19 @@ export const dealMove = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dealId)
       .execute();
+    if (!sameStage) {
+      await ctx.trx
+        .insertInto('ludy_crm.deal_stage_history')
+        .values({
+          org_id: ctx.orgId,
+          deal_id: input.dealId,
+          from_stage_id: before.stage_id,
+          to_stage_id: stage.id,
+          changed_by: userId,
+          changed_at: ctx.now,
+        })
+        .execute();
+    }
     // A move (or a close, won or lost) is a change too.
     await closeNextSteps(ctx, input.dealId, closing ? 'deal_closed' : 'deal_moved');
     ctx.audit({
@@ -751,7 +817,11 @@ export const dealCreateFromLead = defineCommand({
     const stage = stages.find((s) => s.kind === 'open');
     if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn đang mở');
 
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['created_by', 'base_currency'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
     const channel = !tenant?.created_by
       ? await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
@@ -762,6 +832,7 @@ export const dealCreateFromLead = defineCommand({
       : undefined;
     const createdBy = tenant?.created_by ?? channel?.connected_by;
     if (!createdBy) throw new DomainError('ORG_CREATOR_MISSING', 409, 'Không xác định được người tạo cơ hội');
+    const currency = tenant?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
     const rawTitle = input.formName ? oneLine(input.formName).slice(0, 200) : '';
     const title = rawTitle !== '' ? rawTitle : LEAD_DEAL_DEFAULT_TITLE;
@@ -773,6 +844,7 @@ export const dealCreateFromLead = defineCommand({
         party_id: input.partyId,
         title,
         amount: '0',
+        currency,
         stage_id: stage.id,
         sort_key: sortKey,
         expected_close: null,
@@ -785,6 +857,17 @@ export const dealCreateFromLead = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    await ctx.trx
+      .insertInto('ludy_crm.deal_stage_history')
+      .values({
+        org_id: ctx.orgId,
+        deal_id: row.id,
+        from_stage_id: null,
+        to_stage_id: stage.id,
+        changed_by: createdBy,
+        changed_at: ctx.now,
+      })
+      .execute();
     ctx.audit({ dealId: row.id, partyId: input.partyId, conversationId: input.conversationId, stageId: stage.id });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Mở cơ hội mới');
     return { dealId: row.id, created: true };

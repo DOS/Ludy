@@ -1,10 +1,11 @@
-// Pinned internal comments (#1180): a comment on a spot of one of the post's images or a moment of one of its videos,
-// as designers and reviewers say "the logo here" or "the text at 0:12". The board shows the post's images and videos
-// (and each channel's own) whole, with a numbered marker for each open pinned comment; a marker, and the list of pins
-// under each file, scroll to its comment. A member clicks a spot on an image, or pauses a video and pins the moment,
-// before writing the comment; from the keyboard, Enter on an image pins its middle and the arrow keys move the pin
-// before it is saved (#1186). A resolved comment's marker goes away; a pin on a file the post no longer uses shows in
-// its comment, on an earlier image, with that file's thumbnail.
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pinned comments (#1180, #9796): a comment on a spot of one of the post's images or a moment of one of its videos,
+// as designers, reviewers and external clients say "the logo here" or "the text at 0:12". The board shows the post's
+// images and videos (and each channel's own) whole, with a numbered marker for each open pinned comment (internal and
+// client); a marker, and the list of pins under each file, scroll to its comment. A member clicks a spot on an image,
+// or pauses a video and pins the moment, before writing the comment; from the keyboard, Enter on an image pins its
+// middle and the arrow keys move the pin before it is saved (#1186). A resolved comment's marker goes away; a pin on a
+// file the post no longer uses shows in its comment, on an earlier image, with that file's thumbnail.
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -37,12 +38,14 @@ export interface Pin {
 // A pin chosen for the comment being written; variantId: the channel whose own file it is (null: the post's).
 export type DraftPin = { fileId: string; variantId: string | null } & ({ x: number; y: number } | { atSeconds: number });
 
-// An open pinned comment on the board, with its number.
+// An open pinned comment on the board, with its number and origin (internal team note or external client feedback).
 export interface BoardPin {
   commentId: string;
   n: number;
   body: string;
   pin: Pin;
+  source?: 'internal' | 'client';
+  reviewerName?: string | null;
 }
 
 export const isPinnable = (mime: string) => mime.startsWith('image/') || mime.startsWith('video/');
@@ -53,17 +56,57 @@ export const clockOf = (seconds: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
-// The open pinned comments on files the board shows, numbered from the oldest; resolved ones are left out (their
-// marker is hidden), as are pins on a file the post no longer uses.
+// The open pinned internal comments on files the board shows, numbered from the oldest; resolved ones are left out
+// (their marker is hidden), as are pins on a file the post no longer uses.
 export function boardPins(items: readonly { id: string; kind: string; at: string; body: string | null; resolvedAt: string | null; pin?: Pin | null }[], shown: ReadonlySet<string>): BoardPin[] {
   return items
     .filter((i): i is typeof i & { pin: Pin } => i.kind === 'comment' && i.resolvedAt === null && !!i.pin && i.pin.current && shown.has(i.pin.fileId))
     .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
-    .map((i, k) => ({ commentId: i.id, n: k + 1, body: i.body ?? '', pin: i.pin }));
+    .map((i, k) => ({ commentId: i.id, n: k + 1, body: i.body ?? '', pin: i.pin, source: 'internal' as const }));
+}
+
+export interface ClientPinFeedbackItem {
+  id: string;
+  name: string;
+  body: string | null;
+  createdAt: string;
+  resolvedAt?: string | null;
+  pin?: {
+    fileId: string;
+    mime: string;
+    filename: string;
+    x: number | null;
+    y: number | null;
+    timestampMs: number | null;
+    current: boolean;
+  } | null;
+}
+
+// Open pinned client review-link comments on files the board shows, numbered from the oldest (#9796).
+export function clientBoardPins(items: readonly ClientPinFeedbackItem[], shown: ReadonlySet<string>): BoardPin[] {
+  return items
+    .filter((i): i is ClientPinFeedbackItem & { pin: NonNullable<ClientPinFeedbackItem['pin']> } => (i.resolvedAt ?? null) === null && !!i.pin && i.pin.current && shown.has(i.pin.fileId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map((i, k) => ({
+      commentId: i.id,
+      n: k + 1,
+      body: i.body ?? '',
+      source: 'client' as const,
+      reviewerName: i.name,
+      pin: {
+        fileId: i.pin.fileId,
+        mime: i.pin.mime,
+        filename: i.pin.filename,
+        x: i.pin.x,
+        y: i.pin.y,
+        atSeconds: i.pin.timestampMs !== null ? i.pin.timestampMs / 1000 : null,
+        current: i.pin.current,
+      },
+    }));
 }
 
 // A spot on an image, x and y in 0..1 from the top left, kept on the image and to the precision the server stores.
-const clampSpot = (v: number) => Math.min(1, Math.max(0, Math.round(v * 10000) / 10000));
+export const clampSpot = (v: number) => Math.min(1, Math.max(0, Math.round(v * 10000) / 10000));
 
 // How far an arrow key moves a pin not saved yet (#1186, WCAG 2.5.7): 1% of the image, 10% with Shift.
 export const PIN_STEP = 0.01;
@@ -80,6 +123,7 @@ export function nudgePin(at: { x: number; y: number }, key: { key: string; shift
 }
 
 export const commentAnchor = (commentId: string) => `comment-${commentId}`;
+export const clientFeedbackAnchor = (feedbackId: string) => `client-feedback-${feedbackId}`;
 export const markerAnchor = (commentId: string) => `pin-${commentId}`;
 
 // Brings an element into view and gives it the focus, for a marker and its comment.
@@ -90,7 +134,21 @@ function reveal(id: string) {
   el.focus({ preventScroll: true });
 }
 export const revealComment = (commentId: string) => reveal(commentAnchor(commentId));
+export const revealClientFeedback = (feedbackId: string) => reveal(clientFeedbackAnchor(feedbackId));
 export const revealMarker = (commentId: string) => reveal(markerAnchor(commentId));
+
+// Seeks the matching video element on the board (if present) and focuses the pin marker (#9796).
+export function revealMediaPin(pinId: string, fileId: string, atSeconds: number | null) {
+  if (typeof document !== 'undefined' && atSeconds !== null) {
+    const videos = document.querySelectorAll<HTMLVideoElement>('video[data-pin-file-id]');
+    for (const video of videos) {
+      if (video.dataset.pinFileId === fileId) {
+        video.currentTime = atSeconds;
+      }
+    }
+  }
+  reveal(markerAnchor(pinId));
+}
 
 // A comment's text without its mention tokens, short, for a marker's label.
 const excerpt = (body: string) => {
@@ -98,27 +156,47 @@ const excerpt = (body: string) => {
   return plain.length > 60 ? `${plain.slice(0, 57)}...` : plain;
 };
 
-function Marker({ pin, onClick, label, className, style }: { pin: BoardPin | null; onClick?: () => void; label: string; className?: string; style?: React.CSSProperties }) {
+function Marker({
+  pin,
+  badge,
+  onClick,
+  label,
+  className,
+  style,
+}: {
+  pin: BoardPin | null;
+  badge?: string | undefined;
+  onClick?: () => void;
+  label: string;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const isClient = pin?.source === 'client';
   return (
     <button
       type="button"
       id={pin ? markerAnchor(pin.commentId) : undefined}
       aria-label={label}
-      title={label}
       onClick={onClick}
       style={style}
       // The pin not saved yet does nothing when pressed: out of the tab order, so Tab goes on to the comment box.
       tabIndex={pin ? undefined : -1}
-      data-testid={pin ? 'pin-marker' : 'pin-draft'}
+      data-testid={pin ? (isClient ? 'client-pin-marker' : 'pin-marker') : 'pin-draft'}
+      data-pin-source={pin ? (pin.source ?? 'internal') : undefined}
       className={cn(
-        'absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-        pin ? 'bg-primary text-primary-foreground' : 'bg-warning text-foreground',
+        "absolute flex h-6 min-w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background px-1 text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:after:absolute max-md:after:-inset-2.5 max-md:after:content-['']",
+        pin ? (isClient ? 'bg-warning text-foreground border-primary' : 'bg-primary text-primary-foreground') : 'bg-warning text-foreground',
         className,
       )}
     >
-      {pin ? pin.n : '+'}
+      {pin ? (badge ?? pin.n) : '+'}
     </button>
   );
+}
+
+function pinTarget(p: BoardPin) {
+  if (p.source === 'client') revealClientFeedback(p.commentId);
+  else revealComment(p.commentId);
 }
 
 function ImageBoard({ item, label, pins, draft, onDraft, canPin }: { item: PinMedia; label: string; pins: BoardPin[]; draft: DraftPin | null; onDraft: (pin: DraftPin) => void; canPin: boolean }) {
@@ -158,9 +236,22 @@ function ImageBoard({ item, label, pins, draft, onDraft, canPin }: { item: PinMe
           {mine ? t('draftAt', { x: Math.round(mine.x * 100), y: Math.round(mine.y * 100) }) : ''}
         </span>
       )}
-      {pins.map((p) => (
-        <Marker key={p.commentId} pin={p} label={t('marker', { n: String(p.n), text: excerpt(p.body) })} onClick={() => revealComment(p.commentId)} style={{ left: `${(p.pin.x ?? 0) * 100}%`, top: `${(p.pin.y ?? 0) * 100}%` }} />
-      ))}
+      {pins.map((p) => {
+        const isClient = p.source === 'client';
+        const markerLabel = isClient
+          ? t('clientMarker', { n: String(p.n), name: p.reviewerName ?? '', text: excerpt(p.body) })
+          : t('marker', { n: String(p.n), text: excerpt(p.body) });
+        return (
+          <Marker
+            key={`${p.source ?? 'internal'}:${p.commentId}`}
+            pin={p}
+            badge={isClient ? t('clientBadge', { n: String(p.n) }) : undefined}
+            label={markerLabel}
+            onClick={() => pinTarget(p)}
+            style={{ left: `${(p.pin.x ?? 0) * 100}%`, top: `${(p.pin.y ?? 0) * 100}%` }}
+          />
+        );
+      })}
       {mine && <Marker pin={null} label={t('draftMarker')} className="pointer-events-none" style={{ left: `${mine.x * 100}%`, top: `${mine.y * 100}%` }} />}
     </div>
   );
@@ -184,6 +275,7 @@ function VideoBoard({ item, label, pins, draft, onDraft, canPin }: { item: PinMe
           <video
             ref={video}
             src={url.url}
+            data-pin-file-id={item.fileId}
             controls
             playsInline
             preload="metadata"
@@ -200,23 +292,30 @@ function VideoBoard({ item, label, pins, draft, onDraft, canPin }: { item: PinMe
       {(pins.length > 0 || mine) && duration > 0 && (
         <div className="relative mx-3 h-6" data-testid="pin-track">
           <div className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded bg-border" />
-          {pins.map((p) => (
-            <Marker
-              key={p.commentId}
-              pin={p}
-              label={t('markerAt', { n: String(p.n), time: clockOf(p.pin.atSeconds ?? 0), text: excerpt(p.body) })}
-              onClick={() => {
-                seek(p.pin.atSeconds ?? 0);
-                revealComment(p.commentId);
-              }}
-              style={{ left: at(p.pin.atSeconds ?? 0), top: '50%' }}
-            />
-          ))}
+          {pins.map((p) => {
+            const isClient = p.source === 'client';
+            const markerLabel = isClient
+              ? t('clientMarkerAt', { n: String(p.n), name: p.reviewerName ?? '', time: clockOf(p.pin.atSeconds ?? 0), text: excerpt(p.body) })
+              : t('markerAt', { n: String(p.n), time: clockOf(p.pin.atSeconds ?? 0), text: excerpt(p.body) });
+            return (
+              <Marker
+                key={`${p.source ?? 'internal'}:${p.commentId}`}
+                pin={p}
+                badge={isClient ? t('clientBadge', { n: String(p.n) }) : undefined}
+                label={markerLabel}
+                onClick={() => {
+                  seek(p.pin.atSeconds ?? 0);
+                  pinTarget(p);
+                }}
+                style={{ left: at(p.pin.atSeconds ?? 0), top: '50%' }}
+              />
+            );
+          })}
           {mine && <Marker pin={null} label={t('draftMarker')} className="pointer-events-none" style={{ left: at(mine.atSeconds), top: '50%' }} />}
         </div>
       )}
       {canPin && (
-        <Button type="button" size="sm" variant="outline" disabled={!url.url} onClick={() => onDraft({ fileId: item.fileId, variantId: item.variantId, atSeconds: Math.round((video.current?.currentTime ?? now) * 10) / 10 })}>
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={!url.url} onClick={() => onDraft({ fileId: item.fileId, variantId: item.variantId, atSeconds: Math.round((video.current?.currentTime ?? now) * 10) / 10 })}>
           {t('pinVideoHere', { time: clockOf(now) })}
         </Button>
       )}
@@ -249,13 +348,32 @@ export function PinBoard({ media, pins, draft, onDraft, canPin }: { media: reado
               <Board item={m} label={label} pins={mine} draft={draft} onDraft={onDraft} canPin={canPin} />
               {mine.length > 0 && (
                 <ol className="flex flex-wrap gap-1" aria-label={t('pinList', { media: label })}>
-                  {mine.map((p) => (
-                    <li key={p.commentId}>
-                      <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => revealComment(p.commentId)}>
-                        {p.pin.atSeconds !== null ? t('pinnedAt', { n: String(p.n), time: clockOf(p.pin.atSeconds) }) : t('pinned', { n: String(p.n) })} · {excerpt(p.body)}
-                      </Button>
-                    </li>
-                  ))}
+                  {mine.map((p) => {
+                    const isClient = p.source === 'client';
+                    const textLabel = isClient
+                      ? p.pin.atSeconds !== null
+                        ? t('clientPinnedAt', { n: String(p.n), time: clockOf(p.pin.atSeconds) })
+                        : t('clientPinned', { n: String(p.n) })
+                      : p.pin.atSeconds !== null
+                        ? t('pinnedAt', { n: String(p.n), time: clockOf(p.pin.atSeconds) })
+                        : t('pinned', { n: String(p.n) });
+                    return (
+                      <li key={`${p.source ?? 'internal'}:${p.commentId}`}>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs max-md:min-h-11"
+                          onClick={() => {
+                            if (p.pin.atSeconds !== null) revealMediaPin(p.commentId, p.pin.fileId, p.pin.atSeconds);
+                            pinTarget(p);
+                          }}
+                        >
+                          {textLabel} · {excerpt(p.body)}
+                        </Button>
+                      </li>
+                    );
+                  })}
                 </ol>
               )}
             </li>

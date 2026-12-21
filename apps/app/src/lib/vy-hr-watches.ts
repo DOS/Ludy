@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ly's deterministic HR watches in Vy's workspace rail (#9729). `hr.today.actionFeed` answers with zero model calls and is
+// scoped by the server (owner, admin, or an L1 department manager; empty for everyone else), so the rail works the same with
+// AI off. Each watch becomes a rail task attributed to Ly, the hired HR operations coworker, that opens the matching HR screen.
+import type { HrActionFeedItem, HrActionFeedItemId } from '@ludy/kernel-contract';
+import type { TaskItem, TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
+
+// The prefix of a watch's rail id, so it never collides with a task id and the workspace knows to open an HR screen.
+export const HR_WATCH_ID_PREFIX = 'hr-watch:';
+
+const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
+  'draft_payroll_runs',
+  'open_appraisal_cycles',
+  'pli_01_window',
+  'kiosk_anomaly_review',
+  'chuyen_can_near_miss',
+  'branch_cost_spike',
+]);
+const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
+  'contract_renewal',
+  'probation',
+  'work_permits',
+  'shift_understaffed',
+  'overtime_cap_risk',
+]);
+
+// Drafts and open cycles wait for a person's review; approvals, and contract, probation or permit deadlines that are overdue or
+// within a week, need someone's input; every other upcoming watch is tracked.
+export function hrWatchStatus(
+  item: Pick<HrActionFeedItem, 'category' | 'bucket'> & { severity?: HrActionFeedItem['severity'] | undefined },
+): TaskStatus {
+  if (READY_FOR_REVIEW.has(item.category)) return 'readyForReview';
+  if (item.category === 'petty_cash_cap_warning') {
+    return item.severity === 'critical' ? 'needsInput' : 'tracking';
+  }
+  if (
+    item.category === 'pending_approvals' ||
+    item.category === 'kiosk_offline_pending' ||
+    item.category === 'staff_expense_pending' ||
+    item.category === 'commission_pending_approval' ||
+    item.category === 'commission_clawback_review'
+  ) {
+    return 'needsInput';
+  }
+  if (DEADLINE_NEEDS_INPUT.has(item.category) && (item.bucket === 'overdue' || item.bucket === 'within_7d')) {
+    return 'needsInput';
+  }
+  return 'tracking';
+}
+
+// An in-app HR path only: `/hr` or below it, no scheme, host, protocol-relative start, backslash, dot segment, whitespace or
+// control character, so a watch can never send the user off Ludy or into another org.
+export function safeHrHref(href: string): string | null {
+  if (href.length > 2000) return null;
+  if (!/^\/hr(?:[/?#]|$)/.test(href)) return null;
+  if (/[\\\s\p{C}]/u.test(href)) return null;
+  const path = href.split(/[?#]/, 1)[0] ?? '';
+  if (path.includes('//')) return null;
+  if (path.split('/').some((seg) => seg === '.' || seg === '..' || /^%2e/i.test(seg) || /%2f|%5c/i.test(seg))) return null;
+  return href;
+}
+
+export interface HrWatchLabels {
+  ownerName: string;
+  title: (id: HrActionFeedItemId) => string;
+  count: (count: number) => string;
+  due: (dueDate: string) => string;
+  noDue: string;
+  sourceType: string;
+  openStep: string;
+}
+
+export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): string | null {
+  const base = safeHrHref(item.href);
+  if (base === null) return null;
+  if (base === '/hr/attendance' && item.tabHint === 'shifts') {
+    return safeHrHref('/hr/attendance?tab=shifts');
+  }
+  if (base === '/hr/attendance' && (item.tabHint === 'kiosk_offline' || item.tabHint === 'kiosk_anomalies')) {
+    return safeHrHref('/hr/attendance?tab=kiosk');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'attendance_pay') {
+    return safeHrHref('/hr/payroll?tab=attendance_pay');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
+    return safeHrHref('/hr/payroll?tab=branch_cost');
+  }
+  if (base === '/hr/employees' && item.tabHint === 'staff_expenses') {
+    return safeHrHref('/hr/employees?tab=approvals&section=staff_expenses');
+  }
+  if (base === '/hr/my' && item.tabHint === 'staff_expenses') {
+    return safeHrHref('/hr/my?tab=staff_expenses');
+  }
+  if (base === '/hr/employees' && item.tabHint === 'commissions') {
+    return safeHrHref('/hr/employees?tab=approvals&section=commissions');
+  }
+  if (base === '/hr/my' && item.tabHint === 'commissions') {
+    return safeHrHref('/hr/my?tab=commissions');
+  }
+  return base;
+}
+
+export function hrWatchesToTasks(items: readonly HrActionFeedItem[], labels: HrWatchLabels): TaskItem[] {
+  const tasks: TaskItem[] = [];
+  for (const item of items) {
+    const href = hrWatchHref(item);
+    if (href === null) continue;
+    tasks.push({
+      id: `${HR_WATCH_ID_PREFIX}${item.id}`,
+      title: labels.title(item.id),
+      status: hrWatchStatus(item),
+      timestamp: item.dueDate ? labels.due(item.dueDate) : labels.noDue,
+      sourceRecords: [{ id: item.id, name: labels.count(item.count), type: labels.sourceType }],
+      planSteps: [labels.openStep],
+      href,
+      owner: labels.ownerName,
+    });
+  }
+  return tasks;
+}

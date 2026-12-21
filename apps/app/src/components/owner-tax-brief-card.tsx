@@ -460,10 +460,11 @@ export function OwnerTaxBriefCard({
   });
 
   const confirmMutation = useMutation({
-    mutationFn: (ledgerFingerprint: string) =>
+    mutationFn: ({ ledgerFingerprint, briefSha256 }: { ledgerFingerprint: string; briefSha256: string }) =>
       client.financeMonthEnd.confirmTaxBrief({
         ...briefInput,
         ledgerFingerprint,
+        briefSha256,
       }),
     onSuccess: () => {
       setStaleNotice(false);
@@ -566,10 +567,10 @@ export function OwnerTaxBriefCard({
       showStepUp={showStepUp}
       onConfirm={() => {
         setStaleNotice(false);
-        confirmMutation.mutate(brief.ledgerFingerprint);
+        confirmMutation.mutate({ ledgerFingerprint: brief.ledgerFingerprint, briefSha256: brief.briefSha256 });
       }}
       onStepUpVerified={() => {
-        confirmMutation.mutate(brief.ledgerFingerprint);
+        confirmMutation.mutate({ ledgerFingerprint: brief.ledgerFingerprint, briefSha256: brief.briefSha256 });
       }}
       onStepUpCancel={() => confirmMutation.reset()}
       archiveBuildPending={buildArchiveMutation.isPending}

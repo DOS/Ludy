@@ -291,6 +291,28 @@ suite('social saved views on PostgreSQL (#1300)', () => {
     expect(await posts(o, o.minh, { author: o.lan, connectionId: b })).toEqual([]);
   });
 
+  it('persists campaign and multi-tag saved view filters alongside legacy label filters (#10271)', async () => {
+    const o = await org();
+    const campaign = randomUUID();
+    const tagA = randomUUID();
+    const tagB = randomUUID();
+    const legacyLabel = randomUUID();
+    const saved = await save(o, o.lan, {
+      name: 'Chiến dịch Tết + Video',
+      filters: { tab: 'calendar', view: 'week-condensed', campaign, tags: [tagA, tagB] },
+    });
+    const legacy = await save(o, o.lan, {
+      name: 'Nhãn cũ',
+      filters: { tab: 'done', label: legacyLabel },
+    });
+    const views = await list(o, o.lan);
+    expect(views.find((v) => v.id === saved.viewId)?.filters).toEqual({ tab: 'calendar', view: 'week-condensed', campaign, tags: [tagA, tagB] });
+    expect(views.find((v) => v.id === legacy.viewId)?.filters).toEqual({ tab: 'done', label: legacyLabel });
+    // Rejects more than 5 tags or duplicate tags.
+    await expect(save(o, o.lan, { name: 'Quá 5 nhãn', filters: { tags: Array.from({ length: 6 }, () => randomUUID()) } })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(save(o, o.lan, { name: 'Trùng nhãn', filters: { tags: [tagA, tagA] } })).rejects.toMatchObject({ code: 'VALIDATION' });
+  });
+
   it('is purged with the org: the purge function lists the table among the Social rows it deletes', async () => {
     const { rows } = await admin((c) => c.query<{ src: string }>("SELECT prosrc AS src FROM pg_catalog.pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::regprocedure"));
     expect(rows[0]?.src).toContain("'ludy_social.saved_view'");

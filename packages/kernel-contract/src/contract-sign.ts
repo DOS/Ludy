@@ -43,6 +43,9 @@ import {
   zSignCommentReplyResult,
   zSignCommentResolveInput,
   zSignCommentResolveResult,
+  zSignDriveImportResult,
+  zSignDriveImportStartInput,
+  zSignDriveImportStatusInput,
   zSignDepositProfile,
   zSignDepositProfileClearInput,
   zSignDepositProfileClearResult,
@@ -93,6 +96,12 @@ import {
   zSignEnvelopeSignerProgressResult,
   zSignEnvelopeFieldResponsesInput,
   zSignEnvelopeFieldResponsesResult,
+  zSignEnvelopePrepPagesInput,
+  zSignEnvelopePrepPagesResult,
+  zSignEnvelopePushNoticeInput,
+  zSignEnvelopePushNoticeResult,
+  zSignMessagingSettingsSaveInput,
+  zSignMessagingSettingsView,
   zSignPipelinePulseBriefInput,
   zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
@@ -346,6 +355,7 @@ export const signContract = {
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
     folder_set: oc.input(zSignEnvelopeFolderSetInput).output(zSignEnvelopeFolderSetResult),
     star_set: oc.input(zSignEnvelopeStarSetInput).output(zSignEnvelopeStarSetResult),
+    prep_pages: oc.input(zSignEnvelopePrepPagesInput).output(zSignEnvelopePrepPagesResult),
     document: {
       add: oc.input(zSignEnvelopeDocumentAddInput).output(zSignEnvelopeDocumentAddResult),
       remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
@@ -529,6 +539,13 @@ export const signContract = {
     save: oc.input(zSignReminderSettingsSaveInput).output(zSignReminderSettingsSaveResult),
     reset: oc.input(zSignReminderSettingsResetInput).output(zSignReminderSettingsResetResult),
   },
+  messagingSettings: {
+    get: oc.output(zSignMessagingSettingsView),
+    save: oc.input(zSignMessagingSettingsSaveInput).output(zSignMessagingSettingsView),
+  },
+  messaging: {
+    push_notice: oc.input(zSignEnvelopePushNoticeInput).output(zSignEnvelopePushNoticeResult),
+  },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),
     clear: oc.input(zSignEnvelopeDepositClearInput).output(zSignEnvelopeDepositClearResult),
@@ -554,5 +571,9 @@ export const signContract = {
   },
   analytics: {
     summary: oc.input(zSignAnalyticsSummaryInput).output(zSignAnalyticsSummaryResult),
+  },
+  driveImport: {
+    start: oc.input(zSignDriveImportStartInput).output(zSignDriveImportResult),
+    status: oc.input(zSignDriveImportStatusInput).output(zSignDriveImportResult),
   },
 };

@@ -3,7 +3,7 @@
 // 30-day revocable external Share Link, Zalo handoff, and deterministic Copy-as-Text together from the top of the meeting
 // detail screen and printable minutes toolbar. Every external send or share requires explicit human approval; works with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ActionItemView, MeetingLanguage, MeetingResults } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,6 +13,15 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  countLinesAndChars,
+  formatConciseChatRecapPlainText,
+} from '../lib/meeting-minutes-workbench.ts';
+import {
+  execCopyFallback,
+  getQuickShareReadiness,
+} from '../lib/meeting-recap-digest-workbench.ts';
 import { formatMinutesPlainText, type MinutesCopyItem } from '../lib/minutes-copy.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import { FollowupBody } from './meeting-followup.tsx';
@@ -21,6 +30,15 @@ import { MeetingZalo } from './meeting-zalo.tsx';
 import { MinutesLinkPanel } from './minutes-link.tsx';
 
 export type QuickShareTab = 'email' | 'link' | 'zalo';
+
+function isQuickShareTab(value: unknown): value is QuickShareTab {
+  return value === 'email' || value === 'link' || value === 'zalo';
+}
+
+// Fail-closed check for unread transcript counts: non-finite (e.g. NaN) or non-zero (negative or positive) values treat drafts as unread/tainted.
+function hasUnreadTranscript(transcriptUnread: number | undefined): boolean {
+  return transcriptUnread !== undefined && (!Number.isFinite(transcriptUnread) || transcriptUnread !== 0);
+}
 
 export interface QuickShareAvailability {
   isRecorder: boolean;
@@ -33,14 +51,15 @@ export interface QuickShareAvailability {
 /** Matches MeetingResults gating: only the recorder sees Quick-Send when published results or a reviewed/manual draft exist. */
 export function canQuickShareMinutes(input: QuickShareAvailability): boolean {
   if (!input.isRecorder) return false;
-  const hasPublished = input.published != null || input.items.some((i) => i.stage === 'published');
+  const items = Array.isArray(input.items) ? input.items : [];
+  const hasPublished = input.published != null || items.some((i) => i.stage === 'published');
   if (hasPublished) return true;
   const unread =
     Boolean(input.draft?.tainted) ||
-    input.items.some((i) => i.stage === 'draft' && i.tainted) ||
-    (input.transcriptUnread ?? 0) > 0;
+    items.some((i) => i.stage === 'draft' && i.tainted) ||
+    hasUnreadTranscript(input.transcriptUnread);
   if (unread) return false;
-  return input.draft != null || input.items.some((i) => i.stage === 'draft');
+  return input.draft != null || items.some((i) => i.stage === 'draft');
 }
 
 /**
@@ -51,9 +70,11 @@ export function minutesCopyItems(
   items: readonly Pick<ActionItemView, 'title' | 'who' | 'whoUserId' | 'when' | 'whenDate'>[],
   members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>,
 ): MinutesCopyItem[] {
-  return items.map((item) => ({
+  const safeItems = Array.isArray(items) ? items : [];
+  const safeMembers = Array.isArray(members) ? members : [];
+  return safeItems.map((item) => ({
     title: item.title,
-    who: item.whoUserId ? memberLabel(members, item.whoUserId, item.who) : item.who,
+    who: item.whoUserId ? memberLabel(safeMembers, item.whoUserId, item.who) : item.who,
     when: item.when,
     whenDate: item.whenDate,
   }));
@@ -70,16 +91,7 @@ export interface MeetingQuickShareProps {
   className?: string | undefined;
 }
 
-export function MeetingQuickShareSheet({
-  open,
-  onOpenChange,
-  meetingId,
-  slug,
-  title,
-  language = 'vi',
-  results,
-  initialTab = 'email',
-}: {
+export interface MeetingQuickShareSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   meetingId: string;
@@ -88,44 +100,183 @@ export function MeetingQuickShareSheet({
   language?: MeetingLanguage | undefined;
   results: MeetingResults;
   initialTab?: QuickShareTab | undefined;
-}) {
+}
+
+export function MeetingQuickShareSheet(props: MeetingQuickShareSheetProps) {
+  return <MeetingQuickShareSheetInner key={`${props.slug ?? ''}:${props.meetingId}`} {...props} />;
+}
+
+function MeetingQuickShareSheetInner({
+  open,
+  onOpenChange,
+  meetingId,
+  slug,
+  title,
+  language = 'vi',
+  results,
+  initialTab = 'email',
+}: MeetingQuickShareSheetProps) {
   const t = useTranslations('meetings.quickShare');
   const common = useTranslations('common');
-  const [tab, setTab] = useState<QuickShareTab>(initialTab);
+  const safeInitialTab: QuickShareTab = isQuickShareTab(initialTab) ? initialTab : 'email';
+  const instanceId = useId();
+  const idPrefix = `quick-share-${instanceId}-`;
+  const copyPreviewId = `${idPrefix}copy-preview`;
+  const [tab, setTab] = useState<QuickShareTab>(safeInitialTab);
+  const [copyMode, setCopyMode] = useState<'full' | 'concise'>('full');
   const [emailQueued, setEmailQueued] = useState<number | null>(null);
   const [sendRevision, setSendRevision] = useState(0);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copying, setCopying] = useState(false);
   const copyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  // The org's members, read once for the whole app (the other meeting screens use the same read): the assigned owner of an item is named from it.
-  const members = useQuery(orpc.org.get.queryOptions()).data?.members ?? [];
+  const mountedRef = useRef(true);
+  const copyingRef = useRef(false);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const published = results.published;
-  const publishedItems = results.items.filter((i) => i.stage === 'published');
+  const resetCopyFeedback = useCallback(() => {
+    copySeqRef.current += 1;
+    copyingRef.current = false;
+    setCopying(false);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      copyingRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setTab(safeInitialTab);
+  }, [safeInitialTab]);
+
+  useEffect(() => {
+    if (!open) {
+      setEmailQueued(null);
+      resetCopyFeedback();
+    }
+  }, [open, resetCopyFeedback]);
+
+  // The org's members, read once for the whole app (the other meeting screens use the same read): the assigned owner of an item is named from it.
+  const rawMembers = useQuery(orpc.org.get.queryOptions()).data?.members;
+  const members = Array.isArray(rawMembers) ? rawMembers : [];
+
+  const rawItems = Array.isArray(results.items) ? results.items : [];
+  const published = results.published ?? null;
+  const draft = results.draft ?? null;
+  const publishedItems = rawItems.filter((i) => i.stage === 'published');
   const hasPublishedResult = published !== null;
   const hasPublishedAny = hasPublishedResult || publishedItems.length > 0;
   const activeStage = hasPublishedAny ? 'published' : 'draft';
-  const activeSummary = activeStage === 'published' ? (published?.summary ?? null) : (results.draft?.summary ?? null);
-  const activeDecisions = activeStage === 'published' ? (published?.decisions ?? []) : (results.draft?.decisions ?? []);
-  const activeItems = results.items.filter((i) => i.stage === activeStage);
+  const activeSummary = activeStage === 'published' ? (published?.summary ?? null) : (draft?.summary ?? null);
+  const activeDecisionsRaw = activeStage === 'published' ? published?.decisions : draft?.decisions;
+  const activeDecisions = Array.isArray(activeDecisionsRaw) ? activeDecisionsRaw : [];
+  const activeItems = rawItems.filter((i) => i.stage === activeStage);
+  const resolvedItems = minutesCopyItems(activeItems, members);
+  const isDraftTainted =
+    activeStage === 'draft' &&
+    (Boolean(draft?.tainted) ||
+      activeItems.some((i) => i.tainted) ||
+      hasUnreadTranscript(results.transcriptUnread));
 
-  const plainText = formatMinutesPlainText({
+  const fullPlainText = isDraftTainted
+    ? ''
+    : formatMinutesPlainText({
+        title,
+        language,
+        published: activeStage === 'published',
+        summary: activeSummary,
+        decisions: activeDecisions,
+        items: resolvedItems,
+      });
+
+  const concisePlainText = formatConciseChatRecapPlainText({
     title,
     language,
     published: activeStage === 'published',
+    tainted: isDraftTainted,
     summary: activeSummary,
     decisions: activeDecisions,
-    items: minutesCopyItems(activeItems, members),
+    items: resolvedItems,
   });
 
+  const plainText = copyMode === 'concise' ? concisePlainText : fullPlainText;
+  const stats = countLinesAndChars(plainText);
+  const readiness = getQuickShareReadiness({
+    published: published ? { ...published, decisions: Array.isArray(published.decisions) ? published.decisions : [] } : null,
+    draft: draft ? { ...draft, decisions: Array.isArray(draft.decisions) ? draft.decisions : [] } : null,
+    items: rawItems,
+  });
+
+  const prevPlainTextRef = useRef(plainText);
+  useEffect(() => {
+    if (prevPlainTextRef.current === plainText) return;
+    prevPlainTextRef.current = plainText;
+    if (open) {
+      resetCopyFeedback();
+    }
+  }, [open, plainText, resetCopyFeedback]);
+
   const handleCopyText = () => {
-    if (plainText.trim() === '') return;
-    void copyText(plainText, {
-      clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-      execCopy: () => {
-        copyTextareaRef.current?.select();
-        return document.execCommand('copy');
-      },
-    }).then((ok) => setCopyState(ok ? 'copied' : 'failed'));
+    if (copyingRef.current || plainText.trim() === '') return;
+    copyingRef.current = true;
+    setCopying(true);
+    const seq = ++copySeqRef.current;
+    let copyPromise: Promise<boolean>;
+    try {
+      copyPromise = Promise.resolve(
+        copyText(plainText, {
+          clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+          execCopy: () => execCopyFallback(plainText, copyTextareaRef.current),
+        }),
+      );
+    } catch {
+      copyPromise = Promise.resolve(false);
+    }
+    void copyPromise
+      .catch(() => false)
+      .then((ok) => {
+        if (!mountedRef.current || copySeqRef.current !== seq) return;
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
+        setCopyState(ok ? 'copied' : 'failed');
+        if (ok) {
+          copyTimerRef.current = setTimeout(() => {
+            if (!mountedRef.current || copySeqRef.current !== seq) return;
+            setCopyState('idle');
+            copyTimerRef.current = null;
+          }, 2500);
+        } else {
+          try {
+            copyTextareaRef.current?.focus?.();
+            copyTextareaRef.current?.select?.();
+          } catch {
+            // Ignore focus/selection errors on detached or non-focusable controls.
+          }
+        }
+      })
+      .finally(() => {
+        if (copySeqRef.current === seq) {
+          copyingRef.current = false;
+          if (mountedRef.current) {
+            setCopying(false);
+          }
+        }
+      });
   };
 
   return (
@@ -135,7 +286,7 @@ export function MeetingQuickShareSheet({
         onOpenChange(next);
         if (!next) {
           setEmailQueued(null);
-          setCopyState('idle');
+          resetCopyFeedback();
         }
       }}
     >
@@ -145,7 +296,31 @@ export function MeetingQuickShareSheet({
           <SheetDescription>{t('desc')}</SheetDescription>
         </SheetHeader>
         <SheetBody className="space-y-4">
-          <Tabs value={tab} onValueChange={(next) => setTab(next as QuickShareTab)} className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="quick-share-readiness">
+            <Badge
+              variant={readiness.stage === 'published' ? 'secondary' : 'outline'}
+              data-testid="quick-share-readiness-stage"
+            >
+              {readiness.stage === 'published' ? t('stagePublished') : t('stageDraft')}
+            </Badge>
+            <Badge variant="outline" className="tabular-nums" data-testid="quick-share-readiness-decisions">
+              {t('readinessDecisions', { count: readiness.decisionCount })}
+            </Badge>
+            <Badge variant="outline" className="tabular-nums" data-testid="quick-share-readiness-items">
+              {t('readinessItems', { count: readiness.itemCount })}
+            </Badge>
+          </div>
+          <Tabs
+            value={tab}
+            onValueChange={(next) => {
+              if (!isQuickShareTab(next)) return;
+              if (next !== tab) {
+                resetCopyFeedback();
+              }
+              setTab(next);
+            }}
+            className="space-y-4"
+          >
             <TabsList className="h-auto w-full flex-wrap justify-start" aria-label={t('tabsLabel')}>
               <TabsTrigger value="email" className="min-h-11 sm:min-h-0" data-testid="quick-share-tab-email">
                 {t('tabEmail')}
@@ -163,6 +338,7 @@ export function MeetingQuickShareSheet({
                 <p
                   className="rounded-md border border-primary/40 bg-primary/5 p-3 text-sm text-foreground"
                   role="status"
+                  aria-live="polite"
                   data-testid="quick-share-email-done"
                 >
                   {t('emailQueued', { count: emailQueued })}
@@ -170,9 +346,9 @@ export function MeetingQuickShareSheet({
               )}
               {open && tab === 'email' && (
                 <FollowupBody
-                  key={sendRevision}
+                  key={`${slug ?? ''}:${meetingId}:${sendRevision}`}
                   meetingId={meetingId}
-                  idPrefix="quick-share-"
+                  idPrefix={idPrefix}
                   onSent={(queued) => {
                     setEmailQueued(queued);
                     setSendRevision((n) => n + 1);
@@ -184,7 +360,12 @@ export function MeetingQuickShareSheet({
             <TabsContent value="link" className="space-y-3" data-testid="quick-share-panel-link">
               {hasPublishedResult ? (
                 open && tab === 'link' ? (
-                  <MinutesLinkPanel meetingId={meetingId} slug={slug} idPrefix="quick-share-" />
+                  <MinutesLinkPanel
+                    key={`${slug ?? ''}:${meetingId}`}
+                    meetingId={meetingId}
+                    slug={slug}
+                    idPrefix={idPrefix}
+                  />
                 ) : null
               ) : (
                 <div
@@ -209,16 +390,63 @@ export function MeetingQuickShareSheet({
                     {activeStage === 'published' ? t('stagePublished') : t('stageDraft')}
                   </Badge>
                 </div>
+                <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('copyFormatLabel')} data-testid="quick-share-copy-format-switch">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-11 sm:min-h-0"
+                    variant={copyMode === 'concise' ? 'secondary' : 'outline'}
+                    aria-pressed={copyMode === 'concise'}
+                    onClick={() => {
+                      setCopyMode('concise');
+                      resetCopyFeedback();
+                    }}
+                    data-testid="quick-share-copy-format-concise"
+                  >
+                    {t('copyFormatConcise')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-11 sm:min-h-0"
+                    variant={copyMode === 'full' ? 'secondary' : 'outline'}
+                    aria-pressed={copyMode === 'full'}
+                    onClick={() => {
+                      setCopyMode('full');
+                      resetCopyFeedback();
+                    }}
+                    data-testid="quick-share-copy-format-full"
+                  >
+                    {t('copyFormatFull')}
+                  </Button>
+                </div>
                 <div className="space-y-1">
-                  <Label htmlFor="quick-share-copy-preview">{t('copyPreviewLabel')}</Label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor={copyPreviewId}>{t('copyPreviewLabel')}</Label>
+                    <span className="text-xs tabular-nums text-muted-foreground" data-testid="quick-share-copy-stats">
+                      {t('copyStats', { lines: stats.lines, chars: stats.chars })}
+                    </span>
+                  </div>
                   <Textarea
-                    id="quick-share-copy-preview"
+                    id={copyPreviewId}
                     ref={copyTextareaRef}
                     readOnly
-                    rows={Math.min(12, Math.max(5, plainText.split('\n').length))}
+                    rows={Math.min(12, Math.max(5, stats.lines || 5))}
                     value={plainText}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && plainText.trim() !== '') {
+                        e.preventDefault();
+                        handleCopyText();
+                      }
+                    }}
                     data-testid="quick-share-copy-preview"
                   />
+                  {copyMode === 'concise' && plainText.trim() === '' && (
+                    <p className="text-xs text-muted-foreground" data-testid="quick-share-copy-concise-empty">
+                      {t('copyConciseEmpty')}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
@@ -227,25 +455,33 @@ export function MeetingQuickShareSheet({
                     variant="outline"
                     className="min-h-11 sm:min-h-0"
                     disabled={plainText.trim() === ''}
+                    aria-busy={copying}
                     onClick={handleCopyText}
                     data-testid="quick-share-copy-btn"
                   >
-                    {t('copyButton')}
+                    {copyMode === 'concise' ? t('copyRecapButton') : t('copyButton')}
                   </Button>
                   <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="quick-share-copy-status">
-                    {copyState === 'copied' ? t('copied') : copyState === 'failed' ? t('copyFailed') : ''}
+                    {copyState === 'copied'
+                      ? copyMode === 'concise'
+                        ? t('copiedRecap')
+                        : t('copied')
+                      : copyState === 'failed'
+                        ? t('copyFailed')
+                        : ''}
                   </p>
                 </div>
               </section>
 
               {open && tab === 'zalo' && hasPublishedAny && title.trim() !== '' && (
                 <MeetingZalo
+                  key={`${slug ?? ''}:${meetingId}`}
                   meetingId={meetingId}
                   title={title}
                   summary={published?.summary ?? null}
-                  decisions={published?.decisions ?? []}
+                  decisions={Array.isArray(published?.decisions) ? published.decisions : []}
                   items={publishedItems}
-                  idPrefix="quick-share-"
+                  idPrefix={idPrefix}
                 />
               )}
             </TabsContent>
@@ -266,22 +502,28 @@ export function MeetingQuickShareTrigger({
   className,
 }: MeetingQuickShareProps) {
   const t = useTranslations('meetings.quickShare');
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    setOpen(false);
-  }, [meetingId]);
-
-  if (
-    !results ||
-    !canQuickShareMinutes({
+  const scopeKey = `${slug ?? ''}:${meetingId}`;
+  const canShare =
+    results != null &&
+    canQuickShareMinutes({
       isRecorder,
       published: results.published,
       draft: results.draft,
       items: results.items,
       transcriptUnread: results.transcriptUnread,
-    })
-  ) {
+    });
+  const [openScope, setOpenScope] = useState<string | null>(null);
+  const open = canShare && openScope === scopeKey;
+
+  useEffect(() => {
+    if (!canShare) setOpenScope(null);
+  }, [canShare]);
+
+  useEffect(() => {
+    setOpenScope((current) => (current === scopeKey ? current : null));
+  }, [scopeKey]);
+
+  if (!canShare || !results) {
     return null;
   }
 
@@ -292,15 +534,15 @@ export function MeetingQuickShareTrigger({
         variant="default"
         size="sm"
         className={className ?? 'min-h-11 sm:min-h-0'}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpenScope(scopeKey)}
         data-testid="meeting-quick-share-trigger"
       >
         {t('trigger')}
       </Button>
       <MeetingQuickShareSheet
-        key={meetingId}
+        key={scopeKey}
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => setOpenScope(next ? scopeKey : null)}
         meetingId={meetingId}
         slug={slug}
         title={title}

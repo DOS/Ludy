@@ -46,6 +46,7 @@ export const MCP_ENGAGE_READS_NOTICE = 'kernel.mcp_engage_reads';
 export const PROJECTS_WEEKLY_STATUS = 'projects.weekly_status';
 export const PROJECTS_COMMS_MENTION = 'projects.comms_mention';
 export const PROJECTS_COMMS_REPLY = 'projects.comms_reply';
+export const PROJECTS_WORK_ORDER_SUBMITTED = 'projects.work_order_submitted';
 // An ad platform refused a connection's token, or the member who connected it left (#2219): the account's sync is paused
 // until an owner or admin connects it again. Social tells its own channels' owners apart (its dispatch), so this one is
 // for the ad platforms' connections only.
@@ -189,6 +190,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
   'projects.comms.message.posted',
+  'projects.work_order.submitted',
 ] as const;
 
 export const notificationDispatch = defineCommand({
@@ -532,6 +534,121 @@ export const notificationDispatch = defineCommand({
             users: replyUsers,
             key: `projects_comms_reply:${e.data.messageId}`,
             subject: { type: 'projects.project_comms_thread', id: e.data.threadId },
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        return { sent };
+      }
+      case 'projects.work_order.submitted': {
+        if (!ctx.installed('projects') || (await offAppsOf(ctx.trx, ctx.orgId)).includes('projects')) {
+          return { sent: 0 };
+        }
+        const e = z
+          .object({
+            projectId: zId,
+            workOrderId: zId,
+            submissionId: zId,
+            roundNumber: z.number().int().positive(),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+
+        const project = await ctx.trx
+          .selectFrom('ludy_projects.project')
+          .select(['id', 'visibility', 'owner_user_id', 'status', 'is_template'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.projectId)
+          .executeTakeFirst();
+        if (!project || project.is_template || project.status === 'archived') return { sent: 0 };
+
+        const wo = await ctx.trx
+          .selectFrom('ludy_projects.project_work_order')
+          .select(['id', 'project_id', 'created_by', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.workOrderId)
+          .executeTakeFirst();
+        if (!wo || wo.project_id !== project.id || wo.status !== 'submitted') return { sent: 0 };
+
+        // Skip stale events whose submission round was already decided or superseded.
+        const pendingSub = await ctx.trx
+          .selectFrom('ludy_projects.project_work_order_submission')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('work_order_id', '=', wo.id)
+          .where('id', '=', e.data.submissionId)
+          .where('round_no', '=', e.data.roundNumber)
+          .where('decision', '=', 'pending')
+          .executeTakeFirst();
+        if (!pendingSub) return { sent: 0 };
+
+        const primaryCandidates = [
+          ...new Set([project.owner_user_id, wo.created_by].filter((id): id is string => typeof id === 'string')),
+        ];
+        let recipientRows: Array<{ user_id: string; role: string }> = [];
+        if (primaryCandidates.length > 0) {
+          const { rows } = await sql<{ user_id: string; role: string }>`
+            SELECT tm.user_id, tm.role
+              FROM ludy_kernel.tenant_member tm
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.user_id = ANY(${primaryCandidates}::uuid[])
+               AND (
+                 tm.role IN ('owner', 'admin')
+                 OR (tm.role <> 'viewer' AND tm.user_id = ${project.owner_user_id}::uuid)
+               )`.execute(ctx.trx);
+          recipientRows = rows;
+        }
+        if (recipientRows.length === 0) {
+          const { rows } = await sql<{ user_id: string; role: string }>`
+            SELECT tm.user_id, tm.role
+              FROM ludy_kernel.tenant_member tm
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.role IN ('owner', 'admin')
+             ORDER BY tm.user_id
+             LIMIT 200`.execute(ctx.trx);
+          recipientRows = rows;
+        }
+        if (recipientRows.length === 0) return { sent: 0 };
+
+        const adminUsers: string[] = [];
+        const memberOwners: string[] = [];
+        for (const r of recipientRows) {
+          if (r.role === 'owner' || r.role === 'admin') {
+            adminUsers.push(r.user_id);
+          } else {
+            memberOwners.push(r.user_id);
+          }
+        }
+
+        const detail = {
+          projectId: project.id,
+          workOrderId: wo.id,
+          submissionId: e.data.submissionId,
+          roundNumber: String(e.data.roundNumber),
+        };
+        let sent = 0;
+        if (adminUsers.length > 0) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_WORK_ORDER_SUBMITTED,
+            users: adminUsers,
+            key: `projects_work_order_submitted:${e.data.submissionId}`,
+            subject: { type: 'projects.project', id: project.id },
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        for (const userId of new Set(memberOwners)) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_WORK_ORDER_SUBMITTED,
+            users: [userId],
+            key: `projects_work_order_submitted:${e.data.submissionId}`,
+            subject: { type: 'projects.project', id: project.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
             detail,
             eventId: event.id,
             actor: event.actor,

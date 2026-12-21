@@ -56,8 +56,9 @@ export function buildQuickCreateItems(input: {
   role: Role | undefined;
   canCreateTeamTask: boolean;
   canQuickCapture: boolean;
+  isGlobalPack?: boolean | undefined;
 }): QuickCreateItem[] {
-  const { modules, role, canCreateTeamTask, canQuickCapture } = input;
+  const { modules, role, canCreateTeamTask, canQuickCapture, isGlobalPack = false } = input;
   if (!role || role === 'viewer') return [];
 
   const has = (mod: string) => modules.includes(mod);
@@ -78,8 +79,8 @@ export function buildQuickCreateItems(input: {
     items.push({ id: 'importBankStatement', kind: 'link', to: '/$slug/bank', icon: 'bank' });
     // The "Hóa đơn cần chi" panel of Mua hàng: paying a supplier starts in one click, where it took about nine over three screens.
     if (manager) items.push({ id: 'paySupplier', kind: 'link', to: '/$slug/vendors', hash: 'supplier-payable', icon: 'vendors' });
-    // Filing is the permission `finance.vat.file`, which the Thuế screen checks for its own actions; the shortcut is for the roles that hold it by default.
-    if (manager) items.push({ id: 'fileVat', kind: 'link', to: '/$slug/vat', icon: 'vat' });
+    // Filing is the permission `finance.vat.file`, which the Thuế screen checks for its own actions; the shortcut is for the roles that hold it by default. Hidden for Global orgs (#11156).
+    if (manager && !isGlobalPack) items.push({ id: 'fileVat', kind: 'link', to: '/$slug/vat', icon: 'vat' });
   }
   if (has('notes') && canQuickCapture) {
     items.push({ id: 'quickCapture', kind: 'action', icon: 'myWork', shortcut: 'Alt+Q' });

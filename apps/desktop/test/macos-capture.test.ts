@@ -22,9 +22,14 @@ import { testBox } from './support/recording-box.ts';
 import { createDiskRecordingStore } from '../src/capture/live-sender.ts';
 import {
   classifyMacMeetingProcess,
+  createExecPs,
+  DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+  DEFAULT_MAC_PS_TIMEOUT_MS,
   isMacOsCoreAudioSupported,
   listMacMeetingApps,
   MAC_AUDIO_CAPTURE_SETTINGS_URL,
+  MAX_MAC_PID,
+  MAX_MAC_PS_MAX_BUFFER_BYTES,
   parseDarwinMajorMinor,
   resolveMacHelperPath,
   selectMacMeetingApps,
@@ -173,6 +178,93 @@ describe('macOS ps meeting app detection', () => {
       }),
     });
     expect(winList).toEqual([{ hwnd: '0x1', pid: 50, client: 'slack', appName: 'Slack', title: 'Huddle' }]);
+  });
+
+  it('resolves /bin/ps on darwin with bounded maxBuffer and deduplicates same-client processes', async () => {
+    const calls: Array<{
+      file: string;
+      args: readonly string[];
+      options: { encoding: 'utf8'; timeout: number; maxBuffer: number };
+    }> = [];
+    const darwinPs = createExecPs({
+      platform: 'darwin',
+      execFileImpl: async (file, args, options) => {
+        calls.push({ file, args, options });
+        return { stdout: '' };
+      },
+    });
+    await darwinPs('ps', ['-axo', 'pid=,comm=']);
+    await darwinPs('/custom/ps', ['-axo', 'pid=,comm=']);
+
+    expect(calls[0]).toEqual({
+      file: '/bin/ps',
+      args: ['-axo', 'pid=,comm='],
+      options: {
+        encoding: 'utf8',
+        timeout: DEFAULT_MAC_PS_TIMEOUT_MS,
+        maxBuffer: DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+      },
+    });
+    expect(DEFAULT_MAC_PS_MAX_BUFFER_BYTES).toBe(4 * 1024 * 1024);
+    expect(calls[1]?.file).toBe('/custom/ps');
+
+    const linuxCalls: Array<{ file: string; options: { encoding: 'utf8'; timeout: number; maxBuffer: number } }> = [];
+    const linuxPs = createExecPs({
+      platform: 'linux',
+      timeoutMs: -5,
+      maxBufferBytes: Number.NaN,
+      execFileImpl: async (file, _args, options) => {
+        linuxCalls.push({ file, options });
+        return { stdout: '' };
+      },
+    });
+    await linuxPs('ps', ['-axo', 'pid=,comm=']);
+    expect(linuxCalls[0]).toEqual({
+      file: 'ps',
+      options: {
+        encoding: 'utf8',
+        timeout: DEFAULT_MAC_PS_TIMEOUT_MS,
+        maxBuffer: DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+      },
+    });
+
+    // Duplicate same-client worker PIDs emit only the first valid main PID per client.
+    const dupPs = [
+      '  100 /Applications/zoom.us.app/Contents/Frameworks/zoom.us.app/Contents/MacOS/zoom.us',
+      '  101 /Applications/zoom.us.app/Contents/MacOS/zoom.us',
+      '  109 /Applications/zoom.us.app/Contents/MacOS/zoom.us',
+      '  201 /Applications/Microsoft Teams.app/Contents/MacOS/MSTeams',
+      '  205 /Applications/Microsoft Teams classic.app/Contents/MacOS/Teams',
+      '  301 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '  305 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '    0 /Applications/Slack.app/Contents/MacOS/Slack',
+      '  401 /Applications/Slack.app/Contents/MacOS/Slack',
+      '  409 /Applications/Slack.app/Contents/MacOS/Slack',
+    ].join('\n');
+    expect(selectMacMeetingApps(dupPs)).toEqual([
+      { hwnd: 'mac:101', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Zoom' },
+      { hwnd: 'mac:201', pid: 201, client: 'teams', appName: 'Microsoft Teams', title: 'Microsoft Teams' },
+      { hwnd: 'mac:301', pid: 301, client: 'zalo', appName: 'Zalo', title: 'Zalo' },
+      { hwnd: 'mac:401', pid: 401, client: 'slack', appName: 'Slack', title: 'Slack' },
+    ]);
+
+    // Guards against non-string stdout from execPs or selectMacMeetingApps callers.
+    expect(selectMacMeetingApps(null as unknown as string)).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => ({ stdout: null as unknown as string }),
+      }),
+    ).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => ({ stdout: Buffer.from('101 /Applications/Slack.app/Contents/MacOS/Slack') as unknown as string }),
+      }),
+    ).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => undefined as unknown as { stdout: string },
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -795,11 +887,291 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
       const latestPill = pillUpdates.at(-1);
       expect(latestPill?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
       expect(latestPill?.macAudioSettingsAvailable).toBe(true);
-      expect(pillWindowHeight(latestPill!)).toBe(68 + 64 + 64);
+      expect(latestPill?.audioHealth).toEqual({ app: 'silent', mic: 'active' });
+      expect(pillWindowHeight(latestPill!)).toBe(68 + 28 + 64 + 64);
+
+      // Loopback audio resumes: warning & macOS settings CTA auto-clear within 1 tick and pill shrinks back.
+      h.emitLevels(0.1, 0.1);
+      const recoveredPill = pillUpdates.at(-1);
+      expect(recoveredPill?.warning).toBeNull();
+      expect(recoveredPill?.macAudioSettingsAvailable).toBeUndefined();
+      expect(recoveredPill?.audioHealth).toEqual({ app: 'active', mic: 'active' });
+      expect(pillWindowHeight(recoveredPill!)).toBe(68 + 28);
 
       await controller.stopCapture('user');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('macOS capture hardening (#10600)', () => {
+  it('fails closed in resolveMacHelperPath on invalid resourcesPath, null options, and throwing exists checks', () => {
+    const existsCalls: string[] = [];
+    const trackingExists = (p: string) => {
+      existsCalls.push(p);
+      return true;
+    };
+
+    // Non-object / null options never throw.
+    expect(() => resolveMacHelperPath(null as unknown as undefined)).not.toThrow();
+    expect(() => resolveMacHelperPath('invalid' as unknown as undefined)).not.toThrow();
+
+    // Packaged mode rejects relative, whitespace-only, non-string, NUL-byte, and traversal paths without calling exists.
+    const badPackagedPaths: unknown[] = [
+      '',
+      '   ',
+      null,
+      undefined,
+      123,
+      'relative/Resources',
+      './Resources',
+      '../Resources',
+      '/Applications/Ludy.app/Contents/Resources/../../evil',
+      '/Applications/Ludy.app/Contents/../Resources',
+      '/Applications/Ludy.app/Contents/Resources/..',
+      '/Applications/Ludy.app\0/Contents/Resources',
+      '/Applications/Ludy.app/Contents/Resources\0',
+      '/Applications/Ludy.app/Contents\n/Resources',
+    ];
+    for (const resourcesPath of badPackagedPaths) {
+      expect(
+        resolveMacHelperPath({
+          platform: 'darwin',
+          isPackaged: true,
+          resourcesPath: resourcesPath as string,
+          exists: trackingExists,
+        }),
+      ).toBeNull();
+    }
+    expect(existsCalls).toEqual([]);
+
+    // Segment containing ".." inside a directory name (not a traversal segment) is still accepted.
+    const dottedDir = '/Applications/Ludy..App/Contents/Resources';
+    const expectedDottedPath = join(dottedDir, 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: `  ${dottedDir}  `,
+        exists: (p) => p === expectedDottedPath,
+      }),
+    ).toBe(expectedDottedPath);
+
+    // Non-function exists callback fails closed.
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy.app/Contents/Resources',
+        exists: 'bad' as unknown as (path: string) => boolean,
+      }),
+    ).toBeNull();
+
+    // Packaged mode returns null when exists throws EACCES / ENOTDIR.
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy.app/Contents/Resources',
+        exists: () => {
+          const err = new Error('permission denied') as NodeJS.ErrnoException;
+          err.code = 'EACCES';
+          throw err;
+        },
+      }),
+    ).toBeNull();
+
+    // Dev mode skips candidates where exists throws and resolves the next valid candidate.
+    let devAttempt = 0;
+    const devResolved = resolveMacHelperPath({
+      platform: 'darwin',
+      isPackaged: false,
+      arch: 'arm64',
+      exists: (p) => {
+        devAttempt += 1;
+        if (devAttempt === 1) {
+          const err = new Error('not a directory') as NodeJS.ErrnoException;
+          err.code = 'ENOTDIR';
+          throw err;
+        }
+        return p.replace(/\\/g, '/').endsWith('/apps/desktop/out/native/darwin-arm64/ludy-coreaudio-tap');
+      },
+    });
+    expect(devResolved?.replace(/\\/g, '/')).toMatch(/\/apps\/desktop\/out\/native\/darwin-arm64\/ludy-coreaudio-tap$/);
+
+    // Dev mode returns null cleanly if every candidate throws.
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: false,
+        arch: 'x64',
+        exists: () => {
+          throw new Error('EACCES');
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it('guards parseDarwinMajorMinor and isMacOsCoreAudioSupported against non-strings, trailing delimiters, and 32-bit overflow', () => {
+    expect(parseDarwinMajorMinor(null as unknown as string)).toBeNull();
+    expect(parseDarwinMajorMinor(undefined as unknown as string)).toBeNull();
+    expect(parseDarwinMajorMinor(24 as unknown as string)).toBeNull();
+    expect(parseDarwinMajorMinor({} as unknown as string)).toBeNull();
+    expect(isMacOsCoreAudioSupported(null as unknown as string)).toBe(false);
+    expect(isMacOsCoreAudioSupported(undefined as unknown as string)).toBe(false);
+
+    // Reject trailing bare delimiters and malformed suffixes.
+    for (const malformed of [
+      '23.2.',
+      '23.2-',
+      '23.2.0.',
+      '23.2.0-',
+      '23.2.0-arm64-',
+      '23.2.0-arm64.',
+      '23.2..0',
+      '23.2.-arm64',
+      '23.2.foo',
+      '2147483648.0.0',
+      '23.2147483648.0',
+      '99999999999999999999.2.0',
+    ]) {
+      expect(parseDarwinMajorMinor(malformed)).toBeNull();
+      expect(isMacOsCoreAudioSupported(malformed)).toBe(false);
+    }
+
+    // Accept valid multi-segment, prerelease, and max int32 versions.
+    expect(parseDarwinMajorMinor('23.2.0-beta.1')).toEqual({ major: 23, minor: 2 });
+    expect(parseDarwinMajorMinor('24.0.0.1')).toEqual({ major: 24, minor: 0 });
+    expect(parseDarwinMajorMinor('2147483647.2147483647')).toEqual({ major: 2_147_483_647, minor: 2_147_483_647 });
+    expect(isMacOsCoreAudioSupported('23.2.0-beta.1')).toBe(true);
+  });
+
+  it('enforces 32-bit pid_t bounds, rejects control chars, and excludes macOS helper sub-bundles case-insensitively', () => {
+    expect(MAX_MAC_PID).toBe(2_147_483_647);
+    expect(classifyMacMeetingProcess(MAX_MAC_PID, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toEqual({
+      hwnd: `mac:${MAX_MAC_PID}`,
+      pid: MAX_MAC_PID,
+      client: 'zalo',
+      appName: 'Zalo',
+      title: 'Zalo',
+    });
+
+    // Overflowing and non-integer PIDs fail closed.
+    expect(classifyMacMeetingProcess(MAX_MAC_PID + 1, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toBeNull();
+    expect(classifyMacMeetingProcess(Number.MAX_SAFE_INTEGER, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toBeNull();
+    expect(classifyMacMeetingProcess(1.5, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toBeNull();
+    expect(classifyMacMeetingProcess(Number.NaN, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toBeNull();
+    expect(classifyMacMeetingProcess(Number.POSITIVE_INFINITY, '/Applications/Zalo.app/Contents/MacOS/Zalo')).toBeNull();
+
+    // Non-string comm and ASCII control / NUL characters fail closed.
+    expect(classifyMacMeetingProcess(101, null as unknown as string)).toBeNull();
+    expect(classifyMacMeetingProcess(101, undefined as unknown as string)).toBeNull();
+    expect(classifyMacMeetingProcess(101, 123 as unknown as string)).toBeNull();
+    expect(classifyMacMeetingProcess(101, '/Applications/Zalo.app/Contents/MacOS/Zalo\0')).toBeNull();
+    expect(classifyMacMeetingProcess(101, '/Applications/Zalo.app/Contents/MacOS/Zalo\n')).toBeNull();
+    expect(classifyMacMeetingProcess(101, '/Applications/Zalo.app/Contents/MacOS/Zalo\t')).toBeNull();
+    expect(classifyMacMeetingProcess(101, '/Applications/Zalo.app/Contents/MacOS/Zalo\x1b')).toBeNull();
+    expect(classifyMacMeetingProcess(101, '/Applications/Zalo.app/Contents/MacOS/Zalo\x7f')).toBeNull();
+
+    // Case-insensitive helper/renderer/XPC/plugin/login-item exclusions.
+    for (const helperPath of [
+      '/Applications/Zalo.app/CONTENTS/FRAMEWORKS/Zalo.app/Contents/MacOS/Zalo',
+      '/Applications/Slack.app/Contents/Helpers/Slack',
+      '/Applications/Slack.app/CONTENTS/HELPERS/Slack.app/Contents/MacOS/Slack',
+      '/Applications/Microsoft Teams.app/Contents/XPCServices/MSTeams.xpc/Contents/MacOS/MSTeams',
+      '/Applications/zoom.us.app/Contents/PlugIns/zoom.us',
+      '/Applications/Slack.app/Contents/Library/LoginItems/Slack.app/Contents/MacOS/Slack',
+      '/Applications/Zalo.app/CONTENTS/LIBRARY/LOGINITEMS/Zalo',
+    ]) {
+      expect(classifyMacMeetingProcess(500, helperPath)).toBeNull();
+    }
+  });
+
+  it('prefers .app/Contents/MacOS/ bundle executables over earlier non-bundle binaries while preserving bare-comm fallback', () => {
+    const mixedPs = [
+      '  2147483648 /Applications/zoom.us.app/Contents/MacOS/zoom.us',
+      '  100 /tmp/zalo',
+      '  101 /usr/local/bin/slack',
+      '  102 /Applications/Zalo.app/CONTENTS/FRAMEWORKS/Zalo.app/Contents/MacOS/Zalo',
+      '  200 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '  201 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '  300 /Applications/Slack.APP/CONTENTS/MACOS/Slack',
+      '  301 /usr/local/bin/slack',
+      '  400 msteams',
+    ].join('\n');
+
+    expect(selectMacMeetingApps(mixedPs)).toEqual([
+      { hwnd: 'mac:200', pid: 200, client: 'zalo', appName: 'Zalo', title: 'Zalo' },
+      { hwnd: 'mac:300', pid: 300, client: 'slack', appName: 'Slack', title: 'Slack' },
+      { hwnd: 'mac:400', pid: 400, client: 'teams', appName: 'Microsoft Teams', title: 'Microsoft Teams' },
+    ]);
+
+    // When no .app/Contents/MacOS/ bundle exists, deterministic first bare/non-bundle match is preserved.
+    const bareOnlyPs = [
+      '  150 zalo',
+      '  151 /tmp/zalo',
+      '  160 /usr/local/bin/slack',
+      '  161 slack',
+    ].join('\n');
+    expect(selectMacMeetingApps(bareOnlyPs)).toEqual([
+      { hwnd: 'mac:150', pid: 150, client: 'zalo', appName: 'Zalo', title: 'Zalo' },
+      { hwnd: 'mac:160', pid: 160, client: 'slack', appName: 'Slack', title: 'Slack' },
+    ]);
+
+    // Spoofed/relative/nested ".app/Contents/MacOS/" paths do not shadow a real app bundle executable.
+    const spoofedBundlePs = [
+      '  170 /tmp/.app/Contents/MacOS/Zalo',
+      '  171 Zalo.app/Contents/MacOS/Zalo',
+      '  172 /Applications/Zalo.app/Contents/MacOS/sub/Zalo',
+      '  173 /Applications/Zalo.app/Contents/MacOS/Zalo',
+    ].join('\n');
+    expect(selectMacMeetingApps(spoofedBundlePs)).toEqual([
+      { hwnd: 'mac:173', pid: 173, client: 'zalo', appName: 'Zalo', title: 'Zalo' },
+    ]);
+  });
+
+  it('caps createExecPs maxBufferBytes and guards createExecPs and listMacMeetingApps on non-object options and non-darwin defaults', async () => {
+    expect(MAX_MAC_PS_MAX_BUFFER_BYTES).toBe(16 * 1024 * 1024);
+
+    const seenOpts: Array<{ encoding: 'utf8'; timeout: number; maxBuffer: number }> = [];
+    const cappedPs = createExecPs({
+      platform: 'darwin',
+      timeoutMs: 1e15,
+      maxBufferBytes: 1e15,
+      execFileImpl: async (_file, _args, opts) => {
+        seenOpts.push(opts);
+        return { stdout: '' };
+      },
+    });
+    await cappedPs('ps', ['-axo', 'pid=,comm=']);
+    expect(seenOpts[0]).toEqual({
+      encoding: 'utf8',
+      timeout: 2_147_483_647,
+      maxBuffer: MAX_MAC_PS_MAX_BUFFER_BYTES,
+    });
+
+    // Non-object options never throw in createExecPs or listMacMeetingApps.
+    expect(() => createExecPs(null as unknown as undefined)).not.toThrow();
+    expect(() => createExecPs('invalid' as unknown as undefined)).not.toThrow();
+    expect(Array.isArray(await listMacMeetingApps(null as unknown as undefined))).toBe(true);
+    expect(Array.isArray(await listMacMeetingApps('invalid' as unknown as undefined))).toBe(true);
+
+    // Without injected execPs, non-darwin platforms short-circuit immediately to [].
+    expect(await listMacMeetingApps({ platform: 'linux' })).toEqual([]);
+    expect(await listMacMeetingApps({ platform: 'win32' })).toEqual([]);
+    expect(await listMacMeetingApps({ execPs: 'invalid' as unknown as never, platform: 'darwin' })).toEqual([]);
+
+    // Injected execPs still runs on non-darwin platforms (e.g. Linux CI).
+    let injectedCalls = 0;
+    const fromInjected = await listMacMeetingApps({
+      platform: 'linux',
+      execPs: async () => {
+        injectedCalls += 1;
+        return { stdout: '  42 /Applications/Zalo.app/Contents/MacOS/Zalo' };
+      },
+    });
+    expect(injectedCalls).toBe(1);
+    expect(fromInjected).toEqual([{ hwnd: 'mac:42', pid: 42, client: 'zalo', appName: 'Zalo', title: 'Zalo' }]);
   });
 });

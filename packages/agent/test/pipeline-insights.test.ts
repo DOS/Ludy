@@ -42,6 +42,11 @@ describe('crm.pipeline_insights', () => {
     expect(prompt).toContain('last 90 days');
     expect(prompt).toContain('Win rate: 50%');
     expect(prompt).toContain('- price: count=1, share=50%');
+
+    const usdPrompt = pipelineInsightsPrompt({ ...BASE_INPUT, currency: 'USD' });
+    expect(usdPrompt).toContain('(11500001 USD)');
+    expect(usdPrompt).toContain('amount=1500000 USD');
+    expect(usdPrompt).not.toContain('VND');
   });
 
   it('accepts clean Vietnamese summary & takeaways with qualitative text or grounded figures', () => {

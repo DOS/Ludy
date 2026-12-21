@@ -21,6 +21,7 @@ export function PhoneHeader({
   onOpenPalette,
   onOpenVy,
   vyOpen = false,
+  hideVyTrigger = false,
   gmName,
   quickCreateItems,
   onOpenQuickCapture,
@@ -34,6 +35,7 @@ export function PhoneHeader({
   onOpenPalette: () => void;
   onOpenVy?: (() => void) | undefined;
   vyOpen?: boolean | undefined;
+  hideVyTrigger?: boolean | undefined;
   gmName?: string | undefined;
   quickCreateItems?: readonly QuickCreateItem[] | undefined;
   onOpenQuickCapture?: (() => void) | undefined;
@@ -54,9 +56,9 @@ export function PhoneHeader({
       </button>
       {slug && (
         <Link
-          to="/$slug/overview"
+          to="/$slug/vy"
           params={{ slug }}
-          aria-label={`${brandName()}, ${t('overview')}`}
+          aria-label={`${brandName()}, ${gmName ?? COWORKER_ROSTER.gm}`}
           data-testid="phone-home-link"
           className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-1 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
@@ -82,7 +84,7 @@ export function PhoneHeader({
           {slug ? brandName() : <Logo />}
         </span>
       )}
-      {slug && onOpenVy && (
+      {slug && onOpenVy && !hideVyTrigger && (
         <button
           type="button"
           onClick={onOpenVy}

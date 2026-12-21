@@ -202,6 +202,21 @@ export function buildPdfSealFields(pageCount: number, rows: readonly SignFieldFo
         });
         break;
       }
+      case 'image': {
+        if (!f.signature_png_base64) {
+          throw new Error(`Image field ${f.id} requires signature_png_base64 before sealing`);
+        }
+        out.push({
+          type: 'image',
+          page: f.page_number,
+          xNorm,
+          yNorm,
+          wNorm,
+          hNorm,
+          imagePngBase64: f.signature_png_base64,
+        });
+        break;
+      }
       case 'initials': {
         if (!f.signature_png_base64 && f.value_text === null) {
           throw new Error(`Initials field ${f.id} requires image or text before sealing`);

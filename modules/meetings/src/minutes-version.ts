@@ -11,24 +11,225 @@
 // The audit row carries ids, the language and counts, never a word of either text.
 import { sql } from 'kysely';
 import {
+  INVISIBLE_PATTERN,
+  ITEMS_PER_MEETING_MAX,
   hasLink,
   zMeetingRef,
   zMinutesVersionPublish,
   zMinutesVersionPublished,
+  zMinutesVersionSegments,
   zMinutesVersionUnpublish,
   zMinutesVersionUnpublished,
   zMinutesVersions,
+  zTranslationTarget,
+  type MeetingLanguage,
+  type MinutesVersionSegment,
   type MinutesVersions,
   type TranslationTarget,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { recorderMeeting } from './results.ts';
-import { readTranslationSource } from './translate-run.ts';
-import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { sourceSegments } from './minutes-segments.ts';
+import { dayText, vnDay } from './retention.ts';
+import { targetFor, translationHash } from './translate-run.ts';
+import { ROLES, lockMeeting, userOf } from './transcript.ts';
 
 // The most a version's segments may hold, in UTF-8 bytes of their JSON (the table allows 400000 bytes of jsonb).
 const VERSION_BYTES_MAX = 300_000;
+/** Defensive upper bound on minutes_version rows read per meeting (at most 5 languages exist in the schema). */
+export const MINUTES_VERSIONS_READ_LIMIT = 16;
+const MINUTES_VERSIONS_MAX = 5;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = (what: string) => new DomainError('FORBIDDEN', 403, `Only the meeting recorder can ${what}`);
 const notPublished = () => new DomainError('MINUTES_NOT_PUBLISHED', 409, 'The minutes are not published, so there is nothing to put a second version beside');
+
+// Zero-width, invisible, bidi, format, and Unicode tag characters that could split a URL, email, or phone number
+// to evade CONTACT_ADDED or INVENTED_NUMBER checks. U+034F (combining grapheme joiner) is kept as a standalone
+// alternation to avoid misleading-character-class lint warnings.
+const INVISIBLE_GUARD_RE = /(?:\u034f|[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}])/gu;
+
+// Disallowed C0/C1 control, zero-width, invisible, bidi, format, and Unicode tag characters in published segment text.
+// Preserves \t (U+0009), \n (U+000A), and \r (U+000D) for multi-line summary formatting.
+const DISALLOWED_SEGMENT_CHARS = new RegExp(
+  INVISIBLE_PATTERN.replace('\\u0000-\\u001f', '\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f'),
+  'u',
+);
+
+function isValidDate(value: Date): boolean {
+  if (!(value instanceof Date)) return false;
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidDate(ctx.now) ? ctx.now : new Date();
+}
+
+/** Strips zero-width, invisible, bidi, format, and Unicode tag characters for an additional contact/number guard pass. */
+export function stripInvisibleForGuard(text: string): string {
+  return text.replace(INVISIBLE_GUARD_RE, '');
+}
+
+/** Returns true when `text` contains an unpaired UTF-16 high or low surrogate code unit. */
+export function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Validates segment text before persisting or serving JSONB: rejects lone UTF-16 surrogates and disallowed control/bidi/tag characters. */
+export function segmentTextHygieneProblem(text: string): 'LONE_SURROGATE' | 'DISALLOWED_CONTROL' | null {
+  if (hasLoneSurrogate(text)) return 'LONE_SURROGATE';
+  if (DISALLOWED_SEGMENT_CHARS.test(text)) return 'DISALLOWED_CONTROL';
+  return null;
+}
+
+/** Formats a stored published_at timestamp (Date or ISO string) safely, falling back to `fallback` on invalid values. */
+export function formatPublishedAt(value: unknown, fallback: Date): string {
+  if (value instanceof Date) {
+    return isValidDate(value) ? value.toISOString() : fallback.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed !== '') {
+      const parsed = new Date(trimmed);
+      if (isValidDate(parsed)) return parsed.toISOString();
+    }
+  }
+  return fallback.toISOString();
+}
+
+/** Defensively parses and validates a stored minutes_version.body payload (array or JSON string), returning null when malformed. */
+export function normalizeStoredSegments(body: unknown): MinutesVersionSegment[] | null {
+  let raw: unknown = body;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(raw)) return null;
+  const parsed = zMinutesVersionSegments.safeParse(raw);
+  if (!parsed.success) return null;
+  for (const segment of parsed.data) {
+    if (segmentTextHygieneProblem(segment.text) !== null) return null;
+  }
+  return parsed.data;
+}
+
+export interface MinutesVersionMeetingRow {
+  id: string;
+  recorder_user_id: string;
+  language: MeetingLanguage;
+}
+
+/**
+ * Loads meeting metadata (id, recorder_user_id, language, text_retention_date) in a single tenant-scoped query
+ * under caller RLS without acquiring row locks, failing closed with 404 MEETING_NOT_FOUND when unreadable,
+ * deleted, or past its text retention date relative to `now`.
+ */
+export async function readMinutesVersionMeeting(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined },
+  meetingId: string,
+  now: Date = clockNow(ctx),
+): Promise<MinutesVersionMeetingRow> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', 'language', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(now))) {
+    throw notFound();
+  }
+  return {
+    id: meeting.id,
+    recorder_user_id: meeting.recorder_user_id,
+    language: meeting.language === 'en' ? 'en' : 'vi',
+  };
+}
+
+/**
+ * Acquires the meeting row lock (`FOR NO KEY UPDATE`) BEFORE checking recorder ownership and `ctx.now` retention
+ * so concurrent recorder transfer, meeting deletion, or retention expiry cannot race past pre-lock checks.
+ */
+async function lockRecorderMeeting(
+  ctx: CommandContext,
+  meetingId: string,
+  what: string,
+  now: Date,
+): Promise<{ userId: string; meeting: MinutesVersionMeetingRow }> {
+  const userId = userOf(ctx.actor);
+  try {
+    await lockMeeting(ctx.trx, ctx.orgId, meetingId);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+      // FOR NO KEY UPDATE evaluates meeting_update RLS (recorder_user_id = ctx_user_id()).
+      // Distinguish a non-recorder reader or a concurrent recorder transfer on a still-readable,
+      // unexpired meeting (403 FORBIDDEN) from an unreadable, deleted, or expired meeting (404).
+      const readable = await readMinutesVersionMeeting(ctx, meetingId, now);
+      if (readable.recorder_user_id !== userId) throw recorderOnly(what);
+    }
+    throw error;
+  }
+  const meeting = await readMinutesVersionMeeting(ctx, meetingId, now);
+  if (meeting.recorder_user_id !== userId) throw recorderOnly(what);
+  return { userId, meeting };
+}
+
+/**
+ * Reads the published original segments (summary, decisions, action items) under the held meeting lock,
+ * avoiding redundant meeting lookups and wall-clock retention checks.
+ */
+async function readPublishedSource(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  language: MeetingLanguage,
+  requested: TranslationTarget,
+): Promise<{ to: TranslationTarget; hash: string; segments: Array<{ key: string; text: string }> }> {
+  const result = await trx
+    .selectFrom('ludy_meetings.meeting_result')
+    .select(['summary', 'decisions'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'published')
+    .executeTakeFirst();
+  const items = await trx
+    .selectFrom('ludy_meetings.action_item')
+    .select(['id', 'title'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'published')
+    .orderBy('transcript_seconds')
+    .orderBy('created_at')
+    .orderBy('id')
+    .limit(ITEMS_PER_MEETING_MAX + 1)
+    .execute();
+  if (items.length > ITEMS_PER_MEETING_MAX) {
+    throw new DomainError('TOO_MANY_ITEMS', 422, 'A meeting holds at most 100 action items');
+  }
+  const segments = sourceSegments(result, items);
+  if (segments.length === 0) throw notPublished();
+  const to = targetFor(language, requested);
+  return { to, hash: translationHash(segments), segments };
+}
 
 /**
  * The keys of the published original that a version does not hold, in the original's order (empty when the version is whole). A version is a second-language copy of the WHOLE shared minutes: one that
@@ -39,12 +240,14 @@ export function missingVersionKeys(original: ReadonlyArray<{ key: string }>, hel
 }
 
 /** The refusal for a version that lacks a segment of the published original: names how many and the first one (a key is an id or a place, never text), and what to do. */
-export const versionIncomplete = (missing: readonly string[], status: 409 | 422): DomainError =>
-  new DomainError(
-    'MINUTES_VERSION_INCOMPLETE',
-    status,
-    `The translated minutes miss ${missing.length} part${missing.length === 1 ? '' : 's'} of the published minutes (first: ${missing[0] ?? ''}); translate and publish the whole text again`,
-  );
+export const versionIncomplete = (missing: readonly string[], status: 409 | 422): DomainError => {
+  const first = missing[0];
+  const message =
+    missing.length === 0 || !first
+      ? 'The translated minutes do not match all parts of the published minutes; translate and publish the whole text again'
+      : `The translated minutes miss ${missing.length} part${missing.length === 1 ? '' : 's'} of the published minutes (first: ${first}); translate and publish the whole text again`;
+  return new DomainError('MINUTES_VERSION_INCOMPLETE', status, message);
+};
 
 // The ways to reach someone that a text writes, each one named, not only the kinds: a version may hold an address, a link or a number that identifies someone (a phone number, a tax code, an ID,
 // an account: 8 digits or more) only if THE ORIGINAL holds that very one. A kind-by-kind check ("the original has an address, so any address may be written") would let the recorder put another
@@ -148,7 +351,13 @@ function problemOf(was: string, now: string): 'INVENTED_NUMBER' | 'CONTACT_ADDED
 
 /** What code finds wrong with a segment's reviewed text against the original it is beside: a figure, link, address or number that identifies someone that the original does not hold. Null when nothing. */
 export function versionTextProblem(original: string, text: string): 'INVENTED_NUMBER' | 'CONTACT_ADDED' | null {
-  return problemOf(original, text) ?? problemOf(original.normalize('NFKC'), text.normalize('NFKC'));
+  const originalNfkc = original.normalize('NFKC');
+  const textNfkc = text.normalize('NFKC');
+  return (
+    problemOf(original, text) ??
+    problemOf(originalNfkc, textNfkc) ??
+    problemOf(stripInvisibleForGuard(originalNfkc), stripInvisibleForGuard(textNfkc))
+  );
 }
 
 export const minutesVersionPublish = defineCommand({
@@ -159,14 +368,12 @@ export const minutesVersionPublish = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    const { userId } = await recorderMeeting(ctx, input.meetingId, 'publish a translated version of its minutes');
-    // The meeting row is held first, in the order the publish of a result and the erasure take, so this and a republish or a redaction of the original are one after the other.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    // Lock the meeting row first (in the order the publish of a result and the erasure take), then check recorder ownership
+    // and retention against ctx.now under the lock so concurrent recorder transfer, deletion, or expiry cannot race past.
+    const { userId, meeting } = await lockRecorderMeeting(ctx, input.meetingId, 'publish a translated version of its minutes', now);
     // The published original as the recorder reads it now (the published stage, so a draft is never what a version sits beside), in the meeting's own language.
-    const source = await readTranslationSource(ctx.trx, ctx.orgId, userId, input.meetingId, 'published', input.language).catch((error: unknown) => {
-      if (error instanceof DomainError && (error.code === 'TRANSLATION_NOT_FOUND' || error.code === 'TRANSLATION_NOTHING')) throw notPublished();
-      throw error;
-    });
+    const source = await readPublishedSource(ctx.trx, ctx.orgId, input.meetingId, meeting.language, input.language);
     const to: TranslationTarget = source.to;
     if (source.hash !== input.hash) throw new DomainError('MINUTES_VERSION_STALE', 409, 'The published minutes changed while the version was reviewed; translate and review again');
     // The segments are the original's, once each, in the original's order: a key the original does not have is a text with nothing to sit beside.
@@ -177,6 +384,14 @@ export const minutesVersionPublish = defineCommand({
       const at = order.get(segment.key);
       if (at === undefined || at <= last) throw new DomainError('MINUTES_VERSION_SEGMENTS_INVALID', 422, 'A segment is not one of the published minutes, or is listed twice or out of order');
       last = at;
+      const hygieneProblem = segmentTextHygieneProblem(segment.text);
+      if (hygieneProblem !== null) {
+        throw new DomainError(
+          'MINUTES_VERSION_TEXT_REJECTED',
+          422,
+          `The text of segment ${segment.key} contains disallowed control, bidi, or malformed Unicode characters (${hygieneProblem})`,
+        );
+      }
       const problem = versionTextProblem(originalOf.get(segment.key) as string, segment.text);
       if (problem !== null) throw new DomainError('MINUTES_VERSION_TEXT_REJECTED', 422, `The text of segment ${segment.key} adds a figure or a contact that the original does not have (${problem})`);
     }
@@ -197,6 +412,7 @@ export const minutesVersionPublish = defineCommand({
         body: sql`${JSON.stringify(input.segments)}::jsonb`,
         published_by: userId,
         source_run_id: input.runId ?? null,
+        published_at: now,
       })
       .execute();
     ctx.audit({ meetingId: input.meetingId, language: to, segments: input.segments.length, runId: input.runId ?? null });
@@ -212,8 +428,8 @@ export const minutesVersionUnpublish = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    await recorderMeeting(ctx, input.meetingId, 'take down a translated version of its minutes');
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const now = clockNow(ctx);
+    await lockRecorderMeeting(ctx, input.meetingId, 'take down a translated version of its minutes', now);
     const res = await ctx.trx.deleteFrom('ludy_meetings.minutes_version').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('language', '=', input.language).executeTakeFirst();
     const removed = Number(res.numDeletedRows ?? 0) > 0;
     ctx.audit({ meetingId: input.meetingId, language: input.language, removed });
@@ -230,19 +446,35 @@ export const minutesVersionGet = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MinutesVersions> => {
     userOf(ctx.actor);
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const meeting = await ctx.trx.selectFrom('ludy_meetings.meeting').select('language').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirstOrThrow();
+    const now = clockNow(ctx);
+    const meeting = await readMinutesVersionMeeting(ctx, input.meetingId, now);
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.minutes_version')
       .select(['language', 'body', 'published_at'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .orderBy('language')
+      .limit(MINUTES_VERSIONS_READ_LIMIT)
       .execute();
+    const seenLanguages = new Set<TranslationTarget>();
+    const versions: MinutesVersions['versions'] = [];
+    for (const r of rows) {
+      const lang = zTranslationTarget.safeParse(r.language);
+      if (!lang.success || seenLanguages.has(lang.data)) continue;
+      const segments = normalizeStoredSegments(r.body);
+      if (segments === null) continue;
+      seenLanguages.add(lang.data);
+      versions.push({
+        language: lang.data,
+        publishedAt: formatPublishedAt(r.published_at, now),
+        segments,
+      });
+      if (versions.length >= MINUTES_VERSIONS_MAX) break;
+    }
     return zMinutesVersions.parse({
       meetingId: input.meetingId,
       from: meeting.language,
-      versions: rows.map((r) => ({ language: r.language, publishedAt: r.published_at.toISOString(), segments: r.body })),
+      versions,
     });
   },
 });

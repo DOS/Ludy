@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E suite for Wave 19A Slice 3 (#8703, Refs #8697):
-//   - Intake Forms v2: Custom Questions Builder -> Create -> Copy Embed Snippet -> In-Place Edit (same token)
+//   - Intake Forms v2: Custom Questions Builder -> Create -> Standalone Policy Note -> In-Place Edit (same token)
 //   - Public Intake Form (/-/intake/:token): custom question validation & submission -> Triage customAnswers display
 //   - Public Client Portal v2 (/-/portal/:token): Milestone Progress Overview Strip, milestone filter chips,
 //     and per-deliverable Latest Client Verdict badge
@@ -126,7 +126,7 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await editDialog1.getByRole('button', { name: 'Lưu thay đổi', exact: true }).click();
   await expect(editDialog1).toBeHidden();
 
-  // 2) Open Portal tab: create Intake Form with custom questions -> inspect embed snippet -> edit in place
+  // 2) Open Portal tab: create Intake Form with custom questions -> verify standalone policy note -> edit in place
   await page.getByTestId('project-tabs-more-trigger').click();
   await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
@@ -153,10 +153,10 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
 
   const intakeUrl = await intakeDialog.getByTestId('intake-created-url-input').inputValue();
   expect(intakeUrl).toContain('/-/intake/');
-  const embedSnippet = await intakeDialog.getByTestId('intake-created-embed-input').inputValue();
-  expect(embedSnippet).toContain('<iframe src="');
-  expect(embedSnippet).toContain(intakeUrl);
-  expect(embedSnippet).toContain('width="100%" height="640" style="border:0"></iframe>');
+  await expect(intakeDialog.getByTestId('intake-standalone-policy-note')).toBeVisible();
+  await expect(intakeDialog.getByTestId('intake-created-embed-input')).toHaveCount(0);
+  await expect(intakeDialog.getByTestId('intake-created-copy-embed-btn')).toHaveCount(0);
+  await expect(intakeDialog.locator('[data-testid^="intake-form-copy-embed-"]')).toHaveCount(0);
 
   // Edit the newly created intake form in place (token MUST stay valid!)
   await intakeDialog.locator('[data-testid^="intake-form-edit-"]').first().click();

@@ -11,6 +11,7 @@
 // store (local disk, or R2 with S3_VERSIONING=off) keeps the resumable byte upload (upload_type=resumable, #772, #2201)
 // so Ludy verifies and uploads the bytes once instead of streaming and hashing up to 100 MB only for Meta to fetch it again.
 import { createHash } from 'node:crypto';
+import { closeMediaStream, type MediaStream } from './media-stream.ts';
 import type {
   CommentInput,
   CommentResult,
@@ -332,9 +333,18 @@ export class InstagramPublisher implements Publisher {
     // again right before container create (#5847) so a slow video read cannot leave cover_url with an expired URL.
     const coverUrl = coverImage ? await input.mediaUrl(coverImage.fileId).catch(() => null) : null;
     if (coverImage && !coverUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
-    // Read before anything is created: a file that cannot be read posts nothing.
-    const bytes = uploaded ? await input.readMedia((media[0] as { fileId: string }).fileId).catch(() => null) : null;
-    if (uploaded && !bytes) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
+    // Read/open before anything is created: a file that cannot be read posts nothing.
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
+    if (uploaded) {
+      const videoFileId = (media[0] as { fileId: string }).fileId;
+      if (input.openMedia) {
+        stream = await input.openMedia(videoFileId).catch(() => null);
+      } else {
+        bytes = await input.readMedia(videoFileId).catch(() => null);
+      }
+      if (!stream && !bytes) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
+    }
     const source = (video: boolean) => (uploaded ? { upload_type: 'resumable' } : video ? { video_url: first as string } : { image_url: first as string });
     const caption = story ? '' : captionOf(input.content);
     const collaborators = story ? [] : peopleOf(input.settings, 'collaborators', 3);
@@ -362,11 +372,17 @@ export class InstagramPublisher implements Publisher {
         container = await this.create(input.externalAccountId, s.accessToken, { media_type: 'CAROUSEL', children: children.join(','), caption, ...collaboratorsForm(collaborators) });
       }
       // The bytes, to the container just made; still invisible, so a failed upload posted nothing.
-      if (uploaded && bytes) await this.graph.uploadInstagram(container, s.accessToken, bytes, UPLOAD_MS);
+      if (uploaded && stream) {
+        await this.graph.uploadInstagramStream(container, s.accessToken, stream.size, stream.chunks, UPLOAD_MS);
+      } else if (uploaded && bytes) {
+        await this.graph.uploadInstagram(container, s.accessToken, bytes, UPLOAD_MS);
+      }
     } catch (error) {
       if (error instanceof NoUrl) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_URL_UNAVAILABLE' };
       const result = graphPublishResult(error);
       return result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) };
+    } finally {
+      await closeMediaStream(stream);
     }
     const deadline = Date.now() + this.waitMs;
     for (;;) {

@@ -408,28 +408,48 @@ export async function computeDepartmentCostSummary(
     employments.map((e) => [e.id, normalizePayFunction(e.pay_function)]),
   );
 
-  // Approved business trip expenses in [fromMonth..toMonth] for this legal entity.
+  // Approved business trip & non-trip staff expenses in [fromMonth..toMonth] for this legal entity.
   // Note: payroll_line.gross and payroll_line.employer_cost exclude non-taxable expenseReimbursement,
-  // so counting approved business_trip_expense rows once never double-counts payroll lines.
+  // so counting approved business_trip_expense and staff_expense_claim rows once never double-counts payroll lines.
   const rangeStart = monthStart(fromMonth);
   const rangeEnd = monthEnd(toMonth);
-  const approvedExpenses = await ctx.trx
-    .selectFrom('ludy_hr.business_trip_expense')
-    .select(['employee_id', 'department_id', 'amount', 'expense_on', 'settlement_month'])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity.id)
-    .where('status', '=', 'approved')
-    .where((eb) =>
-      eb.or([
-        eb.and([eb('settlement_month', '>=', fromMonth), eb('settlement_month', '<=', toMonth)]),
-        eb.and([
-          eb('settlement_month', 'is', null),
-          eb('expense_on', '>=', rangeStart),
-          eb('expense_on', '<=', rangeEnd),
+  const [approvedTripExpenses, approvedStaffExpenses] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.business_trip_expense')
+      .select(['employee_id', 'department_id', 'amount', 'expense_on', 'settlement_month'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity.id)
+      .where('status', '=', 'approved')
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('settlement_month', '>=', fromMonth), eb('settlement_month', '<=', toMonth)]),
+          eb.and([
+            eb('settlement_month', 'is', null),
+            eb('expense_on', '>=', rangeStart),
+            eb('expense_on', '<=', rangeEnd),
+          ]),
         ]),
-      ]),
-    )
-    .execute();
+      )
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['employee_id', 'department_id', 'amount', 'expense_on', 'settlement_month'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity.id)
+      .where('status', '=', 'approved')
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('settlement_month', '>=', fromMonth), eb('settlement_month', '<=', toMonth)]),
+          eb.and([
+            eb('settlement_month', 'is', null),
+            eb('expense_on', '>=', rangeStart),
+            eb('expense_on', '<=', rangeEnd),
+          ]),
+        ]),
+      )
+      .execute(),
+  ]);
+  const approvedExpenses = [...approvedTripExpenses, ...approvedStaffExpenses];
 
   const deptAccMap = new Map<string, DeptAccumulator>();
   const getDeptAcc = (deptKey: string): DeptAccumulator => {

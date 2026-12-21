@@ -19,13 +19,29 @@ export const NOTIFICATION_KINDS = {
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
   ads: ['kernel.channel_expired'],
   // A project weekly status mailed to members (#2609), a member notice fired by a project automation rule (#7592),
-  // and async project comms mentions/replies (Wave 15G, #7718).
-  projects: ['projects.weekly_status', 'projects.automation_alert', 'projects.comms_mention', 'projects.comms_reply'],
+  // async project comms mentions/replies (Wave 15G, #7718), subcontractor work-order submissions (#11125),
+  // and overdue client-portal approval reminders queued for human review (#11180).
+  projects: [
+    'projects.weekly_status',
+    'projects.automation_alert',
+    'projects.comms_mention',
+    'projects.comms_reply',
+    'projects.work_order_submitted',
+    'projects.portal_reminder_pending',
+  ],
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
   // Pre-send internal approval workflow notices for eSign (#6346, #6347): zero free-text detail ({ round }).
   sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested', 'sign.scheduled_send_failed'],
+  // Stage 37 S37-1 (#9727): strictly content-free PDPL-safe native HR notifications (zero VND amounts, zero PII).
+  hr: [
+    'hr.approval_waiting',
+    'hr.attendance_reminder',
+    'hr.timesheet_published',
+    'hr.shift_published',
+    'hr.payslip_published',
+  ],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
 
@@ -48,6 +64,7 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.coworker_provision_stuck',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
+  'email.api_guard_paused',
   'email.domain_failing',
   // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
   'finance.bank_number_changed',
@@ -141,11 +158,14 @@ export type ProjectAutomationAlertTriggerKey =
   | 'triage_received'
   | 'cycle_completed'
   | 'task_overdue'
+  | 'task_due_soon'
+  | 'custom_field_changed'
   | 'meeting_minutes_published'
   | 'meeting_action_item_overdue'
   | 'goal_health_changed'
   | 'cycle_started'
-  | 'milestone_completed';
+  | 'milestone_completed'
+  | 'budget_threshold_crossed';
 
 export function projectAutomationTriggerKey(triggerEvent: string | undefined): ProjectAutomationAlertTriggerKey | 'other' {
   if (!triggerEvent || !(PROJECT_AUTOMATION_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)) return 'other';
@@ -178,7 +198,12 @@ export type NotificationTarget =
   | { to: 'agents' }
   | { to: 'aiConnections' }
   | { to: 'signEnvelope'; id: string }
-  | { to: 'signEnvelopes' };
+  | { to: 'signEnvelopes' }
+  | { to: 'hrApprovals' }
+  | { to: 'hrCheckin' }
+  | { to: 'hrTimesheet'; timesheetPeriodId?: string }
+  | { to: 'hrShifts' }
+  | { to: 'hrPayslips'; runId?: string };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
@@ -257,6 +282,12 @@ export function notificationTarget(item: {
       }
       return { to: 'projects' };
     }
+    // Public subcontractor work-order submission (#11125) and overdue portal reminder queue (#11180) open the project.
+    case 'projects.work_order_submitted':
+    case 'projects.portal_reminder_pending': {
+      const projectId = item.detail.projectId || item.subjectId || null;
+      return projectId ? { to: 'project', id: projectId } : { to: 'projects' };
+    }
     // The previous meeting, where its items are listed (a person who read it can open it; the notice was only sent to one who can).
     case 'meetings.series_open_items':
     // The meeting whose draft is ready: the recorder's own, opened where the draft is reviewed.
@@ -285,6 +316,7 @@ export function notificationTarget(item: {
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
     case 'email.guard_paused':
+    case 'email.api_guard_paused':
     case 'email.domain_failing':
       return { to: 'email' };
     case 'crm.zns_cap_reached':
@@ -294,6 +326,16 @@ export function notificationTarget(item: {
     case 'sign.approval_changes_requested':
     case 'sign.scheduled_send_failed':
       return item.subjectId ? { to: 'signEnvelope', id: item.subjectId } : { to: 'signEnvelopes' };
+    case 'hr.approval_waiting':
+      return { to: 'hrApprovals' };
+    case 'hr.attendance_reminder':
+      return { to: 'hrCheckin' };
+    case 'hr.timesheet_published':
+      return item.subjectId ? { to: 'hrTimesheet', timesheetPeriodId: item.subjectId } : { to: 'hrTimesheet' };
+    case 'hr.shift_published':
+      return { to: 'hrShifts' };
+    case 'hr.payslip_published':
+      return item.subjectId ? { to: 'hrPayslips', runId: item.subjectId } : { to: 'hrPayslips' };
     default:
       return null;
   }
@@ -375,7 +417,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
 const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
-const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.domain_failing']);
+const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.api_guard_paused', 'email.domain_failing']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */

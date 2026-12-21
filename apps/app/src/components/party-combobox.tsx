@@ -83,7 +83,7 @@ export function PartyCombobox({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       move(-1);
-    } else if (event.key === 'Enter' && open && !event.metaKey && !event.ctrlKey) {
+    } else if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && open && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       const option = options[active];
       if (option) pick(option);

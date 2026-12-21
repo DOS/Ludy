@@ -149,6 +149,146 @@ describe('invalidateHint', () => {
     expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps', 'vendors']);
   });
 
+  it('journal_entry and document: invalidate Wave 7 statement drilldown, working capital, supplier risk, and cross-audit queries (#11045, #11011)', async () => {
+    for (const type of ['journal_entry', 'document'] as const) {
+      const qc = new QueryClient();
+      const drilldownKey = orpc.ledger.statementLineDrilldown.queryKey({
+        input: { statement: 'b02', lineCode: '01', fromDate: '2026-09-01', toDate: '2026-09-30', limit: 50 },
+      });
+      const workingCapitalKey = orpc.financeWorkingCapital.workbench.queryKey({ input: { period: '2026-09' } });
+      const supplierRiskKey = orpc.financeMonthEnd.supplierRisk.queryKey({ input: { month: '2026-09' } });
+      const crossAuditKey = orpc.financeMonthEnd.crossAudit.queryKey({ input: { month: '2026-09' } });
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      for (const key of [drilldownKey, workingCapitalKey, supplierRiskKey, crossAuditKey, meKey]) {
+        seed(key);
+      }
+
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : DOC });
+      expect(qc.getQueryState(drilldownKey)?.isInvalidated, `${type} statementLineDrilldown`).toBe(true);
+      expect(qc.getQueryState(workingCapitalKey)?.isInvalidated, `${type} workingCapital`).toBe(true);
+      expect(qc.getQueryState(supplierRiskKey)?.isInvalidated, `${type} supplierRisk`).toBe(true);
+      expect(qc.getQueryState(crossAuditKey)?.isInvalidated, `${type} crossAudit`).toBe(true);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
+  it('document, journal_entry, file, extraction, and proposal: invalidate financeMonthEnd.citEvidenceChecklist only, never citEvidenceSummary (#11095)', async () => {
+    const cases: ReadonlyArray<{ type: 'document' | 'journal_entry' | 'file' | 'extraction' | 'proposal'; id: string }> = [
+      { type: 'document', id: DOC },
+      { type: 'journal_entry', id: ENTRY },
+      { type: 'file', id: FILE },
+      { type: 'extraction', id: FILE },
+      { type: 'proposal', id: P1 },
+    ];
+    for (const { type, id } of cases) {
+      const qc = new QueryClient();
+      const checklistKey = orpc.financeMonthEnd.citEvidenceChecklist.queryKey({ input: { month: '2026-09' } });
+      const summaryKey = [
+        ...orpc.financeMonthEnd.citEvidenceSummary.queryKey({ input: { month: '2026-09', lang: 'vi' } }),
+        'digest-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(checklistKey);
+      seed(summaryKey);
+      seed(meKey);
+
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(checklistKey)?.isInvalidated, `${type} citEvidenceChecklist`).toBe(true);
+      expect(qc.getQueryState(summaryKey)?.isInvalidated, `${type} citEvidenceSummary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
+  it('document, journal_entry, file, extraction, and proposal: invalidate tbSupportingRollForward and taxAuditDossierPreview only, never taxAuditDossierReadiness (#11097)', async () => {
+    const cases: ReadonlyArray<{ type: 'document' | 'journal_entry' | 'file' | 'extraction' | 'proposal'; id: string }> = [
+      { type: 'document', id: DOC },
+      { type: 'journal_entry', id: ENTRY },
+      { type: 'file', id: FILE },
+      { type: 'extraction', id: FILE },
+      { type: 'proposal', id: P1 },
+    ];
+    for (const { type, id } of cases) {
+      const qc = new QueryClient();
+      const rollForwardKey = orpc.financeMonthEnd.tbSupportingRollForward.queryKey({ input: { month: '2026-10' } });
+      const previewKey = orpc.financeMonthEnd.taxAuditDossierPreview.queryKey({
+        input: { scope: 'month', period: '2026-10' },
+      });
+      const readinessKey = [
+        ...orpc.financeMonthEnd.taxAuditDossierReadiness.queryKey({
+          input: { scope: 'month', period: '2026-10', lang: 'vi' },
+        }),
+        'dossier-digest-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(rollForwardKey);
+      seed(previewKey);
+      seed(readinessKey);
+      seed(meKey);
+
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(rollForwardKey)?.isInvalidated, `${type} tbSupportingRollForward`).toBe(true);
+      expect(qc.getQueryState(previewKey)?.isInvalidated, `${type} taxAuditDossierPreview`).toBe(true);
+      expect(qc.getQueryState(readinessKey)?.isInvalidated, `${type} taxAuditDossierReadiness`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
+  it('journal_entry and proposal: invalidate fixedAssets.capitalizationGuard base queries only, never includeAi: true (#11045)', async () => {
+    for (const type of ['journal_entry', 'proposal'] as const) {
+      const qc = new QueryClient();
+      const baseExplicitKey = orpc.fixedAssets.capitalizationGuard.queryKey({
+        input: { period: '2026-10', includeAi: false, language: 'vi' },
+      });
+      const baseDefaultKey = orpc.fixedAssets.capitalizationGuard.queryKey({
+        input: { period: '2026-10', language: 'vi' },
+      });
+      const aiKey = [
+        ...orpc.fixedAssets.capitalizationGuard.queryKey({
+          input: { period: '2026-10', includeAi: true, language: 'vi' },
+        }),
+        'fp-1',
+      ] as const;
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      for (const key of [baseExplicitKey, baseDefaultKey, aiKey]) {
+        seed(key);
+      }
+
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : P1 });
+      expect(qc.getQueryState(baseExplicitKey)?.isInvalidated, `${type} baseExplicit`).toBe(true);
+      expect(qc.getQueryState(baseDefaultKey)?.isInvalidated, `${type} baseDefault`).toBe(true);
+      expect(qc.getQueryState(aiKey)?.isInvalidated, `${type} includeAi:true`).toBe(false);
+    }
+  });
+
+  it('journal_entry, document, and proposal: invalidate financeInventoryHealth.workbench only, never commentary (#11098)', async () => {
+    for (const type of ['journal_entry', 'document', 'proposal'] as const) {
+      const qc = new QueryClient();
+      const workbenchKey = orpc.financeInventoryHealth.workbench.queryKey({
+        input: { period: '2026-11' },
+      });
+      const commentaryKey = [
+        ...orpc.financeInventoryHealth.commentary.queryKey({
+          input: { period: '2026-11', lang: 'vi' },
+        }),
+        'fp-inv-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      for (const key of [workbenchKey, commentaryKey, meKey]) {
+        seed(key);
+      }
+
+      const id = type === 'journal_entry' ? ENTRY : type === 'document' ? DOC : P1;
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(workbenchKey)?.isInvalidated, `${type} workbench`).toBe(true);
+      expect(qc.getQueryState(commentaryKey)?.isInvalidated, `${type} commentary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
   it('journal_entry and document: invalidate financeSalesOrders.settlement for live order chips (#9223)', async () => {
     for (const type of ['journal_entry', 'document'] as const) {
       const qc = new QueryClient();
@@ -323,6 +463,47 @@ describe('invalidateHint', () => {
     resetCache();
     await invalidateHint(qc, { type: 'conversation', id: NEW_UNCACHED_THREAD });
     expect(qc.getQueryState(openKey)?.isInvalidated).toBe(true);
+    clearConversationFullRefreshState();
+  });
+
+  it('conversation and conversation_message: selectively invalidate only cached crm.deals.timeline queries containing that conversation (or all on STREAM_HINT_MANY_ID) (#9602)', async () => {
+    const CONV1 = '0190a000-0000-7000-8000-000000000075';
+    const CONV2 = '0190a000-0000-7000-8000-000000000076';
+    const qc = new QueryClient();
+    const matchingTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: DEAL, filter: 'all', limit: 25 } });
+    const otherTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: DEAL2, filter: 'all', limit: 25 } });
+    const emptyTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: P1, filter: 'all', limit: 25 } });
+    const seed = (key: QueryKey, data: unknown) => qc.setQueryData(key, data);
+
+    const resetTimelines = () => {
+      seed(matchingTimeline, {
+        items: [{ source: 'conversation', id: CONV1, conversationId: CONV1 }],
+        nextCursor: null,
+      });
+      seed(otherTimeline, {
+        items: [
+          { source: 'conversation', id: CONV2, conversationId: CONV2 },
+          // Same UUID on a non-conversation source must not false-match.
+          { source: 'activity', id: CONV1 },
+        ],
+        nextCursor: null,
+      });
+      seed(emptyTimeline, { items: [], nextCursor: null });
+    };
+
+    for (const type of ['conversation', 'conversation_message'] as const) {
+      resetTimelines();
+      await invalidateHint(qc, { type, id: CONV1 });
+      expect(qc.getQueryState(matchingTimeline)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(otherTimeline)?.isInvalidated).toBe(false);
+      expect(qc.getQueryState(emptyTimeline)?.isInvalidated).toBe(false);
+    }
+
+    resetTimelines();
+    await invalidateHint(qc, { type: 'conversation', id: STREAM_HINT_MANY_ID });
+    expect(qc.getQueryState(matchingTimeline)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherTimeline)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(emptyTimeline)?.isInvalidated).toBe(true);
     clearConversationFullRefreshState();
   });
 
@@ -620,5 +801,18 @@ describe('createHintBatcher', () => {
     qc2.setQueryData(key, { pages: [], pageParams: [undefined] });
     await invalidateHint(qc2, { type: 'journal_entry', id: ENTRY });
     expect(qc2.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it('invalidates external enrichment proposals list on crm_party hints (#9548)', async () => {
+    const qc = new QueryClient();
+    const pendingKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { status: 'pending', limit: 50 } });
+    const partyKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { partyId: CONTACT, status: 'pending', limit: 50 } });
+    const otherPartyKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { partyId: DEAL, status: 'pending', limit: 50 } });
+    for (const k of [pendingKey, partyKey, otherPartyKey]) qc.setQueryData(k, { items: [] });
+
+    await invalidateHint(qc, { type: 'crm_party', id: CONTACT });
+    expect(qc.getQueryState(pendingKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(partyKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherPartyKey)?.isInvalidated).toBe(false);
   });
 });

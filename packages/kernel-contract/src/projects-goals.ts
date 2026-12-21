@@ -384,3 +384,17 @@ export const zProjectGoalDraftCheckinOutput = z.object({
   tainted: z.literal(true),
 });
 export type ProjectGoalDraftCheckinOutput = z.infer<typeof zProjectGoalDraftCheckinOutput>;
+
+export const zProjectTaskGoalAlignmentInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+});
+export type ProjectTaskGoalAlignmentInput = z.input<typeof zProjectTaskGoalAlignmentInput>;
+
+export const zProjectTaskGoalAlignmentResult = z.object({
+  goalsEnabled: z.boolean(),
+  directGoals: z.array(zProjectGoalAlignmentBadge),
+  milestoneGoals: z.array(zProjectGoalAlignmentBadge),
+  projectGoals: z.array(zProjectGoalAlignmentBadge),
+});
+export type ProjectTaskGoalAlignmentResult = z.infer<typeof zProjectTaskGoalAlignmentResult>;

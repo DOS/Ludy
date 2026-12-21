@@ -8,10 +8,14 @@
 //   posts its journal entry through the posting path, linked by source_type 'finance.journal_voucher'. The database
 //   checks at commit (a deferred constraint trigger, 20261023150000) that the voucher has that entry, on its date.
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number.
+import { sql } from 'kysely';
+import { adInvoicePostingVoucherRequest } from './ad-invoice-posting.ts';
 import { z } from 'zod';
 import {
+  INVENTORY_PROVISION_TAG_PREFIX,
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
+  inventoryProvisionKey,
   journalVoucherCode,
   zJournalVoucherProposal,
   zCarryResultProposalRequest,
@@ -19,6 +23,7 @@ import {
   zFctProposalRequest,
   zCitProposalRequest,
   zCitTrueUpRequest,
+  zAdInvoicePostingRequest,
   zJournalVoucherRequest,
   zSurplusResolutionRequest,
   type JournalVoucherProposal,
@@ -26,10 +31,14 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { journalIsBalanced } from '@ludy/l10n-vn';
+import { journalIsBalanced, money } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { lockBooks } from './books.ts';
+import { canonical } from './domain/money.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
@@ -55,6 +64,118 @@ import { checkSurplusVoucher, surplusVoucherRequest } from './stock-surplus.ts';
 import { consumeFixedAssetEndGrant, lockFixedAssetDepreciation, prepareFixedAssetDisposalApproval, recordFixedAssetDisposalLink } from './fixed-asset-disposal.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const INVENTORY_PROVISION_TAG_RE = /\[DPHTK:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\]/i;
+const INVENTORY_PROVISION_ACCOUNT = '2294';
+
+function parseInventoryProvisionKey(description: string): string | null {
+  if (!description.toUpperCase().includes(INVENTORY_PROVISION_TAG_PREFIX)) return null;
+  const match = INVENTORY_PROVISION_TAG_RE.exec(description);
+  return match?.[1] ?? null;
+}
+
+/**
+ * Serializes and guards `[DPHTK:<YYYY-MM-DD>]` TT 48 inventory provision vouchers on both
+ * proposal creation (`prepare`) and approval (`record`):
+ * - Acquires a scoped transaction advisory lock per `(orgId, legalEntityId, asOf)`.
+ * - Refuses (409 `DUPLICATE_PROVISION_PROPOSAL`) if a non-reversed `journal_entry` or another
+ *   `pending`/`approved` `finance.journal_voucher.record` proposal already carries `[DPHTK:<asOf>]`.
+ * - When reversing TK 2294 (net debit > 0 on `2294%`), refuses (409 `INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE`)
+ *   if the current TK 2294 credit balance as of `voucherDate` is smaller than the requested debit.
+ */
+async function refuseSecondInventoryProvision(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  description: string,
+  voucherDate: string,
+  lines: ReadonlyArray<{ account: string; debit: string; credit: string }>,
+  ownProposalId?: string,
+): Promise<void> {
+  const asOf = parseInventoryProvisionKey(description);
+  if (asOf === null) return;
+  const tag = inventoryProvisionKey(asOf);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_dphtk:${ctx.orgId}:${legalEntityId}:${asOf}`}, 0))`.execute(
+    ctx.trx,
+  );
+
+  const standingEntry = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .select(['e.id', sql<string>`e.entry_date::text`.as('entry_date')])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(
+      sql<boolean>`pg_catalog.strpos(pg_catalog.lower(COALESCE(e.description, '')), pg_catalog.lower(${tag})) > 0`,
+    )
+    .where(
+      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`,
+    )
+    .orderBy('e.entry_date')
+    .orderBy('e.id')
+    .executeTakeFirst();
+  if (standingEntry) {
+    throw new DomainError(
+      'DUPLICATE_PROVISION_PROPOSAL',
+      409,
+      `Đã có bút toán dự phòng giảm giá hàng tồn kho ${tag} còn hiệu lực trong sổ: hãy đảo bút toán cũ trước khi lập bút toán mới`,
+      { entryId: standingEntry.id, asOf },
+    );
+  }
+
+  let pendingQuery = ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('command', '=', JOURNAL_VOUCHER_COMMAND)
+    .where('status', 'in', ['pending', 'approved'])
+    .where(
+      sql<boolean>`pg_catalog.strpos(pg_catalog.lower(COALESCE(payload ->> 'description', '')), pg_catalog.lower(${tag})) > 0`,
+    )
+    .orderBy('created_at')
+    .orderBy('id');
+  if (ownProposalId) pendingQuery = pendingQuery.where('id', '<>', ownProposalId);
+  const existingProposal = await pendingQuery.executeTakeFirst();
+  if (existingProposal) {
+    throw new DomainError(
+      'DUPLICATE_PROVISION_PROPOSAL',
+      409,
+      `Đã có đề xuất bút toán dự phòng giảm giá hàng tồn kho ${tag} đang chờ duyệt: hãy duyệt hoặc từ chối đề xuất đó trước`,
+      { proposalId: existingProposal.id, asOf },
+    );
+  }
+
+  let netDebit2294 = money('0');
+  for (const l of lines) {
+    if (l.account === INVENTORY_PROVISION_ACCOUNT || l.account.startsWith(INVENTORY_PROVISION_ACCOUNT)) {
+      netDebit2294 = netDebit2294.plus(money(l.debit)).minus(money(l.credit));
+    }
+  }
+  if (netDebit2294.greaterThan(0)) {
+    const { rows } = await sql<{ bal: string }>`
+      SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS bal
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry j
+        ON j.org_id = l.org_id AND j.id = l.entry_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${legalEntityId}::uuid
+        AND j.entry_date <= ${voucherDate}::date
+        AND ${prefixConditionSql(sql.ref('l.account_code'), INVENTORY_PROVISION_ACCOUNT)}`.execute(ctx.trx);
+    const availableBalance2294 = money(rows[0]?.bal ?? '0');
+    if (availableBalance2294.lessThan(netDebit2294)) {
+      throw new DomainError(
+        'INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE',
+        409,
+        `Số tiền hoàn nhập dự phòng TK 2294 (${canonical(netDebit2294)}) vượt quá số dư Có hiện có tại ngày ${voucherDate} (${canonical(availableBalance2294)})`,
+        {
+          asOf,
+          voucherDate,
+          requestedDebit2294: canonical(netDebit2294),
+          availableBalance2294: canonical(availableBalance2294),
+        },
+      );
+    }
+  }
+}
 
 const PROBLEM_MESSAGES: Record<JournalVoucherProblem, string> = {
   LINE_SIDE: 'Mỗi dòng ghi một bên: Nợ hoặc Có, số tiền lớn hơn 0',
@@ -71,6 +192,12 @@ export async function checkJournalVoucherLines(
   lock: boolean,
   entry?: { legalEntityId: string | null | undefined; date: string },
 ) {
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < lines.length; i += 1) {
+    const l = lines[i]!;
+    assertBookAmount(l.debit, bookCurrency, { lineNo: i + 1, account: l.account });
+    assertBookAmount(l.credit, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
   const problems = journalVoucherProblems(lines);
   const first = problems[0];
   if (first) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, PROBLEM_MESSAGES[first], { problems });
@@ -101,6 +228,7 @@ export const prepareJournalVoucher = defineCommand({
     zCarryResultProposalRequest,
     zVatOffsetProposalRequest,
     zFctProposalRequest,
+    zAdInvoicePostingRequest,
   ]),
   risk: 'R1',
   sideEffect: 'internal',
@@ -108,6 +236,7 @@ export const prepareJournalVoucher = defineCommand({
   handler: async (ctx, raw) => {
     let input: JournalVoucherRequest;
     let surplusCountId: string | null = null;
+    let adInvoicePostingId: string | null = null;
     let plainRequest = false;
     if ('surplus' in raw) {
       const asked = await surplusVoucherRequest(ctx, raw);
@@ -123,6 +252,9 @@ export const prepareJournalVoucher = defineCommand({
       input = await vatOffsetVoucherRequest(ctx, raw);
     } else if ('fct' in raw) {
       input = await fctVoucherRequest(ctx, raw);
+    } else if ('adInvoicePosting' in raw) {
+      input = await adInvoicePostingVoucherRequest(ctx, raw);
+      adInvoicePostingId = raw.adInvoicePosting.adInvoiceId;
     } else {
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
@@ -148,6 +280,8 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
     // The year-end bad-debt provision entry (#8159): one standing at a time, one waiting per entity and reporting date.
     await refuseSecondBadDebtProvision(ctx, legalEntityId, input.description);
+    // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): one standing or pending per entity and asOf date, plus TK 2294 reversal balance check.
+    await refuseSecondInventoryProvision(ctx, legalEntityId, input.description, input.date, lines);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -174,6 +308,7 @@ export const prepareJournalVoucher = defineCommand({
       total: journalVoucherTotal(lines),
       legalEntityId,
       ...(surplusCountId === null ? {} : { surplusCountId }),
+      ...(adInvoicePostingId === null ? {} : { adInvoicePosting: { adInvoiceId: adInvoicePostingId } }),
       ...(fixedAssetEnd === null ? {} : { fixedAssetEnd }),
     };
     // The payload is stored as the proposal and parsed again with this schema when it is approved. One the schema
@@ -187,9 +322,10 @@ export const prepareJournalVoucher = defineCommand({
       });
     }
     const payload = parsed.data;
+    const bookCurrency = await orgBookCurrency(ctx);
     // The prior-year true-up tag is the form's alone: a voucher typed with it is refused now and again at the approval.
     await checkCitPriorVoucher(ctx, payload);
-    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -211,6 +347,12 @@ export async function postJournalVoucher(
   surplusCountId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < payload.lines.length; i += 1) {
+    const l = payload.lines[i]!;
+    assertBookAmount(l.debit, bookCurrency, { lineNo: i + 1, account: l.account });
+    assertBookAmount(l.credit, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
   const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
   // Posting: the books are locked, and a voucher prepared under other books than those on its date is refused (books-stamp.ts).
   await lockBooks(ctx, legalEntityId);
@@ -263,6 +405,9 @@ export async function postJournalVoucher(
       memo: j.memo,
     })),
   });
+  if (payout?.bankLineId) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payout.bankLineId]);
+  }
   ctx.audit({ number: voucher.number, total, lines: payload.lines.length, legal_entity_id: legalEntityId, ...(closingYear ? { closingYear } : {}), ...(stockClosingMonth ? { stockClosingMonth } : {}), ...(stockCountId ? { stockCountId } : {}), ...(payrollRunId ? { payrollRunId } : {}), ...(settlementId ? { settlementId } : {}), ...(payout ? { payoutSettlementId: payout.settlementId, bankLineId: payout.bankLineId } : {}), ...(feeDocumentId ? { feeDocumentId } : {}) });
   await ctx.activity('finance.journal_voucher', voucher.id, 'journal_voucher.recorded', `Ghi sổ ${JOURNAL_VOUCHER_LABEL.toLowerCase()} ${code}`);
   await ctx.emit('finance.journal_voucher.recorded', { voucherId: voucher.id, journalEntryId, number: voucher.number });
@@ -307,9 +452,19 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondBadDebtProvision(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // Foreign Contractor Tax assessment posting (#8573 FCT-1): refuse duplicate posted entry or concurrent proposal.
     if (payload.legalEntityId) await refuseSecondFctEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): re-checked under advisory lock at approval time to prevent concurrent double-posting and stale TK 2294 over-reversals.
+    const provisionLegalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
+    await refuseSecondInventoryProvision(
+      ctx,
+      provisionLegalEntityId,
+      payload.description,
+      payload.date,
+      lines,
+      ctx.proposalId,
+    );
     await checkVatOffsetVoucher(ctx, payload);
     const fctChecked = await checkFctVoucher(ctx, payload);
-    if (journalVoucherTotal(lines) !== payload.total) {
+    if (!money(journalVoucherTotal(lines)).equals(money(payload.total))) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }
     // The resolution of a count's surplus (stock-surplus.ts): the amount is worked out again from the count and a proposal that is not exactly that voucher is refused.
@@ -318,6 +473,17 @@ export const recordJournalVoucher = defineCommand({
     // set ended_month/end_reason/ended_by, post the voucher, and insert fixed_asset_end_proposal atomically.
     const finalizedAsset = payload.fixedAssetEnd ? await prepareFixedAssetDisposalApproval(ctx, payload) : null;
     const result = await postJournalVoucher(ctx, payload, null, null, null, null, null, null, null, null, payload.surplusCountId ?? null);
+    if (payload.adInvoicePosting) {
+      try {
+        await ctx.trx
+          .insertInto('ludy_finance.ad_invoice_posting')
+          .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId, proposal_id: ctx.proposalId })
+          .execute();
+      } catch (err: any) {
+        if (err.code === '23505') throw new DomainError('AD_INVOICE_ALREADY_POSTED', 409, 'Hóa đơn quảng cáo này đã được hạch toán.');
+        throw err;
+      }
+    }
     if (finalizedAsset) await recordFixedAssetDisposalLink(ctx, finalizedAsset);
     if (fctChecked) await markFctAssessmentPosted(ctx, fctChecked.assessmentId, result.journalEntryId);
     return result;

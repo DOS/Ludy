@@ -8,7 +8,7 @@ const booking = (note: string | null) => ({ startsAt: '2026-11-05T03:00:00.000Z'
 
 describe('invoice CRM source', () => {
   it('writes a deal with its amount as the CRM holds it', () => {
-    expect(dealSourceText({ title: 'Bộ bánh Tết', partyName: 'Công ty Hoa Mai', amount: '12500000.5' })).toBe('Cơ hội Bộ bánh Tết của Công ty Hoa Mai, giá trị 12500000.5 VND.');
+    expect(dealSourceText({ title: 'Bộ bánh Tết', partyName: 'Công ty Hoa Mai', amount: '12500000.5' })).toBe('Deal Bộ bánh Tết của Công ty Hoa Mai, giá trị 12500000.5 VND.');
   });
 
   it('writes a booking with its date and the visitor note on one line, cut short, or without a note', () => {
