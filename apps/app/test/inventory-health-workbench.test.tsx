@@ -175,6 +175,7 @@ const {
   isAuthorizedForInventoryProvision,
   isBalancedProvisionDraft,
   isEmptyInventoryHealth,
+  isInventoryProvisionConflictError,
   normalizeWholeVndTarget,
 } = await import('../src/components/finance/inventory-health-workbench.tsx');
 
@@ -931,5 +932,76 @@ describe('InventoryHealthWorkbench interactive DOM flows (#11098)', () => {
     expect(createdAlert).not.toBeNull();
     const createdLink = container.querySelector('[data-testid="inventory-health-created-proposal-link"]');
     expect(createdLink?.getAttribute('href')).toBe(`/demo/inbox/${PROPOSAL_ID}`);
+  });
+
+  it('invalidates financeInventoryHealth.workbench and inbox.list immediately on 409 duplicate conflict without invalidating AI commentary (#11233)', async () => {
+    expect(isInventoryProvisionConflictError({ status: 409 })).toBe(true);
+    expect(isInventoryProvisionConflictError({ code: 'DUPLICATE_PROVISION_PROPOSAL' })).toBe(true);
+    expect(isInventoryProvisionConflictError({ data: { code: 'CONFLICT' } })).toBe(true);
+    expect(isInventoryProvisionConflictError({ status: 422, code: 'VOUCHER_INVALID' })).toBe(false);
+    expect(isInventoryProvisionConflictError(new Error('network'))).toBe(false);
+
+    // Concurrent 409 conflict invalidates financeInventoryHealth.workbench immediately (never AI commentary)
+    state.workbench = sampleWorkbench();
+    state.aiStatus = 'off';
+    state.requestError = Object.assign(new Error('Duplicate provision proposal'), {
+      status: 409,
+      code: 'DUPLICATE_PROVISION_PROPOSAL',
+    });
+    const invalidateSpy = vi.spyOn(state.qc, 'invalidateQueries').mockResolvedValue(undefined);
+
+    try {
+      const container = document.createElement('div') as unknown as FakeDomNode;
+      document.body.appendChild(container as unknown as Node);
+      const root = createRoot(container as unknown as Element);
+      harness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <InventoryHealthWorkbench
+                slug="demo"
+                legalEntityId={ENTITY_ID}
+                ready
+                role="owner"
+                orgLoaded
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const openSheetBtn = container.querySelector('[data-testid="inventory-health-open-provision-btn"]')!;
+      await act(async () => {
+        clickNode(openSheetBtn);
+        await Promise.resolve();
+      });
+      const targetInput = container.querySelector('[data-testid="inventory-health-target-provision-input"]')!;
+      await act(async () => {
+        typeInput(targetInput, '35.000.000');
+        await Promise.resolve();
+      });
+
+      invalidateSpy.mockClear();
+      const submitBtn = container.querySelector('[data-testid="inventory-health-submit-provision-btn"]')!;
+      await act(async () => {
+        clickNode(submitBtn);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const invalidatedKeys = invalidateSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+      expect(invalidatedKeys).toContain(JSON.stringify(['financeInventoryHealth', 'workbench']));
+      expect(invalidatedKeys).toContain(JSON.stringify(['inbox', 'list']));
+      expect(invalidatedKeys).not.toContain(JSON.stringify(['financeInventoryHealth', 'commentary']));
+    } finally {
+      invalidateSpy.mockRestore();
+      state.requestError = null;
+    }
   });
 });

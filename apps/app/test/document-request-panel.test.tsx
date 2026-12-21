@@ -582,7 +582,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(await copyWithFallback('hello', { clipboard: failClipboard, execCopy: () => false })).toBe(false);
   });
 
-  it('invalidates document request, bank, and books health queries after mutations', async () => {
+  it('invalidates document request, bank, books health, and Wave 8 deterministic base queries after mutations (#11233)', async () => {
     const spy = vi.spyOn(cache.current, 'invalidateQueries').mockResolvedValue(undefined);
     await invalidateDocumentRequestQueries(cache.current);
     const keys = spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
@@ -590,8 +590,14 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(keys).toContain(JSON.stringify(['financeDocumentRequests', 'byBankLines']));
     expect(keys).toContain(JSON.stringify(['financeDocumentRequests', 'matchCandidates']));
     expect(keys).toContain(JSON.stringify(['financeBooksHealth', 'summary']));
+    expect(keys).toContain(JSON.stringify(['financeMonthEnd', 'citEvidenceChecklist']));
+    expect(keys).toContain(JSON.stringify(['financeMonthEnd', 'tbSupportingRollForward']));
+    expect(keys).toContain(JSON.stringify(['financeMonthEnd', 'taxAuditDossierPreview']));
     expect(keys).toContain(JSON.stringify(['bank', 'lines']));
     expect(keys).toContain(JSON.stringify(['bank', 'matchGroups']));
+    // Never invalidate AI summary/readiness keys directly.
+    expect(keys).not.toContain(JSON.stringify(['financeMonthEnd', 'citEvidenceSummary']));
+    expect(keys).not.toContain(JSON.stringify(['financeMonthEnd', 'taxAuditDossierReadiness']));
     spy.mockRestore();
   });
 });

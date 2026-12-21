@@ -34,6 +34,7 @@ import {
 } from '../components/sign/sign-quote-table-editor.tsx';
 import { SignBundleStarterGallery } from '../components/sign/sign-bundle-starter-gallery.tsx';
 import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
+import { SignStarterTemplatesDialog } from '../components/sign/sign-starter-templates-dialog.tsx';
 import {
   DocxConversionNotice,
   DocxWarningsAlert,
@@ -1634,6 +1635,7 @@ export function SignTemplatesPage() {
   // Create template dialog state
   const [createOpen, setCreateOpen] = useState(false);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [smeLibraryOpen, setSmeLibraryOpen] = useState(false);
   const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [createTitle, setCreateTitle] = useState('');
   const [createDesc, setCreateDesc] = useState('');
@@ -3289,6 +3291,15 @@ export function SignTemplatesPage() {
                 <span>{t('bulkSendPageButton')}</span>
               </Link>
             ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 gap-1.5"
+              onClick={() => setSmeLibraryOpen(true)}
+              data-testid="sign-tpl-open-sme-library-btn"
+            >
+              <span>{tSign('vnSmeStarterLibrary.openButton')}</span>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -4967,6 +4978,24 @@ export function SignTemplatesPage() {
           if (!archiveMutation.isPending && detail) archiveMutation.mutate(detail.template.id);
         }}
       />
+
+      {smeLibraryOpen ? (
+        <SignStarterTemplatesDialog
+          open={smeLibraryOpen}
+          onOpenChange={setSmeLibraryOpen}
+          canWrite={canWriteSign}
+          defaultOrgName={defaultPartyAName}
+          onInstalled={async (res) => {
+            pendingCreatedIdRef.current = res.templateId;
+            const nextFilters = nextFiltersAfterTemplateCreate(tab);
+            if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+            setSearchQuery(nextFilters.searchQuery);
+            setQuickFilter('all');
+            setSelectedId(res.templateId);
+            await invalidateTemplates(res.templateId);
+          }}
+        />
+      ) : null}
 
       {drafterOpen ? (
         <ContractDrafterDialog

@@ -17,6 +17,7 @@ import {
   computeDaysIdle,
   computeDioDays,
   evaluateCogsHealthStatus,
+  resolveInventoryAgingReferenceDate,
   selectUnclosedMonths,
   type BuildInventoryHealthInput,
   type InventoryHealthSkuInput,
@@ -406,5 +407,58 @@ describe('inventory-health domain engine (#11094)', () => {
         waitingShortage1381: '0',
       }),
     ).toBe('healthy');
+  });
+
+  it('gates TT 48 readyForProposal on !glSubledgerMismatch and avoids dead_180_plus on freshly restocked SKUs after stockout (Audit R13-1 #7)', () => {
+    const freshRestockSku = makeSku({
+      itemId: '00000000-0000-4000-8000-000000000091',
+      code: 'SKU-RESTOCK',
+      closingQuantity: '5',
+      closingValue: '50000000',
+      // Sold out on 2025-12-01 (242d ago), then restocked on 2026-07-20 (11d ago)
+      lastOutDate: '2025-12-01',
+      lastInDate: '2026-07-20',
+      currentStockAgeDate: '2026-07-20',
+    });
+    const staleTopUpSku = makeSku({
+      itemId: '00000000-0000-4000-8000-000000000092',
+      code: 'SKU-STALE-TOPUP',
+      closingQuantity: '50',
+      closingValue: '50000000',
+      // Never stocked out: oldest remaining lot from 2025-11-01, last sold 2025-12-01, tiny top-up 2026-07-20
+      lastOutDate: '2025-12-01',
+      lastInDate: '2026-07-20',
+      currentStockAgeDate: '2025-11-01',
+    });
+
+    expect(resolveInventoryAgingReferenceDate(freshRestockSku)).toBe('2026-07-20');
+    expect(resolveInventoryAgingReferenceDate(staleTopUpSku)).toBe('2025-12-01');
+
+    // Clean GL tie-out -> readyForProposal = true
+    const cleanOut = buildInventoryHealthWorkbench(
+      makeBaseInput({
+        gl156: '100000000',
+        skus: [freshRestockSku, staleTopUpSku],
+        itemsScanned: 2,
+      }),
+    );
+    expect(cleanOut.aging.buckets.active_0_59.skuCount).toBe(1);
+    expect(cleanOut.aging.buckets.active_0_59.closingValue).toBe('50000000');
+    expect(cleanOut.aging.buckets.dead_180_plus.skuCount).toBe(1);
+    expect(cleanOut.aging.buckets.dead_180_plus.closingValue).toBe('50000000');
+    expect(cleanOut.slowDeadSkus.map((s) => s.code)).toEqual(['SKU-STALE-TOPUP']);
+    expect(cleanOut.gl.glSubledgerMismatch).toBe(false);
+    expect(cleanOut.provisionHint.prerequisites.readyForProposal).toBe(true);
+
+    // GL 156 mismatch alone (all other prerequisites clean) MUST block readyForProposal
+    const mismatchOut = buildInventoryHealthWorkbench(
+      makeBaseInput({
+        gl156: '105000000',
+        skus: [freshRestockSku, staleTopUpSku],
+        itemsScanned: 2,
+      }),
+    );
+    expect(mismatchOut.gl.glSubledgerMismatch).toBe(true);
+    expect(mismatchOut.provisionHint.prerequisites.readyForProposal).toBe(false);
   });
 });

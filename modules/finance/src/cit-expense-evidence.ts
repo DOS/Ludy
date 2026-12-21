@@ -117,12 +117,17 @@ function normalizeToken(raw: string): string {
     .trim();
 }
 
-function invoiceNumberNeedles(invoiceNumber: string): string[] {
+const CALENDAR_YEAR_TOKEN_RE = /^(19|20|21)\d{2}$/;
+const EXCLUDED_CIT_RECEIPT_RETURN_KINDS = new Set(['vat_01_gtgt', 'cit_03_tndn', 'fs_annual']);
+
+export function invoiceNumberNeedles(invoiceNumber: string): string[] {
   const raw = normalizeToken(invoiceNumber);
   const needles: string[] = [];
-  if (raw.length >= 4) needles.push(raw);
+  if (raw.length >= 4 && !CALENDAR_YEAR_TOKEN_RE.test(raw)) needles.push(raw);
   const stripped = raw.replace(/^0+/, '');
-  if (stripped.length >= 4 && stripped !== raw) needles.push(stripped);
+  if (stripped.length >= 4 && stripped !== raw && !CALENDAR_YEAR_TOKEN_RE.test(stripped)) {
+    needles.push(stripped);
+  }
   return needles;
 }
 
@@ -170,15 +175,52 @@ function distinctiveSellerTokens(sellerName: string): string[] {
     .filter((t) => t.length >= 4 && !SELLER_STOP_TOKENS.has(t));
 }
 
-function matchesReceiptForDoc(
+export function matchTaxFilingReceiptForDoc(
   receiptRaw: string,
   receiptNorm: string,
+  returnKind: string,
   docInvoiceNeedles: readonly string[],
+  seriesToken: string,
   sellerTaxDigits: string,
-): 'exact' | 'mst_only' | null {
-  if (hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles)) return 'exact';
-  if (sellerTaxDigits.length >= 10 && hasBoundedDigits(receiptRaw, sellerTaxDigits)) return 'mst_only';
-  return null;
+  sellerTokens: readonly string[],
+): { matched: true; verified: boolean } | null {
+  if (EXCLUDED_CIT_RECEIPT_RETURN_KINDS.has(returnKind)) return null;
+  const hasInvoiceMatch = hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles);
+  const hasBoundedMst = sellerTaxDigits.length >= 10 && hasBoundedDigits(receiptRaw, sellerTaxDigits);
+  if (!hasInvoiceMatch && !hasBoundedMst) return null;
+  if (!hasInvoiceMatch) {
+    // Bounded seller MST alone without invoice number token stays received_pending_review
+    // so one receipt never auto-verifies multiple invoices of the same seller.
+    return { matched: true, verified: false };
+  }
+  // Invoice number token matched: require corroborating bounded seller MST, invoice series,
+  // or distinctive seller name token before auto-verifying (otherwise cap at received_pending_review).
+  const corroborated =
+    hasBoundedMst ||
+    (seriesToken.length >= 3 && hasExactToken(receiptNorm, seriesToken)) ||
+    sellerTokens.some((tok) => hasExactToken(receiptNorm, tok));
+  return { matched: true, verified: corroborated };
+}
+
+interface CandidateBankLineRow {
+  id: string;
+  value_date: string;
+  amount: string;
+  description: string;
+  bank_ref: string | null;
+}
+
+function indexCandidateBankLinesByAbsAmount(
+  bankLines: readonly CandidateBankLineRow[],
+): Map<string, CandidateBankLineRow[]> {
+  const byAmount = new Map<string, CandidateBankLineRow[]>();
+  for (const line of bankLines) {
+    const key = canonical(money(line.amount).abs());
+    const bucket = byAmount.get(key);
+    if (bucket) bucket.push(line);
+    else byAmount.set(key, [line]);
+  }
+  return byAmount;
 }
 
 function pickCandidateBankLine(
@@ -189,32 +231,28 @@ function pickCandidateBankLine(
     sellerTaxCode: string | null;
     total: string;
   },
-  bankLines: ReadonlyArray<{
-    id: string;
-    value_date: string;
-    amount: string;
-    description: string;
-    bank_ref: string | null;
-  }>,
+  bankLinesByAbsAmount: ReadonlyMap<string, readonly CandidateBankLineRow[]>,
   alreadyClaimedLineIds: Set<string>,
 ): string | null {
   const docTotal = money(doc.total);
   if (!docTotal.greaterThan(0)) return null;
+  const sameAmountLines = bankLinesByAbsAmount.get(canonical(docTotal));
+  if (!sameAmountLines || sameAmountLines.length === 0) return null;
+
   const minDate = addDays(doc.invoiceDate, -BANK_MATCH_BEFORE_DAYS);
   const maxDate = addDays(doc.invoiceDate, BANK_MATCH_AFTER_DAYS);
 
-  const exactAmountLines = bankLines.filter((line) => {
-    if (alreadyClaimedLineIds.has(line.id)) return false;
-    if (line.value_date < minDate || line.value_date > maxDate) return false;
-    return money(line.amount).abs().equals(docTotal);
-  });
+  const exactAmountLines = sameAmountLines.filter(
+    (line) =>
+      !alreadyClaimedLineIds.has(line.id) &&
+      line.value_date >= minDate &&
+      line.value_date <= maxDate,
+  );
   if (exactAmountLines.length === 0) return null;
 
   const invNeedles = invoiceNumberNeedles(doc.invoiceNumber);
   const taxNeedle = doc.sellerTaxCode?.replace(/\D/g, '') ?? '';
-  const sellerTokens = normalizeToken(doc.sellerName)
-    .split(' ')
-    .filter((t) => t.length >= 4 && !['cong', 'tnhh', 'co', 'phan', 'dich', 'thuong', 'trach', 'nhiem'].includes(t));
+  const sellerTokens = distinctiveSellerTokens(doc.sellerName);
 
   let bestId: string | null = null;
   let bestScore = -1;
@@ -509,6 +547,7 @@ export async function evaluateCitExpenseEvidencePeriod(
     document_id: string;
     voucher_amount: string;
     fx_voucher_amount: string;
+    fx_voucher_foreign: string;
     bank_line_id: string | null;
   }>`
       WITH target_ids AS MATERIALIZED (
@@ -586,7 +625,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.voucher_id,
           bv.resolved_bank_line_id,
           (elem ->> 'amount')::numeric AS applied,
-          0::numeric AS fx_applied
+          0::numeric AS fx_applied,
+          0::numeric AS fx_foreign_applied
         FROM active_bank_vouchers bv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
           CASE
@@ -608,7 +648,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.voucher_id,
           bv.resolved_bank_line_id,
           (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric AS applied,
-          0::numeric AS fx_applied
+          0::numeric AS fx_applied,
+          0::numeric AS fx_foreign_applied
         FROM active_bank_vouchers bv
         JOIN target_docs td
           ON td.party_group_id = bv.party_group_id
@@ -617,14 +658,19 @@ export async function evaluateCitExpenseEvidencePeriod(
           AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') = 'object'
           AND (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}(\\.[0-9]+)?$'
         UNION ALL
-        -- 3. FX settlements (cash_voucher.fx_settlements bookVnd)
+        -- 3. FX settlements (cash_voucher.fx_settlements bookVnd & foreignAmount)
         SELECT
           td.id AS document_id,
           bv.org_id,
           bv.voucher_id,
           bv.resolved_bank_line_id,
           (elem ->> 'bookVnd')::numeric AS applied,
-          (elem ->> 'bookVnd')::numeric AS fx_applied
+          (elem ->> 'bookVnd')::numeric AS fx_applied,
+          CASE
+            WHEN (elem ->> 'foreignAmount') ~ '^[0-9]{1,15}(\\.[0-9]+)?$'
+            THEN (elem ->> 'foreignAmount')::numeric
+            ELSE 0::numeric
+          END AS fx_foreign_applied
         FROM active_bank_vouchers bv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
           CASE
@@ -645,7 +691,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           bv.voucher_id,
           bv.resolved_bank_line_id,
           GREATEST(0, LEAST(bv.amount::numeric, COALESCE(x.settled_331, 0))) AS applied,
-          0::numeric AS fx_applied
+          0::numeric AS fx_applied,
+          0::numeric AS fx_foreign_applied
         FROM active_bank_vouchers bv
         JOIN target_docs td
           ON td.party_group_id = bv.party_group_id
@@ -678,7 +725,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           cv.id AS voucher_id,
           dri.bank_line_id AS resolved_bank_line_id,
           cv.amount::numeric AS applied,
-          0::numeric AS fx_applied
+          0::numeric AS fx_applied,
+          0::numeric AS fx_foreign_applied
         FROM ludy_finance.document_request_item dri
         JOIN target_docs td
           ON td.id = dri.matched_document_id
@@ -712,7 +760,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           cv.id AS voucher_id,
           dri.bank_line_id AS resolved_bank_line_id,
           cv.amount::numeric AS applied,
-          0::numeric AS fx_applied
+          0::numeric AS fx_applied,
+          0::numeric AS fx_foreign_applied
         FROM ludy_finance.document_request_item dri
         JOIN target_docs td
           ON td.id = dri.matched_document_id
@@ -750,12 +799,13 @@ export async function evaluateCitExpenseEvidencePeriod(
           voucher_id AS id,
           (pg_catalog.array_agg(resolved_bank_line_id) FILTER (WHERE resolved_bank_line_id IS NOT NULL))[1] AS bank_line_id,
           pg_catalog.max(applied) AS applied,
-          pg_catalog.max(fx_applied) AS fx_applied
+          pg_catalog.max(fx_applied) AS fx_applied,
+          pg_catalog.max(fx_foreign_applied) AS fx_foreign_applied
         FROM per_voucher_doc
         GROUP BY document_id, org_id, voucher_id
       ),
       live_deduped AS (
-        SELECT d.document_id, d.bank_line_id, d.applied, d.fx_applied
+        SELECT d.document_id, d.bank_line_id, d.applied, d.fx_applied, d.fx_foreign_applied
         FROM deduped d
         WHERE NOT ${reversedSource('d', VOUCHER_SOURCE)}
       )
@@ -763,6 +813,7 @@ export async function evaluateCitExpenseEvidencePeriod(
         document_id::text AS document_id,
         COALESCE(pg_catalog.sum(applied), 0)::text AS voucher_amount,
         COALESCE(pg_catalog.sum(fx_applied), 0)::text AS fx_voucher_amount,
+        COALESCE(pg_catalog.sum(fx_foreign_applied), 0)::text AS fx_voucher_foreign,
         (pg_catalog.array_agg(bank_line_id ORDER BY bank_line_id) FILTER (WHERE bank_line_id IS NOT NULL))[1]::text AS bank_line_id
       FROM live_deduped
       GROUP BY document_id`.execute(ctx.trx);
@@ -797,7 +848,11 @@ export async function evaluateCitExpenseEvidencePeriod(
         AND e.period = ${b.month}
         AND e.attachment_file_id IS NOT NULL
       ORDER BY e.finding_key, e.version DESC
-      LIMIT ${EXPLANATION_ROWS_CAP}`.execute(ctx.trx);
+      LIMIT ${EXPLANATION_ROWS_CAP + 1}`.execute(ctx.trx);
+  const explanationsTruncated = explanationsRes.rows.length > EXPLANATION_ROWS_CAP;
+  const explanationRows = explanationsTruncated
+    ? explanationsRes.rows.slice(0, EXPLANATION_ROWS_CAP)
+    : explanationsRes.rows;
 
   // Direct routed intake items scoped strictly to our scanned docIds (never silently dropped by heuristic rows),
   // plus bounded unrouted supporting_doc items for heuristic fallback. Truncation in either sets sourceTruncated.
@@ -911,20 +966,19 @@ export async function evaluateCitExpenseEvidencePeriod(
       WHERE r.org_id = ${ctx.orgId}::uuid
         AND r.legal_entity_id = ${entity}::uuid
         AND r.period = ANY(${receiptPeriods}::text[])
+        AND r.return_kind NOT IN ('vat_01_gtgt', 'cit_03_tndn', 'fs_annual')
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.tax_filing_receipt s
           WHERE s.org_id = r.org_id AND s.supersedes_receipt_id = r.id
         )
       ORDER BY r.submitted_on DESC, r.created_at DESC
-      LIMIT ${RECEIPT_ROWS_CAP}`.execute(ctx.trx);
+      LIMIT ${RECEIPT_ROWS_CAP + 1}`.execute(ctx.trx);
+  const taxReceiptsTruncated = taxReceiptsRes.rows.length > RECEIPT_ROWS_CAP;
+  const taxReceiptRows = taxReceiptsTruncated
+    ? taxReceiptsRes.rows.slice(0, RECEIPT_ROWS_CAP)
+    : taxReceiptsRes.rows;
 
-  const candidateBankLinesRes = await sql<{
-    id: string;
-    value_date: string;
-    amount: string;
-    description: string;
-    bank_ref: string | null;
-  }>`
+  const candidateBankLinesRes = await sql<CandidateBankLineRow>`
       SELECT
         bl.id::text AS id,
         pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD') AS value_date,
@@ -938,7 +992,11 @@ export async function evaluateCitExpenseEvidencePeriod(
         AND bl.value_date >= ${bankWindowFrom}::date
         AND bl.value_date <= ${bankWindowTo}::date
       ORDER BY bl.value_date DESC, bl.id ASC
-      LIMIT ${CANDIDATE_BANK_LINES_CAP}`.execute(ctx.trx);
+      LIMIT ${CANDIDATE_BANK_LINES_CAP + 1}`.execute(ctx.trx);
+  const candidateBankLinesTruncated = candidateBankLinesRes.rows.length > CANDIDATE_BANK_LINES_CAP;
+  const candidateBankLineRows = candidateBankLinesTruncated
+    ? candidateBankLinesRes.rows.slice(0, CANDIDATE_BANK_LINES_CAP)
+    : candidateBankLinesRes.rows;
 
   // Index Stage 2 outputs in memory per document_id.
   const lineAccountsByDoc = new Map<string, Set<string>>();
@@ -1005,9 +1063,11 @@ export async function evaluateCitExpenseEvidencePeriod(
 
   const bankVoucherSettledByDoc = new Map<string, ReturnType<typeof money>>();
   const fxBankVoucherSettledByDoc = new Map<string, ReturnType<typeof money>>();
+  const fxBankVoucherSettledForeignByDoc = new Map<string, ReturnType<typeof money>>();
   for (const r of matchedVouchersRes.rows) {
     bankVoucherSettledByDoc.set(r.document_id, money(r.voucher_amount));
     fxBankVoucherSettledByDoc.set(r.document_id, money(r.fx_voucher_amount));
+    fxBankVoucherSettledForeignByDoc.set(r.document_id, money(r.fx_voucher_foreign));
     if (r.bank_line_id && !matchedBankLineByDoc.has(r.document_id)) {
       matchedBankLineByDoc.set(r.document_id, r.bank_line_id);
     }
@@ -1015,7 +1075,8 @@ export async function evaluateCitExpenseEvidencePeriod(
 
   const fixedAssetDocs = new Set<string>(fixedAssetsRes.rows.map((r) => r.document_id));
 
-  // Assign deterministic candidate bank lines for documents without a matched voucher bank_line_id.
+  // Pre-index candidate bank lines once by canonical abs(amount) to avoid O(D*B) Decimal allocations.
+  const candidateBankLinesByAbsAmount = indexCandidateBankLinesByAbsAmount(candidateBankLineRows);
   const claimedBankLines = new Set<string>(matchedBankLineByDoc.values());
   const candidateBankLineByDoc = new Map<string, string>();
   for (const d of docs) {
@@ -1028,7 +1089,7 @@ export async function evaluateCitExpenseEvidencePeriod(
         sellerTaxCode: d.tax_code,
         total: d.total,
       },
-      candidateBankLinesRes.rows,
+      candidateBankLinesByAbsAmount,
       claimedBankLines,
     );
     if (candidateId) {
@@ -1191,7 +1252,7 @@ export async function evaluateCitExpenseEvidencePeriod(
   }
 
   // Pre-compute normalized search metadata once (avoids O(docs * files) JSON.stringify & foldVietnamese).
-  const preppedExplanations = explanationsRes.rows.map((exp) => {
+  const preppedExplanations = explanationRows.map((exp) => {
     const snapshotStr = exp.evidence_snapshot ? JSON.stringify(exp.evidence_snapshot) : '';
     const rawCombined = `${exp.finding_key} ${exp.filename} ${snapshotStr}`;
     return {
@@ -1238,11 +1299,12 @@ export async function evaluateCitExpenseEvidencePeriod(
     };
   });
 
-  const preppedReceipts = taxReceiptsRes.rows.map((r) => {
+  const preppedReceipts = taxReceiptRows.map((r) => {
     const combined = `${r.file_name} ${r.receipt_number ?? ''}`;
     return {
       fileId: r.file_id,
       filename: r.file_name,
+      returnKind: r.return_kind,
       raw: combined,
       norm: normalizeToken(combined),
     };
@@ -1275,10 +1337,8 @@ export async function evaluateCitExpenseEvidencePeriod(
           requestStatus: docReqRow.request_status as CitEvidenceDocumentRequest['requestStatus'],
           itemStatus: docReqRow.item_status as CitEvidenceDocumentRequest['itemStatus'],
           dueDate: docReqRow.due_date,
-          receivedCount: new Set([
-            ...(docReqRow.received_file_ids ?? []),
-            ...(docReqRow.general_file_ids ?? []),
-          ]).size,
+          // Item-scoped received_file_ids count strictly separated from request-wide general_file_ids.
+          receivedCount: new Set(docReqRow.received_file_ids ?? []).size,
           hasActiveLink: computeHasActiveLink(docReqRow, nowMs),
         }
       : null;
@@ -1318,6 +1378,7 @@ export async function evaluateCitExpenseEvidencePeriod(
           filename: fname,
           source: 'document_request_item',
           verified: false,
+          requestWide: true,
         });
       }
     }
@@ -1393,17 +1454,26 @@ export async function evaluateCitExpenseEvidencePeriod(
       }
     }
 
-    // 4. tax_filing_receipt (exact invoice number token -> verified; bounded seller MST alone ->
-    //    received_pending_review so one receipt never auto-verifies multiple invoices of the same seller)
+    // 4. tax_filing_receipt (non-withholding periodic returns excluded; invoice number token requires
+    //    corroborating bounded seller MST, series, or distinctive seller name token to auto-verify;
+    //    uncorroborated invoice number or MST-only matches are capped at received_pending_review)
     if (invNeedles.length > 0 || sellerTaxDigits.length >= 10) {
       for (const receipt of preppedReceipts) {
-        const matchKind = matchesReceiptForDoc(receipt.raw, receipt.norm, invNeedles, sellerTaxDigits);
-        if (matchKind !== null) {
+        const match = matchTaxFilingReceiptForDoc(
+          receipt.raw,
+          receipt.norm,
+          receipt.returnKind,
+          invNeedles,
+          seriesToken,
+          sellerTaxDigits,
+          sellerTokens,
+        );
+        if (match !== null) {
           pushFile({
             fileId: receipt.fileId,
             filename: receipt.filename,
             source: 'tax_filing_receipt',
-            verified: matchKind === 'exact',
+            verified: match.verified,
           });
         }
       }
@@ -1434,6 +1504,7 @@ export async function evaluateCitExpenseEvidencePeriod(
       supplierPaymentSettledForeign: canonical(supplierPaidForeignByDoc.get(d.id) ?? money(0)),
       bankVoucherSettledVnd: canonical(bankVoucherSettledByDoc.get(d.id) ?? money(0)),
       fxBankVoucherSettledVnd: canonical(fxBankVoucherSettledByDoc.get(d.id) ?? money(0)),
+      fxBankVoucherSettledForeign: canonical(fxBankVoucherSettledForeignByDoc.get(d.id) ?? money(0)),
       hasFixedAssetRecord: fixedAssetDocs.has(d.id),
       hasPurchaseLineSourceLink: purchaseLineSourceLinkedDocs.has(d.id),
       bankLineId: effectiveBankLineId,
@@ -1452,7 +1523,13 @@ export async function evaluateCitExpenseEvidencePeriod(
     ...(input.status !== undefined ? { status: input.status } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(crossPeriodSameDayTotals.size > 0 ? { sameDaySellerTotals: crossPeriodSameDayTotals } : {}),
-    sourceTruncated: sourceTruncated || directIntakeTruncated || heuristicIntakeTruncated,
+    sourceTruncated:
+      sourceTruncated ||
+      directIntakeTruncated ||
+      heuristicIntakeTruncated ||
+      explanationsTruncated ||
+      taxReceiptsTruncated ||
+      candidateBankLinesTruncated,
   });
 }
 

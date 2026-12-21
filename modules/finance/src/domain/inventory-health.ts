@@ -52,6 +52,13 @@ export interface InventoryHealthSkuInput {
   readonly unpricedMove: boolean;
   readonly lastOutDate: string | null;
   readonly lastInDate: string | null;
+  /**
+   * Optional start date of the current on-hand stock cycle: oldest remaining positive FIFO
+   * layer date (under FIFO) or latest non-reversal receipt bringing running stock from <= 0
+   * to > 0. Prevents freshly restocked SKUs after a prior stockout from inheriting a stale
+   * pre-stockout `lastOutDate` as `dead_180_plus`.
+   */
+  readonly currentStockAgeDate?: string | null | undefined;
   readonly lastReceiptUnitCost: string | null;
 }
 
@@ -121,6 +128,29 @@ export function computeDaysIdle(referenceDate: string | null, asOf: string): num
   if (referenceDate === null) return null;
   const diff = Math.round((parseIsoDateUtcMs(asOf) - parseIsoDateUtcMs(referenceDate)) / DAY_MS);
   return Math.max(0, diff);
+}
+
+/**
+ * Resolves the aging reference date for a positive-stock SKU:
+ * - When `lastOutDate` exists and `currentStockAgeDate` is strictly newer (SKU restocked after a prior stockout
+ *   or old FIFO layers fully consumed), uses `currentStockAgeDate` so freshly restocked inventory is not
+ *   misclassified as `dead_180_plus`.
+ * - When never sold (`lastOutDate === null`), prefers `currentStockAgeDate` (oldest remaining FIFO layer or
+ *   receipt starting the current positive balance) over `lastInDate` so small top-ups do not reset stale stock.
+ */
+export function resolveInventoryAgingReferenceDate(sku: {
+  readonly lastOutDate: string | null;
+  readonly lastInDate: string | null;
+  readonly currentStockAgeDate?: string | null | undefined;
+}): string | null {
+  const cycleDate = sku.currentStockAgeDate ?? null;
+  if (sku.lastOutDate !== null) {
+    if (cycleDate !== null && cycleDate > sku.lastOutDate) {
+      return cycleDate;
+    }
+    return sku.lastOutDate;
+  }
+  return cycleDate ?? sku.lastInDate;
 }
 
 /** Deterministic 60/90/180d+ inventory aging bucket classifier. */
@@ -297,7 +327,7 @@ export function buildInventoryHealthWorkbench(
       positiveSkuCount += 1;
       positiveStockValueDec = positiveStockValueDec.plus(closingValDec);
 
-      const referenceDate = sku.lastOutDate ?? sku.lastInDate;
+      const referenceDate = resolveInventoryAgingReferenceDate(sku);
       const neverSold = sku.lastOutDate === null;
       const daysIdle = computeDaysIdle(referenceDate, input.asOf);
       const bucket = classifyInventoryAgingBucket(daysIdle);
@@ -451,6 +481,7 @@ export function buildInventoryHealthWorkbench(
     !hasUnpricedMoves &&
     !hasUnclosedPriorPeriods &&
     !hasWaitingShortage1381 &&
+    !glSubledgerMismatch &&
     !periodLockedForAsOf &&
     !negative2294Anomaly &&
     input.pendingProposalId === null;

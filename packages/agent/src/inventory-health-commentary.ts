@@ -33,10 +33,12 @@ export interface InventoryHealthCommentaryFacts {
   slow60To89ValueVnd: string;
   stagnant90To179ValueVnd: string;
   dead180PlusValueVnd: string;
+  slowDeadTotalValueVnd?: string | undefined;
   stagnantAndDeadValueVnd: string;
   stagnant90To179SharePct: string;
   dead180PlusSharePct: string;
   slowDeadSkuCount: number;
+  stagnantAndDeadSkuCount?: number | undefined;
   neverSoldSkuCount: number;
   negativeStockSkuCount: number;
   estimatedUnderstatedCogsVnd: string;
@@ -82,9 +84,9 @@ const SCALED_MONEY_WORDS =
   /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
 
 const CURRENCY_NUMBER_RE =
-  /(?<![A-Za-z0-9])([+-])?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnđ|vnd|đồng|₫|đ(?![\p{L}]))/giu;
+  /(?:([+−-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnđ|vnd|đồng|₫|đ(?![\p{L}]))/giu;
 const PREFIX_CURRENCY_NUMBER_RE =
-  /(?<!\d[\t ]*)(?<![\p{L}\p{N}])([+-])?(?:vnđ|vnd|₫)\s*(?:([+-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
+  /(?<!\d[\t ]*)(?<![\p{L}\p{N}])(?:([+−-])\s*)?(?:vnđ|vnd|₫)\s*(?:([+−-])\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/giu;
 const PERCENT_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*%/gu;
 const DAYS_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*(?:ngày|days?)(?![\p{L}])/giu;
 const SKU_COUNT_NUMBER_RE =
@@ -171,7 +173,7 @@ function gapDirectionOf(raw: string): 'gl_higher' | 'subledger_higher' | 'balanc
 }
 
 function collectGroundedVndAmounts(facts: InventoryHealthCommentaryFacts): Set<string> {
-  return new Set<string>([
+  const amounts = new Set<string>([
     normalizeWholeDigits(facts.glInventoryGrossVnd),
     normalizeWholeDigits(facts.glInventoryNetVnd),
     normalizeWholeDigits(facts.gl156Vnd),
@@ -188,6 +190,10 @@ function collectGroundedVndAmounts(facts: InventoryHealthCommentaryFacts): Set<s
     normalizeWholeDigits(facts.estimatedUnderstatedCogsVnd),
     normalizeWholeDigits(facts.unpostedProvisionalCogsVnd),
   ]);
+  if (facts.slowDeadTotalValueVnd !== undefined) {
+    amounts.add(normalizeWholeDigits(facts.slowDeadTotalValueVnd));
+  }
+  return amounts;
 }
 
 function collectGroundedPercentages(facts: InventoryHealthCommentaryFacts): Set<string> {
@@ -204,12 +210,16 @@ function collectGroundedDays(facts: InventoryHealthCommentaryFacts): Set<string>
 }
 
 function collectGroundedSkuCounts(facts: InventoryHealthCommentaryFacts): Set<string> {
-  return new Set<string>([
+  const counts = new Set<string>([
     normalizeDecimalToken(String(facts.slowDeadSkuCount)),
     normalizeDecimalToken(String(facts.neverSoldSkuCount)),
     normalizeDecimalToken(String(facts.negativeStockSkuCount)),
     normalizeDecimalToken(String(facts.unpricedSkuCount)),
   ]);
+  if (facts.stagnantAndDeadSkuCount !== undefined) {
+    counts.add(normalizeDecimalToken(String(facts.stagnantAndDeadSkuCount)));
+  }
+  return counts;
 }
 
 function collectGroundedMonthCounts(facts: InventoryHealthCommentaryFacts): Set<string> {
@@ -231,6 +241,7 @@ function collectGroundedNumbers(facts: InventoryHealthCommentaryFacts): Set<stri
   addDecimal(facts.periodDays);
   addDecimal(facts.dioDays);
   addDecimal(facts.slowDeadSkuCount);
+  addDecimal(facts.stagnantAndDeadSkuCount);
   addDecimal(facts.neverSoldSkuCount);
   addDecimal(facts.negativeStockSkuCount);
   addDecimal(facts.unpricedSkuCount);
@@ -247,7 +258,7 @@ function checkCurrencyMatches(
   groundedVnd: Set<string>,
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
   for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
-    const isNeg = match[1] === '-';
+    const isNeg = match[1] === '-' || match[1] === '−';
     const raw = match[2];
     if (!raw) continue;
     if (isNeg) return 'NEGATIVE';
@@ -255,7 +266,7 @@ function checkCurrencyMatches(
     if (!groundedVnd.has(normalized)) return 'UNGROUNDED_NUMBER';
   }
   for (const match of text.matchAll(PREFIX_CURRENCY_NUMBER_RE)) {
-    const isNeg = match[1] === '-' || match[2] === '-';
+    const isNeg = match[1] === '-' || match[1] === '−' || match[2] === '-' || match[2] === '−';
     const raw = match[3];
     if (!raw) continue;
     if (isNeg) return 'NEGATIVE';
@@ -277,7 +288,7 @@ function hasUngroundedUnit(text: string, re: RegExp, allowed: Set<string>): bool
 
 function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
   const withoutAccountCitations = text.replace(ALLOWED_ACCOUNT_CITATION_RE, ' ');
-  const matches = withoutAccountCitations.match(/(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/g);
+  const matches = withoutAccountCitations.match(/\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?/g);
   if (!matches) return false;
   for (const raw of matches) {
     const normalized = normalizeDecimalToken(raw);
@@ -375,7 +386,7 @@ export function deterministicInventoryHealthCommentaryFallback(
     }
     if (facts.unclosedMonthCount > 0) {
       actions.push(
-        `${facts.unclosedMonthCount} unclosed stock month(s) with ${formatVndInteger(facts.unpostedProvisionalCogsVnd)} VND unposted provisional COGS`,
+        `${facts.unclosedMonthCount} unclosed stock month(s) with ${formatSignedVndWords(facts.unpostedProvisionalCogsVnd, 'en')} unposted provisional COGS`,
       );
     }
     if (facts.glSubledgerMismatch && normalizeWholeDigits(facts.reconciliationGap156Vnd) !== '0') {
@@ -393,9 +404,27 @@ export function deterministicInventoryHealthCommentaryFallback(
         `account 1381 waiting shortage of ${formatVndInteger(facts.waitingShortage1381Vnd)} VND`,
       );
     }
-    if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
+    if (isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
+      if (facts.stagnantAndDeadSkuCount !== undefined && facts.stagnantAndDeadSkuCount > 0) {
+        actions.push(
+          `stagnant/dead stock of ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND across ${facts.stagnantAndDeadSkuCount} SKU(s)`,
+        );
+      } else if (
+        facts.slowDeadTotalValueVnd !== undefined &&
+        isPositiveWholeVnd(facts.slowDeadTotalValueVnd) &&
+        facts.slowDeadSkuCount > 0
+      ) {
+        actions.push(
+          `slow/dead stock of ${formatVndInteger(facts.slowDeadTotalValueVnd)} VND across ${facts.slowDeadSkuCount} SKU(s)`,
+        );
+      } else {
+        actions.push(
+          `stagnant/dead stock of ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND`,
+        );
+      }
+    } else if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.slow60To89ValueVnd)) {
       actions.push(
-        `stagnant/dead stock of ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND across ${facts.slowDeadSkuCount} slow/dead SKU(s)`,
+        `slow-moving stock of ${formatVndInteger(facts.slow60To89ValueVnd)} VND across ${facts.slowDeadSkuCount} SKU(s)`,
       );
     }
 
@@ -442,7 +471,7 @@ export function deterministicInventoryHealthCommentaryFallback(
   }
   if (facts.unclosedMonthCount > 0) {
     actions.push(
-      `${facts.unclosedMonthCount} tháng chưa đóng sổ kho với giá vốn tạm tính ${formatVndInteger(facts.unpostedProvisionalCogsVnd)} VND`,
+      `${facts.unclosedMonthCount} tháng chưa đóng sổ kho với giá vốn tạm tính ${formatSignedVndWords(facts.unpostedProvisionalCogsVnd, 'vi')}`,
     );
   }
   if (facts.glSubledgerMismatch && normalizeWholeDigits(facts.reconciliationGap156Vnd) !== '0') {
@@ -460,9 +489,27 @@ export function deterministicInventoryHealthCommentaryFallback(
       `tài sản thiếu chờ xử lý TK 1381 ${formatVndInteger(facts.waitingShortage1381Vnd)} VND`,
     );
   }
-  if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
+  if (isPositiveWholeVnd(facts.stagnantAndDeadValueVnd)) {
+    if (facts.stagnantAndDeadSkuCount !== undefined && facts.stagnantAndDeadSkuCount > 0) {
+      actions.push(
+        `hàng đọng vốn kéo dài ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND trên ${facts.stagnantAndDeadSkuCount} mặt hàng`,
+      );
+    } else if (
+      facts.slowDeadTotalValueVnd !== undefined &&
+      isPositiveWholeVnd(facts.slowDeadTotalValueVnd) &&
+      facts.slowDeadSkuCount > 0
+    ) {
+      actions.push(
+        `hàng chậm luân chuyển và đọng vốn ${formatVndInteger(facts.slowDeadTotalValueVnd)} VND trên ${facts.slowDeadSkuCount} mặt hàng`,
+      );
+    } else {
+      actions.push(
+        `hàng đọng vốn kéo dài ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND`,
+      );
+    }
+  } else if (facts.slowDeadSkuCount > 0 && isPositiveWholeVnd(facts.slow60To89ValueVnd)) {
     actions.push(
-      `hàng chậm luân chuyển và đọng vốn ${formatVndInteger(facts.stagnantAndDeadValueVnd)} VND trên ${facts.slowDeadSkuCount} mặt hàng`,
+      `hàng chậm luân chuyển ${formatVndInteger(facts.slow60To89ValueVnd)} VND trên ${facts.slowDeadSkuCount} mặt hàng`,
     );
   }
 
@@ -519,10 +566,16 @@ export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentary
     `slow60To89ValueVnd=${normalizeWholeDigits(facts.slow60To89ValueVnd)}`,
     `stagnant90To179ValueVnd=${normalizeWholeDigits(facts.stagnant90To179ValueVnd)}`,
     `dead180PlusValueVnd=${normalizeWholeDigits(facts.dead180PlusValueVnd)}`,
+    ...(facts.slowDeadTotalValueVnd !== undefined
+      ? [`slowDeadTotalValueVnd=${normalizeWholeDigits(facts.slowDeadTotalValueVnd)}`]
+      : []),
     `stagnantAndDeadValueVnd=${normalizeWholeDigits(facts.stagnantAndDeadValueVnd)}`,
     `stagnant90To179SharePct=${facts.stagnant90To179SharePct}`,
     `dead180PlusSharePct=${facts.dead180PlusSharePct}`,
     `slowDeadSkuCount=${facts.slowDeadSkuCount}`,
+    ...(facts.stagnantAndDeadSkuCount !== undefined
+      ? [`stagnantAndDeadSkuCount=${facts.stagnantAndDeadSkuCount}`]
+      : []),
     `neverSoldSkuCount=${facts.neverSoldSkuCount}`,
     `negativeStockSkuCount=${facts.negativeStockSkuCount}`,
     `estimatedUnderstatedCogsVnd=${normalizeWholeDigits(facts.estimatedUnderstatedCogsVnd)}`,
@@ -562,11 +615,21 @@ export function checkInventoryHealthCommentaryOutput(
   if (hasMarkdownFormat(output.summary)) return { kind: 'none', code: 'FORMAT' };
   const trimmed = output.summary.replace(/\s+/g, ' ').trim();
   if (!trimmed) return { kind: 'none', code: 'EMPTY' };
-  if (trimmed.length > INVENTORY_HEALTH_COMMENTARY_MAX) return { kind: 'none', code: 'TOO_LONG' };
 
   const normalized = trimmed.normalize('NFKC');
-  if (HIDDEN.test(normalized) || FOREIGN_SCRIPT.test(trimmed)) return { kind: 'none', code: 'FORMAT' };
-  if (hasMarkdownFormat(normalized)) return { kind: 'none', code: 'FORMAT' };
+  if (trimmed.length > INVENTORY_HEALTH_COMMENTARY_MAX || normalized.length > INVENTORY_HEALTH_COMMENTARY_MAX) {
+    return { kind: 'none', code: 'TOO_LONG' };
+  }
+  if (
+    HIDDEN.test(normalized) ||
+    NON_ASCII_DIGIT.test(normalized) ||
+    UNICODE_MINUS_OR_DASH.test(normalized) ||
+    FOREIGN_SCRIPT.test(trimmed) ||
+    FOREIGN_SCRIPT.test(normalized) ||
+    hasMarkdownFormat(normalized)
+  ) {
+    return { kind: 'none', code: 'FORMAT' };
+  }
   if (HTML_TAG.test(trimmed) || HTML_TAG.test(normalized)) return { kind: 'none', code: 'HTML' };
   if (
     OBFUSCATED_CONTACT.test(normalized) ||
