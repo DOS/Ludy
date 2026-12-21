@@ -178,6 +178,8 @@ export function FollowupForm({
   noteStatus = null,
   noteStatusPending = false,
   noteStatusError = null,
+  onRetryNoteStatus,
+  retryingNoteStatus = false,
   reloading = false,
   initialStyle = 'structured',
   versionLanguage,
@@ -194,6 +196,8 @@ export function FollowupForm({
   noteStatus?: FollowupNoteStatus | null | undefined;
   noteStatusPending?: boolean | undefined;
   noteStatusError?: unknown;
+  onRetryNoteStatus?: (() => Promise<unknown> | void) | undefined;
+  retryingNoteStatus?: boolean | undefined;
   reloading?: boolean | undefined;
   initialStyle?: FollowupStyle | undefined;
   versionLanguage?: MeetingLanguage | undefined;
@@ -251,7 +255,9 @@ export function FollowupForm({
   // One key per version of the form: a double click or a retry of the same send is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
   const mountedRef = useRef(true);
-  const actionEpochRef = useRef(0);
+  // Incremented only when the form's meeting scope changes (not on unmount) so an in-flight send can still report
+  // confirmation to its parent if the user closes the dialog mid-send, while still fencing cross-meeting/org callbacks.
+  const scopeEpochRef = useRef(0);
   const draftMeetingIdRef = useRef(draft.meetingId);
   draftMeetingIdRef.current = draft.meetingId;
   const leadRef = useRef(lead);
@@ -265,6 +271,7 @@ export function FollowupForm({
   const sendLockRef = useRef(false);
   const aiLockRef = useRef(false);
   const reloadLockRef = useRef(false);
+  const noteStatusRetryLockRef = useRef(false);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -281,7 +288,6 @@ export function FollowupForm({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      actionEpochRef.current += 1;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -294,7 +300,7 @@ export function FollowupForm({
   useEffect(() => {
     if (prevMeetingIdRef.current !== draft.meetingId) {
       prevMeetingIdRef.current = draft.meetingId;
-      actionEpochRef.current += 1;
+      scopeEpochRef.current += 1;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -304,12 +310,14 @@ export function FollowupForm({
     }
   }, [draft.meetingId]);
 
-  const isStaleAction = (ctx: ActionContext | undefined): boolean =>
+  const isStaleScope = (ctx: ActionContext | undefined): boolean =>
     !ctx ||
-    !mountedRef.current ||
-    actionEpochRef.current !== ctx.epoch ||
+    scopeEpochRef.current !== ctx.epoch ||
     draftMeetingIdRef.current !== ctx.meetingId ||
     readOrgScope() !== ctx.orgScope;
+
+  const isStaleFormAction = (ctx: ActionContext | undefined): boolean =>
+    !mountedRef.current || isStaleScope(ctx);
 
   // A new version of the mail: a new key, and the refusal of the old one (its repeat ask, a stale reload) no longer stands for the edited mail.
   const touch = () => {
@@ -332,7 +340,7 @@ export function FollowupForm({
         ...(hint.trim() ? { hint: hint.trim() } : {}),
       }),
     onSuccess: (answer: FollowupWording, ctx: ActionContext) => {
-      if (isStaleAction(ctx)) return;
+      if (isStaleFormAction(ctx)) return;
       if (!answer.words) return;
       // The words before Vy's first text: Undo goes back to these, never to an earlier Vy text that would lose its review tick.
       const snapshotLead = leadRef.current;
@@ -359,7 +367,7 @@ export function FollowupForm({
         ...(noteHint.trim() ? { hint: noteHint.trim() } : {}),
       }),
     onSuccess: (answer: FollowupNoteAnswer, ctx: ActionContext) => {
-      if (isStaleAction(ctx)) return;
+      if (isStaleFormAction(ctx)) return;
       if (answer.ai !== 'used' || answer.note === null) return;
       const snapshotNoteBody = noteBodyRef.current;
       setNoteBefore((b) => b ?? snapshotNoteBody);
@@ -406,7 +414,9 @@ export function FollowupForm({
         idempotencyKey: key.current,
       }),
     onSuccess: (sent, ctx: ActionContext) => {
-      if (isStaleAction(ctx)) return;
+      // Do not drop send confirmation if only the form unmounted (e.g. closing the dialog or switching tabs mid-send);
+      // fence on meeting/org scope here and let the owning host (MeetingFollowup) fence on its own mount/scope.
+      if (isStaleScope(ctx)) return;
       onSentRef.current(sent.queued);
     },
     onSettled: () => {
@@ -436,10 +446,30 @@ export function FollowupForm({
       return;
     }
     if (!extra.includes(address)) {
-      if (extra.length >= FOLLOWUP_RECIPIENTS_MAX || chosen.size >= FOLLOWUP_RECIPIENTS_MAX) return;
+      if (chosen.size >= FOLLOWUP_RECIPIENTS_MAX) return;
+      // Keep extra bounded to FOLLOWUP_RECIPIENTS_MAX while allowing replacement of an unticked outsider if the user mistyped one.
+      const evicted = extra.length >= FOLLOWUP_RECIPIENTS_MAX ? (extra.find((item) => !chosen.has(item)) ?? null) : null;
+      if (extra.length >= FOLLOWUP_RECIPIENTS_MAX && evicted === null) return;
       setExtraText('');
       touch();
-      setExtra((e) => (e.includes(address) || e.length >= FOLLOWUP_RECIPIENTS_MAX ? e : [...e, address]));
+      setExtra((e) => {
+        if (e.includes(address)) return e;
+        if (e.length >= FOLLOWUP_RECIPIENTS_MAX) {
+          if (evicted === null) return e;
+          const idx = e.indexOf(evicted);
+          if (idx === -1) return e;
+          return [...e.slice(0, idx), ...e.slice(idx + 1), address];
+        }
+        return [...e, address];
+      });
+      if (evicted !== null) {
+        setConfirmed((c) => {
+          if (!c.has(evicted)) return c;
+          const next = new Set(c);
+          next.delete(evicted);
+          return next;
+        });
+      }
       setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
       return;
     }
@@ -561,6 +591,23 @@ export function FollowupForm({
       .catch(() => undefined)
       .finally(() => {
         reloadLockRef.current = false;
+      });
+  };
+
+  const handleRetryNoteStatusClick = () => {
+    if (!onRetryNoteStatus || locked || retryingNoteStatus || sendLockRef.current || aiLockRef.current || noteStatusRetryLockRef.current) return;
+    noteStatusRetryLockRef.current = true;
+    let pending: unknown;
+    try {
+      pending = onRetryNoteStatus();
+    } catch {
+      noteStatusRetryLockRef.current = false;
+      return;
+    }
+    void Promise.resolve(pending)
+      .catch(() => undefined)
+      .finally(() => {
+        noteStatusRetryLockRef.current = false;
       });
   };
 
@@ -916,7 +963,7 @@ export function FollowupForm({
                 if (locked || aiLockRef.current || sendLockRef.current) return;
                 aiLockRef.current = true;
                 wording.mutate({
-                  epoch: actionEpochRef.current,
+                  epoch: scopeEpochRef.current,
                   orgScope: readOrgScope(),
                   meetingId: draft.meetingId,
                 });
@@ -926,13 +973,13 @@ export function FollowupForm({
               {t('wordingButton')}
             </Button>
           </div>
-          {wording.data && !isStaleAction(wording.variables) && (
+          {wording.data && !isStaleFormAction(wording.variables) && (
             <p className="text-xs text-subtle-foreground" role="status" data-testid="followup-wording-state">
               {t(WORDING[wording.data.ai])}
             </p>
           )}
-          {wording.error && !isStaleAction(wording.variables) && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
-          {before && wording.data?.words && !isStaleAction(wording.variables) && (
+          {wording.error && !isStaleFormAction(wording.variables) && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
+          {before && wording.data?.words && !isStaleFormAction(wording.variables) && (
             <Button
               type="button"
               variant="ghost"
@@ -999,7 +1046,7 @@ export function FollowupForm({
                   if (locked || noteAiBlocked || aiLockRef.current || sendLockRef.current) return;
                   aiLockRef.current = true;
                   generateNote.mutate({
-                    epoch: actionEpochRef.current,
+                    epoch: scopeEpochRef.current,
                     orgScope: readOrgScope(),
                     meetingId: draft.meetingId,
                   });
@@ -1011,8 +1058,22 @@ export function FollowupForm({
             </div>
           )}
           {hasNoteStatusError && (
-            <div data-testid="followup-note-status-error">
+            <div className="space-y-2" data-testid="followup-note-status-error">
               <ErrorText>{errorMessage(noteStatusError)}</ErrorText>
+              {onRetryNoteStatus && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="max-md:min-h-11"
+                  loading={retryingNoteStatus}
+                  disabled={locked || retryingNoteStatus}
+                  onClick={handleRetryNoteStatusClick}
+                  data-testid="followup-note-status-retry"
+                >
+                  {t('reload')}
+                </Button>
+              )}
             </div>
           )}
           {noteAiDisabledReason && (
@@ -1020,12 +1081,12 @@ export function FollowupForm({
               {t(`noteAiStatus.${noteAiDisabledReason}`)}
             </p>
           )}
-          {generateNote.data && !isStaleAction(generateNote.variables) && (
+          {generateNote.data && !isStaleFormAction(generateNote.variables) && (
             <p className="text-xs text-subtle-foreground" role="status" data-testid="followup-note-state">
               {t(NOTE_STATE[generateNote.data.ai])}
             </p>
           )}
-          {generateNote.error && !isStaleAction(generateNote.variables) && <ErrorText>{errorMessage(generateNote.error)}</ErrorText>}
+          {generateNote.error && !isStaleFormAction(generateNote.variables) && <ErrorText>{errorMessage(generateNote.error)}</ErrorText>}
           {noteBefore !== null && noteFromVy && (
             <Button
               type="button"
@@ -1172,7 +1233,7 @@ export function FollowupForm({
               if (blocked || locked || sendLockRef.current || aiLockRef.current) return;
               sendLockRef.current = true;
               send.mutate({
-                epoch: actionEpochRef.current,
+                epoch: scopeEpochRef.current,
                 orgScope: readOrgScope(),
                 meetingId: draft.meetingId,
               });
@@ -1317,6 +1378,7 @@ function FollowupBodyForMeeting({
   // Bumped once an asked reload has the fresh draft: the form starts again from it even when the facts key did not change (sends left, who already got it).
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const [reloading, setReloading] = useState(false);
+  const [retryingNoteStatus, setRetryingNoteStatus] = useState(false);
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
   const [bilingualChoice, setBilingualChoice] = useState(false);
@@ -1328,6 +1390,7 @@ function FollowupBodyForMeeting({
   const bodyScopeRef = useRef(scopeKey);
   bodyScopeRef.current = scopeKey;
   const reloadLockRef = useRef(false);
+  const noteStatusRetryLockRef = useRef(false);
   const onSentRef = useRef(onSent);
   onSentRef.current = onSent;
   useEffect(() => {
@@ -1418,6 +1481,30 @@ function FollowupBodyForMeeting({
         }
       });
   };
+  const handleRetryNoteStatus = (): Promise<void> => {
+    if (noteStatusRetryLockRef.current) return Promise.resolve();
+    noteStatusRetryLockRef.current = true;
+    setRetryingNoteStatus(true);
+    const callEpoch = bodyEpochRef.current;
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(noteStatus.refetch());
+    } catch {
+      noteStatusRetryLockRef.current = false;
+      if (bodyMountedRef.current && bodyEpochRef.current === callEpoch) setRetryingNoteStatus(false);
+      return Promise.resolve();
+    }
+    return pending
+      .catch(() => {
+        // Refetch failure stays surfaced via noteStatus.error; avoid unhandled rejection.
+      })
+      .finally(() => {
+        noteStatusRetryLockRef.current = false;
+        if (bodyMountedRef.current && bodyEpochRef.current === callEpoch) {
+          setRetryingNoteStatus(false);
+        }
+      });
+  };
   return (
     <>
       {versionNotice !== null && <ErrorText>{versionNotice}</ErrorText>}
@@ -1429,6 +1516,8 @@ function FollowupBodyForMeeting({
         noteStatus={noteStatus.isError ? null : (noteStatus.data ?? null)}
         noteStatusPending={noteStatus.isPending}
         noteStatusError={noteStatus.isError ? (noteStatus.error ?? new Error('noteStatus failed')) : null}
+        onRetryNoteStatus={handleRetryNoteStatus}
+        retryingNoteStatus={retryingNoteStatus}
         reloading={reloading}
         initialStyle={style}
         versionLanguage={effectiveVersionChoice}
@@ -1451,7 +1540,8 @@ function FollowupBodyForMeeting({
         }}
         onStyleChange={setStyle}
         onSent={(queued) => {
-          if (!bodyMountedRef.current || bodyScopeRef.current !== scopeKey || readOrgScope() !== orgScope) return;
+          // Keep org + meeting scope fencing without dropping confirmation if the dialog/tab unmounted FollowupBody mid-send.
+          if (bodyScopeRef.current !== scopeKey || readOrgScope() !== orgScope) return;
           onSentRef.current(queued);
         }}
         onReload={handleReload}

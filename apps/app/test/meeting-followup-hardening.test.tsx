@@ -143,7 +143,17 @@ vi.mock('@ludy/ui/components/dialog', async () => {
         children,
       );
     },
-    DialogContent: ({ children }: { children?: ReactNode }) => (useContext(Ctx).open ? h('div', { role: 'dialog' }, children) : null),
+    DialogContent: ({ children }: { children?: ReactNode }) => {
+      const ctx = useContext(Ctx);
+      return ctx.open
+        ? h(
+            'div',
+            { role: 'dialog' },
+            h('button', { type: 'button', 'data-testid': 'followup-close', onClick: () => ctx.onOpenChange(false) }, 'Close'),
+            children,
+          )
+        : null;
+    },
     DialogHeader: ({ children }: { children?: ReactNode }) => h('header', null, children),
     DialogTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
     DialogDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
@@ -349,7 +359,7 @@ describe('MeetingFollowup hardening (#11376)', () => {
       await act(async () => m.root.unmount());
     });
 
-    it('fences onSent when org switches before an in-flight send resolves', async () => {
+    it('fences onSent when org switches before an in-flight send resolves, yet preserves queued confirmation if dialog closes mid-send on same scope', async () => {
       state.drafts[`org-a:${MEETING_A}`] = draftFor(MEETING_A);
       const pending = deferred();
       state.queue['meetings.followup.send'] = [{ deferred: pending }];
@@ -368,6 +378,23 @@ describe('MeetingFollowup hardening (#11376)', () => {
       });
       expect(onSent).not.toHaveBeenCalled();
       await act(async () => m.root.unmount());
+
+      // Closing the dialog while send is in flight on the SAME org + meeting still shows queued confirmation.
+      state.org = 'org-a';
+      const pendingClose = deferred();
+      state.queue['meetings.followup.send'] = [{ deferred: pendingClose }];
+      const m2 = mount();
+      await m2.render(<MeetingFollowup meetingId={MEETING_A} />);
+      await m2.act(() => click(m2.q('[data-testid="followup-open"]')));
+      await m2.act(() => click(m2.q('[data-testid="followup-send"]')));
+      await m2.act(() => click(m2.q('[data-testid="followup-close"]')));
+      expect(m2.q('[role="dialog"]')).toBeNull();
+      await act(async () => {
+        pendingClose.resolve({ queued: 2 });
+        await flush();
+      });
+      expect(m2.q('[data-testid="followup-done"]')?.textContent).toContain('2');
+      await act(async () => m2.root.unmount());
     });
   });
 
@@ -516,16 +543,22 @@ describe('MeetingFollowup hardening (#11376)', () => {
       await addAddr('unticked@example.test');
       expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX}`);
 
-      // Untick one outsider -> chosen drops to 19, yet adding a brand-new 21st outsider stays blocked (extra capped at 20).
+      // Untick one outsider -> chosen drops to 19; adding a replacement outsider evicts the unticked entry while keeping extra bounded at 20.
       const firstOutsiderBox = m.container.querySelector('[data-testid="followup-outsider"]')?.querySelector('[role="checkbox"]');
       await m.act(() => click(firstOutsiderBox));
       expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX - 1}`);
-      await addAddr('another-new@example.test');
+      await addAddr('replacement@example.test');
       expect(m.container.querySelectorAll('[data-testid="followup-outsider"]')).toHaveLength(FOLLOWUP_RECIPIENTS_MAX);
-      expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX - 1}`);
+      expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX}`);
+      expect(m.container.textContent).toContain('replacement@example.test');
+      expect(m.container.textContent).not.toContain('out0@example.test');
 
-      // Re-entering the unticked existing outsider ticks it again cleanly up to the cap.
-      await addAddr('out0@example.test');
+      // Untick one outsider and re-entering that same existing outsider re-ticks it cleanly up to the cap.
+      const nextFirstBox = m.container.querySelector('[data-testid="followup-outsider"]')?.querySelector('[role="checkbox"]');
+      await m.act(() => click(nextFirstBox));
+      expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX - 1}`);
+      await addAddr('out1@example.test');
+      expect(m.container.querySelectorAll('[data-testid="followup-outsider"]')).toHaveLength(FOLLOWUP_RECIPIENTS_MAX);
       expect(m.q('[data-testid="followup-send"]')?.textContent).toContain(`Send to ${FOLLOWUP_RECIPIENTS_MAX}`);
       await act(async () => m.root.unmount());
     });
@@ -621,6 +654,16 @@ describe('MeetingFollowup hardening (#11376)', () => {
         await m.act(() => click(m.q('[data-testid="followup-copy-email"]')));
         expect(writeText).toHaveBeenCalledTimes(1);
         expect((writeText.mock.calls[0] as unknown as [string])[0]).toContain('Ghi chú thủ công sau cuộc họp.');
+
+        // Retrying noteStatus recovers Vy generation without losing the user's manual edits.
+        const retryBtn = m.q('[data-testid="followup-note-status-retry"]');
+        expect(retryBtn?.getAttribute('type')).toBe('button');
+        expect(hasMobileTarget(retryBtn)).toBe(true);
+        state.noteStatus = { meetingId: MEETING_A, enabled: true, reason: null };
+        await m.act(() => click(retryBtn));
+        expect(m.q('[data-testid="followup-note-status-error"]')).toBeNull();
+        expect(m.q('[data-testid="followup-note-generate"]')?.disabled).toBe(false);
+        expect(m.q('[data-testid="followup-note-body"]')?.value).toBe('Ghi chú thủ công sau cuộc họp.');
 
         expect(m.q('[data-testid="followup-send"]')?.disabled).toBe(false);
         await m.act(() => click(m.q('[data-testid="followup-send"]')));
