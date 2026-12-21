@@ -376,4 +376,69 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
     expect(settledEn.bodyText).not.toContain('15,000,000');
     expect(settledEn.bodyText).not.toContain('due for payment');
   });
+
+  it('drafts settled/non-pending copy and prompt guidance for non-pending deliverable_approval statuses (#11362)', () => {
+    const states = [
+      {
+        statusTag: 'approved',
+        viBodyMatch: 'đã được ghi nhận Quý khách duyệt',
+        enBodyMatch: 'recorded as approved',
+        promptMatch: 'already approved by client',
+      },
+      {
+        statusTag: 'changes_requested',
+        viBodyMatch: 'đã ghi nhận yêu cầu chỉnh sửa',
+        enBodyMatch: 'noted your requested changes',
+        promptMatch: 'changes requested by client',
+      },
+      {
+        statusTag: 'not_required',
+        viBodyMatch: 'không yêu cầu thao tác duyệt',
+        enBodyMatch: 'does not require approval',
+        promptMatch: 'approval not required',
+      },
+    ] as const;
+
+    for (const st of states) {
+      for (const locale of ['vi', 'en'] as const) {
+        for (const channel of ['email', 'zalo_manual'] as const) {
+          const input = baseInput({
+            targetKind: 'deliverable_approval',
+            statusTag: st.statusTag,
+            pendingCount: 0,
+            locale,
+            tone: 'firm',
+            channel,
+          });
+          const built = buildDeterministicProjectPortalNotificationDraft(input);
+          expect(verifyProjectPortalNotificationDraftOutput(built, input), `${st.statusTag}/${locale}/${channel}`).toBe(true);
+          expect(built.bodyText).toContain(locale === 'vi' ? st.viBodyMatch : st.enBodyMatch);
+          expect(built.bodyText).not.toContain('hạn dự kiến');
+          expect(built.bodyText).not.toContain('target date');
+          expect(built.bodyText).not.toContain('chờ Quý khách xác nhận duyệt');
+          expect(built.bodyText).not.toContain('awaiting your approval');
+          if (channel === 'email') {
+            expect(built.subject).toBeTruthy();
+            expect(built.subject).not.toContain('Cần xác nhận duyệt');
+            expect(built.subject).not.toContain('Action needed: approve');
+          } else {
+            expect(built.subject).toBeNull();
+          }
+          const prompt = projectPortalNotificationDraftPrompt(input);
+          expect(prompt).toContain(`Status: ${st.statusTag}`);
+          expect(prompt).toContain(st.promptMatch);
+        }
+      }
+    }
+
+    const pendingPrompt = projectPortalNotificationDraftPrompt(
+      baseInput({
+        targetKind: 'deliverable_approval',
+        statusTag: 'pending_approval',
+        pendingCount: 1,
+      }),
+    );
+    expect(pendingPrompt).toContain('Status: pending_approval');
+    expect(pendingPrompt).not.toContain('Do NOT ask the client to approve');
+  });
 });
