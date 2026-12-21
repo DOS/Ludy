@@ -5,11 +5,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  SignEnvelopeEngagementPageItem,
-  SignEnvelopeEngagementResult,
-  SignInviteDraftInput,
-  SignInviteDraftResult,
+import {
+  COWORKER_ROSTER,
+  type SignEnvelopeEngagementPageItem,
+  type SignEnvelopeEngagementResult,
+  type SignInviteDraftInput,
+  type SignInviteDraftResult,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -386,7 +387,7 @@ export function EnvelopeEngagementCard({
 
                 {confidentialBlocked ? (
                   <p className="text-muted-foreground" data-testid="sign-engagement-confidential-note">
-                    {t('confidentialNote')}
+                    {t('confidentialNote', { gm: COWORKER_ROSTER.gm })}
                   </p>
                 ) : canDraft && isEnvelopeActive && followupTarget ? (
                   <div className="space-y-2 border-t border-border pt-2.5">
@@ -403,8 +404,11 @@ export function EnvelopeEngagementCard({
                       <NavIcon name="appAi" className="text-proposal" />
                       <span>
                         {draftMutation.isPending
-                          ? t('draftingFollowup')
-                          : t('vyFollowupButton', { page: String(followupTarget.topPageNumber) })}
+                          ? t('draftingFollowup', { gm: COWORKER_ROSTER.gm })
+                          : t('vyFollowupButton', {
+                              gm: COWORKER_ROSTER.gm,
+                              page: String(followupTarget.topPageNumber),
+                            })}
                       </span>
                     </Button>
 
@@ -416,7 +420,7 @@ export function EnvelopeEngagementCard({
                       <ProposalSurface className="space-y-2 p-2.5" data-testid="sign-engagement-vy-proposal">
                         <CoworkerAttribution
                           coworker="gm"
-                          title={t('proposalTitle')}
+                          title={t('proposalTitle', { gm: COWORKER_ROSTER.gm })}
                           badgeLabel={
                             activeDraftResult.ai === 'used'
                               ? tComposer('proposedBadge')
