@@ -318,7 +318,7 @@ function ProjectWorkOrderReviewDrawerContent({
   });
 
   const detail: ProjectWorkOrderDetail | null = initialDetail ?? detailQuery.data?.workOrder ?? null;
-  const detailKey = detail ? `${detail.id}:${detail.updatedAt}:${detail.status}` : '';
+  const detailKey = detail ? `${detail.id}:${detail.status}:${detail.submissions[0]?.id ?? ''}` : '';
 
   useEffect(() => {
     if (!detail) return;
@@ -842,7 +842,7 @@ function ProjectWorkOrderReviewDrawerContent({
               <section className="space-y-2.5" data-testid="work-order-submissions-section">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-foreground">
-                    {t('submissionsSectionTitle', { count: detail.submissions.length })}
+                    {t('submissionsSectionTitle', { count: String(detail.submissions.length) })}
                   </h3>
                 </div>
 
@@ -868,7 +868,7 @@ function ProjectWorkOrderReviewDrawerContent({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="secondary">
-                                {t('roundBadge', { round: sub.roundNo })}
+                                {t('roundBadge', { round: String(sub.roundNo) })}
                               </Badge>
                               <Badge
                                 variant={

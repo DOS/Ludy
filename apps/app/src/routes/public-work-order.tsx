@@ -111,6 +111,11 @@ export function PublicWorkOrderView({
           .map((a) => ({ id: a.id, filename: a.filename, sizeBytes: a.sizeBytes }))
       : [],
   );
+  // Tracks unlinked uploads stored on the server for this round so removing a file from the submission payload
+  // does not misrepresent server-enforced upload quota (Slice 1 has no public delete-attachment endpoint).
+  const [serverPendingUploads, setServerPendingUploads] = useState<number>(() =>
+    view ? view.attachments.filter((a) => a.submissionId === null).length : 0,
+  );
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
@@ -133,12 +138,17 @@ export function PublicWorkOrderView({
     setInvoiceRef('');
     setDeliveryNote('');
     setLinks([]);
+    const pendingFromServer = view.attachments.filter((a) => a.submissionId === null);
     setAttachments(
-      view.attachments
-        .filter((a) => a.submissionId === null)
+      pendingFromServer
         .slice(0, PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION)
         .map((a) => ({ id: a.id, filename: a.filename, sizeBytes: a.sizeBytes })),
     );
+    setServerPendingUploads(pendingFromServer.length);
+    setBankName('');
+    setAccountNumber('');
+    setAccountHolder('');
+    setBankBranch('');
     setUploadError(null);
     setValidationError(null);
     setSubmitError(null);
@@ -177,12 +187,14 @@ export function PublicWorkOrderView({
     if (selectedFiles.length === 0 || !token.trim()) return;
 
     setUploadError(null);
-    let currentCount = attachments.length;
+    let currentServerCount = Math.max(attachments.length, serverPendingUploads);
 
     for (const file of selectedFiles) {
-      if (currentCount >= PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION) {
+      if (currentServerCount >= PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION) {
         setUploadError(
-          t('uploadMaxFilesError', { max: PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION }),
+          t('uploadMaxFilesError', {
+            max: String(PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION),
+          }),
         );
         break;
       }
@@ -205,7 +217,8 @@ export function PublicWorkOrderView({
       try {
         const res = await uploadPublicWorkOrderAttachment(token, file);
         if (res.kind === 'ok') {
-          currentCount += 1;
+          currentServerCount += 1;
+          setServerPendingUploads((prev) => prev + 1);
           setAttachments((prev) => [
             ...prev,
             {
@@ -500,7 +513,7 @@ export function PublicWorkOrderView({
                 <CardContent className="space-y-1.5 text-xs text-muted-foreground">
                   <p className="font-medium text-foreground tabular-nums">
                     {t('submittedSummaryLine', {
-                      round: latestSubmittedSummary.roundNo,
+                      round: String(latestSubmittedSummary.roundNo),
                       amount: formatDecimalMoney(latestSubmittedSummary.claimedAmount, locale),
                       currency: wo.currency,
                     })}
@@ -508,8 +521,8 @@ export function PublicWorkOrderView({
                   {submittedResult && (
                     <p>
                       {t('submittedAttachmentsLinksLine', {
-                        files: submittedResult.linkedAttachmentIds.length,
-                        links: submittedResult.submission.deliverableLinks.length,
+                        files: String(submittedResult.linkedAttachmentIds.length),
+                        links: String(submittedResult.submission.deliverableLinks.length),
                       })}
                     </p>
                   )}
@@ -632,7 +645,7 @@ export function PublicWorkOrderView({
                               <Input
                                 type="url"
                                 value={row.url}
-                                aria-label={t('linkUrlAria', { index: index + 1 })}
+                                aria-label={t('linkUrlAria', { index: String(index + 1) })}
                                 placeholder="https://drive.google.com/..."
                                 onChange={(e) => handleUpdateLinkRow(row.id, 'url', e.target.value)}
                                 className="min-h-11 text-xs"
@@ -642,7 +655,7 @@ export function PublicWorkOrderView({
                                 type="text"
                                 maxLength={120}
                                 value={row.label}
-                                aria-label={t('linkLabelAria', { index: index + 1 })}
+                                aria-label={t('linkLabelAria', { index: String(index + 1) })}
                                 placeholder={t('linkLabelPlaceholder')}
                                 onChange={(e) =>
                                   handleUpdateLinkRow(row.id, 'label', e.target.value)
@@ -672,8 +685,8 @@ export function PublicWorkOrderView({
                         <div className="space-y-0.5">
                           <h3 className="text-xs font-semibold text-foreground">
                             {t('attachmentsSectionTitle', {
-                              count: attachments.length,
-                              max: PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION,
+                              count: String(attachments.length),
+                              max: String(PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION),
                             })}
                           </h3>
                           <p className="text-xs text-muted-foreground">{t('attachmentsHint')}</p>
@@ -691,7 +704,8 @@ export function PublicWorkOrderView({
                           accept=".pdf,.jpg,.jpeg,.png,.webp,.zip,application/pdf,image/jpeg,image/png,image/webp,application/zip"
                           disabled={
                             uploadingFileName !== null ||
-                            attachments.length >= PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
+                            Math.max(attachments.length, serverPendingUploads) >=
+                              PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
                           }
                           onChange={(e) => void handleFileChange(e)}
                           data-testid="public-work-order-file-input"
@@ -704,7 +718,8 @@ export function PublicWorkOrderView({
                           loading={uploadingFileName !== null}
                           disabled={
                             uploadingFileName !== null ||
-                            attachments.length >= PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
+                            Math.max(attachments.length, serverPendingUploads) >=
+                              PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
                           }
                           onClick={() => fileInputRef.current?.click()}
                           data-testid="public-work-order-upload-btn"
@@ -874,7 +889,7 @@ export function PublicWorkOrderView({
             <Card data-testid="public-work-order-history">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">
-                  <h2>{t('historyTitle', { count: view.submissions.length })}</h2>
+                  <h2>{t('historyTitle', { count: String(view.submissions.length) })}</h2>
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -887,7 +902,7 @@ export function PublicWorkOrderView({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="secondary">
-                            {tRoot('roundBadge', { round: sub.roundNo })}
+                            {tRoot('roundBadge', { round: String(sub.roundNo) })}
                           </Badge>
                           <Badge
                             variant={

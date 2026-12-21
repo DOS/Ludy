@@ -1433,6 +1433,12 @@ export function ProjectTimeTab({
     }
     return ids;
   }, [acceptedWorkOrdersQuery.data?.items]);
+  const acceptedWorkOrderApPendingCount = useMemo(() => {
+    if (!acceptedWorkOrdersQuery.data) return undefined;
+    return acceptedWorkOrdersQuery.data.items.filter(
+      (item) => item.payableStatus === 'proposal_pending',
+    ).length;
+  }, [acceptedWorkOrdersQuery.data]);
   const runningInCurrentProject = activeTimer?.entry.projectId === projectId;
   const runningInOtherProject = activeTimer !== null && !runningInCurrentProject;
 
@@ -1831,6 +1837,7 @@ export function ProjectTimeTab({
             canView={summary.canManageProject}
             projectCurrency={summary.projectCurrency}
             tasks={tasks}
+            apPendingCount={acceptedWorkOrderApPendingCount}
           />
 
           <ProjectExpensesCard

@@ -58,6 +58,7 @@ export interface ProjectWorkOrdersCardProps {
   tasks?: readonly ProjectTaskCard[] | undefined;
   scopeActionSlot?: ((ctx: ProjectWorkOrderScopeActionContext) => ReactNode) | undefined;
   auditPanelSlot?: ((ctx: ProjectWorkOrderAuditSlotContext) => ReactNode) | undefined;
+  apPendingCount?: number | undefined;
   initialListData?: ProjectWorkOrderListResult | undefined;
 }
 
@@ -71,6 +72,7 @@ export function ProjectWorkOrdersCard({
   tasks = [],
   scopeActionSlot,
   auditPanelSlot,
+  apPendingCount,
   initialListData,
 }: ProjectWorkOrdersCardProps) {
   const t = useTranslations('projects.workOrders');
@@ -149,8 +151,10 @@ export function ProjectWorkOrdersCard({
   const acceptedTotalInProjectCurrency =
     summary?.acceptedTotalByCurrency[projectCurrency] ?? '0';
   const proposalPendingCount = useMemo(
-    () => combinedItems.filter((item) => item.payableStatus === 'proposal_pending').length,
-    [combinedItems],
+    () =>
+      apPendingCount ??
+      combinedItems.filter((item) => item.payableStatus === 'proposal_pending').length,
+    [apPendingCount, combinedItems],
   );
 
   if (!canView) {
@@ -311,7 +315,7 @@ export function ProjectWorkOrdersCard({
               {formatDecimalMoney(acceptedTotalInProjectCurrency, locale)} {projectCurrency}
             </dd>
             <dd className="text-xs text-muted-foreground">
-              {t('kpiAcceptedCountSub', { count: summary.acceptedCount })}
+              {t('kpiAcceptedCountSub', { count: String(summary.acceptedCount) })}
             </dd>
           </div>
           <div className="rounded-lg border border-border bg-muted/15 p-2.5">

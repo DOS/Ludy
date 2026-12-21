@@ -163,6 +163,33 @@ export interface ProjectWorkOrderFormDialogProps {
   scopeActionSlot?: ((ctx: ProjectWorkOrderScopeActionContext) => ReactNode) | undefined;
 }
 
+function LockedVendorPartyValue({
+  id,
+  vendorPartyId,
+  fallbackName,
+}: {
+  id: string;
+  vendorPartyId: string;
+  fallbackName: string;
+}) {
+  const chosenQuery = useQuery({
+    ...orpc.parties.pick.queryOptions({ input: { all: true, include: [vendorPartyId] } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const chosenName = chosenQuery.data?.items.find((p) => p.id === vendorPartyId)?.name;
+  return (
+    <Input
+      id={id}
+      type="text"
+      disabled
+      value={chosenName ?? fallbackName}
+      className="min-h-11 text-xs"
+      data-testid="work-order-vendor-party-locked"
+    />
+  );
+}
+
 function ProjectWorkOrderFormDialogContent({
   onOpenChange,
   projectId,
@@ -572,23 +599,42 @@ function ProjectWorkOrderFormDialogContent({
                 />
               </div>
 
-              {financeEnabled && !vendorFieldsLocked && (
+              {financeEnabled && (
                 <div className="space-y-1 sm:col-span-2">
                   <Label htmlFor={`${idPrefix}-vendor-party`} className="text-xs">
                     {t('vendorPartyLabel')}
                   </Label>
-                  <PartyCombobox
-                    value={draft.vendorPartyId}
-                    onChange={(partyId) =>
-                      updateDraft((prev) => ({ ...prev, vendorPartyId: partyId }))
-                    }
-                    noneLabel={t('vendorPartyNone')}
-                    inputProps={{
-                      id: `${idPrefix}-vendor-party`,
-                      className: 'min-h-11 text-xs',
-                    }}
-                    testId="work-order-vendor-party-combobox"
-                  />
+                  {vendorFieldsLocked ? (
+                    draft.vendorPartyId !== '' ? (
+                      <LockedVendorPartyValue
+                        id={`${idPrefix}-vendor-party`}
+                        vendorPartyId={draft.vendorPartyId}
+                        fallbackName={draft.vendorName}
+                      />
+                    ) : (
+                      <Input
+                        id={`${idPrefix}-vendor-party`}
+                        type="text"
+                        disabled
+                        value={t('vendorPartyNone')}
+                        className="min-h-11 text-xs"
+                        data-testid="work-order-vendor-party-locked"
+                      />
+                    )
+                  ) : (
+                    <PartyCombobox
+                      value={draft.vendorPartyId}
+                      onChange={(partyId) =>
+                        updateDraft((prev) => ({ ...prev, vendorPartyId: partyId }))
+                      }
+                      noneLabel={t('vendorPartyNone')}
+                      inputProps={{
+                        id: `${idPrefix}-vendor-party`,
+                        className: 'min-h-11 text-xs',
+                      }}
+                      testId="work-order-vendor-party-combobox"
+                    />
+                  )}
                 </div>
               )}
 
@@ -696,7 +742,7 @@ function ProjectWorkOrderFormDialogContent({
                     <NativeSelectOption value="">{t('noneSelectedOption')}</NativeSelectOption>
                     {tasks.map((task) => (
                       <NativeSelectOption key={task.id} value={task.id}>
-                        {taskTitleText(task.title)}
+                        {taskTitleText(task)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>

@@ -113,6 +113,30 @@ vi.mock('@ludy/ui/components/dialog', () => ({
   DialogFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
     <div {...rest}>{children}</div>
   ),
+  DialogClose: ({
+    children,
+    onClick,
+    render: _render,
+    ...rest
+  }: {
+    children?: ReactNode;
+    onClick?: () => void;
+    render?: unknown;
+    [key: string]: unknown;
+  }) => (
+    <button type="button" onClick={onClick} {...rest}>
+      {children}
+    </button>
+  ),
+  DialogTrigger: ({
+    children,
+    render: _render,
+    ...rest
+  }: {
+    children?: ReactNode;
+    render?: unknown;
+    [key: string]: unknown;
+  }) => <span {...rest}>{children}</span>,
 }));
 
 vi.mock('@ludy/ui/components/sheet', () => ({
