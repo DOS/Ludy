@@ -19,6 +19,7 @@ import {
   type MonthCloseItem,
   type TaxFilingLifecycleState,
   type TaxFilingReceiptListOut,
+  type TaxFilingReceiptParseOut,
   type TaxRiskAuditOut,
   type TaxRiskBandContract,
   type TaxRiskExplanationDispositionContract,
@@ -58,6 +59,11 @@ import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitaliza
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  GntReceiptAutoPrefill,
+  buildGntPrefillPatch,
+  isValidTaxFilingPeriodClient,
+} from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
 import {
   CardSkeleton,
@@ -1376,9 +1382,11 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
   );
 }
 
-function TaxFilingReceiptsPanel({
+export function TaxFilingReceiptsPanel({
   receiptsData,
   month,
+  archivePeriod,
+  onArchivePeriodChange,
   legalEntityId,
   slug,
   canFile,
@@ -1386,6 +1394,8 @@ function TaxFilingReceiptsPanel({
 }: {
   receiptsData: TaxFilingReceiptListOut;
   month: string;
+  archivePeriod?: string | undefined;
+  onArchivePeriodChange?: ((period: string) => void) | undefined;
   legalEntityId?: string | undefined;
   slug: string;
   canFile: boolean;
@@ -1395,9 +1405,17 @@ function TaxFilingReceiptsPanel({
   const tStatus = useTranslations('financeMonthEndHub.filingStatus');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
+  const [uploadedPrefill, setUploadedPrefill] = useState<{
+    fileId: string;
+    fileSha256: string;
+    fileName: string;
+    contentType: TaxFilingReceiptParseOut['contentType'];
+  } | null>(null);
+  const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
   const [hashing, setHashing] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [returnKind, setReturnKind] = useState<TaxFilingReturnKind>('vat_01_gtgt');
+  const [receiptPeriod, setReceiptPeriod] = useState(month);
   const [receiptNumber, setReceiptNumber] = useState('');
   const [submittedOn, setSubmittedOn] = useState(() => vietnamToday(today));
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
@@ -1405,12 +1423,35 @@ function TaxFilingReceiptsPanel({
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileSeqRef = useRef(0);
+
+  // Sync receiptPeriod only when the selected hub month changes (never clobber manual edits on gntParsed changes).
+  useEffect(() => {
+    setReceiptPeriod(month);
+  }, [month]);
+
+  // Clear uploaded/prefilled receipt state and cancel pending hashes when switching legal entity.
+  useEffect(() => {
+    fileSeqRef.current += 1;
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
+    setFileError(null);
+    setUploadNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [legalEntityId]);
 
   const handleFileChange = async (file: File | null) => {
+    const seq = ++fileSeqRef.current;
     setUploadNotice(null);
     setFileError(null);
     setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
     setSelectedFile(null);
+    setHashing(false);
     if (!file) return;
     const contentType = resolveReceiptContentType(file);
     if (!contentType) {
@@ -1421,16 +1462,67 @@ function TaxFilingReceiptsPanel({
     setHashing(true);
     try {
       const hex = await computeFileSha256Hex(file);
+      if (seq !== fileSeqRef.current) return;
       setComputedSha256(hex);
     } catch {
-      setFileError(t('invalidFileType'));
+      if (seq === fileSeqRef.current) setFileError(t('invalidFileType'));
     } finally {
-      setHashing(false);
+      if (seq === fileSeqRef.current) setHashing(false);
     }
   };
 
+  const handleGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    fileSeqRef.current += 1;
+    setHashing(false);
+    setUploadNotice(null);
+    setFileError(null);
+    setGntParsed(result);
+    setSelectedFile(file);
+    setComputedSha256(result.fileSha256);
+    setUploadedPrefill({
+      fileId: result.fileId,
+      fileSha256: result.fileSha256,
+      fileName: result.fileName,
+      contentType: result.contentType,
+    });
+    const patch = buildGntPrefillPatch(result);
+    if (patch.receiptNumber !== undefined) setReceiptNumber(patch.receiptNumber);
+    if (patch.submittedOn !== undefined) setSubmittedOn(patch.submittedOn);
+    if (patch.returnKind !== undefined) setReturnKind(patch.returnKind);
+    if (patch.period !== undefined) setReceiptPeriod(patch.period);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleClearGntPrefill = () => {
+    fileSeqRef.current += 1;
+    setHashing(false);
+    setGntParsed(null);
+    setUploadedPrefill(null);
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setReceiptPeriod(month);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const normalizedPeriod = receiptPeriod.trim() || month;
+  const periodValid = isValidTaxFilingPeriodClient(normalizedPeriod);
+
   const recordMutation = useMutation({
     mutationFn: async () => {
+      if (!periodValid) throw new Error(t('periodInvalid'));
+      if (uploadedPrefill) {
+        return client.financeMonthEnd.taxFilingReceipts.record({
+          ...(legalEntityId ? { legalEntityId } : {}),
+          period: normalizedPeriod,
+          returnKind,
+          fileId: uploadedPrefill.fileId,
+          fileSha256: uploadedPrefill.fileSha256,
+          fileName: uploadedPrefill.fileName,
+          contentType: uploadedPrefill.contentType,
+          receiptNumber: receiptNumber.trim() ? receiptNumber.trim() : null,
+          submittedOn,
+        });
+      }
       if (!selectedFile || !computedSha256) throw new Error('missing_file');
       const contentType = resolveReceiptContentType(selectedFile);
       if (!contentType) throw new Error(t('invalidFileType'));
@@ -1439,7 +1531,7 @@ function TaxFilingReceiptsPanel({
       if (!stored) throw new Error('upload_failed');
       return client.financeMonthEnd.taxFilingReceipts.record({
         ...(legalEntityId ? { legalEntityId } : {}),
-        period: month,
+        period: normalizedPeriod,
         returnKind,
         fileId: stored.fileId,
         fileSha256: computedSha256,
@@ -1449,20 +1541,28 @@ function TaxFilingReceiptsPanel({
         submittedOn,
       });
     },
-    onSuccess: () => {
+    onSuccess: (recorded) => {
       setSelectedFile(null);
       setComputedSha256(null);
+      setUploadedPrefill(null);
+      setGntParsed(null);
       setReceiptNumber('');
+      setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
+      if (onArchivePeriodChange && recorded.period !== (archivePeriod ?? month)) {
+        onArchivePeriodChange(recorded.period);
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxFilingReceipts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
     },
   });
 
+  const hasReadyFile = Boolean(uploadedPrefill || (selectedFile && computedSha256));
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!canFile || !selectedFile || !computedSha256 || hashing || recordMutation.isPending) return;
+    if (!canFile || !hasReadyFile || !periodValid || hashing || recordMutation.isPending) return;
     recordMutation.mutate();
   };
 
@@ -1555,7 +1655,17 @@ function TaxFilingReceiptsPanel({
             {fileError && <ErrorText>{fileError}</ErrorText>}
             {recordMutation.isError && <ErrorText>{errorMessage(recordMutation.error)}</ErrorText>}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <GntReceiptAutoPrefill
+              canFile={canFile}
+              slug={slug}
+              legalEntityId={legalEntityId}
+              resetKey={month}
+              parsedResult={gntParsed}
+              onPrefilled={handleGntPrefilled}
+              onClear={handleClearGntPrefill}
+            />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="block text-xs font-medium text-foreground">
                 <span>{t('returnKindLabel')}</span>
                 <NativeSelect
@@ -1570,6 +1680,24 @@ function TaxFilingReceiptsPanel({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+              </label>
+
+              <label className="block text-xs font-medium text-foreground">
+                <span>{t('periodLabel')}</span>
+                <Input
+                  value={receiptPeriod}
+                  onChange={(e) => setReceiptPeriod(e.target.value)}
+                  placeholder={t('periodPlaceholder')}
+                  maxLength={10}
+                  aria-invalid={!periodValid}
+                  className="mt-1 min-h-11 font-mono tabular-nums"
+                  data-testid="receipt-period-input"
+                />
+                {!periodValid && (
+                  <span className="mt-1 block text-xs text-destructive" role="alert">
+                    {t('periodInvalid')}
+                  </span>
+                )}
               </label>
 
               <label className="block text-xs font-medium text-foreground">
@@ -1629,7 +1757,7 @@ function TaxFilingReceiptsPanel({
             <Button
               type="submit"
               className="min-h-11"
-              disabled={!selectedFile || !computedSha256 || hashing || recordMutation.isPending}
+              disabled={!hasReadyFile || !periodValid || hashing || recordMutation.isPending}
               data-testid="receipt-submit-button"
             >
               <NavIcon name="add" className="size-4" />
@@ -1642,7 +1770,39 @@ function TaxFilingReceiptsPanel({
       <Card className="p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-          <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {onArchivePeriodChange && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="whitespace-nowrap">{t('archivePeriodLabel')}</span>
+                <NativeSelect
+                  value={archivePeriod ?? month}
+                  onChange={(e) => onArchivePeriodChange(e.target.value)}
+                  className="w-36 [&_select]:min-h-11"
+                  data-testid="receipt-archive-period-filter"
+                >
+                  {(() => {
+                    const year = month.slice(0, 4);
+                    const monthNum = Number(month.slice(5, 7)) || 1;
+                    const quarter = `${year}-Q${Math.floor((monthNum - 1) / 3) + 1}`;
+                    const current = archivePeriod ?? month;
+                    const presets = [month, quarter, year];
+                    const options = current !== 'all' && !presets.includes(current) ? [current, ...presets] : presets;
+                    return (
+                      <>
+                        {options.map((opt) => (
+                          <NativeSelectOption key={opt} value={opt}>
+                            {opt}
+                          </NativeSelectOption>
+                        ))}
+                        <NativeSelectOption value="all">{t('archivePeriodAll')}</NativeSelectOption>
+                      </>
+                    );
+                  })()}
+                </NativeSelect>
+              </label>
+            )}
+            <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          </div>
         </div>
 
         {downloadErr && (
@@ -1669,6 +1829,7 @@ function TaxFilingReceiptsPanel({
                     {row.supersededByReceiptId && <Badge variant="secondary">{t('supersededBadge')}</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-mono">{row.period}</span>
                     <span>{row.submittedOn}</span>
                     {row.receiptNumber && <span className="font-mono">{row.receiptNumber}</span>}
                     <span className="font-mono" data-testid={`receipt-sha256-${row.id}`}>
@@ -1715,6 +1876,10 @@ export function MonthEndHubView({
   const entity = useChosenEntity();
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
+  const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
+  useEffect(() => {
+    setReceiptArchivePeriod(month);
+  }, [month]);
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
     () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
@@ -1753,7 +1918,7 @@ export function MonthEndHubView({
   const receiptsQuery = useQuery({
     ...orpc.financeMonthEnd.taxFilingReceipts.list.queryOptions({
       input: {
-        period: month,
+        ...(receiptArchivePeriod !== 'all' ? { period: receiptArchivePeriod } : {}),
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
@@ -2258,6 +2423,8 @@ export function MonthEndHubView({
                 <TaxFilingReceiptsPanel
                   receiptsData={receipts}
                   month={month}
+                  archivePeriod={receiptArchivePeriod}
+                  onArchivePeriodChange={setReceiptArchivePeriod}
                   legalEntityId={entity.legalEntityId}
                   slug={slug}
                   canFile={canFile}

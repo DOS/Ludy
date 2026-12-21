@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Projects Triage Inbox contracts (#4493, ADR-0058): authenticated routes only (private projects never appear publicly).
 import { z } from 'zod';
+import { zConversationKind } from './conversations.ts';
 import {
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   zProjectIntakeCustomAnswer,
@@ -30,6 +31,16 @@ export const PROJECT_TRIAGE_VY_MILESTONES_LIMIT = 20;
 export const PROJECT_TRIAGE_DUPLICATES_MAX = 3;
 export const PROJECT_INTAKE_REPLY_SUBJECT_MAX = 180;
 export const PROJECT_INTAKE_REPLY_BODY_MAX = 1500;
+export const PROJECT_TRIAGE_THREAD_EXTRACT_TITLE_MAX = 140;
+export const PROJECT_TRIAGE_THREAD_EXTRACT_DESCRIPTION_MAX = 1500;
+export const PROJECT_TRIAGE_THREAD_EXTRACT_NOTE_MAX = 300;
+export const PROJECT_TRIAGE_THREAD_EXTRACT_SLA_HOURS_MAX = 168;
+export const PROJECT_TRIAGE_RESOLUTION_SUBJECT_MAX = 180;
+export const PROJECT_TRIAGE_RESOLUTION_BODY_MAX = 4000;
+
+export const PROJECT_TRIAGE_EXTRACT_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
+export type ProjectTriageExtractPriority = (typeof PROJECT_TRIAGE_EXTRACT_PRIORITIES)[number];
+export const zProjectTriageExtractPriority = z.enum(PROJECT_TRIAGE_EXTRACT_PRIORITIES);
 
 export const PROJECT_TRIAGE_INTAKE_CATEGORIES = [
   'bug',
@@ -460,3 +471,58 @@ export const zProjectIntakeReplyDraftResult = z.strictObject({
   runMeta: zProjectTriageIntakeRunMeta,
 });
 export type ProjectIntakeReplyDraftResult = z.infer<typeof zProjectIntakeReplyDraftResult>;
+
+// Wave 35B Slice 3 (#10908): Metered @Vy Thread-to-Task Extractor & Client Resolution Reply Drafter.
+export const zProjectTriageExtractFromThreadInput = z.strictObject({
+  conversationId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectTriageExtractFromThreadInput = z.infer<typeof zProjectTriageExtractFromThreadInput>;
+
+export const zProjectTriageExtractFromThreadResult = z.strictObject({
+  conversationId: zId,
+  sourceChannel: zProjectTriageSourceChannel,
+  aiState: zProjectTriageIntakeAiState,
+  usedAi: z.boolean(),
+  tainted: z.literal(true),
+  title: z.string().max(PROJECT_TRIAGE_THREAD_EXTRACT_TITLE_MAX),
+  description: z.string().max(PROJECT_TRIAGE_THREAD_EXTRACT_DESCRIPTION_MAX),
+  priority: zProjectTriageExtractPriority,
+  suggestedProjectId: zId.nullable(),
+  suggestedProjectName: z.string().nullable(),
+  suggestedAssigneePositionId: zId.nullable(),
+  suggestedAssigneeLabel: z.string().nullable(),
+  suggestedSlaHours: z.number().int().min(1).max(PROJECT_TRIAGE_THREAD_EXTRACT_SLA_HOURS_MAX).nullable(),
+  confidenceNote: z.string().max(PROJECT_TRIAGE_THREAD_EXTRACT_NOTE_MAX),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectTriageExtractFromThreadResult = z.infer<typeof zProjectTriageExtractFromThreadResult>;
+
+export const zProjectTriageDraftResolutionReplyInput = z.strictObject({
+  triageItemId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+  tone: z.enum(['polite', 'concise']).optional(),
+});
+export type ProjectTriageDraftResolutionReplyInput = z.infer<typeof zProjectTriageDraftResolutionReplyInput>;
+
+export const zProjectTriageDraftResolutionReplyResult = z.strictObject({
+  triageItemId: zId,
+  projectId: zId,
+  projectName: z.string(),
+  conversationId: zId,
+  conversationKind: zConversationKind,
+  channel: zProjectTriageSourceChannel,
+  channelProvider: z.string(),
+  replyAllowed: z.boolean(),
+  replyMaxLength: z.number().int().positive(),
+  locale: z.enum(['vi', 'en']),
+  tone: z.enum(['polite', 'concise']),
+  aiState: zProjectTriageIntakeAiState,
+  usedAi: z.boolean(),
+  tainted: z.literal(true),
+  subject: z.string().max(PROJECT_TRIAGE_RESOLUTION_SUBJECT_MAX).nullable(),
+  body: z.string().max(PROJECT_TRIAGE_RESOLUTION_BODY_MAX),
+  truncated: z.boolean(),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectTriageDraftResolutionReplyResult = z.infer<typeof zProjectTriageDraftResolutionReplyResult>;

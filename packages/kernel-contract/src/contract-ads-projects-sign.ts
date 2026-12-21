@@ -692,6 +692,10 @@ import {
   zProjectTriageByConversationResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageDraftResolutionReplyInput,
+  zProjectTriageDraftResolutionReplyResult,
+  zProjectTriageExtractFromThreadInput,
+  zProjectTriageExtractFromThreadResult,
   zProjectTriageIntakeAssistInput,
   zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
@@ -919,6 +923,8 @@ import {
   zEmailWebhookPingInput,
   zEmailWebhookPingResult,
   zEmailWebhookRecord,
+  zEmailWebhookReplayInput,
+  zEmailWebhookReplayResult,
   zEmailWebhookRotateSecretInput,
   zEmailWebhookUpdateInput,
   zEmailWebhookWithSecretResult,
@@ -1013,6 +1019,7 @@ export const emailContract = {
     rotateSecret: oc.input(zEmailWebhookRotateSecretInput).output(zEmailWebhookWithSecretResult),
     delete: oc.input(zEmailWebhookDeleteInput).output(zEmailWebhookDeleteResult),
     ping: oc.input(zEmailWebhookPingInput).output(zEmailWebhookPingResult),
+    replay: oc.input(zEmailWebhookReplayInput).output(zEmailWebhookReplayResult),
   },
 };
 
@@ -1821,6 +1828,12 @@ export const projectsContract = {
       .input(zProjectTriageReopenInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageMutateResult),
     assist: oc.input(zProjectTriageAssistInput).output(zProjectTriageAssistResult),
+    extractFromThread: oc
+      .input(zProjectTriageExtractFromThreadInput)
+      .output(zProjectTriageExtractFromThreadResult),
+    draftResolutionReply: oc
+      .input(zProjectTriageDraftResolutionReplyInput)
+      .output(zProjectTriageDraftResolutionReplyResult),
   },
   github: {
     bindingGet: oc.input(zGithubBindingGetInput).output(zGithubBindingGetResult),

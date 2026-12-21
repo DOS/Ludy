@@ -19,7 +19,9 @@ import {
   type BankLineVoucher,
   type BankRowError,
   type BankSignDepositCandidate,
+  type BankStatementParsePdfResult,
   type DocumentRequestByBankLineRow,
+  type PdfBankCodeContract,
   type SkippedStatementRow,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -49,7 +51,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
@@ -61,13 +63,16 @@ import { copyText, documentRequestShareUrl } from '../lib/document-request-link.
 import { toast } from '../lib/toast.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
+  MAX_PDF_STATEMENT_BYTES,
   MAX_STATEMENT_BYTES,
   STATEMENT_COLUMNS,
   findColumns,
   headerLabels,
+  isPdfStatementFile,
   lastFullMonth,
   readStatementFile,
   readStatementRows,
+  resolveStatementBalanceVerification,
   type StatementColumn,
   type StatementMapping,
 } from '../lib/bank-statement.ts';
@@ -89,8 +94,24 @@ const DOCUMENT_REQUEST_CHUNK_SIZE = 500;
 type FileState =
   | { status: 'none' }
   | { status: 'reading' }
+  | { status: 'reading_pdf'; name: string }
   | { status: 'read'; name: string; rows: SheetRows }
-  | { status: 'problem'; problem: 'too_large' | 'unreadable' | 'no_columns' | 'too_many' | 'no_lines' };
+  | { status: 'read_pdf'; name: string; pdf: BankStatementParsePdfResult }
+  | {
+      status: 'problem';
+      problem: 'too_large' | 'too_large_pdf' | 'unreadable' | 'pdf_unreadable' | 'no_columns' | 'too_many' | 'no_lines';
+      message?: string;
+    };
+
+export interface BankPdfPreviewMeta {
+  bankCode: PdfBankCodeContract;
+  accountNumberMask: string | null;
+  openingBalance: string | null;
+  closingBalance: string | null;
+  balanceVerified: boolean;
+  balanceMismatchCount: number;
+  warnings: readonly string[];
+}
 
 const STATUS_VARIANT: Record<BankLineStatus, 'success' | 'secondary' | 'warning'> = { new: 'success', duplicate: 'secondary', ambiguous: 'warning', conflict: 'warning' };
 
@@ -100,12 +121,14 @@ export function StatementImportPreview({
   onImport,
   skippedRows = [],
   skippedRowCount = 0,
+  pdfMeta = null,
 }: {
   data: BankImportPreview;
   importing: boolean;
   onImport: () => void;
   skippedRows?: readonly SkippedStatementRow[];
   skippedRowCount?: number;
+  pdfMeta?: BankPdfPreviewMeta | null;
 }) {
   const t = useTranslations('bank');
   const f = useFormat();
@@ -117,8 +140,76 @@ export function StatementImportPreview({
   // rows fill what is left of the cap, in the file's order.
   const shownRows = [...data.rows.filter((r) => r.status === 'conflict'), ...data.rows.filter((r) => r.status !== 'conflict')].slice(0, Math.max(PREVIEW_ROWS, data.counts.conflict));
   const range = { from: data.from ? f.date(data.from) : '', to: data.to ? f.date(data.to) : '' };
+  const verification = resolveStatementBalanceVerification({
+    balanceRowCount: data.rows.filter((r) => r.balance !== null).length,
+    breakCount: data.breaks.length,
+    pdfBalanceVerified: pdfMeta?.balanceVerified,
+    pdfBalanceMismatchCount: pdfMeta?.balanceMismatchCount,
+  });
+  const showVerificationBar = pdfMeta !== null || verification.status !== 'unknown';
   return (
     <div className="space-y-3">
+      {showVerificationBar && (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs"
+          role={verification.status === 'mismatch' ? 'alert' : 'status'}
+          data-testid="bank-import-verification-bar"
+        >
+          {pdfMeta && (
+            <Badge variant="outline" className="max-w-full whitespace-normal text-left" data-testid="bank-detected-badge">
+              {t('pdfBankDetected', { bank: t(`pdfBankNames.${pdfMeta.bankCode}`) })}
+            </Badge>
+          )}
+          {pdfMeta?.accountNumberMask && (
+            <Badge variant="secondary" className="max-w-full font-mono whitespace-normal text-left" data-testid="bank-pdf-account-mask">
+              {t('pdfAccountMask', { mask: pdfMeta.accountNumberMask })}
+            </Badge>
+          )}
+          {verification.status === 'verified' && (
+            <Badge variant="success" className="max-w-full whitespace-normal text-left" data-testid="bank-balance-verification-badge">
+              {t('balanceVerifiedBadge')}
+            </Badge>
+          )}
+          {verification.status === 'mismatch' && (
+            <Badge variant="warning" className="max-w-full whitespace-normal text-left" data-testid="bank-balance-verification-badge">
+              {t('balanceMismatchBadge')}
+            </Badge>
+          )}
+          {pdfMeta?.openingBalance && (
+            <span className="text-muted-foreground tabular-nums" data-testid="bank-pdf-opening-balance">
+              {t('pdfOpeningBalance', { amount: f.money(pdfMeta.openingBalance) })}
+            </span>
+          )}
+          {pdfMeta?.closingBalance && (
+            <span className="text-muted-foreground tabular-nums" data-testid="bank-pdf-closing-balance">
+              {t('pdfClosingBalance', { amount: f.money(pdfMeta.closingBalance) })}
+            </span>
+          )}
+        </div>
+      )}
+      {verification.status === 'mismatch' && pdfMeta && data.breaks.length === 0 && (
+        <Alert className="border-warning/30 bg-warning/10 text-warning" role="alert" data-testid="bank-balance-mismatch-alert">
+          <AlertDescription className="text-warning">
+            {t('balanceMismatchDetail', { count: verification.mismatchCount })}
+          </AlertDescription>
+        </Alert>
+      )}
+      {pdfMeta && pdfMeta.warnings.length > 0 && (
+        <CollapsibleAlertBar
+          tone="warning"
+          count={pdfMeta.warnings.length}
+          title={t('pdfWarningsTitle')}
+          defaultOpen
+          role="note"
+          data-testid="bank-pdf-warnings"
+        >
+          <ul className="list-disc space-y-1 pl-4">
+            {pdfMeta.warnings.map((warning, index) => (
+              <li key={`${index}:${warning}`}>{warning}</li>
+            ))}
+          </ul>
+        </CollapsibleAlertBar>
+      )}
       <p className="text-sm text-foreground">
         {feedSkipped > 0
           ? t('summaryWithFeed', { ...data.counts, duplicate: data.counts.duplicate - feedSkipped, feedSkipped, ...range })
@@ -240,7 +331,15 @@ export function StatementImportedNotice({
   );
 }
 
-function StatementImport({ bankAccount, onImported }: { bankAccount: string; onImported: (result: BankImportResult, to: string | null) => void }) {
+export function StatementImport({
+  bankAccount,
+  slug,
+  onImported,
+}: {
+  bankAccount: string;
+  slug?: string;
+  onImported: (result: BankImportResult, to: string | null) => void;
+}) {
   const t = useTranslations('bank');
   const [file, setFile] = useState<FileState>({ status: 'none' });
   const [mapping, setMapping] = useState<StatementMapping | null>(null);
@@ -254,12 +353,17 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
     () => (file.status === 'read' && mapping ? readStatementRows(file.rows, mapping) : null),
     [file, mapping],
   );
-  const statement = parsed?.rows ?? null;
-  const skippedRows = parsed?.skipped ?? [];
-  const skippedRowCount = parsed?.skippedCount ?? 0;
+  const statement = file.status === 'read_pdf' ? file.pdf.rows : (parsed?.rows ?? null);
+  const skippedRows = file.status === 'read' ? (parsed?.skipped ?? []) : [];
+  const skippedRowCount = file.status === 'read' ? (parsed?.skippedCount ?? 0) : 0;
+  const pdfMeta: BankPdfPreviewMeta | null = file.status === 'read_pdf' ? file.pdf : null;
   // The lines go to the books of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
-  const input = statement && statement.length > 0 && entity.ready ? { bankAccount, filename: file.status === 'read' ? file.name : '', rows: statement, legalEntityId: entity.legalEntityId } : null;
+  const activeFilename = (file.status === 'read' || file.status === 'read_pdf' ? file.name : '').slice(0, 200);
+  const input =
+    statement && statement.length > 0 && entity.ready
+      ? { bankAccount, filename: activeFilename, rows: statement, legalEntityId: entity.legalEntityId }
+      : null;
   const imported = useMutation(
     orpc.bank.import.mutationOptions({
       onSuccess: (result) => {
@@ -279,6 +383,32 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
     setIdempotencyKey(crypto.randomUUID());
     setMapping(null);
     if (!picked) return setFile({ status: 'none' });
+    if (isPdfStatementFile(picked)) {
+      if (picked.size <= 0) return setFile({ status: 'problem', problem: 'no_lines' });
+      if (picked.size > MAX_PDF_STATEMENT_BYTES) return setFile({ status: 'problem', problem: 'too_large_pdf' });
+      setFile({ status: 'reading_pdf', name: picked.name });
+      try {
+        const uploaded = await uploadFiles([picked], 'document', slug);
+        if (current !== pick.current) return;
+        const stored = uploaded.files[0];
+        if (!stored) throw new Error('upload_failed');
+        const pdfResult = await client.bank.parsePdf({
+          fileId: stored.fileId,
+          ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        });
+        if (current !== pick.current) return;
+        if (pdfResult.rows.length === 0) {
+          setFile({ status: 'problem', problem: 'no_lines' });
+          return;
+        }
+        setFile({ status: 'read_pdf', name: picked.name, pdf: pdfResult });
+      } catch (err) {
+        if (current === pick.current) {
+          setFile({ status: 'problem', problem: 'pdf_unreadable', message: errorMessage(err) });
+        }
+      }
+      return;
+    }
     if (picked.size > MAX_STATEMENT_BYTES) return setFile({ status: 'problem', problem: 'too_large' });
     setFile({ status: 'reading' });
     try {
@@ -305,7 +435,7 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
   const data = preview.data;
 
   return (
-    <Card className="mb-6 block space-y-4 p-4">
+    <Card className="mb-6 block space-y-4 p-4" data-testid="bank-statement-import-card">
       <div>
         <h2 className="text-sm font-semibold text-foreground">{t('importTitle')}</h2>
         <p className="text-sm text-muted-foreground">{t('importHint')}</p>
@@ -328,39 +458,54 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
           type="file"
           hidden
           aria-label={t('file')}
-          accept=".xlsx,.csv,text/csv"
+          accept=".xlsx,.csv,.pdf,text/csv,application/pdf"
+          data-testid="bank-statement-file-input"
           onChange={(e) => {
             void choose(e.target.files?.[0]);
             e.target.value = '';
           }}
         />
         <p className="text-sm text-foreground">{t('dropHere')}</p>
-        <Button type="button" variant="outline" onClick={() => inputRef.current?.click()}>
+        <Button
+          type="button"
+          variant="outline"
+          loading={file.status === 'reading' || file.status === 'reading_pdf'}
+          className="min-h-11 max-w-full whitespace-normal"
+          onClick={() => inputRef.current?.click()}
+          data-testid="bank-statement-pick-button"
+        >
           {t('pickFile')}
         </Button>
-        <p className="text-xs text-subtle-foreground" aria-live="polite">
-          {file.status === 'read' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
+        <p className="max-w-full break-words text-xs text-subtle-foreground" aria-live="polite" data-testid="bank-statement-file-hint">
+          {file.status === 'read' || file.status === 'read_pdf' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
         </p>
       </div>
       {file.status === 'reading' && <Spinner />}
-      {file.status === 'problem' && <ErrorText>{t(`problems.${file.problem}`)}</ErrorText>}
-      {file.status === 'read' && mapping && (
+      {file.status === 'reading_pdf' && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="bank-pdf-reading">
+          {t('pdfReading')}
+        </p>
+      )}
+      {file.status === 'problem' && <ErrorText>{file.message || t(`problems.${file.problem}`)}</ErrorText>}
+      {((file.status === 'read' && mapping) || file.status === 'read_pdf') && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-3">
-            {STATEMENT_COLUMNS.map((field) => (
-              <label key={field} className="text-xs">
-                <span className="text-subtle-foreground">{t(`columns.${field}`)}</span>
-                <NativeSelect aria-label={t(`columns.${field}`)} className="mt-1 w-44" value={mapping.columns[field] ?? ''} onChange={(e) => setColumn(field, e.target.value)}>
-                  <NativeSelectOption value="">{t('noColumn')}</NativeSelectOption>
-                  {headerLabels(file.rows, mapping.headerRow).map((h) => (
-                    <NativeSelectOption key={h.col} value={h.col}>
-                      {h.label}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </label>
-            ))}
-          </div>
+          {file.status === 'read' && mapping && (
+            <div className="flex flex-wrap gap-3">
+              {STATEMENT_COLUMNS.map((field) => (
+                <label key={field} className="text-xs">
+                  <span className="text-subtle-foreground">{t(`columns.${field}`)}</span>
+                  <NativeSelect aria-label={t(`columns.${field}`)} className="mt-1 w-44" value={mapping.columns[field] ?? ''} onChange={(e) => setColumn(field, e.target.value)}>
+                    <NativeSelectOption value="">{t('noColumn')}</NativeSelectOption>
+                    {headerLabels(file.rows, mapping.headerRow).map((h) => (
+                      <NativeSelectOption key={h.col} value={h.col}>
+                        {h.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </label>
+              ))}
+            </div>
+          )}
           {statement && statement.length === 0 && (
             <>
               <Notice>{t('problems.no_lines')}</Notice>
@@ -376,6 +521,7 @@ function StatementImport({ bankAccount, onImported }: { bankAccount: string; onI
               onImport={() => input && imported.mutate({ ...input, idempotencyKey })}
               skippedRows={skippedRows}
               skippedRowCount={skippedRowCount}
+              pdfMeta={pdfMeta}
             />
           )}
           {imported.error && <ErrorText>{errorMessage(imported.error)}</ErrorText>}
@@ -1036,7 +1182,12 @@ export function BankPage() {
             data-testid="bank-reconciliation-stepper"
           />
           {canImport && current?.active && (
-            <StatementImport key={`${account}:${entity.legalEntityId ?? ''}`} bankAccount={account} onImported={(_result, to) => to && setMonth(to.slice(0, 7))} />
+            <StatementImport
+              key={`${account}:${entity.legalEntityId ?? ''}`}
+              bankAccount={account}
+              slug={slug}
+              onImported={(_result, to) => to && setMonth(to.slice(0, 7))}
+            />
           )}
           {accountBalanceCheck && <BalanceCheckCard check={accountBalanceCheck} />}
           {canImport && /^\d{4}-\d{2}$/.test(month) && (

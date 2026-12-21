@@ -261,6 +261,31 @@ export function EmailApiUsagePanel({ orgSlug }: EmailApiUsagePanelProps) {
         {updateCap.error && <ErrorText>{errorMessage(updateCap.error)}</ErrorText>}
       </Card>
 
+      <Card padding="md" className="space-y-3" data-testid="email-api-limits-policy-card">
+        <div className="space-y-1">
+          <h2 className="text-base font-medium text-foreground">{t('limitsPolicyTitle')}</h2>
+          <p className="text-xs text-muted-foreground">{t('limitsPolicyHeadersHint')}</p>
+        </div>
+        <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" data-testid="email-api-limits-policy-grid">
+          <div className="rounded-lg border border-border bg-background p-3">
+            <dt className="text-xs text-muted-foreground">{t('limitsPolicyIpLabel')}</dt>
+            <dd className="mt-1 text-sm font-semibold text-foreground tabular-nums">{t('limitsPolicyIpValue')}</dd>
+          </div>
+          <div className="rounded-lg border border-border bg-background p-3">
+            <dt className="text-xs text-muted-foreground">{t('limitsPolicyKeyLabel')}</dt>
+            <dd className="mt-1 text-sm font-semibold text-foreground tabular-nums">{t('limitsPolicyKeyValue')}</dd>
+          </div>
+          <div className="rounded-lg border border-border bg-background p-3">
+            <dt className="text-xs text-muted-foreground">{t('limitsPolicyBodyLabel')}</dt>
+            <dd className="mt-1 text-sm font-semibold text-foreground tabular-nums">{t('limitsPolicyBodyValue')}</dd>
+          </div>
+          <div className="rounded-lg border border-border bg-background p-3">
+            <dt className="text-xs text-muted-foreground">{t('limitsPolicyIdempotencyLabel')}</dt>
+            <dd className="mt-1 text-sm font-semibold text-foreground tabular-nums">{t('limitsPolicyIdempotencyValue')}</dd>
+          </div>
+        </dl>
+      </Card>
+
       <Card padding="md" className="space-y-3" data-testid="email-api-counts-card">
         <div className="space-y-1">
           <h2 className="text-base font-medium text-foreground">

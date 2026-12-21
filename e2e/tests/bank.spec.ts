@@ -36,7 +36,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
     await expect(page.getByLabel('Tài khoản ngân hàng')).toHaveValue('1121');
     await page.getByLabel('Tháng').fill('2026-09');
     await expect(page.getByText('Chưa có dòng sao kê nào trong tháng này.')).toBeVisible();
-    await page.getByLabel('File sao kê (.xlsx, .csv)').setInputFiles(write('thang-9.csv', LINES));
+    await page.getByLabel('File sao kê (.xlsx, .csv, .pdf)').setInputFiles(write('thang-9.csv', LINES));
     // The columns found by their headers.
     await expect(page.getByLabel('Số tham chiếu', { exact: true })).toHaveValue('1');
     await expect(page.getByLabel('Ghi nợ (tiền ra)')).toHaveValue('3');
@@ -48,7 +48,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
   });
 
   await test.step('an overlapping export stores only its new line', async () => {
-    await page.getByLabel('File sao kê (.xlsx, .csv)').setInputFiles(write('thang-9-lan-2.csv', [...LINES.slice(1), '07/09/2026;FT004;Khách trả tiền;;2.000.000;32.189.000']));
+    await page.getByLabel('File sao kê (.xlsx, .csv, .pdf)').setInputFiles(write('thang-9-lan-2.csv', [...LINES.slice(1), '07/09/2026;FT004;Khách trả tiền;;2.000.000;32.189.000']));
     await expect(page.getByText('1 dòng mới, 2 dòng đã có, 0 dòng cần xem, 0 dòng lỗi', { exact: false })).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'FT002' }).getByText('Đã có')).toBeVisible();
     await page.getByRole('button', { name: 'Nhập 1 dòng' }).click();

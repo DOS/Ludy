@@ -7,6 +7,9 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { allocateProjectTaskNumber } from './github.ts';
 import {
+  CONVERSATION_FACEBOOK_DIRECT_MAX,
+  CONVERSATION_INSTAGRAM_DIRECT_MAX,
+  CONVERSATION_REPLY_MAX,
   DEFAULT_TIME_ZONE,
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   PROJECT_TRIAGE_BY_CONVERSATION_LIMIT,
@@ -22,6 +25,7 @@ import {
   PROJECT_TRIAGE_VY_MILESTONES_LIMIT,
   PROJECT_TRIAGE_VY_TASKS_LIMIT,
   auditValue,
+  conversationRules,
   tableWrite,
   todoDueInstant,
   validProjectTriageSourceMessage,
@@ -38,6 +42,7 @@ import {
   zProjectTriageReopenInput,
   zProjectTriageSnoozeInput,
   type ConversationDetail,
+  type ConversationKind,
   type ProjectIntakeCustomAnswer,
   type ProjectStatus,
   type ProjectTriageAcceptResult,
@@ -89,6 +94,14 @@ const TRIAGE_TABLE = TABLES.ludy_projects.project_triage_item;
 const TRIAGE_TASKS_FOR_ASSIST_LIMIT = 40;
 const ASSIST_TITLE_CHARS = 240;
 const ASSIST_DESCRIPTION_CHARS = 1200;
+const THREAD_EXTRACT_MESSAGES_LIMIT = 12;
+const THREAD_EXTRACT_CHARS_MAX = 4000;
+const THREAD_EXTRACT_PROJECTS_LIMIT = 25;
+const THREAD_EXTRACT_ASSIGNEES_LIMIT = 40;
+const RESOLUTION_DRAFT_COMMENTS_LIMIT = 10;
+const RESOLUTION_DRAFT_NOTES_CHARS_MAX = 2000;
+const RESOLUTION_DRAFT_MESSAGES_LIMIT = 4;
+const RESOLUTION_DRAFT_MESSAGES_CHARS_MAX = 1200;
 
 interface RawTriageRow {
   id: string;
@@ -174,6 +187,119 @@ export interface ProjectTriageVyInputsSource {
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+}
+
+export interface ProjectTriageThreadExtractMessage {
+  direction: 'in' | 'out';
+  authorKind: 'contact' | 'member' | 'system';
+  body: string;
+  sentAt: string;
+}
+
+export interface ProjectTriageThreadExtractSource {
+  conversationId: string;
+  channelProvider: string;
+  conversationKind: ConversationKind;
+  sourceChannel: ProjectTriageSourceChannel;
+  senderUnverified: boolean;
+  subject: string | null;
+  contactLabel: string | null;
+  messages: ProjectTriageThreadExtractMessage[];
+  projects: Array<{ projectId: string; name: string }>;
+  assignees: Array<{ positionId: string; label: string }>;
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export interface ProjectTriageResolutionDraftSource {
+  triageItemId: string;
+  projectId: string;
+  projectName: string;
+  conversationId: string;
+  conversationKind: ConversationKind;
+  channelProvider: string;
+  sourceChannel: ProjectTriageSourceChannel;
+  replyAllowed: boolean;
+  replyMaxLength: number;
+  senderUnverified: boolean;
+  conversationSubject: string | null;
+  contactLabel: string | null;
+  triageTitle: string;
+  task: {
+    id: string;
+    title: string;
+    description: string | null;
+    status: string;
+    tainted: boolean;
+  };
+  completionNotes: string[];
+  recentMessages: ProjectTriageThreadExtractMessage[];
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+function resolveConversationReplyMaxLength(provider: string, kind: ConversationKind): number {
+  if (provider === 'facebook_page' && kind === 'direct') return CONVERSATION_FACEBOOK_DIRECT_MAX;
+  if (provider === 'instagram' && kind === 'direct') return CONVERSATION_INSTAGRAM_DIRECT_MAX;
+  return conversationRules(provider)?.replyMax ?? CONVERSATION_REPLY_MAX;
+}
+
+function collectBoundedMessages(
+  messages: ConversationDetail['messages'],
+  maxCount: number,
+  maxTotalChars: number,
+): ProjectTriageThreadExtractMessage[] {
+  const nonEmpty = messages
+    .filter((m) => !m.removed && m.body.trim().length > 0)
+    .slice(-maxCount);
+  const pickedReversed: ProjectTriageThreadExtractMessage[] = [];
+  let remaining = maxTotalChars;
+  for (let i = nonEmpty.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const m = nonEmpty[i]!;
+    const trimmed = m.body.trim();
+    let body: string;
+    if (trimmed.length <= remaining) {
+      body = trimmed;
+    } else if (remaining <= 3) {
+      break;
+    } else {
+      body = `${trimmed.slice(0, remaining - 3).trimEnd()}...`;
+    }
+    pickedReversed.push({
+      direction: m.direction,
+      authorKind: m.authorKind,
+      body,
+      sentAt: m.sentAt,
+    });
+    remaining -= body.length;
+  }
+  return pickedReversed.reverse();
+}
+
+function collectBoundedNotes(bodies: readonly string[], maxTotalChars: number): string[] {
+  const pickedReversed: string[] = [];
+  let remaining = maxTotalChars;
+  // Input bodies are ordered newest-first; keep newest completion notes prioritized.
+  for (const raw of bodies) {
+    if (remaining <= 0) break;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let body: string;
+    if (trimmed.length <= remaining) {
+      body = trimmed;
+    } else if (remaining <= 3) {
+      break;
+    } else {
+      body = `${trimmed.slice(0, remaining - 3).trimEnd()}...`;
+    }
+    pickedReversed.push(body);
+    remaining -= body.length;
+  }
+  return pickedReversed.reverse();
 }
 
 function isoOf(value: Date | string | null | undefined): string | null {
@@ -2031,9 +2157,229 @@ export const projectTriageCommands = [
   projectTriageMarkClientNotified,
 ];
 
+export const projectTriageThreadExtractSource = defineQuery({
+  name: 'projects.triage.thread_extract_source',
+  input: z.strictObject({ conversationId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectTriageThreadExtractSource> => {
+    userOf(ctx.actor);
+
+    const convRes = await ctxQueryFn(ctx)<ConversationDetail>('kernel.conversation.get', {
+      conversationId: input.conversationId,
+    });
+    if (convRes.status !== 'ok') {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
+    }
+
+    const [projectRows, meta] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select(['id', 'name', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('is_template', '=', false)
+        .where('status', 'in', ['active', 'on_hold'])
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(THREAD_EXTRACT_PROJECTS_LIMIT)
+        .execute(),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const writableProjects = projectRows.filter((p) => canWriteProject(ctx.role, p.status as ProjectStatus));
+    if (writableProjects.length === 0) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Bạn không có dự án đang hoạt động nào mà bạn có quyền ghi',
+      );
+    }
+
+    const seatOptions = await resolveProjectSeatsForProjects(
+      ctx.trx,
+      ctx.orgId,
+      writableProjects.map((p) => p.id),
+    );
+    const seenPositions = new Set<string>();
+    const assignees: Array<{ positionId: string; label: string }> = [];
+    for (const s of seatOptions) {
+      if (assignees.length >= THREAD_EXTRACT_ASSIGNEES_LIMIT) break;
+      if (seenPositions.has(s.id)) continue;
+      seenPositions.add(s.id);
+      const holderName = s.holder?.type === 'user' ? s.holder.displayName : null;
+      assignees.push({
+        positionId: s.id,
+        label: shortText(holderName ? `${s.title} (${holderName})` : s.title, 120),
+      });
+    }
+
+    const conv = convRes.value.conversation;
+    const rawContactLabel = conv.contact.partyName ?? conv.contact.displayName;
+    const contactLabel = rawContactLabel ? shortText(rawContactLabel, 120) : null;
+    const subject = conv.subject ? shortText(conv.subject, 200) : null;
+
+    return {
+      conversationId: conv.id,
+      channelProvider: conv.channel.provider,
+      conversationKind: conv.kind,
+      sourceChannel: mapConversationProviderToTriageChannel(conv.channel.provider),
+      senderUnverified: conv.senderUnverified === true,
+      subject,
+      contactLabel,
+      messages: collectBoundedMessages(
+        convRes.value.messages,
+        THREAD_EXTRACT_MESSAGES_LIMIT,
+        THREAD_EXTRACT_CHARS_MAX,
+      ),
+      projects: writableProjects.map((p) => ({
+        projectId: p.id,
+        name: shortText(p.name, 120),
+      })),
+      assignees,
+      todayVn: meta.todayVn,
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
+export const projectTriageResolutionDraftSource = defineQuery({
+  name: 'projects.triage.resolution_draft_source',
+  input: z.strictObject({ triageItemId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectTriageResolutionDraftSource> => {
+    userOf(ctx.actor);
+
+    const row = await ctx.trx
+      .selectFrom('ludy_projects.project_triage_item as pti')
+      .innerJoin('ludy_projects.project as p', (join) =>
+        join.onRef('p.org_id', '=', 'pti.org_id').onRef('p.id', '=', 'pti.project_id'),
+      )
+      .select([
+        'pti.id',
+        'pti.project_id',
+        'p.name as project_name',
+        'p.status as project_status',
+        'pti.source_type',
+        'pti.source_id',
+        'pti.source_channel',
+        'pti.title',
+        'pti.accepted_task_id',
+        'pti.merged_into_task_id',
+      ])
+      .where('pti.org_id', '=', ctx.orgId)
+      .where('pti.id', '=', input.triageItemId)
+      .where('p.is_template', '=', false)
+      .executeTakeFirst();
+
+    if (!row) throw triageNotFound();
+    if (row.project_status === 'archived') {
+      throw new DomainError('PROJECT_ARCHIVED', 409, 'Dự án này đã được lưu trữ, không thể soạn phản hồi');
+    }
+    if (!canWriteProject(ctx.role, row.project_status as ProjectStatus)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền soạn phản hồi cho dự án này');
+    }
+    if (row.source_type !== 'kernel.conversation' || !row.source_id) {
+      throw new DomainError(
+        'TRIAGE_NOT_CONVERSATION',
+        409,
+        'Mục phân loại này không gắn với hội thoại khách hàng',
+      );
+    }
+
+    const linkedTaskId = row.accepted_task_id ?? row.merged_into_task_id;
+    if (!linkedTaskId) {
+      throw new DomainError(
+        'TRIAGE_TASK_NOT_DONE',
+        409,
+        'Công việc liên kết chưa hoàn thành nên chưa thể soạn tin báo khách',
+      );
+    }
+
+    const convRes = await ctxQueryFn(ctx)<ConversationDetail>('kernel.conversation.get', {
+      conversationId: row.source_id,
+    });
+    if (convRes.status !== 'ok') {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại gắn với mục phân loại này');
+    }
+
+    const [taskRow, commentRows, meta] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.task')
+        .select(['id', 'title', 'description', 'status', 'tainted'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', linkedTaskId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_kernel.task_comment')
+        .select(['body'])
+        .where('org_id', '=', ctx.orgId)
+        .where('task_id', '=', linkedTaskId)
+        .where('author_type', '=', 'user')
+        .where('run_id', 'is', null)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(RESOLUTION_DRAFT_COMMENTS_LIMIT)
+        .execute(),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    if (!taskRow || taskRow.status !== 'done') {
+      throw new DomainError(
+        'TRIAGE_TASK_NOT_DONE',
+        409,
+        'Công việc liên kết chưa hoàn thành nên chưa thể soạn tin báo khách',
+      );
+    }
+
+    const conv = convRes.value.conversation;
+    const channelProvider = conv.channel.provider;
+    const conversationKind = conv.kind;
+    const rawContactLabel = conv.contact.partyName ?? conv.contact.displayName;
+
+    return {
+      triageItemId: row.id,
+      projectId: row.project_id,
+      projectName: shortText(row.project_name, 120),
+      conversationId: conv.id,
+      conversationKind,
+      channelProvider,
+      sourceChannel: mapConversationProviderToTriageChannel(channelProvider),
+      replyAllowed: convRes.value.reply.allowed,
+      replyMaxLength: resolveConversationReplyMaxLength(channelProvider, conversationKind),
+      senderUnverified: conv.senderUnverified === true,
+      conversationSubject: conv.subject ? shortText(conv.subject, 200) : null,
+      contactLabel: rawContactLabel ? shortText(rawContactLabel, 120) : null,
+      triageTitle: shortText(row.title, ASSIST_TITLE_CHARS),
+      task: {
+        id: taskRow.id,
+        title: shortText(taskRow.title, ASSIST_TITLE_CHARS),
+        description: taskRow.description ? shortText(taskRow.description, ASSIST_DESCRIPTION_CHARS) : null,
+        status: taskRow.status,
+        tainted: taskRow.tainted,
+      },
+      completionNotes: collectBoundedNotes(
+        commentRows.map((c) => c.body),
+        RESOLUTION_DRAFT_NOTES_CHARS_MAX,
+      ),
+      recentMessages: collectBoundedMessages(
+        convRes.value.messages,
+        RESOLUTION_DRAFT_MESSAGES_LIMIT,
+        RESOLUTION_DRAFT_MESSAGES_CHARS_MAX,
+      ),
+      todayVn: meta.todayVn,
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
 export const projectTriageQueries = [
   projectTriageList,
   projectTriageByConversation,
   projectTriageAssistSource,
   projectTriageVyInputs,
+  projectTriageThreadExtractSource,
+  projectTriageResolutionDraftSource,
 ];

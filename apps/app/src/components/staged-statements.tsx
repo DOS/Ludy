@@ -296,6 +296,31 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
             <li key={file.id}>
               <Card className="block p-4 text-sm" data-testid="staged-statement">
                 <p className="font-medium text-foreground break-words">{file.filename}</p>
+                {(file.statement.bankCode !== undefined ||
+                  file.statement.balanceVerified === true ||
+                  (file.statement.balanceMismatchCount ?? 0) > 0) && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center gap-2"
+                    role={(file.statement.balanceMismatchCount ?? 0) > 0 ? 'alert' : 'status'}
+                    data-testid="staged-statement-verification"
+                  >
+                    {file.statement.bankCode && (
+                      <Badge variant="outline" className="max-w-full whitespace-normal text-left" data-testid="staged-bank-badge">
+                        {tBank('pdfBankDetected', { bank: tBank(`pdfBankNames.${file.statement.bankCode}`) })}
+                      </Badge>
+                    )}
+                    {file.statement.balanceVerified === true && (file.statement.balanceMismatchCount ?? 0) === 0 && (
+                      <Badge variant="success" className="max-w-full whitespace-normal text-left" data-testid="staged-balance-verification-badge">
+                        {tBank('balanceVerifiedBadge')}
+                      </Badge>
+                    )}
+                    {(file.statement.balanceMismatchCount ?? 0) > 0 && (
+                      <Badge variant="warning" className="max-w-full whitespace-normal text-left" data-testid="staged-balance-verification-badge">
+                        {tBank('balanceMismatchBadge')}
+                      </Badge>
+                    )}
+                  </div>
+                )}
                 <dl className="mt-2 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
                   <div className="sm:col-span-2">
                     <dt className="text-subtle-foreground">{t('source')}</dt>
@@ -345,6 +370,13 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
                     <dd className="text-foreground tabular-nums">{t('totalsValue', { moneyIn: f.money(file.statement.totalIn), moneyOut: f.money(file.statement.totalOut) })}</dd>
                   </div>
                 </dl>
+                {(file.statement.balanceMismatchCount ?? 0) > 0 && (
+                  <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="alert" data-testid="staged-balance-mismatch">
+                    <AlertDescription className="text-warning">
+                      {tBank('balanceMismatchDetail', { count: file.statement.balanceMismatchCount ?? 0 })}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {file.statement.feed && file.statement.feed.leftOut > 0 && (
                   <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="note" data-testid="staged-feed-skipped">
                     <AlertDescription className="text-warning">{t('feedSkipped', { count: file.statement.feed.leftOut, from: f.date(file.statement.feed.from) })}</AlertDescription>

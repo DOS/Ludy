@@ -15,6 +15,7 @@ import {
   zId,
   zLocalDate,
   zMoney,
+  zPdfBankCode,
   zVoucherAmount,
   zVoucherType,
 } from './schemas.ts';
@@ -53,6 +54,29 @@ export const zBankStatementImport = z.object({
   legalEntityId: zId.optional(),
 });
 export type BankStatementImport = z.infer<typeof zBankStatementImport>;
+
+// Deterministic read-only PDF bank statement parse contract (Wave 7B-2B, #10905):
+// reads an uploaded PDF through the extraction sandbox and returns detected bank code,
+// running-balance verification metadata, and parsed rows for human preview before staging/import.
+export const zBankStatementParsePdfInput = z.object({
+  fileId: zId,
+  legalEntityId: zId.optional(),
+});
+export type BankStatementParsePdfInput = z.infer<typeof zBankStatementParsePdfInput>;
+
+export const zBankStatementParsePdfResult = z.object({
+  fileId: zId,
+  fileName: z.string().min(1).max(255),
+  bankCode: zPdfBankCode,
+  accountNumberMask: z.string().max(40).nullable(),
+  openingBalance: z.string().max(50).nullable(),
+  closingBalance: z.string().max(50).nullable(),
+  balanceVerified: z.boolean(),
+  balanceMismatchCount: z.number().int().nonnegative(),
+  rows: z.array(zBankStatementRow).max(BANK_IMPORT_MAX_ROWS),
+  warnings: z.array(z.string().max(500)).max(120),
+});
+export type BankStatementParsePdfResult = z.infer<typeof zBankStatementParsePdfResult>;
 
 export const BANK_ROW_ERRORS = [
   // Not a day: dd/mm/yyyy (a time may follow), yyyy-mm-dd, or an Excel date.

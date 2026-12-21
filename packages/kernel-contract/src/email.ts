@@ -2312,6 +2312,7 @@ export const zEmailWebhookPingResult: z.ZodType<EmailWebhookPingResult, EmailWeb
 
 export const zEmailWebhookDeliveriesInput = z.strictObject({
   endpointId: zId.optional(),
+  status: zEmailWebhookDeliveryStatus.optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });
 export type EmailWebhookDeliveriesInput = z.infer<typeof zEmailWebhookDeliveriesInput>;
@@ -2329,6 +2330,9 @@ export type EmailWebhookDeliveryRecord = {
   sentAt: string | null;
   createdAt: string;
   payload: EmailWebhookPayload | null;
+  replayedFromId: string | null;
+  isReplay: boolean;
+  hasActiveReplay: boolean;
 };
 export const zEmailWebhookDeliveryRecord: z.ZodType<
   EmailWebhookDeliveryRecord,
@@ -2346,6 +2350,9 @@ export const zEmailWebhookDeliveryRecord: z.ZodType<
   sentAt: z.string().nullable(),
   createdAt: z.string(),
   payload: zEmailWebhookPayload.nullable(),
+  replayedFromId: zId.nullable(),
+  isReplay: z.boolean(),
+  hasActiveReplay: z.boolean(),
 });
 
 export type EmailWebhookDeliveriesResult = {
@@ -2356,6 +2363,22 @@ export const zEmailWebhookDeliveriesResult: z.ZodType<
   EmailWebhookDeliveriesResult
 > = z.strictObject({
   items: z.array(zEmailWebhookDeliveryRecord),
+});
+
+export const zEmailWebhookReplayInput = z.strictObject({
+  deliveryId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type EmailWebhookReplayInput = z.infer<typeof zEmailWebhookReplayInput>;
+
+export type EmailWebhookReplayResult = {
+  delivery: EmailWebhookDeliveryRecord;
+};
+export const zEmailWebhookReplayResult: z.ZodType<
+  EmailWebhookReplayResult,
+  EmailWebhookReplayResult
+> = z.strictObject({
+  delivery: zEmailWebhookDeliveryRecord,
 });
 
 // System-only worker queries & commands for email-hook-sweep / email-hook-deliver / mail-events

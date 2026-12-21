@@ -16,6 +16,7 @@ import {
   type FctContractModeContract,
   type FctServiceCategoryContract,
   type FctSuggestionItem,
+  type TaxFilingReceiptParseOut,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -33,6 +34,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import { GntReceiptAutoPrefill, buildGntPrefillPatch } from '../components/tax-receipt-gnt-prefill.tsx';
 import {
   DataTable,
   Empty,
@@ -177,8 +179,16 @@ export function FctPage() {
 
   // Receipt upload state (returnKind: 'fct_01_ntnn')
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptFileSeqRef = useRef(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
+  const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
+  const [uploadedPrefill, setUploadedPrefill] = useState<{
+    fileId: string;
+    fileSha256: string;
+    fileName: string;
+    contentType: TaxFilingReceiptParseOut['contentType'];
+  } | null>(null);
   const [hashing, setHashing] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [receiptNumber, setReceiptNumber] = useState('');
@@ -186,6 +196,18 @@ export function FctPage() {
   const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
   const [downloadingReceipt, setDownloadingReceipt] = useState(false);
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    receiptFileSeqRef.current += 1;
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
+    setFileError(null);
+    setReceiptNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [period, entity.legalEntityId]);
 
   const canFile = canMarkFiled(orgQuery.data?.role);
 
@@ -291,6 +313,19 @@ export function FctPage() {
 
   const recordReceiptMutation = useMutation({
     mutationFn: async () => {
+      if (uploadedPrefill) {
+        return client.financeMonthEnd.taxFilingReceipts.record({
+          ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+          period,
+          returnKind: 'fct_01_ntnn',
+          fileId: uploadedPrefill.fileId,
+          fileSha256: uploadedPrefill.fileSha256,
+          fileName: uploadedPrefill.fileName,
+          contentType: uploadedPrefill.contentType,
+          receiptNumber: receiptNumber.trim() ? receiptNumber.trim() : null,
+          submittedOn,
+        });
+      }
       if (!selectedFile || !computedSha256) throw new Error('missing_file');
       const contentType = resolveReceiptContentType(selectedFile);
       if (!contentType) throw new Error(t('filing.invalidFileType'));
@@ -310,8 +345,11 @@ export function FctPage() {
       });
     },
     onSuccess: () => {
+      receiptFileSeqRef.current += 1;
       setSelectedFile(null);
       setComputedSha256(null);
+      setUploadedPrefill(null);
+      setGntParsed(null);
       setReceiptNumber('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       setReceiptNotice(t('filing.uploadSuccess'));
@@ -320,8 +358,12 @@ export function FctPage() {
   });
 
   const handleReceiptFileChange = async (file: File | null) => {
+    const seq = ++receiptFileSeqRef.current;
     setFileError(null);
     setReceiptNotice(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
     if (!file) {
       setSelectedFile(null);
       setComputedSha256(null);
@@ -338,14 +380,47 @@ export function FctPage() {
     setHashing(true);
     try {
       const hash = await computeFileSha256Hex(file);
+      if (seq !== receiptFileSeqRef.current) return;
       setComputedSha256(hash);
     } catch {
-      setSelectedFile(null);
-      setComputedSha256(null);
-      setFileError(t('filing.hashError'));
+      if (seq === receiptFileSeqRef.current) {
+        setSelectedFile(null);
+        setComputedSha256(null);
+        setFileError(t('filing.hashError'));
+      }
     } finally {
-      setHashing(false);
+      if (seq === receiptFileSeqRef.current) setHashing(false);
     }
+  };
+
+  const handleFctGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    receiptFileSeqRef.current += 1;
+    setHashing(false);
+    setFileError(null);
+    setReceiptNotice(null);
+    setGntParsed(result);
+    setSelectedFile(file);
+    setComputedSha256(result.fileSha256);
+    setUploadedPrefill({
+      fileId: result.fileId,
+      fileSha256: result.fileSha256,
+      fileName: result.fileName,
+      contentType: result.contentType,
+    });
+    const patch = buildGntPrefillPatch(result);
+    if (patch.receiptNumber !== undefined) setReceiptNumber(patch.receiptNumber.slice(0, 120));
+    if (patch.submittedOn !== undefined) setSubmittedOn(patch.submittedOn);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleClearFctGntPrefill = () => {
+    receiptFileSeqRef.current += 1;
+    setHashing(false);
+    setGntParsed(null);
+    setUploadedPrefill(null);
+    setSelectedFile(null);
+    setComputedSha256(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleDownloadReceipt = async (receiptId: string) => {
@@ -1161,7 +1236,7 @@ export function FctPage() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (!selectedFile || !computedSha256 || hashing || recordReceiptMutation.isPending) return;
+                      if ((!uploadedPrefill && (!selectedFile || !computedSha256)) || hashing || recordReceiptMutation.isPending) return;
                       recordReceiptMutation.mutate();
                     }}
                     className="mt-4 space-y-3 border-t border-border pt-4"
@@ -1170,6 +1245,17 @@ export function FctPage() {
                     {receiptNotice && <Notice>{receiptNotice}</Notice>}
                     {fileError && <ErrorText>{fileError}</ErrorText>}
                     {recordReceiptMutation.isError && <ErrorText>{errorMessage(recordReceiptMutation.error)}</ErrorText>}
+
+                    <GntReceiptAutoPrefill
+                      canFile={canFile}
+                      slug={slug}
+                      legalEntityId={entity.legalEntityId}
+                      resetKey={period}
+                      parsedResult={gntParsed}
+                      onPrefilled={handleFctGntPrefilled}
+                      onClear={handleClearFctGntPrefill}
+                      testIdPrefix="fct-gnt-prefill"
+                    />
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <label className="block text-xs font-medium text-foreground">
@@ -1188,7 +1274,7 @@ export function FctPage() {
                         <span>{t('filing.receiptNumberLabel')}</span>
                         <Input
                           value={receiptNumber}
-                          maxLength={80}
+                          maxLength={120}
                           placeholder={t('filing.receiptNumberPlaceholder')}
                           onChange={(e) => setReceiptNumber(e.target.value)}
                           className="mt-1 min-h-11"
@@ -1213,7 +1299,7 @@ export function FctPage() {
                       <Button
                         type="submit"
                         className="min-h-11"
-                        disabled={!selectedFile || !computedSha256 || hashing}
+                        disabled={(!uploadedPrefill && (!selectedFile || !computedSha256)) || hashing}
                         loading={recordReceiptMutation.isPending}
                         data-testid="fct-receipt-submit"
                       >

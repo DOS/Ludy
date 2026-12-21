@@ -10,6 +10,7 @@ import {
   columns,
   tableWrite,
   zId,
+  zOrgApiKeyGraceWindow,
   zOrgApiKeyListInput,
   zOrgApiKeyRevokeInput,
   zOrgApiKeyScope,
@@ -31,7 +32,7 @@ import {
 const API_KEY_TABLES = {
   ludy_kernel: {
     api_key: columns(
-      ['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'created_at', 'updated_at'],
+      ['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'request_count', 'rotated_from_id', 'created_at', 'updated_at'],
       { key_sha256: 'sensitive' },
     ),
   },
@@ -69,6 +70,8 @@ interface RawOrgApiKeyJson {
   expiresAt: string | null;
   revokedAt: string | null;
   lastUsedAt: string | null;
+  requestCount: number | string;
+  rotatedFromId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -79,6 +82,8 @@ function normalizeOrgApiKeyRecord(raw: RawOrgApiKeyJson): OrgApiKeyRecord {
         (ORG_API_KEY_SCOPES as readonly string[]).includes(s),
       )
     : [];
+  const rawCount = typeof raw.requestCount === 'string' ? Number(raw.requestCount) : raw.requestCount;
+  const requestCount = Number.isFinite(rawCount) && rawCount >= 0 ? Math.trunc(rawCount) : 0;
   return {
     id: raw.id,
     name: raw.name,
@@ -88,6 +93,8 @@ function normalizeOrgApiKeyRecord(raw: RawOrgApiKeyJson): OrgApiKeyRecord {
     expiresAt: isoOrNull(raw.expiresAt),
     revokedAt: isoOrNull(raw.revokedAt),
     lastUsedAt: isoOrNull(raw.lastUsedAt),
+    requestCount,
+    rotatedFromId: raw.rotatedFromId ?? null,
     createdAt: new Date(raw.createdAt).toISOString(),
     updatedAt: new Date(raw.updatedAt).toISOString(),
   };
@@ -110,6 +117,18 @@ function mapOrgApiKeySqlError(error: unknown): never {
   }
   if (message.includes('API_KEY_NOT_FOUND')) {
     throw new DomainError('API_KEY_NOT_FOUND', 404, 'API key not found');
+  }
+  if (message.includes('API_KEY_ALREADY_REVOKED')) {
+    throw new DomainError('API_KEY_ALREADY_REVOKED', 409, 'Revoked API keys cannot be rotated');
+  }
+  if (message.includes('API_KEY_ALREADY_ROTATED')) {
+    throw new DomainError('API_KEY_ALREADY_ROTATED', 409, 'This API key has already been rotated');
+  }
+  if (message.includes('API_KEY_EXPIRED')) {
+    throw new DomainError('API_KEY_EXPIRED', 409, 'Expired API keys cannot be rotated');
+  }
+  if (message.includes('API_KEY_INVALID_GRACE_WINDOW')) {
+    throw new DomainError('API_KEY_INVALID_GRACE_WINDOW', 422, 'Grace window must be immediate, 24h, or 72h');
   }
   if (message.includes('API_KEY_LIMIT_REACHED')) {
     throw new DomainError('API_KEY_LIMIT_REACHED', 422, 'Maximum active API keys (50) reached for this workspace');
@@ -211,6 +230,81 @@ const orgApiKeyCreate = defineCommand({
   },
 });
 
+const zOrgApiKeyRotateCommandInput = z.strictObject({
+  apiKeyId: zId,
+  newKeyId: zId.optional(),
+  keyPrefix: z.string().regex(/^ludy_ak_[A-Za-z0-9_-]{8,16}$/),
+  keySha256: z.string().regex(/^[0-9a-f]{64}$/),
+  graceWindow: zOrgApiKeyGraceWindow.default('24h'),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+
+const orgApiKeyRotate = defineCommand({
+  name: 'kernel.api_key.rotate',
+  input: zOrgApiKeyRotateCommandInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'kernel.api_key', id: input.apiKeyId }),
+  writes: [
+    tableWrite(API_KEY_TABLES, 'ludy_kernel', 'api_key', [
+      'org_id',
+      'id',
+      'name',
+      'key_prefix',
+      'key_sha256',
+      'scopes',
+      'created_by',
+      'expires_at',
+      'revoked_at',
+      'request_count',
+      'rotated_from_id',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ apiKey: OrgApiKeyRecord; previousKey: OrgApiKeyRecord }> => {
+    assertHumanManager(ctx);
+    assertApiKeyStepUp(ctx, 'rotate workspace API keys');
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      const exp = new Date(input.expiresAt);
+      if (Number.isNaN(exp.getTime()) || exp.getTime() <= ctx.now.getTime()) {
+        throw new DomainError('API_KEY_INVALID_EXPIRY', 422, 'API key expiry must be in the future');
+      }
+    }
+    try {
+      const { rows } = await sql<{
+        result: { key: RawOrgApiKeyJson; previousKey: RawOrgApiKeyJson };
+      }>`
+        SELECT ludy_kernel.api_key_rotate(
+          ${input.apiKeyId}::uuid,
+          ${input.newKeyId ?? null}::uuid,
+          ${input.keyPrefix}::text,
+          ${input.keySha256}::text,
+          ${input.graceWindow}::text,
+          ${input.expiresAt ?? null}::timestamptz
+        ) AS result
+      `.execute(ctx.trx);
+      const raw = rows[0]!.result;
+      const apiKey = normalizeOrgApiKeyRecord(raw.key);
+      const previousKey = normalizeOrgApiKeyRecord(raw.previousKey);
+      ctx.audit({
+        apiKeyId: apiKey.id,
+        previousKeyId: previousKey.id,
+        keyPrefix: apiKey.keyPrefix,
+        previousKeyPrefix: previousKey.keyPrefix,
+        graceWindow: input.graceWindow,
+        previousExpiresAt: previousKey.expiresAt,
+        previousRevokedAt: previousKey.revokedAt,
+        expiresAt: apiKey.expiresAt,
+      });
+      return { apiKey, previousKey };
+    } catch (error) {
+      mapOrgApiKeySqlError(error);
+    }
+  },
+});
+
 const orgApiKeyRevoke = defineCommand({
   name: 'kernel.api_key.revoke',
   input: zOrgApiKeyRevokeInput,
@@ -246,4 +340,4 @@ const orgApiKeyRevoke = defineCommand({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const orgApiKeyQueries: QueryDef<any, any>[] = [orgApiKeyList];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const orgApiKeyCommands: CommandDef<any, any>[] = [orgApiKeyCreate, orgApiKeyRevoke];
+export const orgApiKeyCommands: CommandDef<any, any>[] = [orgApiKeyCreate, orgApiKeyRotate, orgApiKeyRevoke];

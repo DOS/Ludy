@@ -656,6 +656,8 @@ import {
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
+  zBankStatementParsePdfInput,
+  zBankStatementParsePdfResult,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
@@ -1683,6 +1685,7 @@ export const financeContractParts = {
   // idempotencyKey returns the first result.
   bank: {
     preview: oc.input(zBankStatementImport).output(zBankImportPreview),
+    parsePdf: oc.input(zBankStatementParsePdfInput).output(zBankStatementParsePdfResult),
     import: oc.input(zBankStatementImport.extend({ idempotencyKey: zId })).output(zBankImportResult),
     // A statement read from a file sent by email or dropped in the Inbox (#2142) waits, staged, for a member: statementConfirm
     // (owners, admins, members; R1, audited) stores its lines once, on the account its account number is mapped to, and
