@@ -224,6 +224,12 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     // a counting word that is itself followed by a head noun counts the noun, not the people
     expect(sentenceCountsOf('Có 1 bên hóa đơn quá hạn')[0]?.subjects).toEqual(['invoices']);
     expect(sentenceCountsOf('Có 1 người đã ký')[0]?.subjects).toEqual([]);
+    // only a title noun BEFORE the figure of a count that is only a count of signing is ignored; a count with a class of documents, and a noun after the counting word, keep their subjects
+    expect(sentenceCountsOf('Hợp đồng xuất hóa đơn có 1 người đã ký')[0]?.subjects).toEqual([]);
+    expect(sentenceCountsOf('Hóa đơn có 1 người quá hạn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Có 2 người quá hạn hóa đơn')[0]?.subjects).toEqual(['invoices']);
+    expect(sentenceCountsOf('Có 2 người có nghĩa vụ quá hạn')[0]?.subjects).toEqual(['obligations']);
+    expect(sentenceCountsOf('Có 1 người đã ký hợp đồng xuất hóa đơn')[0]?.subjects).toEqual(['invoices']);
   });
 
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {

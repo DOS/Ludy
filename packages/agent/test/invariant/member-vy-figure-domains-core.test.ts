@@ -15,6 +15,10 @@ const OBLIGATION_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đ
 const RECEIVABLE_3_2 = 'Customer receivable for Tiệm Bánh Nắng Mai: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 const PAYABLE_3 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
 
+const RECEIVABLE_2_2 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 2 overdue; overdue: 8.000.000 VND';
+const PAYABLE_2 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 2 unpaid bills; since 2026-10-02';
+const OBLIGATION_2 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (2 overdue); Giao bơ trước tám giờ due 2026-12-01)';
+
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // an obligation noun with its qualifier is that qualifier's count, not the pending total
   ['Còn 2 nghĩa vụ quá hạn.', [OBLIGATION]],
@@ -46,6 +50,17 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Còn 2 quá hạn, là nghĩa vụ.', [RECEIVABLE_3_2]],
   ['Có 2 quá hạn nhưng là nghĩa vụ.', [RECEIVABLE_3_2]],
   ['Có 2 quá hạn, nghĩa vụ.', [RECEIVABLE_3_2]],
+  // a count of people with a qualifier of documents keeps the subject of every noun in the sentence: a noun after the counting word, before the figure or in a stretch after it is not dropped (review of #11401)
+  ['Có 2 người có nghĩa vụ quá hạn.', [RECEIVABLE_2_2]],
+  ['Có 2 bên chưa trả nghĩa vụ.', [PAYABLE_2]],
+  ['Có 2 bên chưa trả nghĩa vụ.', [PAYABLE_2, OBLIGATION_1]],
+  ['Có 2 người có nghĩa vụ chưa trả.', [PAYABLE_2]],
+  ['Có 1 người quá hạn nghĩa vụ.', [RECEIVABLE]],
+  ['Nghĩa vụ có 1 người quá hạn.', [RECEIVABLE]],
+  ['Có 2 người quá hạn hóa đơn.', [OBLIGATION_2]],
+  ['Có 2 người nợ hóa đơn quá hạn.', [OBLIGATION_2]],
+  ['Có 2 người có hóa đơn quá hạn.', [OBLIGATION_2]],
+  ['Hóa đơn có 1 người quá hạn.', [OBLIGATION_1]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],
