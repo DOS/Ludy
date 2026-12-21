@@ -42244,6 +42244,7 @@ export const en = {
       INTAKE_BATCH_NOT_FOUND: 'This document intake batch was not found.',
       INTAKE_ITEM_NOT_FOUND: 'This document item was not found in the intake batch.',
       INTAKE_ITEM_NOT_CLEAN: 'Only clean high-confidence items with zero blocking warnings can be batch-approved.',
+      INTAKE_SPOT_CHECK_INVALID: 'Random spot-check verification data is invalid or incomplete; verify all sampled items before batch approval.',
       INTAKE_RULE_NOT_FOUND: 'This intake classification rule was not found.',
       INTAKE_RULE_TEXT_EMPTY: 'The keyword for the learned classification rule cannot be empty.',
       REQUEST_TOO_SOON: 'A request for this period went out less than an hour ago. Wait a little, then send it again.',

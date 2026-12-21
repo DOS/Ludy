@@ -42269,6 +42269,7 @@ export const vi = {
       INTAKE_BATCH_NOT_FOUND: 'Không tìm thấy đợt tải chứng từ này.',
       INTAKE_ITEM_NOT_FOUND: 'Không tìm thấy mục chứng từ này trong đợt tải lên.',
       INTAKE_ITEM_NOT_CLEAN: 'Chỉ được duyệt nhanh các chứng từ độ tin cậy cao và không có cảnh báo chặn.',
+      INTAKE_SPOT_CHECK_INVALID: 'Dữ liệu kiểm tra mẫu ngẫu nhiên không hợp lệ hoặc chưa xác nhận đủ mẫu trước khi duyệt hàng loạt.',
       INTAKE_RULE_NOT_FOUND: 'Không tìm thấy quy tắc phân loại chứng từ này.',
       INTAKE_RULE_TEXT_EMPTY: 'Từ khóa học quy tắc phân loại không được để trống.',
       REQUEST_TOO_SOON: 'Vừa gửi đề nghị cho kỳ này trong vòng một giờ qua. Hãy đợi thêm rồi gửi lại.',
