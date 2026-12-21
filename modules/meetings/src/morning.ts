@@ -392,7 +392,8 @@ async function loadBriefingDeals(
           crmAvailable = false;
           return null;
         }
-        const partyId = typeof deal.value?.partyId === 'string' && deal.value.partyId !== '' ? deal.value.partyId : null;
+        const rawPartyId = deal.value?.partyId;
+        const partyId = typeof rawPartyId === 'string' && rawPartyId !== '' ? rawPartyId : null;
         dealPartyById.set(l.deal_id, partyId);
         if (partyId !== null) return partyId;
       } catch (error) {
