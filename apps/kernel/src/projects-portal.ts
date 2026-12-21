@@ -412,19 +412,29 @@ function enrichPortalPaymentStrip(
     let paymentIntent: ProjectPortalPublicPaymentIntent | null = null;
     if (rawIntent) {
       const isPayableIntent = remainingDec.gt(0) && rawIntent.status !== 'paid';
+      const intentCurrency = rawIntent.currency.trim().toUpperCase();
+      const intentAmountDec = money(rawIntent.amount);
+      const intentPaidDec = money(rawIntent.paidAmount);
+      const canReuseFixedIntentQr =
+        isPayableIntent &&
+        rawIntent.status === 'pending' &&
+        !intentPaidDec.gt(0) &&
+        !effectiveCollectedDec.gt(0) &&
+        intentCurrency === mCurrency &&
+        intentAmountDec.eq(remainingDec);
       const trimmedUrl = rawIntent.paymentUrl?.trim() ?? null;
       const safeUrl =
         isPayableIntent && trimmedUrl && trimmedUrl.length <= 2048 && isSafeHttpsUrl(trimmedUrl)
           ? trimmedUrl
           : null;
       const safeQrData =
-        isPayableIntent && rawIntent.qrData && rawIntent.qrData.trim().length > 0 && rawIntent.qrData.trim().length <= 2000
+        canReuseFixedIntentQr && rawIntent.qrData && rawIntent.qrData.trim().length > 0 && rawIntent.qrData.trim().length <= 2000
           ? rawIntent.qrData.trim()
           : null;
       paymentIntent = {
         status: rawIntent.status,
-        amount: toMoney(money(rawIntent.amount)),
-        paidAmount: toMoney(money(rawIntent.paidAmount)),
+        amount: toMoney(intentAmountDec),
+        paidAmount: toMoney(intentPaidDec),
         currency: rawIntent.currency,
         paymentUrl: safeUrl,
         qrData: safeQrData,

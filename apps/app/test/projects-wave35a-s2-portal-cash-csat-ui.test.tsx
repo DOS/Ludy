@@ -190,6 +190,7 @@ const {
   safePortalHttpsUrl,
   submitProjectPortalCsat,
 } = await import('../src/lib/project-portal.ts');
+const { safeQrSvgPath } = await import('../src/lib/qr-svg.ts');
 const { PortalPaymentStripCard } = await import('../src/components/projects/portal-payment-strip-card.tsx');
 const { PortalRetainerStatementCard } = await import('../src/components/projects/portal-retainer-statement-card.tsx');
 const { PortalHandoverCsatCard } = await import('../src/components/projects/portal-handover-csat-card.tsx');
@@ -654,6 +655,71 @@ describe('Wave 35A Slice 2: Public Portal opt-in cards (VietQR, Retainer, CSAT)'
     expect(liveStatus?.textContent).toContain('Đã sao chép số tiền');
 
     await mounted.unmount();
+  });
+
+  it('ignores stale paymentIntent.qrData on partial intents and falls back to remaining-balance vietQrPayload', () => {
+    const baseStrip = makePaymentStrip();
+    const firstMilestone = baseStrip.milestones[0]!;
+    const remainingPayload = firstMilestone.vietQrPayload!;
+    const staleFullQr = '000201010212STALEFULLAMOUNT25000000QR';
+    const pendingFullQr = '000201010212PENDINGFULLAMOUNT25000000QR';
+
+    const remainingQr = safeQrSvgPath(remainingPayload);
+    const staleQr = safeQrSvgPath(staleFullQr);
+    const pendingQr = safeQrSvgPath(pendingFullQr);
+    expect(remainingQr.ok).toBe(true);
+    expect(staleQr.ok).toBe(true);
+    expect(pendingQr.ok).toBe(true);
+    if (!remainingQr.ok || !staleQr.ok || !pendingQr.ok) {
+      throw new Error('expected valid QR SVG paths');
+    }
+    expect(remainingQr.d).not.toBe(staleQr.d);
+
+    const partialStrip = makePaymentStrip({
+      milestones: [
+        {
+          ...firstMilestone,
+          paymentIntent: {
+            status: 'partial',
+            amount: '25000000.00',
+            paidAmount: '10000000.00',
+            currency: 'VND',
+            paymentUrl: 'https://pay.ludy.vn/checkout/hd-2026-001',
+            qrData: staleFullQr,
+            virtualAccountNumber: '9638881234',
+            bankCode: 'VCB',
+            expiresAt: null,
+          },
+        },
+      ],
+    });
+    const partialHtml = renderSsr('vi', <PortalPaymentStripCard paymentStrip={partialStrip} />);
+    expect(partialHtml).toContain(`d="${remainingQr.d}"`);
+    expect(partialHtml).not.toContain(`d="${staleQr.d}"`);
+
+    const pendingStrip = makePaymentStrip({
+      milestones: [
+        {
+          ...firstMilestone,
+          billingStatus: 'invoiced',
+          collectedAmount: '0.00',
+          remainingAmount: '25000000.00',
+          paymentIntent: {
+            status: 'pending',
+            amount: '25000000.00',
+            paidAmount: '0.00',
+            currency: 'VND',
+            paymentUrl: 'https://pay.ludy.vn/checkout/hd-2026-001',
+            qrData: pendingFullQr,
+            virtualAccountNumber: '9638881234',
+            bankCode: 'VCB',
+            expiresAt: null,
+          },
+        },
+      ],
+    });
+    const pendingHtml = renderSsr('vi', <PortalPaymentStripCard paymentStrip={pendingStrip} />);
+    expect(pendingHtml).toContain(`d="${pendingQr.d}"`);
   });
 
   it('renders client-safe retainer statement and toggles past cycles history table', async () => {

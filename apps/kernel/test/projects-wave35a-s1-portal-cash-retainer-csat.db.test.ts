@@ -787,6 +787,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       amount: '15000000',
       paidAmount: '5000000',
       paymentUrl: 'https://pay.ludy.example/p/safe-1',
+      qrData: null,
       virtualAccountNumber: '9638881234',
       bankCode: 'VCB',
     });
@@ -843,6 +844,50 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
           [orgId, safeIntentId],
         ),
       );
+    }
+
+    // Verify fixed-amount intent qrData IS emitted when pending with zero paid/collected amount
+    // matching the full remaining balance, and omitted once partially paid.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.payment_collection_intent
+            SET status = 'pending', paid_amount = 0.0000
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, safeIntentId],
+      );
+      await c.query(
+        `UPDATE ludy_projects.project_milestone
+            SET billing_status = 'invoiced', collected_amount = 0.0000
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, msVnd],
+      );
+    });
+    try {
+      const pendingResp = await postPortalView(app, token);
+      expect(pendingResp.status).toBe(200);
+      const pendingBody = (await pendingResp.json()) as ProjectPortalPublicView;
+      expect(pendingBody.requiresEmailOtp).toBe(false);
+      if (!pendingBody.requiresEmailOtp) {
+        const pendingVnd = pendingBody.paymentStrip!.milestones.find((m) => m.milestoneId === msVnd)!;
+        expect(pendingVnd.remainingAmount).toBe('15000000');
+        expect(pendingVnd.paymentIntent?.status).toBe('pending');
+        expect(pendingVnd.paymentIntent?.qrData).toBe('000201010212TINGEEQR');
+      }
+    } finally {
+      await admin(async (c) => {
+        await c.query(
+          `UPDATE ludy_finance.payment_collection_intent
+              SET status = 'partial', paid_amount = 5000000.0000
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, safeIntentId],
+        );
+        await c.query(
+          `UPDATE ludy_projects.project_milestone
+              SET billing_status = 'partially_collected', collected_amount = 5000000.0000
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, msVnd],
+        );
+      });
     }
 
     // Verify Retainer Statement (billable-only, zero internal/non-billable leaks).

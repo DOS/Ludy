@@ -56,7 +56,10 @@ function PortalPaymentMilestoneCard({
   const t = useTranslations('projects.portal.public.paymentStrip');
   const f = useFormat();
 
-  const qrPayload = milestone.paymentIntent?.qrData?.trim() || milestone.vietQrPayload?.trim() || null;
+  const qrPayload =
+    (milestone.paymentIntent?.status === 'pending' ? milestone.paymentIntent.qrData?.trim() : null) ||
+    milestone.vietQrPayload?.trim() ||
+    null;
   const qr = useMemo(() => (qrPayload ? safeQrSvgPath(qrPayload) : null), [qrPayload]);
 
   const remainingPositive = useMemo(() => {
