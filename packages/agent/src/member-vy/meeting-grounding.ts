@@ -401,9 +401,11 @@ const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
 // same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
 // follows, never a list of the words that must not.
 const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p{L}\\p{N}])`;
-const NUMBER_ENDS_RE = new RegExp(`^\\s*(?:$|[^\\p{L}\\p{N}\\s]|\\p{N}|${NUMBER_END})`, 'iu');
+// A mark ends a number only when it is followed by a blank or the end of the text, so a joining mark ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tư-vấn") or an opening bracket in front of a letter ("tỉ (lệ)") does not: the word goes on. Sticky: read
+// from `lastIndex` in the text itself, never in a cut of it (a run of marks longer than a window must not look like the end).
+const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
 // Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
-const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]|\\p{N}|${NUMBER_END}))`, 'giu');
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
 const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ[\s,]+mỉ(?![\p{L}\p{N}])/giu;
 // The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number and where it ends the number).
 const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
@@ -436,7 +438,8 @@ export function spokenNumbersIn(text: string): string[] {
     if (to <= from) continue;
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
-    const endsHere = to < raw.length || NUMBER_ENDS_RE.test(read.slice(end, end + UNIT_WINDOW));
+    NUMBER_ENDS_RE.lastIndex = end;
+    const endsHere = to < raw.length || NUMBER_ENDS_RE.test(read);
     const words = raw.slice(from, to).map((word, i, all) => {
       const last = i === all.length - 1;
       if (last && !endsHere && (word === 'tỉ' || AFTER_TEN[word] !== undefined)) return word;

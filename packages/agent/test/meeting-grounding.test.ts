@@ -86,6 +86,9 @@ describe('meeting grounding checks', () => {
       // "tỉ" and "tư" are spelled as a number where the number ends: a mark, the end, a digit, another number word, a unit of a count or of money
       ['Chi hai tỷ đồng.', 'Chi hai tỉ đồng.'],
       ['Chi ba tỷ rưỡi.', 'Chi ba tỉ rưỡi.'],
+      // a comma and a blank end the number: "hai tỉ, lệ phí" is two billion, then a fee
+      ['Chi hai tỷ, lệ phí cao.', 'Chi hai tỉ, lệ phí cao.'],
+      ['Chi 3 tỷ USD.', 'Chi 3 tỉ usd.'],
       ['Giá một nghìn tỷ.', 'Giá một nghìn tỉ.'],
       ['Doanh thu ba tỷ, lãi cao.', 'Doanh thu ba tỉ, lãi cao.'],
       ['Chi 3 tỷ VND.', 'Chi 3 tỉ vnd.'],

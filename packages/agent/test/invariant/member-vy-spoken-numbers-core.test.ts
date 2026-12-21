@@ -56,6 +56,15 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Có hai mươi bốn người.', 'Có hai mươi tư vấn viên.'],
   ['Có ba mươi bốn người.', 'Có ba mươi tư nhân.'],
   ['Có năm mươi bốn người.', 'Có năm mươi tư liệu.'],
+  // a joining mark, or an opening bracket in front of a letter, does not end the number: the word goes on ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tỉ (lệ)", "tư-vấn"), however long the run of marks is
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ-lệ tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ/giá tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ…lệ tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ (lệ) tăng.'],
+  ['Doanh thu hai tỷ.', 'Thứ hai tỉ\u2010lệ tăng.'],
+  ['Doanh thu hai tỷ.', `Thứ hai tỉ${'-'.repeat(60)}lệ tăng.`],
+  ['Có hai mươi bốn người.', 'Có hai mươi tư-vấn viên.'],
+  ['Có hai mươi bốn người.', `Có hai mươi tư${'-'.repeat(60)}vấn viên.`],
   // a long row of invisible fillers, or a braille blank, between a digit word and its unit
   [`Giảm sáu${'\u3164'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
   [`Giảm sáu${'\uffa0'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
