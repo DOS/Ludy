@@ -515,6 +515,7 @@ import {
   zProjectAutomationDraftRuleInput,
   zProjectAutomationDraftRuleResult,
   zProjectAutomationProposal,
+  zProjectAutomationProposalApproveInput,
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateInput,
   zProjectAutomationProposalDecideInput,
@@ -2001,7 +2002,7 @@ export const projectsContract = {
     proposalCreate: oc
       .input(zProjectAutomationProposalCreateInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
-    proposalApprove: oc.input(zProjectAutomationProposalDecideInput).output(zProjectAutomationProposalApproveResult),
+    proposalApprove: oc.input(zProjectAutomationProposalApproveInput).output(zProjectAutomationProposalApproveResult),
     proposalReject: oc
       .input(zProjectAutomationProposalDecideInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),

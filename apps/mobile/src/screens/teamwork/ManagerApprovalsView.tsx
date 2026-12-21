@@ -610,6 +610,8 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         : null;
     const fxVoucherMissingVndTotal =
       Boolean(pendingVoucher) && expense.currency !== 'VND' && !voucherVndFormatted;
+    const voucherApprovalBlocked = pendingVoucher?.canApprove === false;
+    const voucherRejectBlocked = pendingVoucher?.canReject === false;
 
     return (
       <View
@@ -728,6 +730,16 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               ) : null
             ) : null}
 
+            {pendingVoucher && voucherApprovalBlocked ? (
+              <Body tone="warning">
+                {pendingVoucher.approveReason === 'four_eyes'
+                  ? t('teamwork.managerApprovals.expense.voucherFourEyesHint')
+                  : pendingVoucher.approveReason === 'not_eligible'
+                    ? t('teamwork.managerApprovals.expense.voucherNotEligibleHint')
+                    : t('teamwork.managerApprovals.expense.voucherCannotApproveHint')}
+              </Body>
+            ) : null}
+
             <View style={styles.actionsRow}>
               {expense.canResetProposal ? (
                 <SecondaryButton
@@ -757,7 +769,12 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       title: expense.title,
                     })}
                     busy={busy}
-                    disabled={props.isOfflineOrReadOnly || busy || fxVoucherMissingVndTotal}
+                    disabled={
+                      props.isOfflineOrReadOnly ||
+                      busy ||
+                      fxVoucherMissingVndTotal ||
+                      voucherApprovalBlocked
+                    }
                     onPress={() => props.onApproveExpenseVoucher(expense)}
                   />
                   <SecondaryButton
@@ -770,7 +787,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       title: expense.title,
                     })}
                     expanded={voucherRejectOpen}
-                    disabled={props.isOfflineOrReadOnly || busy}
+                    disabled={props.isOfflineOrReadOnly || busy || voucherRejectBlocked}
                     onPress={() => {
                       setVoucherRejectOpenId((prev) => (prev === expense.id ? null : expense.id));
                       setVoucherRejectErrorById((prev) => ({ ...prev, [expense.id]: null }));
@@ -788,7 +805,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               ) : null}
             </View>
 
-            {voucherRejectOpen && expense.pendingInboxProposal ? (
+            {voucherRejectOpen && expense.pendingInboxProposal && !voucherRejectBlocked ? (
               <View style={{ gap: 8 }}>
                 <TextInput
                   value={voucherRejectDraftById[expense.id] ?? ''}
@@ -842,7 +859,8 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const hasExpandableFullText = Boolean(
       proposal.payloadFullText && proposal.payloadFullText !== proposal.payloadSummary,
     );
-    const isPayloadExpanded = expandedPayloadIds.has(proposal.id);
+    const payloadVersionKey = `${proposal.id}:${proposal.updatedAt ?? proposal.createdAt}`;
+    const isPayloadExpanded = expandedPayloadIds.has(payloadVersionKey);
     const requiresFullContentInspection = automationProposalRequiresFullReview(proposal.actionType);
     const blockedByTruncatedPayload =
       requiresFullContentInspection && (proposal.payloadTruncated || !proposal.payloadFullText);
@@ -922,10 +940,10 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                   onPress={() =>
                     setExpandedPayloadIds((prev) => {
                       const next = new Set(prev);
-                      if (next.has(proposal.id)) {
-                        next.delete(proposal.id);
+                      if (next.has(payloadVersionKey)) {
+                        next.delete(payloadVersionKey);
                       } else {
-                        next.add(proposal.id);
+                        next.add(payloadVersionKey);
                       }
                       return next;
                     })

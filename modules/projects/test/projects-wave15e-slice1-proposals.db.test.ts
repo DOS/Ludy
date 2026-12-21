@@ -394,4 +394,102 @@ suite('Projects Wave 15E Slice 1: Proposal Draft Editing & Approval Inbox (#7477
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
+
+  it('enforces optional expectedUpdatedAt optimistic concurrency on proposal.approve without breaking callers that omit it', async () => {
+    const owner = await newPerson('w36e-conc-owner');
+    const org = await createOrg(rt, asUser(owner.userId), 'Wave 36E Concurrency Org');
+
+    const { projectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Concurrency Automation Project',
+    });
+    const { taskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'Review optimistic concurrency',
+      assigneePositionId: null,
+    });
+
+    const { proposal: created } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        taskId,
+        actionType: 'summarize_thread',
+        title: 'Summary v1',
+        payload: { taskId, summaryText: 'Original summary text v1' },
+      },
+    );
+
+    // Edit draft so updatedAt strictly advances.
+    const { proposal: edited } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.update_draft',
+      {
+        projectId,
+        proposalId: created.id,
+        title: 'Summary v2',
+        payload: { taskId, summaryText: 'Edited summary text v2 with updated commitment' },
+      },
+    );
+    expect(edited.updatedAt).not.toBe(created.updatedAt);
+
+    // Approving with stale expectedUpdatedAt fails with 409 PROJECT_AUTOMATION_PROPOSAL_STALE and leaves status pending.
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.proposal.approve', {
+        projectId,
+        proposalId: created.id,
+        expectedUpdatedAt: created.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_PROPOSAL_STALE', status: 409 });
+
+    const stillPending = await query<ProjectAutomationProposalsListResult>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.list',
+      { projectId, proposalId: created.id },
+    );
+    expect(stillPending.proposals[0]?.status).toBe('pending');
+
+    // Approving with the current expectedUpdatedAt succeeds.
+    const approvedWithVersion = await exec<ProjectAutomationProposalApproveResult>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.approve',
+      {
+        projectId,
+        proposalId: created.id,
+        expectedUpdatedAt: edited.updatedAt,
+        decisionNote: 'Reviewed v2',
+      },
+    );
+    expect(approvedWithVersion.proposal.status).toBe('approved');
+    expect(approvedWithVersion.appliedCount).toBe(1);
+
+    // Existing callers that omit expectedUpdatedAt remain backward compatible.
+    const { proposal: legacyProposal } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        taskId,
+        actionType: 'summarize_thread',
+        title: 'Legacy caller summary',
+        payload: { taskId, summaryText: 'Approved without expectedUpdatedAt' },
+      },
+    );
+    const approvedLegacy = await exec<ProjectAutomationProposalApproveResult>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.approve',
+      {
+        projectId,
+        proposalId: legacyProposal.id,
+      },
+    );
+    expect(approvedLegacy.proposal.status).toBe('approved');
+    expect(approvedLegacy.appliedCount).toBe(1);
+  });
 });

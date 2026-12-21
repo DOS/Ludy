@@ -32,6 +32,7 @@ export const MAX_TIMESHEET_PAGES_PER_PROJECT = 4;
 export const APPROVAL_EXPENSES_LIST_LIMIT = 50;
 export const MAX_EXPENSE_PAGES_PER_PROJECT = 4;
 export const APPROVAL_AUTOMATIONS_LIST_LIMIT = 30;
+export const MAX_PENDING_VOUCHER_DETAIL_PRECHECKS = 20;
 export const MAX_TIMESHEET_BATCH_SIZE = 200;
 export const MAX_TIMESHEET_REJECTION_NOTE_LEN = 500;
 export const MAX_AUTOMATION_DECISION_NOTE_LEN = 500;
@@ -115,6 +116,7 @@ export interface ManagerApprovalsClient {
   };
   inbox: {
     list: LudyClient['inbox']['list'];
+    get?: LudyClient['inbox']['get'];
   };
 }
 
@@ -297,6 +299,20 @@ export function canApproveSubmittedTimeEntry(
   return currentUserId.trim().toLowerCase() !== entryUserId.trim().toLowerCase();
 }
 
+// Mirrors projects.timesheet.batchApprove handoff-lock guard (409 TIME_ENTRY_HANDOFF_LOCKED):
+// entries already billed or handed off to Finance/HR cannot be approved or rejected to draft.
+export function isTimeEntryHandoffLocked(entry: {
+  billedAt?: string | null;
+  financeDraftId?: string | null;
+  hrContractorPayoutId?: string | null;
+}): boolean {
+  return (
+    (entry.billedAt !== undefined && entry.billedAt !== null) ||
+    (entry.financeDraftId !== undefined && entry.financeDraftId !== null) ||
+    (entry.hrContractorPayoutId !== undefined && entry.hrContractorPayoutId !== null)
+  );
+}
+
 export function selectManageableApprovalProjects<T extends ManageableProjectCandidate>(
   projects: readonly T[],
   maxProjects = MAX_APPROVAL_PROJECTS,
@@ -340,7 +356,12 @@ export function normalizeManagerApprovalsError(
     code === 'CONFLICT' ||
     code === 'REVISION_MISMATCH' ||
     code === 'PROPOSAL_ALREADY_DECIDED' ||
-    code === 'PROPOSAL_EXPIRED'
+    code === 'PROPOSAL_EXPIRED' ||
+    code === 'PROJECT_AUTOMATION_PROPOSAL_STALE' ||
+    code === 'PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED' ||
+    code === 'PROJECT_AUTOMATION_PROPOSAL_EXPIRED' ||
+    code === 'TIME_ENTRY_HANDOFF_LOCKED' ||
+    code === 'TIME_ENTRY_INVALID_APPROVAL_STATE'
   ) {
     return { ok: false, kind: 'conflict', code, message };
   }
@@ -404,6 +425,7 @@ const FULL_REVIEW_AUTOMATION_ACTION_TYPES: ReadonlySet<string> = new Set([
   'send_portal_reply',
   'draft_portal_reply',
   'bulk_edit',
+  'summarize_thread',
 ]);
 
 export function automationProposalRequiresConfirmation(actionType: string): boolean {
@@ -598,6 +620,12 @@ export function extractAutomationFullText(
       return `${rawTitle}\n\n${rawBodyMd}`;
     }
     return null;
+  }
+
+  if (actionType === 'summarize_thread') {
+    const rawSummary =
+      typeof payload.summaryText === 'string' ? stripControlChars(payload.summaryText).trim() : '';
+    return rawSummary.length > 0 ? rawSummary : null;
   }
 
   const rawTitle = typeof payload.title === 'string' ? stripControlChars(payload.title).trim() : '';
@@ -1061,6 +1089,9 @@ export async function loadManagerApprovalsFromServer(input: {
         title: item.title,
         total: item.total,
         status: item.status,
+        canApprove: null,
+        approveReason: null,
+        canReject: null,
       });
     }
   } else if (inboxOutcome && inboxOutcome.status === 'rejected') {
@@ -1162,6 +1193,78 @@ export async function loadManagerApprovalsFromServer(input: {
     }
   }
 
+  // Pre-check server four-eyes / eligibility status (`canApprove`, `approveReason`, `canReject`)
+  // for matched pending Finance vouchers (bounded to avoid N+1 fan-out).
+  if (input.client.inbox.get && pendingInboxById.size > 0) {
+    const matchedPendingProposalIds = new Set<string>();
+    for (const row of perProjectSettled) {
+      if (row.expRes.status !== 'fulfilled') continue;
+      const liveForProject = liveStatusByProject.get(row.project.id);
+      for (const exp of row.expRes.value.expenses) {
+        if (!exp.canManage) continue;
+        if (exp.voucherHandoffStatus !== 'none' && exp.voucherHandoffStatus !== 'proposed') {
+          continue;
+        }
+        const live = liveForProject?.byExpenseId.get(exp.id) ?? null;
+        const effectiveVoucherStatus: CachedExpenseEffectiveStatus =
+          live?.effectiveVoucherStatus ?? (exp.voucherHandoffStatus === 'none' ? 'none' : 'pending');
+        if (effectiveVoucherStatus === 'posted' || effectiveVoucherStatus === 'approved') {
+          continue;
+        }
+        const proposalId = live?.financeVoucherProposalId ?? exp.financeVoucherProposalId;
+        if (proposalId && pendingInboxById.has(proposalId)) {
+          matchedPendingProposalIds.add(proposalId);
+          if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+            break;
+          }
+        }
+      }
+      if (matchedPendingProposalIds.size >= MAX_PENDING_VOUCHER_DETAIL_PRECHECKS) {
+        break;
+      }
+    }
+
+    if (matchedPendingProposalIds.size > 0) {
+      const inboxGet = input.client.inbox.get;
+      const detailResults = await Promise.all(
+        Array.from(matchedPendingProposalIds).map(async (id) => {
+          try {
+            const detail = await inboxGet({ id });
+            return { ok: true as const, id, detail };
+          } catch (error) {
+            return { ok: false as const, id, error };
+          }
+        }),
+      );
+
+      for (const res of detailResults) {
+        if (res.ok) {
+          const existing = pendingInboxById.get(res.id);
+          if (!existing) continue;
+          if (res.detail.status !== 'pending') {
+            pendingInboxById.delete(res.id);
+            continue;
+          }
+          pendingInboxById.set(res.id, {
+            id: res.detail.id,
+            revision: res.detail.revision,
+            title: res.detail.title || existing.title,
+            total: res.detail.total ?? existing.total,
+            status: res.detail.status,
+            canApprove: res.detail.canApprove,
+            approveReason: res.detail.approveReason,
+            canReject: res.detail.canReject,
+          });
+        } else {
+          const mapped = normalizeManagerApprovalsError(res.error, input.onKernelError);
+          if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+            return mapped;
+          }
+        }
+      }
+    }
+  }
+
   const projects: CachedManagerApprovalProject[] = [];
   const timesheets: CachedSubmittedTimeEntry[] = [];
   const expenses: CachedManagerApprovalExpense[] = [];
@@ -1189,7 +1292,12 @@ export async function loadManagerApprovalsFromServer(input: {
         timesheetsTruncated = true;
       }
       for (const entry of summary.entries) {
-        if (entry.approvalStatus !== 'submitted' || entry.running || !entry.canManage) {
+        if (
+          entry.approvalStatus !== 'submitted' ||
+          entry.running ||
+          !entry.canManage ||
+          isTimeEntryHandoffLocked(entry)
+        ) {
           continue;
         }
         timesheets.push({
@@ -1280,6 +1388,7 @@ export async function loadManagerApprovalsFromServer(input: {
           tainted: true,
           expiresAt: proposal.expiresAt,
           createdAt: proposal.createdAt,
+          updatedAt: proposal.updatedAt,
         });
       }
     }
@@ -1461,6 +1570,7 @@ export async function approveAutomationProposalOnServer(input: {
   crypto: RandomBytesPort;
   projectId: string;
   proposalId: string;
+  expectedUpdatedAt?: string | null;
   decisionNote?: string;
   idempotencyKey?: string;
   onKernelError?: (error: unknown) => void;
@@ -1469,11 +1579,13 @@ export async function approveAutomationProposalOnServer(input: {
   if (!noteCheck.ok) {
     return { ok: false, kind: 'generic', code: 'INVALID_DECISION_NOTE', message: null };
   }
+  const trimmedExpectedUpdatedAt = input.expectedUpdatedAt?.trim();
   const idempotencyKey = input.idempotencyKey ?? createIdempotencyKey(input.crypto);
   try {
     const value = await input.client.projects.automations.proposalApprove({
       projectId: input.projectId,
       proposalId: input.proposalId,
+      ...(trimmedExpectedUpdatedAt ? { expectedUpdatedAt: trimmedExpectedUpdatedAt } : {}),
       ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
       idempotencyKey,
     });
