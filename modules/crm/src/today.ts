@@ -9,7 +9,7 @@
 // owns), and the bookings of the types they lead or hold on their calendar. Another member's deals and bookings never appear.
 // Nothing a person typed goes into an item: no deal title, no contact's name, no event type's title, no visitor's words. A title is a message key with
 // numbers (days, a clock time), and the screen where the item is acted on is `href`, an in-app path relative to the org's screens (MODULE_SCREENS.crm).
-// The amount is the deal's, a decimal string in VND.
+// The amount is the deal's, a decimal string in the deal's currency.
 import { sql } from 'kysely';
 import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_ROWS_MAX, vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -57,7 +57,7 @@ export const crmToday = defineQuery({
           id: `next-step:${step.id}`,
           title: { key: expiring ? 'crm.quoteExpiring' : 'crm.quoteUnanswered', params: { days } },
           amount: step.amount,
-          currency: 'VND',
+          currency: step.currency,
           ...(expiring ? { dueAt: `${step.sinceOn}T23:59:00${VIETNAM_OFFSET}` } : { severity: 'info' as const }),
           href: '/deals?tab=next',
         });
@@ -68,7 +68,7 @@ export const crmToday = defineQuery({
           id: `next-step:${step.id}`,
           title: { key: 'crm.pastClose', params: { days } },
           amount: step.amount,
-          currency: 'VND',
+          currency: step.currency,
           dueAt: `${step.sinceOn}T00:00:00${VIETNAM_OFFSET}`,
           href: '/deals?tab=next',
         });
@@ -79,7 +79,7 @@ export const crmToday = defineQuery({
           id: `next-step:${step.id}`,
           title: { key: 'crm.noActivity', params: { days } },
           amount: step.amount,
-          currency: 'VND',
+          currency: step.currency,
           severity: 'info',
           href: '/deals?tab=next',
         });
@@ -93,7 +93,7 @@ export const crmToday = defineQuery({
     // The member's own open deals that are to close today.
     const closing = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
-      .select(['d.id', 'd.amount'])
+      .select(['d.id', 'd.amount', 'd.currency'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.owner_user_id', '=', me)
       .where('d.closed_at', 'is', null)
@@ -108,7 +108,7 @@ export const crmToday = defineQuery({
         id: `deal-closes:${deal.id}`,
         title: { key: 'crm.dealClosesToday' },
         amount: deal.amount,
-        currency: 'VND',
+        currency: deal.currency,
         dueAt: `${today}T23:59:00${VIETNAM_OFFSET}`,
         href: '/deals',
       });

@@ -16,6 +16,7 @@ import {
   revokeMeetingMinutesLink,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildMinutesShareUrl,
   canManageMeetingMinutesLinks,
@@ -30,10 +31,6 @@ import {
   type MinutesLinkItems,
 } from './model.ts';
 
-const LONE_SURROGATE_RE =
-  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const STRIP_SHARE_TITLE_CHARS_RE =
-  /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180e\u2800\u3164\uffa0\u{e0000}-\u{e007f}]/gu;
 export const MINUTES_SHARE_TITLE_MAX = 200;
 const BIND_WAIT_INTERVAL_MS = 250;
 const BIND_WAIT_ATTEMPTS = 40;
@@ -51,17 +48,10 @@ export function isStrictlyBoundUser(bound: string | null, userId: string | null)
 /**
  * Native share sheet title: drops lone surrogates, control, format (bidi, zero-width) and tag
  * characters, folds newlines and runs of whitespace into one space, NFC-normalizes Vietnamese
- * diacritics and caps the result at MINUTES_SHARE_TITLE_MAX code points (#10968).
+ * diacritics and caps the result at MINUTES_SHARE_TITLE_MAX code points (#10968, #11211).
  */
 export function cleanMinutesShareTitle(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\s\u0085]+/gu, ' ')
-    .replace(STRIP_SHARE_TITLE_CHARS_RE, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  const cleaned = sanitizeHermesDisplayLine(raw);
   if (cleaned === '') return undefined;
   const points = Array.from(cleaned);
   return points.length > MINUTES_SHARE_TITLE_MAX

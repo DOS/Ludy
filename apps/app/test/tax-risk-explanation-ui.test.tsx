@@ -286,6 +286,8 @@ describe('RISK-3 Giải trình & Lịch sử drawer content', () => {
             finding={FINDING_REOPENED}
             month="2026-10"
             legalEntityId={ENTITY_ID}
+            canWrite={true}
+            orgLoaded={true}
             historyItems={SAMPLE_HISTORY}
             historyLoading={false}
             draftResult={fallbackDraft}
@@ -329,6 +331,76 @@ describe('RISK-3 Giải trình & Lịch sử drawer content', () => {
     expect(html).toContain('Nguyễn Minh');
     expect(html).toContain('Có tệp đính kèm');
     expect(html).toContain('Đã lưu giải trình phiên bản v2.');
+  });
+
+  it('fails closed for viewer and loading org roles while keeping explanation history readable (#11233)', () => {
+    const baseProps = {
+      finding: FINDING_REOPENED,
+      month: '2026-10',
+      legalEntityId: ENTITY_ID,
+      historyItems: SAMPLE_HISTORY,
+      historyLoading: false,
+      draftResult: null,
+      draftPending: false,
+      draftError: null,
+      disposition: 'explained' as const,
+      explanation: '',
+      attachmentName: null,
+      attachmentUploading: false,
+      attachmentError: null,
+      savePending: false,
+      saveError: null,
+      savedVersion: null,
+      onRequestDraft: noop,
+      onDispositionChange: noop,
+      onExplanationChange: noop,
+      onAttachmentSelect: noop,
+      onAttachmentClear: noop,
+      onSubmit: noop,
+    };
+
+    // 1. Default (org still loading -> fail-closed: no write form, no AI draft, no upload, no premature notice)
+    const loadingHtml = renderToString(
+      <QueryClientProvider client={cache.current}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <TaxRiskExplanationDrawerContent {...baseProps} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(loadingHtml).not.toContain('data-testid="explanation-ly-draft-btn"');
+    expect(loadingHtml).not.toContain('data-testid="explanation-record-form"');
+    expect(loadingHtml).not.toContain('data-testid="explanation-attachment-input"');
+    expect(loadingHtml).not.toContain('data-testid="explanation-readonly-notice"');
+    expect(loadingHtml).toContain('data-testid="explanation-history-timeline"');
+    expect(loadingHtml).toContain('data-testid="explanation-history-v1"');
+
+    // 2. Loaded viewer role -> fail-closed + localized read-only notice (vi & en) + readable history
+    const viewerViHtml = renderToString(
+      <QueryClientProvider client={cache.current}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <TaxRiskExplanationDrawerContent {...baseProps} canWrite={false} orgLoaded={true} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(viewerViHtml).not.toContain('data-testid="explanation-ly-draft-btn"');
+    expect(viewerViHtml).not.toContain('data-testid="explanation-record-form"');
+    expect(viewerViHtml).not.toContain('data-testid="explanation-attachment-input"');
+    expect(viewerViHtml).toContain('data-testid="explanation-readonly-notice"');
+    expect(viewerViHtml).toContain('Tài khoản chỉ xem có thể theo dõi lịch sử giải trình');
+    expect(viewerViHtml).toContain('data-testid="explanation-history-timeline"');
+
+    const viewerEnHtml = renderToString(
+      <QueryClientProvider client={cache.current}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <TaxRiskExplanationDrawerContent {...baseProps} canWrite={false} orgLoaded={true} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(viewerEnHtml).not.toContain('data-testid="explanation-record-form"');
+    expect(viewerEnHtml).toContain('data-testid="explanation-readonly-notice"');
+    expect(viewerEnHtml).toContain('Viewer accounts can inspect explanation history');
+    expect(viMessages.financeMonthEndHub.crossAudit.explanation.readOnlyHint.trim()).not.toBe('');
+    expect(enMessages.financeMonthEndHub.crossAudit.explanation.readOnlyHint.trim()).not.toBe('');
   });
 });
 

@@ -8,6 +8,7 @@
 // Build environment (all public addresses, never secrets); with VITE_API_URL unset nothing is injected and the kernel's own
 // header governs the page:
 //   VITE_API_URL          the API's origin (also read by the app, src/lib/api-base.ts)
+//   VITE_API_URL_ALIASES  optional comma-separated <appOrigin>=<apiOrigin> pairs for dual-domain builds (#11158)
 //   VITE_AUTH_URL         Supabase Auth's URL when it is not the API's (the origin is allowed); default: the API's origin
 //   VITE_HOSTED_LOGIN_ORIGIN the origin of the hosted login's token endpoint (AUTH_HOSTED_LOGIN_TOKEN_URL) the browser calls
 //   VITE_STORAGE_ORIGIN   the bucket's public origin when files go to and from it by presigned URL (S3_PUBLIC_ENDPOINT)
@@ -36,6 +37,7 @@ export const STATIC_CSP_DIRECTIVES: readonly string[] = [
 
 export interface CspOrigins {
   apiOrigin: string;
+  apiAliasOrigins?: readonly string[] | undefined;
   authOrigin?: string | undefined;
   storageOrigin?: string | undefined;
   hostedLoginOrigin?: string | undefined;
@@ -57,13 +59,48 @@ function originOf(name: string, raw: string): string {
   return url.origin;
 }
 
+function strictOriginOf(name: string, raw: string): string {
+  if (raw.includes('*')) {
+    throw new Error(`${name} lists exact origins; a wildcard is not accepted: ${raw}`);
+  }
+  const origin = originOf(name, raw);
+  if (origin !== raw) {
+    throw new Error(`${name} must be an origin only (scheme, host, optional port; no path, query, fragment, userinfo or trailing slash): ${raw}`);
+  }
+  return origin;
+}
+
+function apiAliasOriginsFromEnv(raw: string | undefined): readonly string[] {
+  const value = (raw ?? '').trim();
+  if (value === '') return [];
+  const seenApps = new Set<string>();
+  const apiOrigins: string[] = [];
+  for (const part of value.split(',')) {
+    const entry = part.trim();
+    if (entry === '') continue;
+    const eq = entry.indexOf('=');
+    if (eq <= 0 || eq !== entry.lastIndexOf('=') || eq === entry.length - 1) {
+      throw new Error(`VITE_API_URL_ALIASES entry "${entry}" must be <appOrigin>=<apiOrigin>`);
+    }
+    const appOrigin = strictOriginOf('VITE_API_URL_ALIASES', entry.slice(0, eq).trim());
+    const apiOrigin = strictOriginOf('VITE_API_URL_ALIASES', entry.slice(eq + 1).trim());
+    if (seenApps.has(appOrigin)) {
+      throw new Error(`VITE_API_URL_ALIASES lists duplicate app origin ${appOrigin}`);
+    }
+    seenApps.add(appOrigin);
+    if (!apiOrigins.includes(apiOrigin)) apiOrigins.push(apiOrigin);
+  }
+  return apiOrigins;
+}
+
 // The origin-dependent directives, as one policy string.
 export function metaCsp(origins: CspOrigins): string {
-  const connect = ["'self'", ...new Set([origins.authOrigin ?? origins.apiOrigin, origins.apiOrigin, ...(origins.storageOrigin ? [origins.storageOrigin] : []), ...(origins.hostedLoginOrigin ? [origins.hostedLoginOrigin] : [])])];
+  const apiOrigins = [...new Set([origins.apiOrigin, ...(origins.apiAliasOrigins ?? [])])];
+  const connect = ["'self'", ...new Set([origins.authOrigin ?? origins.apiOrigin, ...apiOrigins, ...(origins.storageOrigin ? [origins.storageOrigin] : []), ...(origins.hostedLoginOrigin ? [origins.hostedLoginOrigin] : [])])];
   const frameSources = [
     ...(origins.turnstile ? [TURNSTILE_ORIGIN] : []),
     ...(origins.googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
-    origins.userContentOrigin ?? origins.apiOrigin,
+    ...(origins.userContentOrigin ? [origins.userContentOrigin] : apiOrigins),
   ];
   return [
     "default-src 'self'",
@@ -71,7 +108,7 @@ export function metaCsp(origins: CspOrigins): string {
     origins.googlePicker ? `style-src 'self' ${GOOGLE_PICKER_STYLE_SRC.join(' ')}` : "style-src 'self'",
     "img-src 'self' blob: data:",
     // Audio plays from a blob URL, and a meeting's video from the API's stream route by ticket (#2703).
-    `media-src 'self' blob: ${origins.apiOrigin}`,
+    `media-src 'self' blob: ${apiOrigins.join(' ')}`,
     `connect-src ${[...connect, ...(origins.googlePicker ? GOOGLE_PICKER_CONNECT_SRC : [])].join(' ')}`,
     `frame-src ${[...new Set(frameSources)].join(' ')}`,
     `trusted-types ludy-sw${origins.turnstile ? ' ludy-turnstile' : ''}${origins.googlePicker ? ` ${GOOGLE_PICKER_TRUSTED_TYPES.join(' ')}` : ''}`,
@@ -81,13 +118,22 @@ export function metaCsp(origins: CspOrigins): string {
 // The origins from the build environment, or null when the app is not split from its API.
 export function cspOriginsFromEnv(env: Record<string, string | undefined>): CspOrigins | null {
   const api = (env['VITE_API_URL'] ?? '').trim();
-  if (api === '') return null;
+  const rawAliases = (env['VITE_API_URL_ALIASES'] ?? '').trim();
+  if (api === '') {
+    if (rawAliases !== '') {
+      throw new Error('VITE_API_URL_ALIASES requires VITE_API_URL to be set as the fallback API origin');
+    }
+    return null;
+  }
+  const apiOrigin = originOf('VITE_API_URL', api);
+  const apiAliasOrigins = apiAliasOriginsFromEnv(rawAliases).filter((origin) => origin !== apiOrigin);
   const auth = (env['VITE_AUTH_URL'] ?? '').trim();
   const storage = (env['VITE_STORAGE_ORIGIN'] ?? '').trim();
   const hosted = (env['VITE_HOSTED_LOGIN_ORIGIN'] ?? '').trim();
   const userContent = (env['VITE_USER_CONTENT_ORIGIN'] ?? '').trim();
   return {
-    apiOrigin: originOf('VITE_API_URL', api),
+    apiOrigin,
+    ...(apiAliasOrigins.length === 0 ? {} : { apiAliasOrigins }),
     authOrigin: auth === '' ? undefined : originOf('VITE_AUTH_URL', auth),
     storageOrigin: storage === '' ? undefined : originOf('VITE_STORAGE_ORIGIN', storage),
     hostedLoginOrigin: hosted === '' ? undefined : originOf('VITE_HOSTED_LOGIN_ORIGIN', hosted),

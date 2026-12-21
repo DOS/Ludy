@@ -111,7 +111,6 @@ export interface RecordingQueueUpdateResult<R = void> {
 
 const DEFAULT_RECORDING_FILENAME = 'ghi-am-cuoc-hop.m4a';
 const MAX_QUEUE_FILENAME_LENGTH = 200;
-const UNSAFE_TEXT_CHARS_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -134,15 +133,45 @@ function isWhitespaceControlCode(code: number): boolean {
   );
 }
 
-function isInvisibleFillerCode(code: number): boolean {
+function isStrippedBmpInvisibleOrControlCode(code: number): boolean {
   return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
     code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
     code === 0x115f ||
     code === 0x1160 ||
     (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
     code === 0x2800 ||
     code === 0x3164 ||
-    code === 0xffa0
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isStrippedSupplementaryCodePoint(cp: number): boolean {
+  return (
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
   );
 }
 
@@ -153,7 +182,7 @@ function isSurrogatePairAt(text: string, index: number): boolean {
   return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
 }
 
-function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean): string {
+function scrubUnsafeUnicodeText(value: string, replaceWhitespaceControls: boolean): string {
   let out = '';
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -161,7 +190,10 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
       if (i + 1 < value.length) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
-          out += value.slice(i, i + 2);
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isStrippedSupplementaryCodePoint(cp)) {
+            out += value.slice(i, i + 2);
+          }
           i += 1;
         }
       }
@@ -174,7 +206,7 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
       out += ' ';
       continue;
     }
-    if (isInvisibleFillerCode(code)) {
+    if (isStrippedBmpInvisibleOrControlCode(code)) {
       continue;
     }
     out += value.charAt(i);
@@ -184,9 +216,7 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
 
 function sanitizeUnicodeText(raw: string, collapseWhitespace: boolean): string {
   if (raw.length === 0) return '';
-  const cleaned = stripLoneSurrogates(raw, collapseWhitespace)
-    .replace(UNSAFE_TEXT_CHARS_RE, '')
-    .normalize('NFC');
+  const cleaned = scrubUnsafeUnicodeText(raw, collapseWhitespace).normalize('NFC');
   return collapseWhitespace ? cleaned.replace(/\s+/gu, ' ').trim() : cleaned;
 }
 
@@ -779,22 +809,31 @@ function fitSlotChunks(items: readonly QueuedMeetingRecording[]): {
   }
 }
 
-function isValidScope(scope: MeetingRecordingScope): boolean {
-  if (!isPlainRecord(scope)) return false;
+function parseClearScope(
+  scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string },
+): { serverUrl: string; orgId: string; userId: string; orgSlug: string | undefined } | null {
+  if (!isPlainRecord(scope)) return null;
   const serverUrl = ownProp(scope, 'serverUrl');
   const orgId = ownProp(scope, 'orgId');
-  const orgSlug = ownProp(scope, 'orgSlug');
   const userId = ownProp(scope, 'userId');
-  return (
-    typeof serverUrl === 'string' &&
-    serverUrl.length > 0 &&
-    typeof orgId === 'string' &&
-    orgId.length > 0 &&
-    typeof orgSlug === 'string' &&
-    orgSlug.length > 0 &&
-    typeof userId === 'string' &&
-    userId.length > 0
-  );
+  const orgSlug = ownProp(scope, 'orgSlug');
+  if (
+    typeof serverUrl !== 'string' ||
+    serverUrl.length === 0 ||
+    typeof orgId !== 'string' ||
+    orgId.length === 0 ||
+    typeof userId !== 'string' ||
+    userId.length === 0
+  ) {
+    return null;
+  }
+  const validOrgSlug = typeof orgSlug === 'string' && orgSlug.length > 0 ? orgSlug : undefined;
+  return { serverUrl, orgId, userId, orgSlug: validOrgSlug };
+}
+
+function isValidScope(scope: MeetingRecordingScope): boolean {
+  const parsed = parseClearScope(scope);
+  return parsed !== null && parsed.orgSlug !== undefined;
 }
 
 export function createMeetingRecordingQueueStore(store: KeyValue, options: MeetingRecordingQueueStoreOptions = {}): MeetingRecordingQueueStore {
@@ -1567,9 +1606,12 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     },
 
     clearScope(scope) {
+      const parsed = parseClearScope(scope);
+      if (!parsed) return Promise.resolve();
+      const { serverUrl, orgId, userId, orgSlug } = parsed;
       clearEpoch += 1;
-      deleteScopeMemory(scope.serverUrl, scope.orgId, scope.userId);
-      recoveredScopesOnStart.delete(scopeTupleKey(scope.serverUrl, scope.orgId, scope.userId));
+      deleteScopeMemory(serverUrl, orgId, userId);
+      recoveredScopesOnStart.delete(scopeTupleKey(serverUrl, orgId, userId));
       return serialize(async () => {
         let manifest = await readManifest();
         // A manifest that cannot be read is rebuilt from the slot metas first (nothing is lost by it): writing the manifest without the account's slot over it would forget every other one.
@@ -1578,19 +1620,19 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
           manifest = await readManifest();
         }
         const matching = manifest.slots.filter(
-          (s) => s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId,
+          (s) => s.serverUrl === serverUrl && s.orgId === orgId && s.userId === userId,
         );
         manifest.slots = manifest.slots.filter(
-          (s) => !(s.serverUrl === scope.serverUrl && s.orgId === scope.orgId && s.userId === scope.userId),
+          (s) => !(s.serverUrl === serverUrl && s.orgId === orgId && s.userId === userId),
         );
         await writeManifest(manifest);
         for (const slot of matching) {
           await deleteSlotStorage(slot.slotId);
         }
-        if (scope.orgSlug) {
+        if (orgSlug) {
           const verified = await readVerifiedOrgs();
           const nextVerified = verified.items.filter(
-            (i) => !(i.serverUrl === scope.serverUrl && i.orgSlug === scope.orgSlug && i.userId === scope.userId),
+            (i) => !(i.serverUrl === serverUrl && i.orgSlug === orgSlug && i.userId === userId),
           );
           if (nextVerified.length !== verified.items.length) {
             await store.set(VERIFIED_ORGS_KEY, JSON.stringify({ v: QUEUE_VERSION, items: nextVerified }));

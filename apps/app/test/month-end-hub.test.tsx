@@ -320,11 +320,15 @@ async function renderHub(opts: {
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
   capGuard?: CapitalizationGuardReport | null;
+  localizationPack?: 'vn' | 'global' | undefined;
   today?: Date | undefined;
 }): Promise<string> {
   recordedQueries.length = 0;
   cache.current.clear();
-  cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
+  cache.current.setQueryData(['org', 'get'], {
+    role: opts.role ?? 'owner',
+    ...(opts.localizationPack ? { localizationPack: opts.localizationPack } : {}),
+  });
   cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
   cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], SAMPLE_AUDIT);
   cache.current.setQueryData(['financeMonthEnd', 'managerialPnl'], SAMPLE_PNL);
@@ -711,5 +715,102 @@ describe('MonthEndHubView rendering', () => {
       },
     });
     expect(cleanHtml).not.toContain('data-testid="month-end-cap-guard-alert"');
+  });
+
+  it('registers the dossier tab in MONTH_END_HUB_TABS and mounts TbSupportingDossierPanel only when active (#11097)', async () => {
+    expect(resolveMonthEndHubTab('?tab=dossier', '')).toBe('dossier');
+    expect(resolveMonthEndHashTab('#dossier')).toBe('dossier');
+
+    const dossierHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'dossier',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(dossierHtml).toContain('id="month-end-tab-dossier"');
+    expect(dossierHtml).toContain('aria-controls="month-end-tabpanel-dossier"');
+    expect(dossierHtml).toContain('data-testid="tb-supporting-dossier-panel"');
+
+    const crossAuditHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(crossAuditHtml).toContain('id="month-end-tab-dossier"');
+    expect(crossAuditHtml).not.toContain('data-testid="tb-supporting-dossier-panel"');
+  });
+
+  it('gates Vietnam HTKK/CIT month-end hub with VnOnlyRouteNotice for Global orgs while keeping Vietnam orgs unchanged (#11156)', async () => {
+    const globalHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'global',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(globalHtml).toContain('data-testid="vn-only-route-notice"');
+    expect(globalHtml).not.toContain('data-testid="month-end-stat-strip"');
+    expect(globalHtml).not.toContain('data-testid="month-end-hard-blockers"');
+
+    // No Vietnam HTKK/CIT queries fire for Global orgs.
+    const gatedQueries = recordedQueries.filter(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] !== 'org' && q.queryKey[0] !== 'ai',
+    );
+    expect(gatedQueries.length).toBeGreaterThan(0);
+    for (const q of gatedQueries) {
+      expect(q.enabled).toBe(false);
+    }
+
+    const vnHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      localizationPack: 'vn',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(vnHtml).not.toContain('data-testid="vn-only-route-notice"');
+    expect(vnHtml).toContain('data-testid="month-end-stat-strip"');
+  });
+
+  it('suppresses cached AI summary and top actions when AI is off or budget-stopped (#11233)', async () => {
+    const aiOffHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(aiOffHtml).toContain('data-ai-mode="fallback"');
+    expect(aiOffHtml).not.toContain(SAMPLE_LY_AI.summary);
+    expect(aiOffHtml).not.toContain('Fix 2 tax portal invoice mismatches before locking.');
+    expect(aiOffHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+    expect(aiOffHtml).toContain('data-testid="month-end-top-action-bank_cash_arap"');
+
+    const budgetStopHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: true, state: 'stop', resetAt: '2026-12-01T00:00:00Z' },
+      summary: SAMPLE_LY_AI,
+    });
+    expect(budgetStopHtml).toContain('data-ai-mode="fallback"');
+    expect(budgetStopHtml).not.toContain(SAMPLE_LY_AI.summary);
+    expect(budgetStopHtml).not.toContain('Book 3 remaining bank statement lines.');
+    expect(budgetStopHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+  });
+
+  it('renders keyboard-focusable table scroll region and sr-only caption on Managerial P&L table (#11233)', async () => {
+    const html = await renderHub({
+      locale: 'vi',
+      initialTab: 'managerial_pnl',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    const regionMatch = /<div[^>]*data-slot="table-container"[^>]*>/i.exec(html);
+    expect(regionMatch?.[0]).toBeTruthy();
+    expect(regionMatch?.[0]).toContain('tabindex="0"');
+    expect(regionMatch?.[0]).toContain('role="region"');
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(regionMatch?.[0] ?? '')?.[1];
+    expect(labelledBy).toBeTruthy();
+    expect(html).toContain(`id="${labelledBy}"`);
+    expect(html).toMatch(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*"[^>]*>/);
   });
 });

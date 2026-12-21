@@ -46,7 +46,10 @@ export function StockCostingCard({
     mutationFn: (method: StockCostingMethod) => client.stock.costing.set({ legalEntityId, fiscalYear, method }),
     onSuccess: async () => {
       setDraft(null);
-      await queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.stock.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
+      ]);
     },
   });
 

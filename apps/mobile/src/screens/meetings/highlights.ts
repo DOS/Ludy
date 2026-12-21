@@ -78,11 +78,19 @@ function isStrippedInvisibleOrControl(code: number): boolean {
     (code >= 0x7f && code <= 0x9f) ||
     code === 0x00ad ||
     code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
     code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
     code === 0x115f ||
     code === 0x1160 ||
     (code >= 0x180b && code <= 0x180e) ||
     (code >= 0x200b && code <= 0x200f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
     (code >= 0x202a && code <= 0x202e) ||
     (code >= 0x2060 && code <= 0x206f) ||
     code === 0x2800 ||
@@ -94,22 +102,25 @@ function isStrippedInvisibleOrControl(code: number): boolean {
   );
 }
 
-function isStrippedSurrogatePair(high: number, low: number): boolean {
-  // Unicode Tags (U+E0000..U+E007F), Variation Selectors Supplement (U+E0100..U+E01EF),
-  // Musical Symbol format controls (U+1D173..U+1D17A), and Shorthand format controls (U+1BCA0..U+1BCA3).
-  if (high === 0xdb40) {
-    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
-  }
-  if (high === 0xd834) {
-    return low >= 0xdd73 && low <= 0xdd7a;
-  }
-  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
+function isStrippedSupplementaryCodePoint(cp: number): boolean {
+  // Supplementary Cf format controls (Kaithi U+110BD/U+110CD, Egyptian Hieroglyph U+13430..U+1343F,
+  // Shorthand U+1BCA0..U+1BCA3, Musical Symbol U+1D173..U+1D17A), Unicode Tags (U+E0000..U+E007F),
+  // and Variation Selectors Supplement (U+E0100..U+E01EF).
+  return (
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
 }
 
 /**
- * Strips lone UTF-16 surrogates, Unicode tags, bidi/invisible/format chars, and C0/C1 controls
- * using a Hermes-safe UTF-16 code-unit loop (no lookbehind regexes), then NFC-normalizes and
- * collapses all whitespace/newlines into single spaces.
+ * Strips lone UTF-16 surrogates, Unicode tags, bidi/invisible/format chars, variation selectors,
+ * and C0/C1 controls using a Hermes-safe UTF-16 code-unit loop (no Unicode property escapes or
+ * lookbehind regexes), then NFC-normalizes and collapses all whitespace/newlines into single spaces.
  */
 function sanitizeInlineText(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) return '';
@@ -120,7 +131,8 @@ function sanitizeInlineText(value: unknown): string {
       if (i + 1 < value.length) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
-          if (!isStrippedSurrogatePair(code, next)) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isStrippedSupplementaryCodePoint(cp)) {
             out += value.slice(i, i + 2);
           }
           i += 1;
@@ -141,7 +153,6 @@ function sanitizeInlineText(value: unknown): string {
     out += value.charAt(i);
   }
   return out
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
     .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();

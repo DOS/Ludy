@@ -3,7 +3,7 @@
 // All monetary totals use decimal.js via @ludy/l10n-vn; zero JS float arithmetic.
 import { Decimal, money, type Money } from '@ludy/l10n-vn';
 import { firstOfMonth, monthAmount, type ScheduledAsset } from './depreciation.ts';
-import { canonical } from './money.ts';
+import { canonical, minorUnits } from './money.ts';
 
 export type FixedAssetFilterKind = 'all' | 'fixed_asset' | 'prepaid';
 
@@ -53,7 +53,11 @@ function resolveEndedMonth(asset: FixedAssetSummaryItem): string | null {
   return null;
 }
 
-function estimateMonthlyCharge(asset: FixedAssetSummaryItem, referenceMonth?: string): InstanceType<typeof Decimal> {
+function estimateMonthlyCharge(
+  asset: FixedAssetSummaryItem,
+  referenceMonth?: string,
+  bookCurrency = 'VND',
+): InstanceType<typeof Decimal> {
   if (resolveEndedMonth(asset) !== null) return money('0');
   const remaining = money(asset.remaining);
   if (remaining.lessThanOrEqualTo(0) || asset.months <= 0) return money('0');
@@ -70,7 +74,7 @@ function estimateMonthlyCharge(asset: FixedAssetSummaryItem, referenceMonth?: st
       ...(broughtForwardAmount !== undefined ? { broughtForwardAmount } : {}),
       ...(broughtForwardMonths !== undefined ? { broughtForwardMonths } : {}),
     };
-    const scheduledCharge = money(monthAmount(scheduled, firstOfMonth(referenceMonth)));
+    const scheduledCharge = money(monthAmount(scheduled, firstOfMonth(referenceMonth), bookCurrency));
     return scheduledCharge.greaterThan(remaining) ? remaining : scheduledCharge;
   }
 
@@ -79,7 +83,8 @@ function estimateMonthlyCharge(asset: FixedAssetSummaryItem, referenceMonth?: st
   if (left <= 0) return money('0');
   const toSpread = money(asset.cost).minus(money(broughtForwardAmount ?? '0'));
   if (toSpread.lessThanOrEqualTo(0)) return money('0');
-  const monthly = toSpread.dividedBy(left).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
+  const monthly = toSpread.dividedBy(left).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   return monthly.greaterThan(remaining) ? remaining : monthly;
 }
 
@@ -89,6 +94,7 @@ export function summarizeFixedAssets(
   assets: readonly FixedAssetSummaryItem[],
   filterKind: FixedAssetFilterKind = 'all',
   referenceMonth?: string,
+  bookCurrency = 'VND',
 ): FixedAssetSummary {
   let count = 0;
   let activeCount = 0;
@@ -109,7 +115,7 @@ export function summarizeFixedAssets(
     totalCost = totalCost.plus(money(asset.cost));
     totalPosted = totalPosted.plus(money(asset.posted));
     totalRemaining = totalRemaining.plus(money(asset.remaining));
-    estimatedMonthlyCharge = estimatedMonthlyCharge.plus(estimateMonthlyCharge(asset, referenceMonth));
+    estimatedMonthlyCharge = estimatedMonthlyCharge.plus(estimateMonthlyCharge(asset, referenceMonth, bookCurrency));
   }
 
   return {

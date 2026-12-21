@@ -5,6 +5,7 @@ import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type Vouch
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { FxSettlementError, computeFxSettlement } from './domain/foreign-currency.ts';
 import { canonical } from './domain/money.ts';
@@ -137,10 +138,12 @@ export async function loadOpenForeignInvoices(
     search?: string | undefined;
     beforeDate?: string | undefined;
     limit?: number | undefined;
+    bookCurrency?: string | undefined;
   },
 ): Promise<Array<OpenForeignInvoice & { partyGroupId: string }>> {
   const { legalEntityId, direction, partyIds, documentIds, invoiceNumbers, search, beforeDate, limit = 100 } = options;
   if (partyIds && partyIds.length === 0 && !documentIds?.length && !invoiceNumbers?.length) return [];
+  const bookCurrency = options.bookCurrency ?? (await orgBookCurrency(ctx));
 
   const normalizedNumber = sql`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
   const partyMatch = sql<boolean>`coalesce(p.duplicate_of, p.id) IN (SELECT coalesce(x.duplicate_of, x.id) FROM ludy_kernel.party x WHERE x.org_id = ${ctx.orgId}::uuid AND x.id = ANY(${sql.val([...(partyIds ?? [])])}::uuid[]))`;
@@ -199,7 +202,7 @@ export async function loadOpenForeignInvoices(
        AND d.legal_entity_id = ${legalEntityId}::uuid
        AND d.direction = ${direction}
        AND v.document_id IS NULL
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
        AND d.exchange_rate IS NOT NULL
        AND d.foreign_total IS NOT NULL
        AND d.foreign_total > 0
@@ -303,6 +306,7 @@ export async function openForeignInvoicesByNumbers(
 ): Promise<Array<{ partyId: string; partyGroupId: string; normalizedNumber: string; issueDate: string }>> {
   const unique = [...new Set(invoiceNumbers.map((n) => n.trim()).filter(Boolean))];
   if (unique.length === 0) return [];
+  const bookCurrency = await orgBookCurrency(ctx);
   const normalizedNumber = sql<string>`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
   const { rows } = await sql<{ party_id: string; party_group_id: string; normalized_number: string; invoice_date: string }>`
     SELECT DISTINCT d.party_id::text AS party_id,
@@ -316,7 +320,7 @@ export async function openForeignInvoicesByNumbers(
        AND d.legal_entity_id = ${legalEntityId}::uuid
        AND d.direction = ${direction}
        AND v.document_id IS NULL
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
        AND d.exchange_rate IS NOT NULL
        AND d.foreign_total IS NOT NULL
        AND d.foreign_total > 0
@@ -461,9 +465,10 @@ export async function resolveFxSettlements(
 ): Promise<Array<VoucherFxSettlement | undefined>> {
   const requests = params.lines.map((l) => l.fxSettlement);
   if (requests.every((r) => r === undefined)) return params.lines.map(() => undefined);
+  const bookCurrency = await orgBookCurrency(ctx);
   const direction = isInflow(params.type) ? 'sale' : 'purchase';
   const docIds = [...new Set(requests.flatMap((r) => (r ? [r.documentId.toLowerCase()] : [])))].sort();
-  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1 });
+  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1, bookCurrency });
   const byId = new Map(docs.map((d) => [d.documentId.toLowerCase(), d]));
   const accountPrefix = direction === 'sale' ? '131' : '331';
   const { rows: postedEntries } = await sql<{ source_id: string; entry_date: string; account_code: string | null }>`
@@ -531,6 +536,7 @@ export async function resolveFxSettlements(
         },
         foreignAmount: req.foreignAmount,
         settlementRate: req.exchangeRate,
+        bookCurrency,
       });
     } catch (error) {
       if (error instanceof FxSettlementError) throwFxError(error);

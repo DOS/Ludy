@@ -2,9 +2,11 @@
 // Target Accounts, Contact Lifecycle Stage, and Monthly/Quarterly Sales Revenue Targets (#9551 Slice 2):
 // - Party lifecycle stage ('target' | 'lead' | 'prospect' | 'customer' | 'churned') and Target Account tier
 //   ('a' | 'b' | 'c' | null) live in ludy_crm.party_profile (never altering ludy_kernel.party).
-// - Monthly/quarterly org and member revenue targets live in ludy_crm.sales_target in VND decimal strings.
+// - Monthly/quarterly org and member revenue targets live in ludy_crm.sales_target in the org's base_currency decimal strings (#11193).
 import { z } from 'zod';
 import { zId, zLocalDate } from './schemas.ts';
+
+const zTargetCurrency = z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code');
 
 export const PARTY_LIFECYCLE_STAGES = ['target', 'lead', 'prospect', 'customer', 'churned'] as const;
 export type PartyLifecycleStage = (typeof PARTY_LIFECYCLE_STAGES)[number];
@@ -60,7 +62,7 @@ export const zSalesTarget = z.strictObject({
   scopeKind: zSalesTargetScopeKind,
   userId: zId.nullable(),
   targetAmount: z.string(),
-  currency: z.literal('VND'),
+  currency: zTargetCurrency,
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -119,7 +121,7 @@ export const zSalesTargetAttainmentRow = z.strictObject({
   openCount: z.number().int().nonnegative(),
   remainingAmount: z.string().nullable(),
   attainmentPct: z.string().nullable(),
-  currency: z.literal('VND'),
+  currency: zTargetCurrency,
 });
 export type SalesTargetAttainmentRow = z.infer<typeof zSalesTargetAttainmentRow>;
 
@@ -127,7 +129,9 @@ export const zSalesTargetProgress = z.strictObject({
   periodKind: zSalesTargetPeriodKind,
   periodStart: zLocalDate,
   periodEnd: zLocalDate,
-  currency: z.literal('VND'),
+  currency: zTargetCurrency,
+  otherCurrencyCount: z.number().int().min(0).optional(),
+  otherCurrencies: z.array(zTargetCurrency).optional(),
   org: zSalesTargetAttainmentRow,
   members: z.array(zSalesTargetAttainmentRow),
   memberOptions: z.array(zSalesTargetMemberOption),

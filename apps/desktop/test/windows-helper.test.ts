@@ -603,7 +603,8 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
       }),
     ).toBeNull();
 
-    // Throwing exists() in unpackaged mode fails closed immediately without falling through to later candidates.
+    // Throwing exists() on one unpackaged dev candidate is isolated and continues to later candidates.
+    const devNative = fileURLToPath(new URL('../native/ludy-wasapi-loopback.exe', import.meta.url));
     let unpackagedCalls = 0;
     expect(
       resolveHelperExePath({
@@ -615,8 +616,22 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
           return true;
         },
       }),
+    ).toBe(devNative);
+    expect(unpackagedCalls).toBe(2);
+
+    // If every unpackaged candidate throws, resolveHelperExePath still fails closed to null.
+    let allThrowCalls = 0;
+    expect(
+      resolveHelperExePath({
+        isPackaged: false,
+        platform: 'win32',
+        exists: () => {
+          allThrowCalls += 1;
+          throw new Error('EACCES');
+        },
+      }),
     ).toBeNull();
-    expect(unpackagedCalls).toBe(1);
+    expect(allThrowCalls).toBe(3);
   });
 
   it('guards stream error events, caps stdio upper bounds, detaches listeners cleanly, and unrefs timeout timers', async () => {
@@ -911,5 +926,496 @@ describe('windows helper path resolution, bounded exec, and join URL sanitizatio
       ],
     });
     expect(macRawCapped).toEqual([]);
+  });
+
+  it('rejects relative, traversal, untrimmed, device-prefix, and format-char helper paths in resolveHelperExePath and listMeetingWindows', async () => {
+    let existsCalls = 0;
+    for (const badResourcesPath of [
+      'resources',
+      '.\\resources',
+      '../resources',
+      'C:relative\\resources',
+      '\\root-relative\\resources',
+      '/posix/resources',
+      '  C:\\Program Files\\Ludy Desktop\\resources',
+      'C:\\Program Files\\Ludy Desktop\\resources  ',
+      'C:\\Program Files\\..\\evil\\resources',
+      'C:/Program Files/../evil/resources',
+      'C:\\Program Files\\Ludy\\..',
+      '\\\\fileserver\\share\\..\\evil',
+      '\\\\?\\C:\\Program Files\\Ludy\\resources',
+      '\\\\.\\pipe\\ludy',
+      '\\\\fileserver',
+      '\\\\fileserver\\',
+      '\\\\ \\share\\resources',
+      '\\\\fileserver\\ \\resources',
+      '\\\\? \\C:\\resources',
+      'C:\\Ludy\u200B\\resources',
+      'C:\\Ludy\u202E\\resources',
+      'C:\\Ludy\u034F\\resources',
+      'C:\\Ludy\u180E\\resources',
+      'C:\\Ludy\uFFF9\\resources',
+      'C:\\Ludy\u{E0041}\\resources',
+    ]) {
+      expect(
+        resolveHelperExePath({
+          isPackaged: true,
+          resourcesPath: badResourcesPath,
+          platform: 'win32',
+          exists: () => {
+            existsCalls += 1;
+            return true;
+          },
+        }),
+      ).toBeNull();
+    }
+    expect(existsCalls).toBe(0);
+
+    // Valid Windows UNC packaged resourcesPath is accepted when the unpacked binary exists.
+    const uncResources = '\\\\fileserver\\ludy\\resources';
+    const expectedUnc = join(uncResources, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
+    expect(
+      resolveHelperExePath({
+        isPackaged: true,
+        resourcesPath: uncResources,
+        platform: 'win32',
+        exists: (p) => p === expectedUnc,
+      }),
+    ).toBe(expectedUnc);
+
+    // Malformed options object or non-function exists fails closed cleanly.
+    expect(resolveHelperExePath(null as unknown as Parameters<typeof resolveHelperExePath>[0])).toBeNull();
+    expect(
+      resolveHelperExePath({
+        isPackaged: false,
+        platform: 'win32',
+        exists: 'not-a-fn' as unknown as (path: string) => boolean,
+      }),
+    ).toBeNull();
+
+    // listMeetingWindows enforces platform-aware absolute paths, rejects .. traversal, untrimmed, and invisible/format chars.
+    let execCalls = 0;
+    const countingExec = async () => {
+      execCalls += 1;
+      return {
+        code: 0,
+        stdout: JSON.stringify([{ hwnd: '0x1', pid: 50, exe: 'Zoom.exe', title: 'Sync' }]),
+        stderr: '',
+      };
+    };
+
+    for (const badWinExePath of [
+      'helper.exe',
+      '.\\helper.exe',
+      'C:helper.exe',
+      '\\fake\\helper.exe',
+      '/opt/ludy/helper',
+      '  C:\\fake\\helper.exe',
+      'C:\\fake\\helper.exe  ',
+      'C:\\fake\\..\\evil\\helper.exe',
+      'C:/fake/../evil/helper.exe',
+      '\\\\fileserver\\share\\..\\evil.exe',
+      '\\\\?\\C:\\fake\\helper.exe',
+      'C:\\fake\u200B\\helper.exe',
+      'C:\\fake\u202E\\helper.exe',
+      'C:\\fake\u{E0041}\\helper.exe',
+    ]) {
+      await expect(
+        listMeetingWindows({
+          platform: 'win32',
+          exePath: badWinExePath,
+          exec: countingExec,
+        }),
+      ).resolves.toEqual([]);
+    }
+
+    for (const badPosixExePath of [
+      'helper',
+      './helper',
+      '../helper',
+      'C:\\fake\\helper.exe',
+      '//server/share/helper',
+      ' /opt/ludy/helper',
+      '/opt/ludy/helper ',
+      '/opt/ludy/../evil/helper',
+      '/opt/ludy\u200B/helper',
+    ]) {
+      await expect(
+        listMeetingWindows({
+          platform: 'linux',
+          exePath: badPosixExePath,
+          exec: countingExec,
+        }),
+      ).resolves.toEqual([]);
+    }
+    expect(execCalls).toBe(0);
+
+    // Valid UNC on win32 and valid POSIX root on linux both invoke exec cleanly.
+    const uncWindows = await listMeetingWindows({
+      platform: 'win32',
+      exePath: '\\\\fileserver\\share\\helper.exe',
+      exec: countingExec,
+    });
+    expect(uncWindows).toEqual([{ hwnd: '0x1', pid: 50, client: 'zoom', appName: 'Zoom', title: 'Sync' }]);
+
+    const linuxWindows = await listMeetingWindows({
+      platform: 'linux',
+      exePath: '/opt/ludy/helper',
+      exec: countingExec,
+    });
+    expect(linuxWindows).toEqual([{ hwnd: '0x1', pid: 50, client: 'zoom', appName: 'Zoom', title: 'Sync' }]);
+    expect(execCalls).toBe(2);
+  });
+
+  it('normalizes Vietnamese NFD titles to NFC, strips format/tag/filler chars, and rejects invisible chars in hwnd and join URLs', () => {
+    const nfcTitle = 'Cuộc họp triển khai quý 4';
+    const nfdTitle = nfcTitle.normalize('NFD');
+    expect(nfdTitle).not.toBe(nfcTitle);
+
+    const normalizedWin = classifyMeetingWindow({
+      hwnd: '0x50',
+      pid: 500,
+      exe: 'Zoom.exe',
+      title: `\u034F\u180E\uFFF9${nfdTitle}\u{E0041}\u{E007F}\u3164\u2800\u115F\u1160\uFFA0\u200D`,
+    });
+    expect(normalizedWin?.title).toBe(nfcTitle);
+
+    // Invisible-only and disguised ignored titles using CGJ, MVS, interlinear annotations, tags, and fillers return null.
+    for (const invisibleTitle of [
+      '\u034F',
+      '\u180E',
+      '\uFFF9\uFFFA\uFFFB',
+      '\u{E0000}\u{E0001}\u{E0041}\u{E007F}',
+      '\u115F\u1160\u2800\u3164\uFFA0',
+      '\u200D\u2061\u2062\u2063\u2064\u206A',
+      'Default\u034F\u180E\u3164\u{E0041} IME',
+      'Default\u200D IME',
+    ]) {
+      expect(
+        classifyMeetingWindow({
+          hwnd: '0x51',
+          pid: 501,
+          exe: 'Zoom.exe',
+          title: invisibleTitle,
+        }),
+      ).toBeNull();
+    }
+
+    // sanitizeHwnd rejects format, ZWJ, CGJ, MVS, interlinear annotations, Unicode tags, and fillers.
+    for (const badHwnd of [
+      '0x52\u200D',
+      '0x52\u2061',
+      '0x52\u034F',
+      '0x52\u180E',
+      '0x52\uFFF9',
+      '0x52\u{E0041}',
+      '0x52\u3164',
+    ]) {
+      expect(
+        classifyMeetingWindow({
+          hwnd: badHwnd,
+          pid: 502,
+          exe: 'Zoom.exe',
+          title: 'Valid Meeting',
+        }),
+      ).toBeNull();
+    }
+
+    // sanitizePastedJoinUrl rejects zero-width, format, BiDi, CGJ, MVS, interlinear, tag, and filler chars.
+    for (const badUrl of [
+      'https://meet.google.com/abc-defg-hij\u200B',
+      'https://meet.google.com/abc-defg-hij\u200C',
+      'https://meet.google.com/abc-defg-hij\u200D',
+      'https://zoom.us/j/123456\uFEFF',
+      'https://zoom.us/j/123456\u00AD',
+      'https://teams.microsoft.com/l/meetup-join/19\u2060abc',
+      'https://meet.google.com/abc\u034F',
+      'https://meet.google.com/abc\u180E',
+      'https://meet.google.com/abc\uFFF9',
+      'https://meet.google.com/abc\u{E0041}',
+      'https://meet.google.com/abc\u3164',
+      'zoom.us/j/123\u200B456',
+      '\u200Bhttps://zoom.us/j/123456',
+    ]) {
+      expect(sanitizePastedJoinUrl(badUrl)).toBeUndefined();
+    }
+  });
+
+  it('validates exePath/args upfront in createExecHelper and cleans up timers and child process if listener setup throws', async () => {
+    type SpawnImpl = typeof spawn;
+
+    // Invalid exePath or args never invokes spawnImpl.
+    let spawnCalls = 0;
+    const guardedExec = createExecHelper({
+      spawnImpl: (() => {
+        spawnCalls += 1;
+        return new EventEmitter();
+      }) as unknown as SpawnImpl,
+    });
+
+    for (const badExe of [
+      '',
+      '   ',
+      ' helper.exe',
+      'helper.exe ',
+      'helper\u0000.exe',
+      'helper\n.exe',
+      'helper\u200B.exe',
+      'helper\u202E.exe',
+      'helper\uD83D.exe',
+      null as unknown as string,
+      123 as unknown as string,
+    ]) {
+      await expect(guardedExec(badExe, ['--list-windows'])).resolves.toEqual({
+        code: 1,
+        stdout: '',
+        stderr: 'SPAWN_FAILED',
+      });
+    }
+
+    const throwingArgs = ['--list-windows'];
+    Object.defineProperty(throwingArgs, 1, {
+      enumerable: true,
+      get() {
+        throw new Error('args getter boom');
+      },
+    });
+    const sparseArgs: string[] = ['--list-windows'];
+    sparseArgs.length = 2;
+
+    for (const badArgs of [
+      null as unknown as readonly string[],
+      '--list-windows' as unknown as readonly string[],
+      ['--list-windows', 42 as unknown as string],
+      ['--list-windows\u0000'],
+      ['--list-windows\n'],
+      ['--list-windows\u200B'],
+      ['--list-windows\uD83D'],
+      sparseArgs,
+      throwingArgs,
+    ]) {
+      await expect(guardedExec('helper.exe', badArgs)).resolves.toEqual({
+        code: 1,
+        stdout: '',
+        stderr: 'SPAWN_FAILED',
+      });
+    }
+    expect(spawnCalls).toBe(0);
+
+    // If listener registration throws (child.once or child.stdout.on or throwing stdout getter),
+    // createExecHelper clears the timeout timer, kills the child, detaches listeners, and resolves SPAWN_FAILED.
+    const activeTimers = new Set<unknown>();
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    globalThis.setTimeout = ((...args: unknown[]) => {
+      const handle: unknown = (origSetTimeout as (...callArgs: unknown[]) => unknown)(...args);
+      activeTimers.add(handle);
+      return handle;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((handle: unknown) => {
+      activeTimers.delete(handle);
+      return (origClearTimeout as (h: unknown) => void)(handle);
+    }) as unknown as typeof clearTimeout;
+
+    try {
+      // Case 1: child.once('close', ...) throws after error listeners were already attached.
+      let onceKilled = 0;
+      const onceCap: { child?: EventEmitter; stdout?: PassThrough; stderr?: PassThrough } = {};
+      const onceThrowsExec = createExecHelper({
+        timeoutMs: 1000,
+        spawnImpl: (() => {
+          const ee = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill(): boolean };
+          ee.stdout = new PassThrough();
+          ee.stderr = new PassThrough();
+          onceCap.child = ee;
+          onceCap.stdout = ee.stdout;
+          onceCap.stderr = ee.stderr;
+          ee.kill = () => {
+            onceKilled += 1;
+            return true;
+          };
+          const origOnce = ee.once.bind(ee);
+          ee.once = ((event: string | symbol, listener: (...a: unknown[]) => void) => {
+            if (event === 'close') throw new Error('once close boom');
+            return origOnce(event, listener);
+          }) as typeof ee.once;
+          return ee;
+        }) as unknown as SpawnImpl,
+      });
+
+      await expect(onceThrowsExec('helper.exe', ['--list-windows'])).resolves.toEqual({
+        code: 1,
+        stdout: '',
+        stderr: 'SPAWN_FAILED',
+      });
+      expect(onceKilled).toBe(1);
+      expect(activeTimers.size).toBe(0);
+      expect(onceCap.stdout?.destroyed).toBe(true);
+      expect(onceCap.stderr?.destroyed).toBe(true);
+      expect(onceCap.child?.listenerCount('close')).toBe(0);
+
+      // Case 2: child.stdout.on('data', ...) throws after child.once listeners were attached.
+      let stdoutOnKilled = 0;
+      const stdoutCap: { child?: EventEmitter; stdout?: PassThrough; stderr?: PassThrough } = {};
+      const stdoutThrowsExec = createExecHelper({
+        timeoutMs: 1000,
+        spawnImpl: (() => {
+          const ee = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill(): boolean };
+          ee.stdout = new PassThrough();
+          ee.stderr = new PassThrough();
+          stdoutCap.child = ee;
+          stdoutCap.stdout = ee.stdout;
+          stdoutCap.stderr = ee.stderr;
+          ee.kill = () => {
+            stdoutOnKilled += 1;
+            return true;
+          };
+          const origOn = ee.stdout.on.bind(ee.stdout);
+          ee.stdout.on = ((event: string | symbol, listener: (...a: unknown[]) => void) => {
+            if (event === 'data') throw new Error('stdout data boom');
+            return origOn(event, listener);
+          }) as typeof ee.stdout.on;
+          return ee;
+        }) as unknown as SpawnImpl,
+      });
+
+      await expect(stdoutThrowsExec('helper.exe', ['--list-windows'])).resolves.toEqual({
+        code: 1,
+        stdout: '',
+        stderr: 'SPAWN_FAILED',
+      });
+      expect(stdoutOnKilled).toBe(1);
+      expect(activeTimers.size).toBe(0);
+      expect(stdoutCap.stdout?.destroyed).toBe(true);
+      expect(stdoutCap.stderr?.destroyed).toBe(true);
+      expect(stdoutCap.child?.listenerCount('close')).toBe(0);
+
+      // Case 3: child.stdout getter itself throws during setup and abortChild stream destruction;
+      // stderr still gets an error guard before destroy so late stderr errors never crash Node.
+      let getterKilled = 0;
+      const getterCap: { stderr?: PassThrough } = {};
+      const getterThrowsExec = createExecHelper({
+        timeoutMs: 1000,
+        spawnImpl: (() => {
+          const ee = new EventEmitter() as EventEmitter & { stderr: PassThrough; kill(): boolean };
+          ee.stderr = new PassThrough();
+          getterCap.stderr = ee.stderr;
+          const origErrDestroy = ee.stderr.destroy.bind(ee.stderr);
+          ee.stderr.destroy = () => {
+            ee.stderr.emit('error', new Error('stderr-destroy-epipe'));
+            return origErrDestroy();
+          };
+          ee.kill = () => {
+            getterKilled += 1;
+            return true;
+          };
+          Object.defineProperty(ee, 'stdout', {
+            get() {
+              throw new Error('stdout getter boom');
+            },
+          });
+          return ee;
+        }) as unknown as SpawnImpl,
+      });
+
+      await expect(getterThrowsExec('helper.exe', ['--list-windows'])).resolves.toEqual({
+        code: 1,
+        stdout: '',
+        stderr: 'SPAWN_FAILED',
+      });
+      expect(getterKilled).toBe(1);
+      expect(activeTimers.size).toBe(0);
+      expect(getterCap.stderr?.destroyed).toBe(true);
+      getterCap.stderr?.emit('error', new Error('late-stderr-after-setup-throw'));
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+  });
+
+  it('isolates throwing getters and malformed window objects in classifyMeetingWindow, selectOfferedWindows, and listMeetingWindows', async () => {
+    // Array passed as window object fails closed.
+    expect(classifyMeetingWindow([] as unknown as NativeWindowInfo)).toBeNull();
+
+    // Throwing getters on each field of NativeWindowInfo return null instead of throwing.
+    for (const field of ['exe', 'title', 'pid', 'hwnd'] as const) {
+      const badWin: Record<string, unknown> = {
+        hwnd: '0x60',
+        pid: 600,
+        exe: 'Zoom.exe',
+        title: 'Sync',
+      };
+      Object.defineProperty(badWin, field, {
+        get() {
+          throw new Error(`boom on ${field}`);
+        },
+      });
+      expect(classifyMeetingWindow(badWin as unknown as NativeWindowInfo)).toBeNull();
+    }
+
+    // selectOfferedWindows isolates throwing element/property getters and keeps valid neighbors.
+    const validNeighbor: NativeWindowInfo = { hwnd: '0x61', pid: 601, exe: 'Slack.exe', title: 'Huddle' };
+    const throwingWin = {} as NativeWindowInfo;
+    Object.defineProperty(throwingWin, 'exe', {
+      get() {
+        throw new Error('exe getter boom');
+      },
+    });
+    const listWithThrowingElem: NativeWindowInfo[] = [throwingWin, validNeighbor, validNeighbor];
+    Object.defineProperty(listWithThrowingElem, 2, {
+      enumerable: true,
+      get() {
+        throw new Error('index getter boom');
+      },
+    });
+    expect(selectOfferedWindows(listWithThrowingElem)).toEqual([
+      { hwnd: '0x61', pid: 601, client: 'slack', appName: 'Slack', title: 'Huddle' },
+    ]);
+
+    // listMeetingWindows on darwin isolates throwing getters in sanitizeOfferedWindow and array elements.
+    const macThrowingFields: unknown[] = [];
+    for (const field of ['client', 'pid', 'appName', 'title', 'hwnd'] as const) {
+      const badApp: Record<string, unknown> = {
+        hwnd: 'mac:70',
+        pid: 70,
+        client: 'zoom',
+        appName: 'Zoom',
+        title: 'Zoom',
+      };
+      Object.defineProperty(badApp, field, {
+        get() {
+          throw new Error(`mac boom on ${field}`);
+        },
+      });
+      macThrowingFields.push(badApp);
+    }
+    const validMacApp: OfferedWindow = {
+      hwnd: 'mac:71',
+      pid: 71,
+      client: 'teams',
+      appName: 'Microsoft Teams',
+      title: 'Cuộc họp'.normalize('NFD'),
+    };
+    const macApps = [...macThrowingFields, validMacApp, validMacApp];
+    Object.defineProperty(macApps, macApps.length - 1, {
+      enumerable: true,
+      get() {
+        throw new Error('mac index boom');
+      },
+    });
+
+    const macRes = await listMeetingWindows({
+      platform: 'darwin',
+      listMacApps: async () => macApps as OfferedWindow[],
+    });
+    expect(macRes).toEqual([
+      {
+        hwnd: 'mac:71',
+        pid: 71,
+        client: 'teams',
+        appName: 'Microsoft Teams',
+        title: 'Cuộc họp',
+      },
+    ]);
   });
 });

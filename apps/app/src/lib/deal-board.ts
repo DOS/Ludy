@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The deal board's pure part (#2226): where a card sits once it is dropped, before the server answers.
-import { vietnamToday, type Board, type BoardColumn, type Deal, type SavedViewSort } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, vietnamToday, type Board, type BoardColumn, type Deal, type SavedViewSort } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import type { DealColumnCalcMode } from './deal-display-prefs.ts';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
+import { parseMoneyInput } from './money-input.ts';
 
 // The four ways to look at deals (#3647, #10328, #11029). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=analytics` (legacy `?tab=reports`) opens the dedicated Deals Analytics & Forecast tab.
 // It is read and written on the address directly: `tab` is a param of other screens too, with other values, which the router's typed search cannot hold at once.
@@ -74,39 +75,63 @@ export function dealCloseDeltaDays(expectedClose: string | null, today: string =
 // No deal on the board and no filter in use: five empty columns, which the screen replaces with the one action (#3647). A deal closed more than 30 days ago is not on the board.
 export const isEmptyBoard = (board: Board | undefined): boolean => board !== undefined && board.columns.length > 0 && board.columns.every((c) => c.count === 0 && c.cards.length === 0);
 
-// The weighted forecast of one open column (#9551): what its deals add up to times the stage's win probability, rounded
-// to whole đồng. A closed column forecasts nothing: Won is already revenue, Lost never will be. decimal.js, never a JS number.
-export function columnForecast(column: Pick<BoardColumn, 'stage' | 'total'>): string {
+// Minor-unit decimal scale for an ISO 4217 currency code, capped at 2 to match NUMERIC(20, 2) deal storage
+// (0 for VND/JPY/KRW, 2 for USD/EUR/SGD and 3-decimal currencies).
+export function dealCurrencyScale(currency = 'VND'): number {
+  return Math.min(CURRENCY_MINOR_UNITS[currency.toUpperCase()] ?? 2, 2);
+}
+
+// Normalizes user-typed deal amounts (supporting both grouped integers and decimal amounts) into a canonical decimal string.
+export function parseDealAmountInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '') return '0';
+  return parseMoneyInput(trimmed) ?? trimmed;
+}
+
+// The weighted forecast of one open column (#9551, #11193): what its base-currency deals add up to times the stage's
+// win probability, rounded to the currency's minor units. A closed column forecasts nothing: Won is already revenue,
+// Lost never will be. decimal.js, never a JS number.
+export function columnForecast(column: Pick<BoardColumn, 'stage' | 'total'>, currency = 'VND'): string {
   if (column.stage.kind !== 'open') return '0';
-  return money(column.total).times(column.stage.winProbability).dividedBy(100).toDecimalPlaces(0).toFixed();
+  return money(column.total)
+    .times(column.stage.winProbability)
+    .dividedBy(100)
+    .toDecimalPlaces(dealCurrencyScale(currency))
+    .toFixed();
 }
 
-// The board's weighted forecast (#9551): the open columns' forecasts added up. The totals are the server's over the deals
-// the filter leaves, so the forecast follows the filter in use.
+// The board's weighted forecast (#9551, #11193): the open columns' forecasts added up in the board's base currency.
 export function boardForecast(board: Board): string {
-  return board.columns.reduce((acc, column) => acc.plus(columnForecast(column)), money(0)).toFixed();
+  const currency = board.currency ?? 'VND';
+  return board.columns.reduce((acc, column) => acc.plus(columnForecast(column, currency)), money(0)).toFixed();
 }
 
-// Average deal size in a column (#11028): computed via decimal.js, rounded to whole dong, with safe 0-deal handling.
-export function columnAverage(column: Pick<BoardColumn, 'count' | 'total'>): string {
-  if (column.count <= 0) return '0';
-  return money(column.total).dividedBy(column.count).toDecimalPlaces(0).toFixed();
+// Average deal size in a column (#11028, #11193): computed via decimal.js over base-currency deals only, rounded to the
+// currency's minor units, with safe 0-deal handling.
+export function columnAverage(
+  column: Pick<BoardColumn, 'count' | 'total' | 'otherCurrencyCount'>,
+  currency = 'VND',
+): string {
+  const baseCount = Math.max(0, column.count - (column.otherCurrencyCount ?? 0));
+  if (baseCount <= 0) return '0';
+  return money(column.total).dividedBy(baseCount).toDecimalPlaces(dealCurrencyScale(currency)).toFixed();
 }
 
-// Selected per-column Calculate value (#11028): decimal string for monetary modes, whole-count string for `count`.
+// Selected per-column Calculate value (#11028, #11193): decimal string for monetary modes, whole-count string for `count`.
 export function columnCalcValue(
-  column: Pick<BoardColumn, 'stage' | 'count' | 'total'>,
+  column: Pick<BoardColumn, 'stage' | 'count' | 'total' | 'otherCurrencyCount'>,
   mode: DealColumnCalcMode,
+  currency = 'VND',
 ): string {
   switch (mode) {
     case 'total':
       return money(column.total).toFixed();
     case 'weighted':
-      return columnForecast(column);
+      return columnForecast(column, currency);
     case 'count':
       return String(Math.max(0, Math.trunc(column.count)));
     case 'average':
-      return columnAverage(column);
+      return columnAverage(column, currency);
   }
 }
 
@@ -173,6 +198,7 @@ export function moveCard(board: Board, deal: Deal, drop: Drop): Board {
   if (!target) return board;
   const moved: Deal = { ...deal, stageId: target.stage.id, stageKind: target.stage.kind };
   return {
+    ...board,
     columns: board.columns.map((c) => {
       const cards = c.cards.filter((x) => x.id !== deal.id);
       if (c.stage.id !== target.stage.id) return { ...c, cards };

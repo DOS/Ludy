@@ -504,9 +504,14 @@ export function resolveActionFeedNavigation(
   };
 }
 
-export function formatExecutiveVnd(raw: string | null | undefined, locale: Locale = 'vi'): string {
-  const formatted = formatMoney(raw, 'VND', locale);
-  return formatted || formatMoney('0', 'VND', locale);
+export function formatExecutiveVnd(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+  currency = 'VND',
+): string {
+  const code = currency.trim().toUpperCase() || 'VND';
+  const formatted = formatMoney(raw, code, locale);
+  return formatted || formatMoney('0', code, locale);
 }
 
 export function formatExecutiveDecimal(raw: string | null | undefined, locale: Locale = 'vi'): string {

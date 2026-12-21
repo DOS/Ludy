@@ -65,9 +65,6 @@ export type OpenActionsListEntry =
 export { normalizeOpenActionsSearchQuery };
 
 const CONTACT_URL_RE = /(?:https?:\/\/|\b(?:www\.|mailto:|tel:))/i;
-const INVISIBLE_FORMAT_RE = /[\u00AD\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]+/gu;
-const ALL_FORMAT_RE = /\p{Cf}+/gu;
-const SINGLE_LINE_WS_RE = /[\p{Cc}\p{Zl}\p{Zp}\u2028\u2029\s]+/gu;
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_RE =
   /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2})(?::?(\d{2}))?)?$/;
@@ -76,41 +73,158 @@ function isObjectRow(value: unknown): value is OpenActionItemRow {
   return value !== null && typeof value === 'object';
 }
 
-function hasNonEmptyString(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().length > 0;
+function isWhitespaceControl(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
 }
 
-function scrubSurrogates(text: string): string {
+function isStrippedBmpInvisibleOrControl(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isStrippedSupplementaryCodePoint(cp: number): boolean {
+  return (
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+function hasKeptSurrogatePairAt(text: string, index: number): boolean {
+  if (index < 0 || index + 1 >= text.length) return false;
+  const high = text.charCodeAt(index);
+  const low = text.charCodeAt(index + 1);
+  if (high < 0xd800 || high > 0xdbff || low < 0xdc00 || low > 0xdfff) return false;
+  const cp = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+  return !isStrippedSupplementaryCodePoint(cp);
+}
+
+function stripAllFormatAndInvisible(text: string): string {
+  if (text.length === 0) return '';
   let out = '';
   let start = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i += 1;
-        continue;
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isStrippedSupplementaryCodePoint(cp)) {
+            out += text.slice(start, i);
+            start = i + 2;
+          }
+          i += 1;
+          continue;
+        }
       }
       out += text.slice(start, i);
       start = i + 1;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += text.slice(start, i);
+      start = i + 1;
+      continue;
+    }
+    if (isStrippedBmpInvisibleOrControl(code)) {
       out += text.slice(start, i);
       start = i + 1;
     }
   }
-  if (start === 0) return text;
-  return out + text.slice(start);
+  return start === 0 ? text : out + text.slice(start);
 }
 
 function flattenSingleLine(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const wellFormed = scrubSurrogates(value);
-  if (wellFormed === '') return '';
-  return wellFormed
-    .replaceAll('\u0000', '')
-    .replace(INVISIBLE_FORMAT_RE, '')
-    .replace(SINGLE_LINE_WS_RE, ' ')
-    .trim();
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let start = 0;
+  let prevKeptSurrogateEnd = -1;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isStrippedSupplementaryCodePoint(cp)) {
+            out += value.slice(start, i);
+            start = i + 2;
+          } else {
+            prevKeptSurrogateEnd = i + 2;
+          }
+          i += 1;
+          continue;
+        }
+      }
+      out += value.slice(start, i);
+      start = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += value.slice(start, i);
+      start = i + 1;
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      out += value.slice(start, i) + ' ';
+      start = i + 1;
+      continue;
+    }
+    if (code === 0x200d) {
+      if (prevKeptSurrogateEnd === i && hasKeptSurrogatePairAt(value, i + 1)) {
+        continue;
+      }
+      out += value.slice(start, i);
+      start = i + 1;
+      continue;
+    }
+    if (isStrippedBmpInvisibleOrControl(code)) {
+      out += value.slice(start, i);
+      start = i + 1;
+    }
+  }
+  const scrubbed = start === 0 ? value : out + value.slice(start);
+  if (scrubbed === '') return '';
+  return scrubbed.normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
+
+function hasNonEmptyString(value: unknown): boolean {
+  return flattenSingleLine(value).length > 0;
 }
 
 function normalizeIdentifier(value: unknown): string {
@@ -174,8 +288,8 @@ function containsContactOrUrl(text: string): boolean {
 function cleanChecklistOwner(value: unknown): string | null {
   const text = flattenSingleLine(value);
   if (text === '') return null;
-  const rawProbe = text.replace(ALL_FORMAT_RE, '').trim();
-  const nfkcProbe = flattenSingleLine(text.normalize('NFKC')).replace(ALL_FORMAT_RE, '').trim();
+  const rawProbe = stripAllFormatAndInvisible(text).trim();
+  const nfkcProbe = stripAllFormatAndInvisible(flattenSingleLine(text.normalize('NFKC'))).trim();
   if (
     rawProbe === '' ||
     nfkcProbe === '' ||
@@ -259,10 +373,12 @@ export function countOpenActionsSearchWords(raw: unknown): number {
 export function hasActiveOpenActionsQueryFilters(
   state: Pick<OpenActionsFilterState, 'ownerScope' | 'overdueOnly' | 'q' | 'partyId' | 'dealId' | 'projectId'>,
 ): boolean {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
   return (
-    state.ownerScope !== 'all' ||
-    state.overdueOnly ||
-    normalizeOpenActionsSearchQuery(state.q).length > 0 ||
+    state.ownerScope === 'mine' ||
+    state.ownerScope === 'unassigned' ||
+    state.overdueOnly === true ||
+    flattenSingleLine(normalizeOpenActionsSearchQuery(state.q)).length > 0 ||
     hasNonEmptyString(state.partyId) ||
     hasNonEmptyString(state.dealId) ||
     hasNonEmptyString(state.projectId)
@@ -271,7 +387,12 @@ export function hasActiveOpenActionsQueryFilters(
 
 /** True when any filter OR non-default grouping mode is active (controls 1-tap Reset visibility). */
 export function hasActiveOpenActionsFilters(state: OpenActionsFilterState): boolean {
-  return hasActiveOpenActionsQueryFilters(state) || state.groupBy !== 'flat';
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
+  return (
+    hasActiveOpenActionsQueryFilters(state) ||
+    state.groupBy === 'meeting' ||
+    state.groupBy === 'owner'
+  );
 }
 
 /** Groups visible open action items by source meeting while preserving first-appearance urgency order. */

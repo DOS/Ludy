@@ -18,6 +18,7 @@ import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { openBankLine } from './bank-open-line.ts';
 import { BANK_LINE_PENDING_COMMANDS, BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { linesWithLinkableVouchers } from './bank-voucher-link.ts';
 import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
@@ -92,6 +93,7 @@ export const bankMatchGroups = defineQuery({
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: REQUESTERS,
   handler: async (ctx, input): Promise<BankMatchGroups> => {
+    const bookCurrency = await orgBookCurrency(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     // The open lines only, in statement order, one more than the bound to tell whether the period holds more (#8167): the open rule is applied BEFORE the limit, so booked lines never use up the bound.
@@ -170,7 +172,7 @@ export const bankMatchGroups = defineQuery({
       const amount = new Decimal(line.amount).abs();
       const inflow = new Decimal(line.amount).isPositive();
       const only = exactInvoices.length === 1 ? exactInvoices[0] : undefined;
-      let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
+      let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== bookCurrency;
       if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
         const mentioned = numbersIn(line.description);
         if (mentioned.size > 0) {

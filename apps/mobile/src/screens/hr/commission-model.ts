@@ -233,8 +233,9 @@ export function isNegativeMoney(raw: string | null | undefined): boolean {
 export function formatCommissionMoney(
   raw: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
-  return formatMoney(raw, 'VND', locale);
+  return formatMoney(raw, currency.trim().toUpperCase() || 'VND', locale);
 }
 
 export function formatCommissionPercent(

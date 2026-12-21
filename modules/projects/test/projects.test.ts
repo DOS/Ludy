@@ -32,9 +32,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'portal_document_request',
       'portal_feedback',
       'portal_link',
+      'portal_messaging_settings',
+      'portal_notification',
       'portal_otp',
       'portal_task',
       'portal_update',
+      'portal_zns_consent',
       'project',
       'project_automation_proposal',
       'project_automation_rule',
@@ -234,8 +237,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.portal_document_request', table: 'portal_document_request', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_messaging_settings', table: 'portal_messaging_settings', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_notification', table: 'portal_notification', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_zns_consent', table: 'portal_zns_consent', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
@@ -405,6 +411,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.link.revoke',
       'projects.portal.link.rotate',
       'projects.portal.link.update',
+      'projects.portal.messaging_settings.set',
+      'projects.portal.notification.approve_send',
+      'projects.portal.notification.create_and_send',
+      'projects.portal.notification.dismiss',
+      'projects.portal.notification.scan_due',
+      'projects.portal.notification.zns_claim',
+      'projects.portal.notification.zns_settle',
+      'projects.portal.notification.zns_stale_settle',
       'projects.portal.otp_mail_data',
       'projects.portal.task.add',
       'projects.portal.task.remove',
@@ -413,6 +427,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.update.delete',
       'projects.portal.update.publish',
       'projects.portal.update.save_draft',
+      'projects.portal.zns_consent.confirm',
+      'projects.portal.zns_consent.revoke',
       'projects.project.archive',
       'projects.project.create',
       'projects.project.create_from_crm_quote',
@@ -599,6 +615,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.feedback.reply_draft_source',
       'projects.portal.link.list',
+      'projects.portal.messaging_settings.get',
+      'projects.portal.notification.list',
+      'projects.portal.notification.recipients',
+      'projects.portal.notification.zns_read',
       'projects.portal.payment_bank_options',
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
@@ -664,6 +684,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
+      'projects.work_order.audit_submission_source',
+      'projects.work_order.draft_brief_source',
       'projects.work_order.get',
       'projects.work_order.list',
       'projects.workload.export_csv',
@@ -690,7 +712,14 @@ describe('@ludy/mod-projects (#2591)', () => {
           command.name !== 'projects.portal.feedback.share_to_comms' &&
           command.name !== 'projects.portal.feedback.convert_to_task' &&
           command.name !== 'projects.portal.feedback.resolve' &&
-          command.name !== 'projects.portal.feedback.reopen')
+          command.name !== 'projects.portal.feedback.reopen' &&
+          command.name !== 'projects.portal.zns_consent.confirm' &&
+          command.name !== 'projects.portal.zns_consent.revoke' &&
+          command.name !== 'projects.portal.notification.dismiss' &&
+          command.name !== 'projects.portal.notification.scan_due' &&
+          command.name !== 'projects.portal.notification.zns_claim' &&
+          command.name !== 'projects.portal.notification.zns_settle' &&
+          command.name !== 'projects.portal.notification.zns_stale_settle')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');

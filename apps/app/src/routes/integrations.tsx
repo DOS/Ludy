@@ -18,21 +18,34 @@ import { MarketplaceConnectionsCard } from './marketplace-connections.tsx';
 import { MisaAmisConnectionsCard } from './misa-amis-connections.tsx';
 import { TingeeCollectionCard } from '../components/finance/tingee-collection-card.tsx';
 
-export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: string }) {
+export function IntegrationsSection({
+  role,
+  orgSlug,
+  isGlobalPack = false,
+}: {
+  role: Role;
+  orgSlug: string;
+  isGlobalPack?: boolean | undefined;
+}) {
   const t = useTranslations('integrations');
   const headingId = useId();
-  const bank = showsBankFeeds(getConfig());
-  const tingeeOffered = Boolean(getConfig().bankFeeds?.tingee);
+  const bankConfig = getConfig().bankFeeds;
+  const sandboxOffered = Boolean(bankConfig?.sandbox);
+  const tingeeOffered = Boolean(bankConfig?.tingee);
+  const sepayOffered = Boolean(bankConfig?.sepay);
+  const bank = showsBankFeeds(getConfig()) && (sandboxOffered || (!isGlobalPack && (tingeeOffered || sepayOffered)));
   // The same queries as the card's, so the answers are shared and nothing is asked twice.
-  const providers = useQuery(orpc.einvoice.providers.queryOptions());
-  const connections = useQuery(orpc.einvoice.connections.list.queryOptions());
-  const einvoice = einvoiceCardShown(providers.data, connections.data);
+  const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: !isGlobalPack });
+  const connections = useQuery({ ...orpc.einvoice.connections.list.queryOptions(), enabled: !isGlobalPack });
+  const einvoice = !isGlobalPack && einvoiceCardShown(providers.data, connections.data);
   const marketplaceProviders = useQuery(orpc.marketplace.providers.queryOptions());
   const marketplaceConnections = useQuery(orpc.marketplace.connections.list.queryOptions());
   const marketplace = marketplaceCardShown(marketplaceProviders.data?.adapters, marketplaceConnections.data);
-  const misaAmisStatus = useQuery(orpc.misaAmis.status.queryOptions());
-  const misaAmisConnections = useQuery(orpc.misaAmis.connections.list.queryOptions());
-  const misaAmis = misaAmisCardShown(misaAmisStatus.data?.offered === true || misaAmisStatus.data?.aspOffered === true, misaAmisConnections.data);
+  const misaAmisStatus = useQuery({ ...orpc.misaAmis.status.queryOptions(), enabled: !isGlobalPack });
+  const misaAmisConnections = useQuery({ ...orpc.misaAmis.connections.list.queryOptions(), enabled: !isGlobalPack });
+  const misaAmis =
+    !isGlobalPack &&
+    misaAmisCardShown(misaAmisStatus.data?.offered === true || misaAmisStatus.data?.aspOffered === true, misaAmisConnections.data);
   const shown = bank || einvoice || marketplace || misaAmis;
   // A link to #integrations (the sales invoices screen sends owners here to connect a provider, #3602) scrolls here once the section is drawn.
   useEffect(() => {
@@ -46,8 +59,20 @@ export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: st
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">{t('lead')}</p>
       <div className="mt-4 grid gap-6">
-        {bank && <BankFeedsCard key={`bank-feeds:${orgSlug}`} role={role} offers={{ sandbox: Boolean(getConfig().bankFeeds?.sandbox), tingee: Boolean(getConfig().bankFeeds?.tingee), sepay: Boolean(getConfig().bankFeeds?.sepay) }} />}
-        {bank && <TingeeCollectionCard key={`tingee-collection:${orgSlug}`} role={role} tingeeOffered={tingeeOffered} />}
+        {bank && (
+          <BankFeedsCard
+            key={`bank-feeds:${orgSlug}`}
+            role={role}
+            offers={{
+              sandbox: Boolean(getConfig().bankFeeds?.sandbox),
+              tingee: !isGlobalPack && Boolean(getConfig().bankFeeds?.tingee),
+              sepay: !isGlobalPack && Boolean(getConfig().bankFeeds?.sepay),
+            }}
+          />
+        )}
+        {bank && !isGlobalPack && (
+          <TingeeCollectionCard key={`tingee-collection:${orgSlug}`} role={role} tingeeOffered={tingeeOffered} />
+        )}
         {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} />}
         {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} />}
         {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} />}

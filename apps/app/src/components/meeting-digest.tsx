@@ -7,7 +7,18 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk } from '@ludy/kernel-contract';
+import {
+  DIGEST_DAYS,
+  DIGEST_LINES_MAX,
+  briefItemOwner,
+  digestLines,
+  factsKeyOf,
+  vnDateOf,
+  type DigestAnswer,
+  type DigestAsk,
+  type DigestFacts,
+  type DigestLine,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -35,6 +46,138 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const EMPTY_MEMBERS: readonly { userId: string; displayName: string | null; email: string }[] = [];
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DIGEST_TIMEOUT', 'DIGEST_FAILED', 'DIGEST_UNPARSABLE', 'DIGEST_TOO_LONG', 'DIGEST_NOTHING', 'DIGEST_BUSY'] as const;
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz\s]|$)/;
+const MAX_JS_DATE_MS = 8.64e15;
+
+export const DIGEST_SEARCH_MAX_LENGTH = 200;
+
+function sanitizeDigestInlineText(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  const stripped = value.replace(/\p{Cs}/gu, '');
+  const wellFormed = typeof stripped.toWellFormed === 'function' ? stripped.toWellFormed() : stripped;
+  return wellFormed
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[\u0085\u2028\u2029\s]+/gu, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+function isValidIsoDay(value: string): boolean {
+  const match = ISO_DAY_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(0, 0, 0, 0);
+  return (
+    Number.isFinite(probe.getTime()) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function safeDigestIsoInstant(value: unknown): string | null {
+  const clean = sanitizeDigestInlineText(value);
+  if (clean === '') return null;
+  const prefixMatch = ISO_DATETIME_DATE_PREFIX_RE.exec(clean);
+  if (prefixMatch && !isValidIsoDay(prefixMatch[1]!)) return null;
+  const ms = Date.parse(clean);
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_JS_DATE_MS) return null;
+  return new Date(ms).toISOString();
+}
+
+/** Resolves a valid Vietnam calendar day (YYYY-MM-DD) from an ISO timestamp without throwing. */
+export function safeDigestVnDate(value: unknown): string {
+  const iso = safeDigestIsoInstant(value);
+  if (iso === null) return '';
+  try {
+    const day = sanitizeDigestInlineText(vnDateOf(iso));
+    return isValidIsoDay(day) ? day : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Validates a digest window select value against `DIGEST_DAYS`, returning null on invalid input. */
+export function parseDigestDays(raw: unknown): DigestAsk['days'] | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const trimmed = typeof raw === 'string' ? raw.trim() : String(raw);
+  if (trimmed === '') return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed)) return null;
+  return (DIGEST_DAYS as readonly number[]).includes(parsed) ? (parsed as DigestAsk['days']) : null;
+}
+
+const DIGEST_STATUS_TEXT: Record<string, string> = {
+  todo: 'to do',
+  in_progress: 'in progress',
+  waiting: 'waiting',
+  in_review: 'in review',
+};
+
+function flatCodePoints(value: unknown, max: number): string {
+  return Array.from(sanitizeDigestInlineText(value)).slice(0, max).join('');
+}
+
+function safeDigestLines(facts: DigestFacts): DigestLine[] {
+  try {
+    return digestLines(facts);
+  } catch {
+    const fallbackLines: DigestLine[] = [];
+    const rawMeetings = Array.isArray(facts?.meetings) ? facts.meetings : [];
+    for (const meeting of rawMeetings) {
+      if (!meeting) continue;
+      const where = {
+        meeting: flatCodePoints(meeting.title, 120),
+        date: safeDigestVnDate(meeting.startedAt),
+        meetingId: meeting.meetingId,
+      };
+      const rawDecisions = Array.isArray(meeting.decisions) ? meeting.decisions : [];
+      const rawItems = Array.isArray(meeting.items) ? meeting.items : [];
+      for (const decision of rawDecisions) {
+        if (fallbackLines.length >= DIGEST_LINES_MAX) break;
+        fallbackLines.push({
+          n: fallbackLines.length + 1,
+          kind: 'decision',
+          text: flatCodePoints(decision, 300),
+          ...where,
+        });
+      }
+      for (const item of rawItems) {
+        if (fallbackLines.length >= DIGEST_LINES_MAX) break;
+        if (!item) continue;
+        const owner = flatCodePoints(briefItemOwner(item), 100);
+        const safeDue =
+          item.due !== null
+            ? (safeDigestVnDate(item.due) || null)
+            : (typeof item.whenDate === 'string' && isValidIsoDay(sanitizeDigestInlineText(item.whenDate))
+                ? sanitizeDigestInlineText(item.whenDate)
+                : null);
+        const statusLabel = item.taskStatus !== null ? (DIGEST_STATUS_TEXT[item.taskStatus] ?? item.taskStatus) : null;
+        const parts = [
+          item.assigned ? 'accepted as a task' : 'not given to anyone yet',
+          ...(owner !== '' ? [`owner: ${owner}`] : []),
+          ...(safeDue !== null ? [`due: ${safeDue}`] : []),
+          ...(statusLabel !== null ? [`status: ${statusLabel}`] : []),
+        ];
+        fallbackLines.push({
+          n: fallbackLines.length + 1,
+          kind: 'item',
+          text: `${flatCodePoints(item.title, 300)} (${parts.join('; ')})`,
+          ...where,
+        });
+      }
+      if (fallbackLines.length >= DIGEST_LINES_MAX) break;
+    }
+    return fallbackLines;
+  }
+}
 
 // How a fixed code of a failed answer reads: the codes this screen knows, else the general words.
 export function digestFailureKey(code: string | null): (typeof KNOWN_FAILURES)[number] | 'default' {
@@ -48,13 +191,18 @@ export function MeetingDigest({ slug }: { slug: string }) {
   // The picker changes the facts below it while the focus stays on it: once the new window has loaded, a polite line says which one is shown (WCAG 4.1.3). Empty until the member uses the picker.
   const [picked, setPicked] = useState(false);
   const [vyRecap, setVyRecap] = useState<{ slug: string; days: DigestAsk['days']; answer: DigestAnswer } | null>(null);
+  const vyRecapRef = useRef(vyRecap);
+  vyRecapRef.current = vyRecap;
   const [kindFilter, setKindFilter] = useState<DigestKindFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedFiltered, setCopiedFiltered] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
+  const mountedRef = useRef(true);
   const copyRequestSeqRef = useRef(0);
+  const copyInFlightRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [digestEpoch, setDigestEpoch] = useState(0);
   const digestEpochRef = useRef(0);
@@ -62,10 +210,12 @@ export function MeetingDigest({ slug }: { slug: string }) {
 
   const clearCopyFeedback = useCallback(() => {
     copyRequestSeqRef.current += 1;
+    copyInFlightRef.current = false;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+    setCopying(false);
     setCopied(false);
     setCopiedFiltered(false);
     setCopyStatus(null);
@@ -73,60 +223,78 @@ export function MeetingDigest({ slug }: { slug: string }) {
   }, []);
 
   const [trackedSlug, setTrackedSlug] = useState(slug);
+  const activeSlugRef = useRef(slug);
   if (trackedSlug !== slug) {
     setTrackedSlug(slug);
+    setDays(7);
+    setPicked(false);
     setDigestEpoch((e) => e + 1);
     setVyRecap(null);
     setKindFilter('all');
     setSearchQuery('');
+    setCopying(false);
     setCopied(false);
     setCopiedFiltered(false);
     setCopyStatus(null);
     setCopyFailed(false);
   }
+  if (activeSlugRef.current !== slug) {
+    activeSlugRef.current = slug;
+    copyRequestSeqRef.current += 1;
+    copyInFlightRef.current = false;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }
 
   useEffect(() => {
-    clearCopyFeedback();
-  }, [slug, clearCopyFeedback]);
-
-  useEffect(
-    () => () => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       copyRequestSeqRef.current += 1;
+      copyInFlightRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
+  const activeDays: DigestAsk['days'] = trackedSlug === slug ? days : 7;
+  const activePicked = trackedSlug === slug ? picked : false;
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
   // The card stays on screen while another window loads (the picker the member just used must not vanish).
-  const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days } }), ...READ_ONCE, placeholderData: keepPreviousData });
+  const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days: activeDays } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
+  const isWindowMismatch = facts.isPlaceholderData || (data !== undefined && data.days !== activeDays);
   // The numbered facts once per render: the count and the key both read them (#7311).
-  const lines = useMemo(() => (data ? digestLines(data) : []), [data]);
+  const lines = useMemo(() => (data ? safeDigestLines(data) : []), [data]);
   const pageKey = useMemo(
     () => factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`)),
     [lines],
   );
   const freshVyAnswer = useMemo(() => {
-    if (!data || data.empty || facts.isPlaceholderData || facts.error || !vyRecap) return null;
+    if (!data || data.empty || isWindowMismatch || facts.error || !vyRecap) return null;
     if (vyRecap.slug !== slug || vyRecap.days !== data.days) return null;
     if (vyRecap.answer.state !== 'written' || vyRecap.answer.sentences.length === 0) return null;
     if (isDigestAnswerStale(vyRecap.answer, lines.length, pageKey)) return null;
     return vyRecap.answer;
-  }, [data, facts.isPlaceholderData, facts.error, vyRecap, slug, lines.length, pageKey]);
+  }, [data, isWindowMismatch, facts.error, vyRecap, slug, lines.length, pageKey]);
   const digestText = useMemo(() => {
-    if (!data || data.empty || facts.isPlaceholderData || facts.error) return '';
-    return formatWeeklyDigestPlainText(data, {
-      locale,
-      members,
-      vyAnswer: freshVyAnswer,
-      vyAnswerDays: vyRecap?.days,
-    });
-  }, [data, facts.isPlaceholderData, facts.error, locale, members, freshVyAnswer, vyRecap?.days]);
+    if (!data || data.empty || isWindowMismatch || facts.error) return '';
+    try {
+      return formatWeeklyDigestPlainText(data, {
+        locale,
+        members,
+        vyAnswer: freshVyAnswer,
+        vyAnswerDays: vyRecap?.days,
+      });
+    } catch {
+      return '';
+    }
+  }, [data, isWindowMismatch, facts.error, locale, members, freshVyAnswer, vyRecap?.days]);
   const summary = useMemo(() => (data && !data.empty ? countDigestSummary(data) : null), [data]);
   const hasActiveFilter = kindFilter !== 'all' || searchQuery.trim() !== '';
   const filtered = useMemo(
@@ -134,21 +302,38 @@ export function MeetingDigest({ slug }: { slug: string }) {
     [data, kindFilter, searchQuery, members],
   );
   const filteredDigestText = useMemo(() => {
-    if (!data || data.empty || facts.isPlaceholderData || facts.error || !hasActiveFilter || !filtered || filtered.meetings.length === 0) {
+    if (!data || data.empty || isWindowMismatch || facts.error || !hasActiveFilter || !filtered || filtered.meetings.length === 0) {
       return '';
     }
-    return formatFilteredDigestPlainText(data.days, filtered.meetings, { locale, members });
-  }, [data, facts.isPlaceholderData, facts.error, hasActiveFilter, filtered, locale, members]);
+    try {
+      return formatFilteredDigestPlainText(data.days, filtered.meetings, { locale, members });
+    } catch {
+      return '';
+    }
+  }, [data, isWindowMismatch, facts.error, hasActiveFilter, filtered, locale, members]);
   const canCopyDigest = digestText !== '';
   const canCopyFiltered = filteredDigestText !== '' && (filtered?.visibleFacts ?? 0) > 0;
 
   const handleCopyDigest = () => {
-    if (!data || !canCopyDigest) return;
+    if (!mountedRef.current || !data || !canCopyDigest || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
+    setCopying(true);
     const seq = ++copyRequestSeqRef.current;
     const windowDays = data.days;
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-    void copyPlainText(digestText, clipboard).then((ok) => {
-      if (copyRequestSeqRef.current !== seq) return;
+    void (async () => {
+      let ok = false;
+      try {
+        ok = await copyPlainText(digestText, clipboard);
+      } catch {
+        ok = false;
+      } finally {
+        if (copyRequestSeqRef.current === seq) {
+          copyInFlightRef.current = false;
+        }
+      }
+      if (!mountedRef.current || copyRequestSeqRef.current !== seq) return;
+      setCopying(false);
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -159,7 +344,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
         setCopyFailed(false);
         setCopyStatus(t('copyDigestStatus', { count: windowDays }));
         copyTimerRef.current = setTimeout(() => {
-          if (copyRequestSeqRef.current !== seq) return;
+          if (!mountedRef.current || copyRequestSeqRef.current !== seq) return;
           setCopied(false);
           setCopyStatus(null);
           copyTimerRef.current = null;
@@ -170,16 +355,29 @@ export function MeetingDigest({ slug }: { slug: string }) {
         setCopyFailed(true);
         setCopyStatus(t('copyDigestFailed'));
       }
-    });
+    })();
   };
 
   const handleCopyFiltered = () => {
-    if (!filtered || !canCopyFiltered) return;
+    if (!mountedRef.current || !filtered || !canCopyFiltered || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
+    setCopying(true);
     const seq = ++copyRequestSeqRef.current;
     const shownCount = filtered.visibleFacts;
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-    void copyPlainText(filteredDigestText, clipboard).then((ok) => {
-      if (copyRequestSeqRef.current !== seq) return;
+    void (async () => {
+      let ok = false;
+      try {
+        ok = await copyPlainText(filteredDigestText, clipboard);
+      } catch {
+        ok = false;
+      } finally {
+        if (copyRequestSeqRef.current === seq) {
+          copyInFlightRef.current = false;
+        }
+      }
+      if (!mountedRef.current || copyRequestSeqRef.current !== seq) return;
+      setCopying(false);
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -190,7 +388,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
         setCopyFailed(false);
         setCopyStatus(t('copyFilteredStatus', { count: shownCount }));
         copyTimerRef.current = setTimeout(() => {
-          if (copyRequestSeqRef.current !== seq) return;
+          if (!mountedRef.current || copyRequestSeqRef.current !== seq) return;
           setCopiedFiltered(false);
           setCopyStatus(null);
           copyTimerRef.current = null;
@@ -201,11 +399,11 @@ export function MeetingDigest({ slug }: { slug: string }) {
         setCopyFailed(true);
         setCopyStatus(t('copyDigestFailed'));
       }
-    });
+    })();
   };
 
   // The first read failed: the error stands alone. A window the member picked failed: the card stays with its picker (they may pick another window) and the error sits in it, so the focus is not lost (WCAG 2.4.3).
-  if (facts.error && !data && !picked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
+  if (facts.error && !data && !activePicked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
   // Nothing else is shown until the facts have been read.
   if (!data && !facts.error) return null;
   const currentDigestEpoch = digestEpoch;
@@ -221,7 +419,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={!canCopyDigest}
+              disabled={!canCopyDigest || copying}
               onClick={handleCopyDigest}
               className="max-md:min-h-11"
               data-testid="digest-copy"
@@ -233,7 +431,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!canCopyFiltered}
+                disabled={!canCopyFiltered || copying}
                 onClick={handleCopyFiltered}
                 className="max-md:min-h-11"
                 data-testid="digest-copy-filtered"
@@ -256,12 +454,13 @@ export function MeetingDigest({ slug }: { slug: string }) {
           <NativeSelect
             aria-label={t('window')}
             className="max-md:min-h-11"
-            value={String(days)}
+            value={String(activeDays)}
             onChange={(e) => {
-              const nextDays = Number(e.target.value) as DigestAsk['days'];
+              const nextDays = parseDigestDays(e.target.value);
+              if (nextDays === null) return;
               setPicked(true);
               setDays(nextDays);
-              if (nextDays !== days) {
+              if (nextDays !== activeDays) {
                 setDigestEpoch((n) => n + 1);
                 setVyRecap(null);
                 clearCopyFeedback();
@@ -279,14 +478,14 @@ export function MeetingDigest({ slug }: { slug: string }) {
       </CardHeader>
       <CardContent className="space-y-4">
         <p role="status" className="sr-only" data-testid="digest-window-status">
-          {picked && !facts.isPlaceholderData && !facts.error ? t('windowShown', { count: String(days) }) : ''}
+          {activePicked && !isWindowMismatch && !facts.error ? t('windowShown', { count: String(activeDays) }) : ''}
         </p>
         {!data ? (
           <ErrorText>{errorMessage(facts.error)}</ErrorText>
         ) : data.empty ? (
           <>
             <p className="text-sm text-muted-foreground" data-testid="digest-nothing">
-              {t('nothing', { count: String(days) })}
+              {t('nothing', { count: String(activeDays) })}
             </p>
             {data.cut && (
               <p className="text-xs text-muted-foreground" data-testid="digest-cut">
@@ -308,9 +507,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
                     type="search"
                     aria-label={t('searchLabel')}
                     placeholder={t('searchPlaceholder')}
+                    maxLength={DIGEST_SEARCH_MAX_LENGTH}
                     value={searchQuery}
                     onChange={(e) => {
-                      setSearchQuery(e.target.value);
+                      setSearchQuery(e.target.value.slice(0, DIGEST_SEARCH_MAX_LENGTH));
                       clearCopyFeedback();
                     }}
                     onKeyDown={(e) => {
@@ -408,14 +608,17 @@ export function MeetingDigest({ slug }: { slug: string }) {
               </p>
             )}
             <VyWords
-              key={`${slug}:${days}:${currentDigestEpoch}`}
-              days={days}
+              key={`${slug}:${activeDays}:${currentDigestEpoch}`}
+              days={activeDays}
               count={lines.length}
               pageKey={pageKey}
+              isPlaceholderData={isWindowMismatch}
               onAnswerChange={(answer) => {
-                if (digestEpochRef.current !== currentDigestEpoch) return;
-                clearCopyFeedback();
-                setVyRecap(answer ? { slug, days, answer } : null);
+                if (digestEpochRef.current !== currentDigestEpoch || activeSlugRef.current !== slug) return;
+                if (answer !== null || vyRecapRef.current !== null) {
+                  clearCopyFeedback();
+                }
+                setVyRecap(answer ? { slug, days: activeDays, answer } : null);
               }}
             />
           </>
@@ -430,91 +633,288 @@ function Meetings({ slug, meetings }: { slug: string; meetings: readonly Filtere
   const t = useTranslations('meetings.digest');
   return (
     <div className="space-y-4 text-sm">
-      {meetings.map(({ meeting, decisions, items }) => (
-        <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
-          <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <Link to="/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
-              {meeting.title}
-            </Link>
-            <span className="text-xs font-normal text-muted-foreground">{vnDateOf(meeting.startedAt)}</span>
-          </h3>
-          <ol className="space-y-1">
-            {decisions.map((decision) => (
-              <li key={`d${decision.n}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
-                <FactNumber n={decision.n} />
-                <span>
-                  <Badge variant="outline" className="mr-2">
-                    {t('decision')}
-                  </Badge>
-                  {decision.text}
+      {meetings.map(({ meeting, decisions, items }) => {
+        const meetingDate = safeDigestVnDate(meeting.startedAt);
+        return (
+          <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
+            <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              <Link to="/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
+                {meeting.title}
+              </Link>
+              {meetingDate !== '' && (
+                <span className="text-xs font-normal text-muted-foreground" data-testid="digest-meeting-date">
+                  {meetingDate}
                 </span>
-              </li>
-            ))}
-            {items.map(({ n, item }) => (
-              <OpenItemLine key={item.id} n={n} item={item} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
-            ))}
-          </ol>
-        </section>
-      ))}
+              )}
+            </h3>
+            <ol className="space-y-1">
+              {decisions.map((decision) => (
+                <li key={`d${decision.n}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
+                  <FactNumber n={decision.n} />
+                  <span>
+                    <Badge variant="outline" className="mr-2">
+                      {t('decision')}
+                    </Badge>
+                    {decision.text}
+                  </span>
+                </li>
+              ))}
+              {items.map(({ n, item }) => {
+                const normalizedDue =
+                  item.due !== null && safeDigestVnDate(item.due) !== '' ? safeDigestIsoInstant(item.due) : null;
+                const safeItem = item.due !== null && normalizedDue !== item.due ? { ...item, due: normalizedDue } : item;
+                return (
+                  <OpenItemLine key={item.id} n={n} item={safeItem} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
+                );
+              })}
+            </ol>
+          </section>
+        );
+      })}
     </div>
   );
 }
+
+type VyResultState =
+  | { kind: 'idle' }
+  | { kind: 'answer'; answer: DigestAnswer }
+  | { kind: 'error'; error: unknown };
 
 // The click: Vy's two or three sentences. Absent when AI is off (no model, the deployment's switch, no right to work with Vy), with the reason said when the member could expect it to be there.
 function VyWords({
   days,
   count,
   pageKey,
+  isPlaceholderData,
   onAnswerChange,
 }: {
   days: DigestAsk['days'];
   count: number;
   pageKey: string;
+  isPlaceholderData: boolean;
   onAnswerChange: (answer: DigestAnswer | null) => void;
 }) {
   const t = useTranslations('meetings.digest');
   const ask = useTranslations('meetings.ask');
+  const common = useTranslations('common');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.digest.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
   const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const inFlightSeqRef = useRef<number | null>(null);
+  const requestSeqRef = useRef(0);
+  const daysRef = useRef(days);
+  daysRef.current = days;
+  const prevDaysRef = useRef(days);
+  const onAnswerChangeRef = useRef(onAnswerChange);
+  onAnswerChangeRef.current = onAnswerChange;
+  const blocked = status.data ? askBlocked(status.data, ai.status) : null;
+  const blockedRef = useRef(blocked);
+  blockedRef.current = blocked;
+  const statusRetryingRef = useRef(false);
+  const statusRetrySeqRef = useRef(0);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreRetryFocusRef = useRef(false);
+  const [isPendingReq, setIsPendingReq] = useState(false);
+  const [result, setResult] = useState<VyResultState>({ kind: 'idle' });
+
+  useEffect(() => {
+    if (prevDaysRef.current !== days) {
+      prevDaysRef.current = days;
+      requestSeqRef.current += 1;
+      inFlightSeqRef.current = null;
+      inFlightRef.current = false;
+      setIsPendingReq(false);
+      setResult({ kind: 'idle' });
+    }
+  }, [days]);
+
+  useEffect(() => {
+    if (blocked === 'off' || blocked === 'noModel') {
+      requestSeqRef.current += 1;
+      inFlightSeqRef.current = null;
+      inFlightRef.current = false;
+      setIsPendingReq(false);
+      setResult({ kind: 'idle' });
+      onAnswerChangeRef.current(null);
+    }
+  }, [blocked]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestSeqRef.current += 1;
+      inFlightSeqRef.current = null;
+      inFlightRef.current = false;
+      statusRetrySeqRef.current += 1;
+      statusRetryingRef.current = false;
+      restoreRetryFocusRef.current = false;
     };
   }, []);
-  const recap = useMutation({
-    mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }),
-    onMutate: () => {
-      if (mountedRef.current) onAnswerChange(null);
+
+  useEffect(() => {
+    if (!restoreRetryFocusRef.current || status.isFetching) return;
+    restoreRetryFocusRef.current = false;
+    if (!status.data && status.isError) {
+      retryButtonRef.current?.focus();
+    }
+  }, [status.isFetching, status.isError, status.data]);
+
+  const recap = useMutation<DigestAnswer, unknown, { days: DigestAsk['days']; seq: number }>({
+    mutationFn: async ({ days: reqDays, seq }): Promise<DigestAnswer> => {
+      try {
+        return await orpc.meetings.digest.recap.call({ days: reqDays });
+      } finally {
+        if (inFlightSeqRef.current === seq) {
+          inFlightSeqRef.current = null;
+          inFlightRef.current = false;
+        }
+      }
     },
-    onSuccess: (answer) => {
-      if (mountedRef.current) onAnswerChange(answer);
+    onSuccess: (answer, vars) => {
+      if (
+        !mountedRef.current ||
+        requestSeqRef.current !== vars.seq ||
+        daysRef.current !== vars.days ||
+        blockedRef.current === 'off' ||
+        blockedRef.current === 'noModel'
+      ) {
+        return;
+      }
+      setIsPendingReq(false);
+      setResult({ kind: 'answer', answer });
+      onAnswerChangeRef.current(answer);
     },
-    onError: () => {
-      if (mountedRef.current) onAnswerChange(null);
+    onError: (error, vars) => {
+      if (
+        !mountedRef.current ||
+        requestSeqRef.current !== vars.seq ||
+        daysRef.current !== vars.days ||
+        blockedRef.current === 'off' ||
+        blockedRef.current === 'noModel'
+      ) {
+        return;
+      }
+      setIsPendingReq(false);
+      setResult({ kind: 'error', error });
+      onAnswerChangeRef.current(null);
+    },
+    onSettled: (_data, _error, vars) => {
+      if (inFlightSeqRef.current === vars.seq) {
+        inFlightSeqRef.current = null;
+        inFlightRef.current = false;
+      }
+      if (mountedRef.current && requestSeqRef.current === vars.seq) {
+        setIsPendingReq(false);
+      }
     },
   });
-  if (!status.data) return null;
-  const blocked = askBlocked(status.data, ai.status);
+
+  const handleRetryStatus = () => {
+    if (statusRetryingRef.current || status.isFetching) return;
+    statusRetryingRef.current = true;
+    restoreRetryFocusRef.current = true;
+    const seq = ++statusRetrySeqRef.current;
+    void (async () => {
+      try {
+        await status.refetch();
+      } catch {
+        // TanStack Query records the error state on `status.error`.
+      } finally {
+        if (mountedRef.current && statusRetrySeqRef.current === seq) {
+          statusRetryingRef.current = false;
+        }
+      }
+    })();
+  };
+
+  if (!status.data) {
+    if (status.isError) {
+      const statusError = sanitizeDigestInlineText(errorMessage(status.error)) || common('error');
+      return (
+        <div className="border-t border-border pt-3" data-testid="digest-vy">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            data-testid="digest-status-error"
+          >
+            <span>{statusError}</span>
+            <Button
+              ref={retryButtonRef}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={status.isFetching}
+              disabled={status.isFetching}
+              onClick={handleRetryStatus}
+              data-testid="digest-status-retry"
+            >
+              {common('retry')}
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
   // With AI off the facts above are the whole digest: no button and no message about what is not there.
   if (blocked === 'off' || blocked === 'noModel') return null;
-  const cost = status.data.estimate?.cost ?? null;
-  const tokens = status.data.estimate ? status.data.estimate.inputTokens + status.data.estimate.outputTokens : null;
+
+  const handleRecap = () => {
+    if (
+      !mountedRef.current ||
+      inFlightRef.current ||
+      isPendingReq ||
+      blocked !== null ||
+      isPlaceholderData ||
+      count <= 0
+    ) {
+      return;
+    }
+    inFlightRef.current = true;
+    const seq = ++requestSeqRef.current;
+    inFlightSeqRef.current = seq;
+    setIsPendingReq(true);
+    setResult({ kind: 'idle' });
+    onAnswerChangeRef.current(null);
+    try {
+      recap.mutate({ days, seq });
+    } catch (error) {
+      if (inFlightSeqRef.current === seq) {
+        inFlightSeqRef.current = null;
+        inFlightRef.current = false;
+      }
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setIsPendingReq(false);
+        setResult({ kind: 'error', error });
+        onAnswerChangeRef.current(null);
+      }
+    }
+  };
+
+  const rawCost = typeof status.data.estimate?.cost === 'string' ? status.data.estimate.cost.trim() : '';
+  const cost = rawCost !== '' ? rawCost : null;
+  const rawTokens = status.data.estimate ? status.data.estimate.inputTokens + status.data.estimate.outputTokens : null;
+  const tokens = rawTokens !== null && Number.isFinite(rawTokens) && rawTokens >= 0 ? rawTokens : null;
+  const recapError = result.kind === 'error' ? sanitizeDigestInlineText(errorMessage(result.error)) || common('error') : null;
+
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="digest-vy">
       <div className="flex flex-wrap items-center gap-2">
         <AiActionButton
+          type="button"
           size="sm"
           variant="outline"
           className="max-md:min-h-11"
-          loading={recap.isPending}
-          disabled={recap.isPending}
+          loading={isPendingReq}
+          disabled={isPendingReq || isPlaceholderData}
           blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
           blockedReasonId={blockedId}
-          onClick={() => recap.mutate()}
+          onClick={handleRecap}
           data-testid="digest-recap"
         >
           {t('submit')}
@@ -528,16 +928,28 @@ function VyWords({
         {blocked === null && cost === null && tokens !== null && <span className="text-xs text-muted-foreground">{t('estimateTokens', { tokens: f.number(tokens) })}</span>}
       </div>
       <div aria-live="polite" className="space-y-2">
-        {recap.isPending && <p className="text-xs">{t('running')}</p>}
-        {recap.error && <ErrorText>{errorMessage(recap.error)}</ErrorText>}
-        {recap.data && <DigestResult answer={recap.data} count={count} pageKey={pageKey} />}
+        {isPendingReq && <p className="text-xs">{t('running')}</p>}
+        {recapError !== null && <ErrorText>{recapError}</ErrorText>}
+        {result.kind === 'answer' && (
+          <DigestResult answer={result.answer} count={count} pageKey={pageKey} suppressStale={isPlaceholderData} />
+        )}
       </div>
     </div>
   );
 }
 
 // The answer from the server's answer alone: the sentences with the numbers of the facts they rest on, or "nothing to add", or the fixed words of a failure.
-export function DigestResult({ answer, count, pageKey }: { answer: DigestAnswer; count?: number; pageKey?: string }) {
+export function DigestResult({
+  answer,
+  count,
+  pageKey,
+  suppressStale = false,
+}: {
+  answer: DigestAnswer;
+  count?: number;
+  pageKey?: string;
+  suppressStale?: boolean;
+}) {
   const t = useTranslations('meetings.digest');
   if (answer.state === 'written') {
     return (
@@ -552,7 +964,7 @@ export function DigestResult({ answer, count, pageKey }: { answer: DigestAnswer;
           ))}
         </ol>
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
-        {isDigestAnswerStale(answer, count, pageKey) && (
+        {!suppressStale && isDigestAnswerStale(answer, count, pageKey) && (
           <p className="text-xs text-destructive" role="status" data-testid="digest-stale">
             {t('stale')}
           </p>

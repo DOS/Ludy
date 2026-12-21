@@ -467,8 +467,11 @@ export interface LudyProjectsSchema {
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_link': ProjectsPortalLinkTable;
+  'ludy_projects.portal_messaging_settings': ProjectsPortalMessagingSettingsTable;
+  'ludy_projects.portal_notification': ProjectsPortalNotificationTable;
   'ludy_projects.portal_task': ProjectsPortalTaskTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
+  'ludy_projects.portal_zns_consent': ProjectsPortalZnsConsentTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
@@ -7309,6 +7312,8 @@ export interface KernelTenantTable {
   hr_advance_cap_mode: Generated<string>;
   hr_overtime_annual_cap_hours: Generated<number>;
   projects_goals_enabled: Generated<boolean>;
+  country_code: Generated<string>;
+  localization_pack: Generated<string>;
 }
 
 /** ludy_kernel.today_mail */
@@ -8405,6 +8410,62 @@ export interface ProjectsPortalLinkTable {
   allow_handover_csat: Generated<boolean>;
 }
 
+/** ludy_projects.portal_messaging_settings */
+export interface ProjectsPortalMessagingSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  zns_enabled: Generated<boolean>;
+  zns_channel_connection_id: string | null;
+  zns_deliverable_template_id: string | null;
+  zns_change_order_template_id: string | null;
+  zns_doc_request_template_id: string | null;
+  zns_payment_template_id: string | null;
+  zns_update_template_id: string | null;
+  zns_unit_cost_vnd: Generated<string>;
+  zns_monthly_cap_vnd: Generated<string>;
+  reminder_sweep_enabled: Generated<boolean>;
+  reminder_stale_days: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_notification */
+export interface ProjectsPortalNotificationTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  portal_link_id: string | null;
+  party_id: string | null;
+  target_kind: string;
+  target_id: string;
+  reminder_key: string | null;
+  channel: string;
+  status: Generated<string>;
+  source: Generated<string>;
+  recipient_hash: string;
+  recipient_masked: string;
+  subject: string | null;
+  body_text: string | null;
+  zns_channel_connection_id: string | null;
+  zns_template_id: string | null;
+  zns_params_json: ColumnType<unknown, string | null | undefined, string | null>;
+  month_key: string;
+  cost_vnd: Generated<string>;
+  mail_message_id: string | null;
+  provider_msg_id: string | null;
+  error_code: string | null;
+  pdpl_consent_source: string | null;
+  tainted: Generated<boolean>;
+  created_by: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.portal_task */
 export interface ProjectsPortalTaskTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8437,6 +8498,22 @@ export interface ProjectsPortalUpdateTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   source_meeting_id: string | null;
+}
+
+/** ludy_projects.portal_zns_consent */
+export interface ProjectsPortalZnsConsentTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  phone_hash: string;
+  phone_last3: string;
+  consent_version: string;
+  confirmed_by: string;
+  confirmed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  revoked_by: string | null;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_automation_proposal */

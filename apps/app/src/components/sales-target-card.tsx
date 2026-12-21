@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Monthly and quarterly Sales Revenue Targets card (#9551 Slice 2) mounted inside Sales Reports.
-// Tracks org-wide and per-rep VND quotas against actual won deals and open pipeline.
+// Tracks org-wide and per-rep base-currency quotas against actual won deals and open pipeline.
 // Uses exact decimal strings from the server; works 100% with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -59,7 +59,7 @@ export function formatTargetPeriodLabel(kind: SalesTargetPeriodKind, periodStart
   return `Q${quarter}/${year}`;
 }
 
-/** Normalizes user-typed VND input via parseMoneyInput() into a non-negative decimal string matching numeric(18,2), or null when invalid. */
+/** Normalizes user-typed amount input via parseMoneyInput() into a non-negative decimal string matching numeric(18,2), or null when invalid. */
 export function parseTargetAmountInput(raw: string): string | null {
   const canonical = parseMoneyInput(raw);
   if (canonical === null) return null;
@@ -183,12 +183,12 @@ function SalesTargetForm({
 
         <div className="space-y-1">
           <Label htmlFor="sales-target-amount" className="text-xs text-subtle-foreground">
-            {t('amountLabel')}
+            {t('amountLabel', { currency: progress.currency })}
           </Label>
           <Input
             id="sales-target-amount"
             inputMode="decimal"
-            placeholder={t('amountPlaceholder')}
+            placeholder={progress.currency === 'VND' ? t('amountPlaceholder') : '50000'}
             value={amountInput}
             aria-invalid={amountInput !== '' && parsedAmount === null}
             onChange={(e) => setAmountInput(e.target.value)}
@@ -255,7 +255,7 @@ function OrgTargetSummary({
         <StatCard
           density="compact"
           label={t('orgTarget')}
-          value={row.targetAmount !== null ? <MoneyText>{f.money(row.targetAmount)}</MoneyText> : t('notSet')}
+          value={row.targetAmount !== null ? <MoneyText>{f.money(row.targetAmount, row.currency)}</MoneyText> : t('notSet')}
           hint={
             row.attainmentPct !== null
               ? t('attainmentPct', { pct: row.attainmentPct })
@@ -265,19 +265,19 @@ function OrgTargetSummary({
         <StatCard
           density="compact"
           label={t('actualWon')}
-          value={<MoneyText>{f.money(row.actualWonAmount)}</MoneyText>}
+          value={<MoneyText>{f.money(row.actualWonAmount, row.currency)}</MoneyText>}
           hint={t('dealCount', { count: row.wonCount })}
         />
         <StatCard
           density="compact"
           label={t('openPipeline')}
-          value={<MoneyText>{f.money(row.openPipelineAmount)}</MoneyText>}
+          value={<MoneyText>{f.money(row.openPipelineAmount, row.currency)}</MoneyText>}
           hint={t('dealCount', { count: row.openCount })}
         />
         <StatCard
           density="compact"
           label={t('remaining')}
-          value={row.remainingAmount !== null ? <MoneyText>{f.money(row.remainingAmount)}</MoneyText> : t('dash')}
+          value={row.remainingAmount !== null ? <MoneyText>{f.money(row.remainingAmount, row.currency)}</MoneyText> : t('dash')}
         />
       </StatStrip>
 
@@ -470,6 +470,16 @@ export function SalesTargetCard() {
 
           {removeTarget.error != null && <ErrorText>{errorMessage(removeTarget.error)}</ErrorText>}
 
+          {(progress.otherCurrencyCount ?? 0) > 0 && (
+            <p data-testid="sales-target-other-currency-notice" role="status" className="text-xs text-muted-foreground">
+              {t('otherCurrencyNotice', {
+                currency: progress.currency,
+                count: progress.otherCurrencyCount ?? 0,
+                currencies: (progress.otherCurrencies ?? []).join(', '),
+              })}
+            </p>
+          )}
+
           <OrgTargetSummary
             row={progress.org}
             canManage={canManage}
@@ -504,10 +514,10 @@ export function SalesTargetCard() {
                     <TableRow key={m.targetId ?? m.userId ?? 'member'} data-testid="sales-target-member-row">
                       <TableCell className="text-sm font-medium text-foreground">{m.memberName ?? t('dash')}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">
-                        {m.targetAmount !== null ? f.money(m.targetAmount) : t('dash')}
+                        {m.targetAmount !== null ? f.money(m.targetAmount, m.currency) : t('dash')}
                       </TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.actualWonAmount)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.openPipelineAmount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.actualWonAmount, m.currency)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.openPipelineAmount, m.currency)}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">
                         <Badge variant={attainmentBadgeVariant(m.attainmentPct)}>
                           {m.attainmentPct !== null ? t('attainmentPct', { pct: m.attainmentPct }) : t('dash')}

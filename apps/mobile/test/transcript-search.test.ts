@@ -2,6 +2,8 @@
 // Hardening unit tests for mobile transcript search, speaker aggregation, match navigation,
 // and Zalo/Email quote formatting/copying (issue #10664).
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { SharePort } from '../src/platform/share.ts';
 import {
@@ -348,5 +350,51 @@ describe('transcript-search hardening: quote timestamp cap, bidi/surrogate sanit
       shareText: async () => 'copied' as unknown as 'shared',
     } as unknown as SharePort;
     expect(await copyOrShareQuoteText('Xin chào', bogusPort)).toBe('unavailable');
+  });
+});
+
+describe('transcript-search Hermes regex safety & Unicode word scanner (#11151)', () => {
+  it('contains zero ES2018 Unicode property escapes and zero regex lookbehinds in transcript-search.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'transcript-search.ts'),
+      'utf8',
+    );
+    expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+    expect(src).not.toMatch(/\\[pP]\{/);
+    expect(src).not.toMatch(/\(\?<[=!]/);
+    expect(src).not.toMatch(/[\u2014\u2013]/);
+  });
+
+  it('tokenizes and highlights Vietnamese NFC/NFD, đ/Đ, digits, emojis, and long lines in O(n)', () => {
+    const emojiLine = '😀 Báo giá đơn hàng 24/7 diện tích 50m² năm 2026 🎉'.normalize('NFD');
+    expect(foldSegmentWords(emojiLine)).toEqual([
+      'bao',
+      'gia',
+      'don',
+      'hang',
+      '24',
+      '7',
+      'dien',
+      'tich',
+      '50m²',
+      'nam',
+      '2026',
+    ]);
+
+    const parts = markTranscriptMatches(emojiLine, 'don 2026');
+    expect(parts.filter((p) => p.mark).map((p) => p.text.normalize('NFC'))).toEqual(['đơn', '2026']);
+    expect(parts.map((p) => p.text).join('')).toBe(emojiLine);
+
+    // Lone combining marks without a leading letter/number are not treated as words
+    expect(parseSearchTerms('\u0301\u0302 \u0323')).toEqual([]);
+    expect(foldSegmentWords('\u0301\u0302 báo')).toEqual(['bao']);
+
+    // Linear-time stress check on a 4000-character Vietnamese transcript line
+    const longLine = 'Báo giá hợp đồng người phụ trách '.repeat(120).normalize('NFD');
+    const start = performance.now();
+    expect(textMatchesQuery(longLine, 'bao gia hop dong')).toBe(true);
+    const marked = markTranscriptMatches(longLine, 'bao');
+    expect(marked.some((p) => p.mark)).toBe(true);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });

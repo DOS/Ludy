@@ -16,8 +16,8 @@ import { NewPartyGroup } from './deal-party-new.tsx';
 import { ErrorText, Field, focusFirstInvalid, useFieldErrors } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { dealFormValues, type DealFormEdits } from '../lib/deal-form-values.ts';
-import { normalizeAmount } from '../lib/vouchers.ts';
 
 export const refreshDeals = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.list.key() });
@@ -215,6 +215,11 @@ export function DealForm({
   stages?: readonly PipelineStage[] | undefined;
 }) {
   const t = useTranslations('deals');
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: deal === null,
+  });
+  const amountCurrency = deal?.currency ?? orgQuery.data?.baseCurrency ?? 'VND';
   const [edits, setEdits] = useState<DealFormEdits>({});
   const openStages = (stages ?? []).filter((s) => s.kind === 'open');
   const [pickedStageId, setPickedStageId] = useState<string | null>(() => initialStageId);
@@ -246,7 +251,7 @@ export function DealForm({
     if (field === 'title') return title.trim() ? null : t('form.titleRequired');
     if (field === 'party') return party ? null : t('form.partyRequired');
     if (field === 'referredBy') return referredBy && party && referredBy.id === party.id ? t('form.referrerSameAsCustomer') : null;
-    return zDealAmount.safeParse(normalizeAmount(amount || '0')).success ? null : t('form.amountInvalid');
+    return zDealAmount.safeParse(parseDealAmountInput(amount)).success ? null : t('form.amountInvalid');
   });
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -261,7 +266,7 @@ export function DealForm({
     const base = {
       partyId: party.id,
       title: title.trim(),
-      amount: normalizeAmount(amount || '0'),
+      amount: parseDealAmountInput(amount),
       expectedClose: expectedClose || null,
       referredByPartyId: referredBy?.id ?? null,
     };
@@ -298,8 +303,8 @@ export function DealForm({
           />
         )}
       </Field>
-      <Field label={t('form.amount')} hint={t('form.amountHint')} error={fields.of('amount')}>
-        {(c) => <AmountInput {...c} value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}
+      <Field label={t('form.amountWithCurrency', { currency: amountCurrency })} hint={t('form.amountHint')} error={fields.of('amount')}>
+        {(c) => <AmountInput {...c} inputMode="decimal" value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}
       </Field>
       <Field label={t('form.expectedClose')}>{(c) => <DateInput {...c} value={expectedClose} onChange={setExpectedClose} />}</Field>
       {!deal && openStages.length > 0 && (

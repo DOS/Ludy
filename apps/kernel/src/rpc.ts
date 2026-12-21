@@ -1,5 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
+import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult, type TaxAuditDossierExportOut, type TaxAuditDossierPreviewOut, type TbSupportingRollForwardOut } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -31,8 +31,10 @@ import {
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
   buildDeterministicStarterVariables,
+  getVnSmeStarterTemplate,
   neutralizeContractInputText,
   renderStarterContractPdf,
+  renderVnSmeStarterPdf,
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
@@ -73,7 +75,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -158,7 +160,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -442,6 +444,11 @@ import {
   prepareProjectChangeOrderDraft,
   projectChangeOrderDraftAi,
 } from './project-change-order-draft-ai.ts';
+import {
+  prepareProjectWorkOrderAuditSubmission,
+  prepareProjectWorkOrderDraftBrief,
+  projectWorkOrderAuditAi,
+} from './project-work-order-audit-ai.ts';
 import { prepareProjectCrmKickoffPlan, projectCrmKickoffAi } from './project-crm-kickoff-ai.ts';
 import {
   prepareProjectMessengerThreadActions,
@@ -555,7 +562,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -571,7 +578,10 @@ import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calen
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
+import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
+import { explainTaxDossierReadiness, taxDossierReadinessAi } from './finance-tax-dossier-ai.ts';
 import { explainWorkingCapital, workingCapitalCommentaryAi } from './finance-working-capital-ai.ts';
+import { explainInventoryHealth, inventoryHealthCommentaryAi } from './finance-inventory-health-ai.ts';
 import { explainStatementVariance, statementVarianceAi } from './finance-statement-variance-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
@@ -1451,10 +1461,30 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const financeCitEvidenceSummaryAi = citEvidenceSummaryAi(
+    conversationReader?.citEvidenceSummary
+      ? { citEvidenceSummary: conversationReader.citEvidenceSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeTaxDossierReadinessAi = taxDossierReadinessAi(
+    conversationReader?.taxDossierReadiness
+      ? { taxDossierReadiness: conversationReader.taxDossierReadiness.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const financeWorkingCapitalAi = workingCapitalCommentaryAi(
     conversationReader?.workingCapitalCommentary
       ? {
           workingCapitalCommentary: conversationReader.workingCapitalCommentary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const financeInventoryHealthAi = inventoryHealthCommentaryAi(
+    conversationReader?.inventoryHealthCommentary
+      ? {
+          inventoryHealthCommentary: conversationReader.inventoryHealthCommentary.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -2200,6 +2230,26 @@ export function createRpcHandler(
       ? {
           projectChangeOrderDraft:
             conversationReader.projectChangeOrderDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectWorkOrderAuditCoworker = projectWorkOrderAuditAi(
+    conversationReader?.projectWorkOrderBriefDraft ||
+    conversationReader?.projectWorkOrderSubmissionAudit
+      ? {
+          ...(conversationReader.projectWorkOrderBriefDraft
+            ? {
+                projectWorkOrderBriefDraft:
+                  conversationReader.projectWorkOrderBriefDraft.bind(conversationReader),
+              }
+            : {}),
+          ...(conversationReader.projectWorkOrderSubmissionAudit
+            ? {
+                projectWorkOrderSubmissionAudit:
+                  conversationReader.projectWorkOrderSubmissionAudit.bind(conversationReader),
+              }
+            : {}),
         }
       : null,
     suggestionBudget(),
@@ -3215,12 +3265,19 @@ export function createRpcHandler(
       create: os.org.create.handler(({ context, input }) =>
         guard(async () => {
           const actor = actorOf(context.user);
-          const created = await createOrg(runtime, actor, input.name, input.idempotencyKey, input.kind);
+          const created = await createOrg(runtime, actor, input.name, input.idempotencyKey, input.kind, {
+            countryCode: input.countryCode,
+            localizationPack: input.localizationPack,
+            baseCurrency: input.baseCurrency,
+          });
           await maybeEnqueueWelcomeMail(runtime, actor, created.orgId, input.kind ?? null, context.acceptLanguage);
           return created;
         }),
       ),
       get: os.org.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.get', {}, { actor, orgId }))),
+      setLocale: os.org.setLocale.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_locale', input, { actor, orgId })),
+      ),
       apps: os.org.apps.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.apps', {}, { actor, orgId }))),
       setApp: os.org.setApp.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_app', input, { actor, orgId }))),
       // The org's overview (#1249): the figures the multi-client home screen reads for each org, for this one.
@@ -8928,6 +8985,29 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeInventoryHealth: {
+      workbench: os.financeInventoryHealth.workbench.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<FinanceInventoryHealthOut>('finance.inventory_health.workbench', input, { actor, orgId }),
+        ),
+      ),
+      commentary: os.financeInventoryHealth.commentary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, asOf, legalEntityId, lang } = input;
+          const workbench = await runtime.query<FinanceInventoryHealthOut>(
+            'finance.inventory_health.workbench',
+            {
+              ...(period !== undefined ? { period } : {}),
+              ...(asOf !== undefined ? { asOf } : {}),
+              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeInventoryHealthAi);
+          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+        }),
+      ),
+    },
     financeMonthEnd: {
       crossAudit: os.financeMonthEnd.crossAudit.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
@@ -8970,6 +9050,237 @@ export function createRpcHandler(
             actor.userId,
             month,
             scan,
+            lang ?? 'vi',
+          );
+        }),
+      ),
+      citEvidenceChecklist: os.financeMonthEnd.citEvidenceChecklist.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<CitEvidenceChecklistResult>('finance.cit_evidence.period', input, { actor, orgId }),
+        ),
+      ),
+      citEvidenceSummary: os.financeMonthEnd.citEvidenceSummary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { month, legalEntityId, lang } = input;
+          const checklist = await runtime.query<CitEvidenceChecklistResult>(
+            'finance.cit_evidence.period',
+            { month, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeCitEvidenceSummaryAi);
+          return explainCitEvidenceSummary(
+            ai,
+            orgId,
+            checklist.legalEntityId,
+            actor.userId,
+            month,
+            checklist,
+            lang ?? 'vi',
+          );
+        }),
+      ),
+      tbSupportingRollForward: os.financeMonthEnd.tbSupportingRollForward.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TbSupportingRollForwardOut>('finance.tb_supporting.period', input, { actor, orgId }),
+        ),
+      ),
+      taxAuditDossierPreview: os.financeMonthEnd.taxAuditDossierPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TaxAuditDossierPreviewOut>('finance.tax_audit_dossier.preview', input, { actor, orgId }),
+        ),
+      ),
+      taxAuditDossierExport: os.financeMonthEnd.taxAuditDossierExport.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          if (input.includeOriginalFiles !== true) {
+            return runtime.execute<TaxAuditDossierExportOut>('finance.tax_audit_dossier.export', input, { actor, orgId });
+          }
+          const origMeta = await runtime.query<TaxAuditDossierOriginalFilesMeta>(
+            'finance.tax_audit_dossier.original_files',
+            {
+              scope: input.scope,
+              period: input.period,
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          const verifiedFiles: DossierOriginalInvoiceFile[] = [];
+          let skippedCount = 0;
+          let usedBytes = 0;
+          if (!store || origMeta.candidates.length === 0) {
+            skippedCount = origMeta.candidates.length;
+          } else {
+            const prefiltered: TaxAuditDossierOriginalFilesMeta['candidates'][number][] = [];
+            for (const candidate of origMeta.candidates) {
+              if (
+                !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
+                !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
+                candidate.sizeBytes <= 0 ||
+                candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES
+              ) {
+                skippedCount += 1;
+                continue;
+              }
+              prefiltered.push(candidate);
+            }
+
+            if (prefiltered.length > 0) {
+              // Single batched RLS-scoped metadata verification query (chunked at max entry limit for safety)
+              // instead of up to 2,000 sequential per-file transactions.
+              const uniqueFileIds = [...new Set(prefiltered.map((c) => c.fileId))];
+              const verifiedMetaById = new Map<string, TaxAuditDossierVerifiedFileMeta>();
+              const VERIFY_BATCH_SIZE = 1_000;
+              for (let start = 0; start < uniqueFileIds.length; start += VERIFY_BATCH_SIZE) {
+                const chunk = uniqueFileIds.slice(start, start + VERIFY_BATCH_SIZE);
+                try {
+                  const verifiedBatch = await runtime.query<TaxAuditDossierOriginalFilesMeta>(
+                    'finance.tax_audit_dossier.original_files',
+                    {
+                      scope: input.scope,
+                      period: input.period,
+                      legalEntityId: origMeta.legalEntityId,
+                      verifyFileIds: chunk,
+                    },
+                    { actor, orgId },
+                  );
+                  for (const row of verifiedBatch.verifiedFiles ?? []) {
+                    verifiedMetaById.set(row.id.toLowerCase(), row);
+                  }
+                } catch {
+                  // Fail closed for this chunk: candidates missing from verifiedMetaById are skipped below.
+                }
+              }
+
+              const eligible: Array<{
+                candidate: TaxAuditDossierOriginalFilesMeta['candidates'][number];
+                file: TaxAuditDossierVerifiedFileMeta;
+              }> = [];
+              for (const candidate of prefiltered) {
+                const file = verifiedMetaById.get(candidate.fileId.toLowerCase());
+                if (
+                  !file ||
+                  file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
+                  !isAllowedTaxDossierOriginalFileSource(file.source) ||
+                  !isAllowedTaxDossierOriginalContentType(file.content_type) ||
+                  file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
+                  file.storage_key !== candidate.storageKey ||
+                  file.generation !== candidate.generation ||
+                  Number(file.size_bytes) !== candidate.sizeBytes
+                ) {
+                  skippedCount += 1;
+                  continue;
+                }
+                eligible.push({ candidate, file });
+              }
+
+              // Read verified blobs with bounded concurrency (8), stopping immediately at entry/byte cap.
+              const ORIGINAL_READ_CONCURRENCY = 8;
+              let idx = 0;
+              while (idx < eligible.length) {
+                const remainingCount = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES - verifiedFiles.length;
+                if (remainingCount <= 0 || usedBytes >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                  skippedCount += eligible.length - idx;
+                  break;
+                }
+                const batch: typeof eligible = [];
+                let batchPlannedBytes = 0;
+                const remainingBytes = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES - usedBytes;
+                while (
+                  idx < eligible.length &&
+                  batch.length < ORIGINAL_READ_CONCURRENCY &&
+                  batch.length < remainingCount
+                ) {
+                  const item = eligible[idx]!;
+                  if (usedBytes + item.candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                    skippedCount += 1;
+                    idx += 1;
+                    continue;
+                  }
+                  if (batch.length > 0 && batchPlannedBytes + item.candidate.sizeBytes > remainingBytes) {
+                    break;
+                  }
+                  batch.push(item);
+                  batchPlannedBytes += item.candidate.sizeBytes;
+                  idx += 1;
+                }
+                if (batch.length === 0) break;
+
+                const results = await Promise.all(
+                  batch.map(async ({ candidate, file }) => {
+                    try {
+                      const bytes = await readVerified(
+                        store,
+                        {
+                          key: file.storage_key,
+                          generation: file.generation,
+                          sha256: file.sha256.toLowerCase(),
+                        },
+                        TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
+                      );
+                      return { ok: true as const, candidate, file, bytes };
+                    } catch {
+                      return { ok: false as const };
+                    }
+                  }),
+                );
+
+                for (const res of results) {
+                  if (!res.ok) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  if (
+                    verifiedFiles.length >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES ||
+                    usedBytes + res.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
+                  ) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  usedBytes += res.bytes.byteLength;
+                  verifiedFiles.push({
+                    documentId: res.candidate.documentId,
+                    fileId: res.candidate.fileId,
+                    periodYm: res.candidate.periodYm,
+                    direction: res.candidate.direction,
+                    invoiceSeries: res.candidate.invoiceSeries,
+                    invoiceNumber: res.candidate.invoiceNumber,
+                    filename: res.candidate.filename,
+                    contentType: res.file.content_type,
+                    sha256: res.file.sha256.toLowerCase(),
+                    bytes: res.bytes,
+                  });
+                }
+              }
+            }
+          }
+          return withTaxAuditDossierOriginalFiles(
+            {
+              orgId,
+              legalEntityId: origMeta.legalEntityId,
+              userId: actor.userId,
+              scope: input.scope,
+              period: input.period,
+              files: verifiedFiles,
+              skippedCount,
+            },
+            () => runtime.execute<TaxAuditDossierExportOut>('finance.tax_audit_dossier.export', input, { actor, orgId }),
+          );
+        }),
+      ),
+      taxAuditDossierReadiness: os.financeMonthEnd.taxAuditDossierReadiness.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { scope, period, legalEntityId, lang } = input;
+          const preview = await runtime.query<TaxAuditDossierPreviewOut>(
+            'finance.tax_audit_dossier.preview',
+            { scope, period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxDossierReadinessAi);
+          return explainTaxDossierReadiness(
+            ai,
+            orgId,
+            preview.legalEntityId,
+            actor.userId,
+            preview,
             lang ?? 'vi',
           );
         }),
@@ -14878,6 +15189,29 @@ export function createRpcHandler(
           list: os.projects.portal.csat.list.handler(projectsQuery('projects.portal.csat.list')),
           resolve: os.projects.portal.csat.resolve.handler(projectsCommand('projects.portal.csat.resolve')),
         },
+        messagingSettings: {
+          get: os.projects.portal.messagingSettings.get.handler(projectsQuery('projects.portal.messaging_settings.get')),
+          set: os.projects.portal.messagingSettings.set.handler(projectsCommand('projects.portal.messaging_settings.set')),
+        },
+        znsConsent: {
+          confirm: os.projects.portal.znsConsent.confirm.handler(projectsCommand('projects.portal.zns_consent.confirm')),
+          revoke: os.projects.portal.znsConsent.revoke.handler(projectsCommand('projects.portal.zns_consent.revoke')),
+        },
+        notifications: {
+          recipients: os.projects.portal.notifications.recipients.handler(
+            projectsQuery('projects.portal.notification.recipients'),
+          ),
+          list: os.projects.portal.notifications.list.handler(projectsQuery('projects.portal.notification.list')),
+          createAndSend: os.projects.portal.notifications.createAndSend.handler(
+            projectsCommand('projects.portal.notification.create_and_send'),
+          ),
+          approveSend: os.projects.portal.notifications.approveSend.handler(
+            projectsCommand('projects.portal.notification.approve_send'),
+          ),
+          dismiss: os.projects.portal.notifications.dismiss.handler(
+            projectsCommand('projects.portal.notification.dismiss'),
+          ),
+        },
         vyCashCsatDraft: os.projects.portal.vyCashCsatDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectPortalCashCsatVySource>(
@@ -15152,6 +15486,38 @@ export function createRpcHandler(
           projectsCommand('projects.work_order.request_revision'),
         ),
         accept: os.projects.workOrders.accept.handler(projectsCommand('projects.work_order.accept')),
+        draftBrief: os.projects.workOrders.draftBrief.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectWorkOrderDraftBriefSource>(
+              'projects.work_order.draft_brief_source',
+              input,
+              { actor, orgId },
+            );
+            return prepareProjectWorkOrderDraftBrief(
+              projectWorkOrderAuditCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        auditSubmission: os.projects.workOrders.auditSubmission.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectWorkOrderAuditSubmissionSource>(
+              'projects.work_order.audit_submission_source',
+              input,
+              { actor, orgId },
+            );
+            return prepareProjectWorkOrderAuditSubmission(
+              projectWorkOrderAuditCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
       },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
@@ -15956,6 +16322,90 @@ export function createRpcHandler(
               pageCount: rendered.pageCount,
               ...(envelopeId ? { envelopeId } : {}),
             };
+          }),
+        ),
+        list_starters: os.sign.template.list_starters.handler(signQuery('sign.template.list_starters')),
+        install_starter: os.sign.template.install_starter.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            const org = await runtime.query<{
+              name: string;
+              role: string;
+              taxCode: string | null;
+              address: string | null;
+              members?: Array<{ userId: string; displayName: string | null; role: string }>;
+            }>('kernel.org.get', {}, { actor, orgId });
+
+            if (org.role !== 'owner' && org.role !== 'admin' && org.role !== 'member') {
+              throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
+            }
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+            }
+
+            const callerMember = org.members?.find((m) => m.userId === actor.userId);
+            const ownerMember = org.members?.find((m) => m.role === 'owner');
+            const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
+            const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+
+            const starterDef = getVnSmeStarterTemplate(input.key);
+            const allowedKeys = new Set(starterDef.variables.map((v) => v.key));
+            const defaultCandidateVars: Record<string, string> = {
+              ...(org.name ? { ten_ben_a: org.name.slice(0, 1000) } : {}),
+              ...(org.taxCode ? { mst_ben_a: org.taxCode.slice(0, 1000) } : {}),
+              ...(org.address ? { dia_chi_ben_a: org.address.slice(0, 1000) } : {}),
+              ...(orgRepresentative ? { dai_dien_ben_a: orgRepresentative.slice(0, 1000) } : {}),
+              ngay_hieu_luc: todayIso,
+              ngay_nghiem_thu: todayIso,
+              ngay_thanh_ly: todayIso,
+              ...input.variableValues,
+            };
+            const mergedVariables: Record<string, string> = {};
+            for (const [k, v] of Object.entries(defaultCandidateVars)) {
+              if (allowedKeys.has(k)) {
+                mergedVariables[k] = v;
+              }
+            }
+
+            const rendered = renderVnSmeStarterPdf(input.key, mergedVariables, { title: input.title });
+            const storageKey = fileKey(orgId, rendered.sha256);
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
+            const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: rendered.filename,
+                contentType: 'application/pdf',
+                sizeBytes: rendered.bytes.byteLength,
+                sha256: rendered.sha256,
+                storageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            return runtime.execute(
+              'sign.template.install_starter',
+              {
+                key: input.key,
+                sourceFileId: ingested.fileId,
+                ...(input.title ? { title: input.title } : {}),
+                variableValues: mergedVariables,
+                ...(input.status ? { status: input.status } : {}),
+              },
+              {
+                actor,
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
           }),
         ),
         list: os.sign.template.list.handler(signQuery('sign.template.list')),

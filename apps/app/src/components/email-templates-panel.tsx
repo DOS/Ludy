@@ -19,6 +19,7 @@ import {
   type EmailTemplateLocale,
   type EmailTemplateSlot,
   type EmailTemplateSummary,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -34,15 +35,34 @@ import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { resolveEmailDefaultPack } from '../lib/email-defaults.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 const refreshTemplates = () => queryClient.invalidateQueries({ queryKey: orpc.email.templates.key() });
 
-const DEFAULT_NEW_BLOCKS: EmailBlock[] = [
+const DEFAULT_NEW_BLOCKS_VI: EmailBlock[] = [
   { type: 'heading', level: 2, text: 'Tiêu đề thông báo cho {{org_name}}' },
   { type: 'text', text: 'Nội dung thư gửi từ {{brand_name}}.' },
 ];
+
+const DEFAULT_NEW_BLOCKS_EN: EmailBlock[] = [
+  { type: 'heading', level: 2, text: 'Update from {{org_name}}' },
+  { type: 'text', text: 'Message sent via {{brand_name}}.' },
+];
+
+function defaultNewTemplateContent(locale: EmailTemplateLocale): { subject: string; blocks: EmailBlock[] } {
+  if (locale === 'en') {
+    return {
+      subject: 'Invitation to join {{org_name}} on {{brand_name}}',
+      blocks: DEFAULT_NEW_BLOCKS_EN.map((block) => ({ ...block })),
+    };
+  }
+  return {
+    subject: 'Lời mời tham gia {{org_name}} trên {{brand_name}}',
+    blocks: DEFAULT_NEW_BLOCKS_VI.map((block) => ({ ...block })),
+  };
+}
 
 type StarterCategoryFilter = 'all' | EmailStarterTemplateCategory;
 
@@ -56,15 +76,20 @@ function serializeTemplateSnapshot(input: {
   return JSON.stringify(input);
 }
 
-export function EmailTemplatesPanel() {
+export function EmailTemplatesPanel({
+  localizationPack,
+}: {
+  localizationPack?: LocalizationPack | undefined;
+} = {}) {
   const t = useTranslations('email.templates');
   const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
   const appLocale: EmailTemplateLocale = useLocale() === 'en' ? 'en' : 'vi';
+  const effectivePack = resolveEmailDefaultPack(localizationPack);
 
   const list = useQuery(orpc.email.templates.queryOptions());
   const [starterLocaleOverride, setStarterLocaleOverride] = useState<EmailTemplateLocale | null>(null);
-  const starterLocale: EmailTemplateLocale = starterLocaleOverride ?? appLocale;
+  const starterLocale: EmailTemplateLocale = starterLocaleOverride ?? (effectivePack === 'global' ? 'en' : appLocale);
   const [starterCategory, setStarterCategory] = useState<StarterCategoryFilter>('all');
   const starters = useQuery(orpc.email.templateStarters.queryOptions({ input: { locale: starterLocale } }));
 
@@ -74,11 +99,13 @@ export function EmailTemplatesPanel() {
   const [transactionalMode, setTransactionalMode] = useState<'slot' | 'api'>('slot');
   const [slot, setSlot] = useState<EmailTemplateSlot>('kernel.member.invite');
   const [apiSlug, setApiSlug] = useState('');
-  const [locale, setLocale] = useState<EmailTemplateLocale>('vi');
+  const initialTemplateLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : appLocale;
+  const initialTemplateDefaults = defaultNewTemplateContent(initialTemplateLocale);
+  const [locale, setLocale] = useState<EmailTemplateLocale>(initialTemplateLocale);
   const [name, setName] = useState('');
-  const [subject, setSubject] = useState('Lời mời tham gia {{org_name}} trên {{brand_name}}');
+  const [subject, setSubject] = useState(initialTemplateDefaults.subject);
   const [preheader, setPreheader] = useState('');
-  const [blocks, setBlocks] = useState<EmailBlock[]>(DEFAULT_NEW_BLOCKS);
+  const [blocks, setBlocks] = useState<EmailBlock[]>(() => initialTemplateDefaults.blocks);
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [builtinSearch, setBuiltinSearch] = useState('');
 
@@ -267,16 +294,18 @@ export function EmailTemplatesPanel() {
   };
 
   const startNewTemplate = () => {
+    const initialLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : appLocale;
+    const defaults = defaultNewTemplateContent(initialLocale);
     setEditingId(null);
     setKind('transactional');
     setTransactionalMode('slot');
     setSlot('kernel.member.invite');
     setApiSlug('');
-    setLocale(appLocale);
+    setLocale(initialLocale);
     setName('');
-    setSubject('Lời mời tham gia {{org_name}} trên {{brand_name}}');
+    setSubject(defaults.subject);
     setPreheader('');
-    setBlocks([...DEFAULT_NEW_BLOCKS]);
+    setBlocks(defaults.blocks);
     setSavedSnapshot(null);
     resetComposerPreview();
     setEditorOpen(true);
@@ -739,6 +768,7 @@ export function EmailTemplatesPanel() {
               <EmailBlockComposer
                 kind={kind}
                 locale={locale}
+                localizationPack={effectivePack}
                 subject={subject}
                 preheader={preheader}
                 blocks={blocks}
@@ -855,6 +885,7 @@ export function EmailTemplatesPanel() {
               <EmailSafeBlockPreview
                 kind="campaign"
                 locale={previewStarter.locale}
+                localizationPack={effectivePack}
                 subject={previewStarter.subject}
                 preheader={previewStarter.preheader}
                 blocks={previewStarter.blocks}

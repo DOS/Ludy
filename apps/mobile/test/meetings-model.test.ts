@@ -169,7 +169,7 @@ function makeActionItem(overrides: Partial<MeetingActionItem> = {}): MeetingActi
 
 describe('meetings list helpers and URLs', () => {
   it('normalizes search queries and builds keyset cursor inputs safely', () => {
-    expect(normalizeMeetingSearchQuery('  \u0000Họp   tuần\u0000 ')).toBe('Họp   tuần');
+    expect(normalizeMeetingSearchQuery('  \u0000Họp   tuần\u0000 ')).toBe('Họp tuần');
     expect(buildMeetingListInput()).toEqual({ limit: 20 });
     expect(buildMeetingListInput({ search: '  bán hàng  ', limit: 15 })).toEqual({
       limit: 15,

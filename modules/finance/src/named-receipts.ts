@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT, money, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { extractLdyInvoiceTags, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
 import { voucherActiveAsOfSql } from './fx-settlement.ts';
@@ -49,6 +50,7 @@ async function allocatedVoucherRows(
   ctx: QueryContext,
   ids: readonly string[],
   direction: 'sale' | 'purchase',
+  bookCurrency: string,
   beforeEntryDate?: string,
 ): Promise<Array<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>> {
   const isSale = direction === 'sale';
@@ -66,7 +68,7 @@ async function allocatedVoucherRows(
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.id = ANY(${sql.val(ids)}::uuid[])
          AND d.direction = ${direction}
-         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}
          AND d.total > 0
     ),
     party_groups AS MATERIALIZED (
@@ -120,7 +122,7 @@ async function allocatedVoucherRows(
         ON td.legal_entity_id = av.legal_entity_id
        AND td.party_group_id = av.party_group_id
        AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
-     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'
+     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}([.][0-9]{1,4})?$'
     UNION ALL
     -- Proposal-backed net-of-fee bank settlements (#10432): q.payload.feeSettlement names the settled invoice.
     SELECT td.id::text AS document_id,
@@ -139,7 +141,7 @@ async function allocatedVoucherRows(
         ON q.org_id = cv.org_id
        AND q.id = cv.proposal_id
        AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
-       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
+       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}([.][0-9]{1,4})?$'
       JOIN target_docs td
         ON td.legal_entity_id = gp.legal_entity_id
        AND td.party_group_id = gp.party_group_id
@@ -163,8 +165,9 @@ async function allocatedVoucherRows(
 export async function namedPaymentsByDocument(ctx: QueryContext, documentIds: readonly string[], beforeEntryDate?: string): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (documentIds.length === 0) return out;
+  const bookCurrency = await orgBookCurrency(ctx);
   const ids = [...new Set(documentIds.map((id) => id.toLowerCase()))];
-  const rows = await allocatedVoucherRows(ctx, ids, 'purchase', beforeEntryDate);
+  const rows = await allocatedVoucherRows(ctx, ids, 'purchase', bookCurrency, beforeEntryDate);
   const sums = new Map<string, DecimalValue>();
   const totals = new Map<string, DecimalValue>();
   for (const r of rows) {
@@ -186,8 +189,9 @@ export async function namedPaymentsByDocument(ctx: QueryContext, documentIds: re
 export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: readonly string[], beforeEntryDate?: string): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (documentIds.length === 0) return out;
+  const bookCurrency = await orgBookCurrency(ctx);
   const ids = [...new Set(documentIds.map((id) => id.toLowerCase()))];
-  const allocationRows = await allocatedVoucherRows(ctx, ids, 'sale', beforeEntryDate);
+  const allocationRows = await allocatedVoucherRows(ctx, ids, 'sale', bookCurrency, beforeEntryDate);
   const { rows: proposalRows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
     WITH target_docs AS MATERIALIZED (
       SELECT d.id,
@@ -201,7 +205,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.id = ANY(${sql.val(ids)}::uuid[])
          AND d.direction = 'sale'
-         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}
          AND d.total > 0
     ),
     party_groups AS MATERIALIZED (
@@ -285,7 +289,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.id = ANY(${sql.val(ids)}::uuid[])
          AND d.direction = 'sale'
-         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}
          AND d.total > 0
     ),
     party_groups AS MATERIALIZED (
@@ -454,7 +458,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
          AND d.legal_entity_id = gp.legal_entity_id
          AND d.party_id = gp.party_id
          AND d.direction = 'sale'
-         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}
          AND d.total > 0
          AND NOT EXISTS (
            SELECT 1 FROM ludy_finance.purchase_document_void v

@@ -321,9 +321,14 @@ export function formatBranchDecimalHours(raw: string | null | undefined, locale:
   return formatted.length > 0 ? formatted : '0';
 }
 
-export function formatBranchLaborVnd(raw: string | null | undefined, locale: Locale): string {
-  const formatted = formatMoney(raw, 'VND', locale);
-  return formatted.length > 0 ? formatted : formatMoney('0', 'VND', locale);
+export function formatBranchLaborVnd(
+  raw: string | null | undefined,
+  locale: Locale,
+  currency = 'VND',
+): string {
+  const code = currency.trim().toUpperCase() || 'VND';
+  const formatted = formatMoney(raw, code, locale);
+  return formatted.length > 0 ? formatted : formatMoney('0', code, locale);
 }
 
 export function branchCoverageTone(params: {

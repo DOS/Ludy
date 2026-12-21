@@ -22,6 +22,7 @@ import {
   type EmailPreviewTicketInput,
   type EmailTemplateLocale,
   type EmailTopic,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -47,16 +48,32 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { resolveEmailDefaultPack, resolveEmailDefaultSiteUrl } from '../lib/email-defaults.ts';
 import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { cn } from '@ludy/ui/lib/utils';
 
-const DEFAULT_CAMPAIGN_BLOCKS: EmailBlock[] = [
-  { type: 'heading', level: 2, text: 'Tin mới dành cho {{recipient_name}}' },
-  { type: 'text', text: 'Xin chào {{recipient_name}},\n\nĐây là bản tin từ {{org_name}}.' },
-  { type: 'button', label: 'Tìm hiểu thêm', url: 'https://ludy.vn' },
-];
+export function defaultCampaignBlocks(
+  locale: EmailTemplateLocale = 'vi',
+  localizationPack?: LocalizationPack,
+): EmailBlock[] {
+  const defaultUrl = resolveEmailDefaultSiteUrl({
+    localizationPack: localizationPack ?? (locale === 'en' ? 'global' : undefined),
+  });
+  if (locale === 'en') {
+    return [
+      { type: 'heading', level: 2, text: 'News for {{recipient_name}}' },
+      { type: 'text', text: 'Hi {{recipient_name}},\n\nHere is the latest update from {{org_name}}.' },
+      { type: 'button', label: 'Learn more', url: defaultUrl },
+    ];
+  }
+  return [
+    { type: 'heading', level: 2, text: 'Tin mới dành cho {{recipient_name}}' },
+    { type: 'text', text: 'Xin chào {{recipient_name}},\n\nĐây là bản tin từ {{org_name}}.' },
+    { type: 'button', label: 'Tìm hiểu thêm', url: defaultUrl },
+  ];
+}
 
 const refreshCampaigns = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.campaigns.key() });
@@ -223,12 +240,16 @@ export function EmailCampaignsPanel({
   role,
   active = true,
   orgSlug,
+  localizationPack,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
   active?: boolean;
   orgSlug?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
 }) {
+  const effectivePack = resolveEmailDefaultPack(localizationPack);
+  const defaultCampaignLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : 'vi';
   const t = useTranslations('email.campaigns');
   const tUtm = useTranslations('email.utm');
   const tSurface = useTranslations('proposalSurface');
@@ -268,7 +289,7 @@ export function EmailCampaignsPanel({
   const [name, setName] = useState('');
   const [topicId, setTopicId] = useState('');
   const [audienceId, setAudienceId] = useState('');
-  const [locale, setLocale] = useState<EmailTemplateLocale>('vi');
+  const [locale, setLocale] = useState<EmailTemplateLocale>(defaultCampaignLocale);
   const [fromLocalPart, setFromLocalPart] = useState('no-reply');
   const [replyTo, setReplyTo] = useState('');
   const [subject, setSubject] = useState('');
@@ -285,7 +306,13 @@ export function EmailCampaignsPanel({
   const [utmMedium, setUtmMedium] = useState('');
   const [utmCampaign, setUtmCampaign] = useState('');
   const [utmContent, setUtmContent] = useState('');
-  const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => [...DEFAULT_CAMPAIGN_BLOCKS]);
+  const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => defaultCampaignBlocks(defaultCampaignLocale, effectivePack));
+  useEffect(() => {
+    if (!composerOpen && editingId === null) {
+      setLocale(defaultCampaignLocale);
+      setComposerBlocks(defaultCampaignBlocks(defaultCampaignLocale, effectivePack));
+    }
+  }, [composerOpen, editingId, defaultCampaignLocale, effectivePack]);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [aiBrief, setAiBrief] = useState('');
   const [aiAudienceDesc, setAiAudienceDesc] = useState('');
@@ -619,7 +646,7 @@ export function EmailCampaignsPanel({
     setName('');
     setTopicId('');
     setAudienceId('');
-    setLocale('vi');
+    setLocale(defaultCampaignLocale);
     setFromLocalPart('no-reply');
     setReplyTo('');
     setSubject('');
@@ -636,7 +663,7 @@ export function EmailCampaignsPanel({
     setUtmMedium('');
     setUtmCampaign('');
     setUtmContent('');
-    setComposerBlocks([...DEFAULT_CAMPAIGN_BLOCKS]);
+    setComposerBlocks(defaultCampaignBlocks(defaultCampaignLocale, effectivePack));
     setAiDrafted(false);
     setAiOpen(false);
     setSubjectVariants([]);
@@ -713,7 +740,7 @@ export function EmailCampaignsPanel({
   const status = statusQuery.data;
   const setting = status?.setting;
   const metrics = status?.metrics;
-  const qcLabelEnabled = setting?.qcLabelEnabled ?? true;
+  const qcLabelEnabled = setting?.qcLabelEnabled ?? (effectivePack !== 'global');
   const activeTopics = topics.filter((tp) => !tp.archivedAt);
   const activeAudiences = audiencesQuery.data?.audiences.filter((au) => !au.archivedAt) ?? [];
   const campaigns = campaignsQuery.data?.campaigns ?? [];
@@ -726,7 +753,7 @@ export function EmailCampaignsPanel({
   const ctaLabel = firstButton.label;
   const ctaUrl = firstButton.url;
 
-  const buildBlocks = (): EmailBlock[] => (composerBlocks.length > 0 ? composerBlocks : DEFAULT_CAMPAIGN_BLOCKS);
+  const buildBlocks = (): EmailBlock[] => (composerBlocks.length > 0 ? composerBlocks : defaultCampaignBlocks(locale, effectivePack));
 
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
@@ -1995,6 +2022,7 @@ export function EmailCampaignsPanel({
                 fallbackCampaignSlug="campaign"
                 defaultContentValue={abEnabled ? 'variant-a' : null}
                 sampleUrl={ctaUrl}
+                localizationPack={effectivePack}
               />
 
               <EmailLintChecklist

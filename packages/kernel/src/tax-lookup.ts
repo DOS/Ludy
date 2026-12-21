@@ -566,14 +566,14 @@ export async function readTaxLookupCacheBatch(
   return out;
 }
 
-/** Reads whether the org enabled external tax-code lookup (default false). */
+/** Reads whether the org enabled external Vietnam tax-code lookup (default false; always false for Global pack orgs). */
 export async function readTaxLookupSwitch(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
   const row = await trx
     .selectFrom('ludy_kernel.tenant')
-    .select('tax_lookup_enabled')
+    .select(['tax_lookup_enabled', 'localization_pack'])
     .where('org_id', '=', orgId)
     .executeTakeFirst();
-  return row?.tax_lookup_enabled === true;
+  return row?.tax_lookup_enabled === true && row?.localization_pack !== 'global';
 }
 
 export const taxLookupSwitchGet = defineQuery({

@@ -8,8 +8,11 @@ import type { StorageArea } from './state.ts';
 export const RECENT_MEETINGS_KEY = 'ludy-extension-recent-meetings';
 export const MAX_RECENT_MEETINGS = 5;
 export const RECENT_MEETING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const RECENT_MEETING_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 export const MAX_RECENT_TITLE_CHARS = 160;
+export const MAX_RECENT_ORG_SLUG_CHARS = 64;
 export const MAX_RECENT_ACCOUNTS = 20;
+const MAX_RAW_TITLE_SCAN_CHARS = 16_384;
 const MAX_LENGTH_SECONDS = 24 * 3600;
 const DEFAULT_MEETING_TITLE = 'Cuộc họp';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -69,21 +72,94 @@ function enqueueMutation<T>(area: StorageArea, fn: () => Promise<T>): Promise<T>
   return run;
 }
 
+function isValidNowMs(nowMs: unknown): nowMs is number {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0;
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+function isValidAccountKeySegment(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    !value.includes('|') &&
+    !hasControlChars(value) &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function isValidAccountKey(accountKey: unknown): accountKey is string {
+  if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) {
+    return false;
+  }
+  const parts = accountKey.split('|');
+  return parts.length === 4 && parts.every((part) => isValidAccountKeySegment(part));
+}
+
+function hasRawMatchingAccountKey(stored: unknown, matcher: (key: string) => boolean): boolean {
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return false;
+  const env = stored as Partial<StoredRecentEnvelope>;
+  if (env.v !== VERSION || env.accounts === null || typeof env.accounts !== 'object' || Array.isArray(env.accounts)) {
+    return false;
+  }
+  for (const key of Object.keys(env.accounts)) {
+    if (matcher(key)) return true;
+  }
+  return false;
+}
+
+function normalizeMeetingId(raw: unknown): string | null {
+  if (typeof raw !== 'string' || hasControlChars(raw)) return null;
+  const id = raw.trim().toLowerCase();
+  return UUID_RE.test(id) ? id : null;
+}
+
+async function readStoredEnvelope(area: StorageArea): Promise<unknown> {
+  const result: unknown = await area.get(RECENT_MEETINGS_KEY);
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+    return undefined;
+  }
+  if (!Object.hasOwn(result, RECENT_MEETINGS_KEY)) {
+    return undefined;
+  }
+  return (result as Record<string, unknown>)[RECENT_MEETINGS_KEY];
+}
+
 export function recentMeetingsAccountKey(identity: {
   appAddress: string;
   apiAddress: string;
   orgId?: string | null | undefined;
   tokenId?: string | null | undefined;
 }): string | null {
+  if (identity === null || typeof identity !== 'object') return null;
   if (
-    typeof identity.appAddress !== 'string' ||
-    identity.appAddress.length === 0 ||
-    typeof identity.apiAddress !== 'string' ||
-    identity.apiAddress.length === 0 ||
-    typeof identity.orgId !== 'string' ||
-    identity.orgId.length === 0 ||
-    typeof identity.tokenId !== 'string' ||
-    identity.tokenId.length === 0
+    !isValidAccountKeySegment(identity.appAddress) ||
+    !isValidAccountKeySegment(identity.apiAddress) ||
+    !isValidAccountKeySegment(identity.orgId) ||
+    !isValidAccountKeySegment(identity.tokenId)
   ) {
     return null;
   }
@@ -139,42 +215,88 @@ export function filterRecentMeetings<T extends Pick<RecentMeetingEntry, 'status'
 }
 
 export function meetingWebUrl(appAddress: string, orgSlug: string, meetingId: string): string | null {
+  if (typeof appAddress !== 'string' || typeof orgSlug !== 'string' || typeof meetingId !== 'string') {
+    return null;
+  }
+  if (hasControlChars(appAddress) || hasControlChars(orgSlug)) return null;
   const parsed = parseAddress(appAddress, { allowLoopbackIp: true });
   if ('problem' in parsed || parsed.origin !== appAddress) return null;
   const slug = orgSlug.trim();
-  if (!slug || slug.includes('/') || slug.includes('\\') || slug === '.' || slug === '..') return null;
-  const id = meetingId.trim().toLowerCase();
-  if (!UUID_RE.test(id)) return null;
+  if (
+    slug.length === 0 ||
+    slug.length > MAX_RECENT_ORG_SLUG_CHARS ||
+    slug === '.' ||
+    slug === '..' ||
+    /[/\\?#|%\s]/.test(slug) ||
+    hasLoneSurrogate(slug)
+  ) {
+    return null;
+  }
+  const id = normalizeMeetingId(meetingId);
+  if (!id) return null;
   return `${parsed.origin}/o/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}`;
 }
 
-function stripControlChars(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
+function isStrippedTitleCodePoint(cp: number): boolean {
+  return (
+    cp <= 0x001f ||
+    (cp >= 0x007f && cp <= 0x009f) ||
+    cp === 0x00ad ||
+    cp === 0x061c ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2066 && cp <= 0x2069) ||
+    cp === 0xfeff
+  );
+}
+
+function sanitizeTitle(raw: string): string {
+  const limit = Math.min(raw.length, MAX_RAW_TITLE_SCAN_CHARS);
+  let scrubbed = '';
+  for (let i = 0; i < limit; i += 1) {
     const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += raw[i];
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < limit ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        scrubbed += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (!isStrippedTitleCodePoint(code)) scrubbed += raw[i]!;
   }
-  return out.replace(/\s+/g, ' ').trim();
+  const normalized = scrubbed.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (normalized.length === 0) return DEFAULT_MEETING_TITLE;
+  let count = 0;
+  let endIndex = 0;
+  for (const ch of normalized) {
+    if (count >= MAX_RECENT_TITLE_CHARS) break;
+    count += 1;
+    endIndex += ch.length;
+  }
+  const truncated = normalized.slice(0, endIndex).trimEnd();
+  return truncated.length > 0 ? truncated : DEFAULT_MEETING_TITLE;
 }
 
 export function sanitizeRecentMeetingEntry(raw: unknown, nowMs: number): RecentMeetingEntry | null {
+  if (!isValidNowMs(nowMs)) return null;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.meetingId !== 'string') return null;
-  const meetingId = obj.meetingId.trim().toLowerCase();
-  if (!UUID_RE.test(meetingId)) return null;
+  const meetingId = normalizeMeetingId(obj.meetingId);
+  if (!meetingId) return null;
 
   const recordedAtMs =
     typeof obj.recordedAtMs === 'number' && Number.isFinite(obj.recordedAtMs) ? Math.floor(obj.recordedAtMs) : NaN;
   if (!Number.isFinite(recordedAtMs) || recordedAtMs <= 0) return null;
   if (nowMs - recordedAtMs > RECENT_MEETING_MAX_AGE_MS) return null;
+  if (recordedAtMs - nowMs > RECENT_MEETING_MAX_FUTURE_SKEW_MS) return null;
 
   const rawLength =
     typeof obj.lengthSeconds === 'number' && Number.isFinite(obj.lengthSeconds) ? Math.round(obj.lengthSeconds) : 0;
   const lengthSeconds = Math.min(MAX_LENGTH_SECONDS, Math.max(0, rawLength));
 
-  const cleanedTitle = typeof obj.title === 'string' ? stripControlChars(obj.title) : '';
-  const title = cleanedTitle.length > 0 ? cleanedTitle.slice(0, MAX_RECENT_TITLE_CHARS) : DEFAULT_MEETING_TITLE;
+  const title = typeof obj.title === 'string' ? sanitizeTitle(obj.title) : DEFAULT_MEETING_TITLE;
 
   const status: RecentMeetingStatus =
     typeof obj.status === 'string' && VALID_RECENT_STATUSES.has(obj.status)
@@ -220,6 +342,7 @@ function pruneAccounts(accounts: Record<string, RecentMeetingEntry[]>): Record<s
 }
 
 function readEnvelope(raw: unknown, nowMs: number): Record<string, RecentMeetingEntry[]> {
+  if (!isValidNowMs(nowMs)) return emptyRecord();
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return emptyRecord();
   const env = raw as Partial<StoredRecentEnvelope>;
   if (env.v !== VERSION || env.accounts === null || typeof env.accounts !== 'object' || Array.isArray(env.accounts)) {
@@ -227,7 +350,7 @@ function readEnvelope(raw: unknown, nowMs: number): Record<string, RecentMeeting
   }
   const accounts = emptyRecord();
   for (const [key, value] of Object.entries(env.accounts)) {
-    if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
+    if (!isValidAccountKey(key)) continue;
     const cleaned = normalizeList(value, nowMs);
     if (cleaned.length > 0) accounts[key] = cleaned;
   }
@@ -250,15 +373,17 @@ async function saveEnvelope(area: StorageArea, accounts: Record<string, RecentMe
   await area.set({ [RECENT_MEETINGS_KEY]: payload });
 }
 
-export async function loadRecentMeetings(
+export function loadRecentMeetings(
   area: StorageArea,
   accountKey: string | null,
   nowMs = Date.now(),
 ): Promise<RecentMeetingEntry[]> {
-  if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return [];
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
+  if (!isValidAccountKey(accountKey) || !isValidNowMs(nowMs)) return Promise.resolve([]);
+  return enqueueMutation(area, async () => {
+    const stored = await readStoredEnvelope(area);
+    const accounts = readEnvelope(stored, nowMs);
+    return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
+  });
 }
 
 export function recordRecentMeeting(
@@ -268,9 +393,12 @@ export function recordRecentMeeting(
   nowMs = Date.now(),
 ): Promise<RecentMeetingEntry[]> {
   return enqueueMutation(area, async () => {
-    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return [];
-    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    if (!isValidAccountKey(accountKey) || !isValidNowMs(nowMs)) return [];
+    const stored = await readStoredEnvelope(area);
     const accounts = readEnvelope(stored, nowMs);
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
+    }
     const sanitized = sanitizeRecentMeetingEntry({ ...item, status: item.status ?? 'uploaded' }, nowMs);
     if (!sanitized) {
       return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
@@ -296,10 +424,11 @@ export function updateRecentMeetingStatus(
   nowMs = Date.now(),
 ): Promise<{ changed: boolean; items: RecentMeetingEntry[] }> {
   return enqueueMutation(area, async () => {
-    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return { changed: false, items: [] };
-    const id = meetingId.trim().toLowerCase();
-    if (!UUID_RE.test(id)) return { changed: false, items: [] };
-    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    if (!isValidAccountKey(accountKey) || !isValidNowMs(nowMs)) return { changed: false, items: [] };
+    if (typeof status !== 'string' || !VALID_RECENT_STATUSES.has(status)) return { changed: false, items: [] };
+    const id = normalizeMeetingId(meetingId);
+    if (!id) return { changed: false, items: [] };
+    const stored = await readStoredEnvelope(area);
     const accounts = readEnvelope(stored, nowMs);
     const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
     let changed = false;
@@ -328,9 +457,10 @@ export function removeRecentMeeting(
   nowMs = Date.now(),
 ): Promise<{ removed: boolean; items: RecentMeetingEntry[] }> {
   return enqueueMutation(area, async () => {
-    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return { removed: false, items: [] };
-    const id = meetingId.trim().toLowerCase();
-    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    if (!isValidAccountKey(accountKey) || !isValidNowMs(nowMs)) return { removed: false, items: [] };
+    const id = normalizeMeetingId(meetingId);
+    if (!id) return { removed: false, items: [] };
+    const stored = await readStoredEnvelope(area);
     const accounts = readEnvelope(stored, nowMs);
     const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
     const next = existing.filter((entry) => entry.meetingId !== id);
@@ -377,6 +507,7 @@ export async function applyRecentMeetingServerStatus(
   result: RecentServerAnswer,
   nowMs = Date.now(),
 ): Promise<boolean> {
+  if (result === null || typeof result !== 'object') return false;
   if (result.state === 'found') {
     return (await updateRecentMeetingStatus(area, accountKey, meetingId, mapServerStatusToRecent(result), result.lengthSeconds, nowMs)).changed;
   }
@@ -392,10 +523,13 @@ export function clearRecentMeetingsForAccount(
   nowMs = Date.now(),
 ): Promise<void> {
   return enqueueMutation(area, async () => {
-    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return;
-    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-    const accounts = readEnvelope(stored, nowMs);
-    if (!Object.hasOwn(accounts, accountKey)) return;
+    if (!isValidAccountKey(accountKey)) return;
+    const effectiveNowMs = isValidNowMs(nowMs) ? nowMs : Date.now();
+    const stored = await readStoredEnvelope(area);
+    const hadRawEntry = hasRawMatchingAccountKey(stored, (key) => key === accountKey);
+    const accounts = readEnvelope(stored, effectiveNowMs);
+    const hadLiveEntry = Object.hasOwn(accounts, accountKey);
+    if (!hadLiveEntry && !hadRawEntry) return;
     delete accounts[accountKey];
     await saveEnvelope(area, accounts);
   });
@@ -408,13 +542,24 @@ export function clearRecentMeetingsForOrg(
   nowMs = Date.now(),
 ): Promise<void> {
   return enqueueMutation(area, async () => {
-    if (!identity.orgId) return;
+    if (
+      identity === null ||
+      typeof identity !== 'object' ||
+      !isValidAccountKeySegment(identity.appAddress) ||
+      !isValidAccountKeySegment(identity.apiAddress) ||
+      !isValidAccountKeySegment(identity.orgId)
+    ) {
+      return;
+    }
     const prefix = `${identity.appAddress}|${identity.apiAddress}|${identity.orgId}|`;
-    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-    const accounts = readEnvelope(stored, nowMs);
-    let removed = false;
+    const matchesOrgKey = (key: string): boolean =>
+      key.startsWith(prefix) && key.length > prefix.length && !key.slice(prefix.length).includes('|');
+    const effectiveNowMs = isValidNowMs(nowMs) ? nowMs : Date.now();
+    const stored = await readStoredEnvelope(area);
+    let removed = hasRawMatchingAccountKey(stored, matchesOrgKey);
+    const accounts = readEnvelope(stored, effectiveNowMs);
     for (const key of Object.keys(accounts)) {
-      if (key.startsWith(prefix)) {
+      if (matchesOrgKey(key)) {
         delete accounts[key];
         removed = true;
       }

@@ -392,10 +392,11 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   const dues = overview.data?.taxDues ?? [];
   // The VAT return in the tax calendar already says when it is due; otherwise the next one is named on its own.
   const vatListed = vat !== null && dues.some((d) => d.obligation === 'vat_return' && d.period === vat.period);
-  const canChooseVat = financeOn && (role === 'owner' || role === 'admin');
-  const noFilingPeriod = financeOn && overview.data !== undefined && overview.data.vatFilingPeriod === null;
+  const isGlobalOrg = orgDetailMatchesSlug && orgPermissions.orgDetail.data?.localizationPack === 'global';
+  const canChooseVat = financeOn && !isGlobalOrg && (role === 'owner' || role === 'admin');
+  const noFilingPeriod = financeOn && !isGlobalOrg && overview.data !== undefined && overview.data.vatFilingPeriod === null;
 
-  const quickStart = quickStartSteps({ modules, role, vatChosen: overview.data?.vatFilingPeriod != null });
+  const quickStart = quickStartSteps({ modules, role, vatChosen: isGlobalOrg || overview.data?.vatFilingPeriod != null });
   const waitingLoaded = allCounted(counts, ['failedFiles', 'notifications', 'tasks']);
   const day1Settled = (me.isSuccess || orgDetailMatchesSlug) && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
   const day1Error = Boolean(failed) || today.isError || (me.isError && !orgDetailMatchesSlug);
@@ -524,6 +525,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   };
 
   const renderFinanceTaxBlock = () => {
+    if (isGlobalOrg) return null;
     const canCollapseEmpty = Boolean(overview.data) && dues.length === 0 && (!noFilingPeriod || !canChooseVat);
     if (canCollapseEmpty) {
       return (

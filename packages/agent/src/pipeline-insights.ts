@@ -44,6 +44,7 @@ export interface PipelineInsightsLostReasonStat {
 
 export interface PipelineInsightsInput {
   days: number | null;
+  currency?: string;
   totalDeals: number;
   totalAmount: string;
   openCount: number;
@@ -96,6 +97,7 @@ export function pipelineInsightsInstructions(): string {
 }
 
 export function pipelineInsightsPrompt(input: PipelineInsightsInput): string {
+  const currency = input.currency ?? 'VND';
   const windowLabel = input.days === null ? 'all time' : `last ${input.days} days`;
   const stageLines = input.stages.map((s) => {
     const prev = s.conversionFromPrevPct === null ? 'n/a' : `${s.conversionFromPrevPct}%`;
@@ -103,12 +105,12 @@ export function pipelineInsightsPrompt(input: PipelineInsightsInput): string {
     return `- ${escapePromptFences(plainLine(s.name, 40))} (${s.kind}): current=${s.currentCount}, reached=${s.reachedCount}, step_conv=${prev}, top_conv=${top}`;
   });
   const reasonLines = input.lostReasons.map(
-    (r) => `- ${r.category}: count=${r.count}, share=${r.sharePct}%, amount=${r.amount} VND`,
+    (r) => `- ${r.category}: count=${r.count}, share=${r.sharePct}%, amount=${r.amount} ${currency}`,
   );
 
   return [
     `Window: ${windowLabel}`,
-    `Totals: deals=${input.totalDeals} (${input.totalAmount} VND), open=${input.openCount} (${input.openAmount} VND), won=${input.wonCount} (${input.wonAmount} VND), lost=${input.lostCount} (${input.lostAmount} VND)`,
+    `Totals: deals=${input.totalDeals} (${input.totalAmount} ${currency}), open=${input.openCount} (${input.openAmount} ${currency}), won=${input.wonCount} (${input.wonAmount} ${currency}), lost=${input.lostCount} (${input.lostAmount} ${currency})`,
     `Win rate: ${input.winRatePct === null ? 'n/a' : `${input.winRatePct}%`}, Average cycle: ${input.avgCycleDays === null ? 'n/a' : `${input.avgCycleDays} days`}`,
     'Funnel stages:',
     ...(stageLines.length > 0 ? stageLines : ['- none']),
@@ -128,11 +130,19 @@ function buildGroundedSources(input: PipelineInsightsInput): string[] {
   const addPct = (value: number | null) => {
     if (value !== null) out.add(`${value}%`);
   };
+  const currency = (input.currency ?? 'VND').toUpperCase();
   const addMoney = (value: string) => {
-    out.add(`${value} VND`);
-    out.add(`${value} VNĐ`);
-    out.add(`${value} đ`);
-    out.add(`${value} đồng`);
+    out.add(`${value} ${currency}`);
+    if (currency === 'VND') {
+      out.add(`${value} VNĐ`);
+      out.add(`${value} đ`);
+      out.add(`${value} đồng`);
+    } else if (currency === 'USD') {
+      out.add(`$${value}`);
+      out.add(`US$${value}`);
+    } else if (currency === 'EUR') {
+      out.add(`€${value}`);
+    }
   };
   addPct(input.winRatePct);
   if (input.days !== null) {

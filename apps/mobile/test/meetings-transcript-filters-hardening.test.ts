@@ -377,3 +377,96 @@ describe('mobile transcript-filters hardening (#10732): ReDoS bounds, YYYY/MM/DD
     expect(src).not.toMatch(/\bparseInt\s*\(/);
   });
 });
+
+describe('mobile transcript-filters & transcript-search Hermes regex safety (#11151)', () => {
+  it('contains zero ES2018 Unicode property escapes and zero regex lookbehinds in both source files', () => {
+    for (const rel of [
+      'src/screens/meetings/transcript-filters.ts',
+      'src/screens/meetings/transcript-search.ts',
+    ] as const) {
+      const src = readFileSync(join(MOBILE_ROOT, rel), 'utf8');
+      expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only'), rel).toBe(true);
+      expect(src, `${rel} Unicode property escape`).not.toMatch(/\\[pP]\{/);
+      expect(src, `${rel} regex lookbehind`).not.toMatch(/\(\?<[=!]/);
+      expect(src, `${rel} em/en dash`).not.toMatch(/[\u2014\u2013]/);
+    }
+  });
+
+  it('preserves sentence splitting, AI boundary checks, and 24/7 boundary checks without lookbehinds', () => {
+    // Sentence splitting keeps decimals and times intact while splitting on . ! ? … + whitespace
+    expect(looksLikeQuestion('Giá là 3.5 triệu. Anh có chốt không')).toBe(true);
+    expect(looksLikeQuestion('Họp lúc 9:30...   Khi nào bắt đầu')).toBe(true);
+    expect(looksLikeQuestion('Anh nói "chốt giá rồi đúng không?"')).toBe(true);
+    expect(looksLikeQuestion('Tổng là 3.5 tỷ đồng.')).toBe(false);
+
+    // AI boundary checks (uppercase standalone AI stripped, lowercase "ai" and attached tokens preserved)
+    expect(looksLikeQuestion('AI của mình chạy nhanh lắm.')).toBe(false);
+    expect(looksLikeQuestion('Dùng AI để tóm tắt biên bản.')).toBe(false);
+    expect(looksLikeQuestion('AI hỗ trợ những gì?')).toBe(true);
+    expect(looksLikeQuestion('AI, ai phụ trách việc này')).toBe(true);
+    expect(looksLikeQuestion('Ai phụ trách hạng mục này')).toBe(true);
+    expect(looksLikeQuestion('😀AI😀 rất tiện.')).toBe(false);
+    expect(looksLikeQuestion('AI2 đang chạy ổn.')).toBe(false);
+
+    // 24/7 boundary checks (standalone 24/7 ignored, full dates like 24/7/2026 kept)
+    expect(hasDate('Trực tổng đài 24/7 nhé.')).toBe(false);
+    expect(hasDate('Chốt hợp đồng vào 24/7/2026.')).toBe(true);
+    expect(hasDate('Trực 24/7 từ thứ 2 nhé.')).toBe(true);
+    expect(hasDate('😀24/7😀 hỗ trợ liên tục.')).toBe(false);
+  });
+
+  it('preserves currency, magnitude, quantity, and bare-figure boundary edge cases', () => {
+    // Currency longest-first and right-boundary checks
+    expect(hasFigure('Chi phí là 500 đồng.')).toBe(true);
+    expect(hasFigure('Báo giá 500 đô la Mỹ.')).toBe(true);
+    expect(hasFigure('Báo giá 500 đô.')).toBe(true);
+    expect(hasFigure('Giá 500đ.')).toBe(true);
+    expect(hasFigure('Giá 500₫.')).toBe(true);
+    expect(hasFigure('Phí 500 euros.')).toBe(true);
+    expect(hasFigure('Phí 500 eur.')).toBe(true);
+    expect(hasFigure('100đ500đ')).toBe(true);
+    expect(hasFigure('Góc nghiêng 50độ thôi.')).toBe(false);
+    expect(hasFigure('Mua 50đôi giày.')).toBe(false);
+    expect(hasFigure('Mã 50đx.')).toBe(false);
+    expect(hasFigure('Mã 50₫abc.')).toBe(false);
+    expect(hasFigure('Mã 50eurox.')).toBe(false);
+
+    // Magnitude and Vietnamese word-magnitude boundaries (including NFD input)
+    expect(hasFigure('Giá 2tr5 nhé.')).toBe(true);
+    expect(hasFigure('Mã 2tra nhé.')).toBe(false);
+    expect(hasFigure('Ngân sách một triệu5.')).toBe(true);
+    expect(hasFigure('Mã một triệuabc.')).toBe(false);
+    expect(hasFigure('Mã abamột triệu.')).toBe(false);
+    expect(hasFigure('Ngân sách hai triệu rưỡi.'.normalize('NFD'))).toBe(true);
+    expect(hasFigure('Chiết khấu mười phần trăm.'.normalize('NFD'))).toBe(true);
+    expect(hasFigure('Mã amười phần trăm.')).toBe(false);
+    expect(hasFigure('Diện tích 50 m².')).toBe(true);
+
+    // Bare figure boundary trimming, long decimals, and 16-digit / ISO-date scrubbing
+    expect(hasFigure('Mã a1.234 xong.')).toBe(true);
+    expect(hasFigure('Mã 100.234a xong.')).toBe(true);
+    expect(hasFigure('Hệ số 0.1234567890123456.')).toBe(true);
+    expect(hasFigure('Tỷ giá 12.3456789012345678.')).toBe(true);
+    expect(hasFigure('Mã a100b xong.')).toBe(false);
+    expect(hasFigure('Số seri 1234567890123456 xong.')).toBe(false);
+    expect(hasFigure('Mã 12026-12-15 xong.')).toBe(true);
+    expect(hasFigure('Kế hoạch năm   2026 xong.')).toBe(false);
+    expect(hasFigure('1 2 3 4 5 '.repeat(400))).toBe(false);
+    expect(hasDate('1/2 '.repeat(1000))).toBe(false);
+  });
+
+  it('preserves Vietnamese and English date boundary and fallback edge cases', () => {
+    expect(hasDate('Chốt 15 THÁNG MƯỜI MỘT NĂM 2024.')).toBe(true);
+    expect(hasDate('Chốt 15 tháng 12 năm 2026.'.normalize('NFD'))).toBe(true);
+    expect(hasDate('Họp 15 tháng 12 năm 2026a.')).toBe(true);
+    expect(hasDate('Họp 15 tháng mười mộtabc.')).toBe(true);
+    expect(hasDate('Chốt a39 December 15.')).toBe(true);
+    expect(hasDate('Ship on Feb 29, 2025a.')).toBe(true);
+    expect(hasDate('Họp athứ 2 thứ 3.')).toBe(true);
+    expect(hasDate('Doanh số 100 tháng 2.')).toBe(true);
+    expect(hasDate('Họp ngày 15 tháng 12a.')).toBe(true);
+    expect(hasDate('😀15/12/2026😀')).toBe(true);
+    expect(hasDate('Chốt 15/\u{1D173}12/2026')).toBe(true);
+    expect(hasDate('Đơn hàng\u{1D173}15/12/2026')).toBe(false);
+  });
+});

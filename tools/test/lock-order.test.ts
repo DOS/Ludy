@@ -57,6 +57,8 @@ const TS_TENANT_LOCKS: Readonly<Record<string, string>> = {
     "the org's enterprise tax-code lookup switch (#4988, TC1): an UPDATE of the tenant row only; touches no member, assignment or position row",
   'packages/kernel/src/hr-minutes-attach.ts':
     "the org's HR minutes-attachment switch (ADR-0063, #5914): locks and updates the tenant row only; touches no member, assignment or position row",
+  'packages/kernel/src/org-locale.ts':
+    "the owner/admin org locale settings (#11155): locks and updates ludy_kernel.tenant (country_code, localization_pack, base_currency on creation) only and takes no lock on any member, assignment or position row",
   'modules/projects/src/goals.ts':
     "the owner/admin toggle for Projects Goals (#6619): updates ludy_kernel.tenant.projects_goals_enabled only and takes no lock on any member, assignment or position row; goal and link commands read projects_goals_enabled without locking",
 };

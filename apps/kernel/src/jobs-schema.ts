@@ -215,6 +215,8 @@ export const QUEUES = {
   projectsAutomationDispatch: 'projects-automation-dispatch',
   projectsAutomationOverdue: 'projects-automation-overdue',
   projectsAutomationWebhook: 'projects-automation-webhook',
+  // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
+  projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',
 } as const;
@@ -438,6 +440,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsAutomationDispatch]: 'none',
   [QUEUES.projectsAutomationOverdue]: 'none',
   [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
+  // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate.
+  [QUEUES.projectsPortalZnsDeliver]: CHANNELS,
   [QUEUES.deadLetter]: 'none',
 };
 
@@ -479,6 +483,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signSmsDeliver]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',
+  [QUEUES.projectsPortalZnsDeliver]: 'stately',
   [QUEUES.crmEnrichmentBatchScan]: 'stately',
 };
 

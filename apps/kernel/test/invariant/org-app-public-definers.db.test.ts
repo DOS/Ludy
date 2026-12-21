@@ -73,6 +73,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#11080 subcontractor pending attachment removal',
     expires: '2027-01-20',
   },
+  // #11262 (eSign Wave 37C Slice 105 Step 0): privacy-preserving page-by-page signer engagement telemetry RPC.
+  {
+    fn: 'ludy_sign.public_record_page_engagement(text,integer,integer)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#11262 (eSign Wave 37C Slice 105 privacy-preserving page-by-page signer engagement telemetry RPC enforcing org_app_on(org_id, sign) and passcode verification)',
+    expires: '2027-06-30',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -137,6 +149,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_hr.manager_headcount_budget_slots(uuid,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)',
+    { reason: '#11135 (Stage 39D S39D-1 salary-isolated manager headcount budget slots definer, Step 1 PR pending)', expires: '2027-07-31' },
   ],
 ];
 

@@ -322,16 +322,11 @@ function sanitizeDisplayTitle(raw: unknown): string {
   return out.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
-function sanitizeFillTitle(raw: string): string {
-  let cleaned = '';
-  for (const ch of raw) {
-    const cp = ch.codePointAt(0);
-    if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) continue;
-    if (cp === 0x2028 || cp === 0x2029 || UNTRUSTED_INVISIBLE_OR_CONTROL_RE.test(ch)) continue;
-    cleaned += ch;
-  }
-  const codePoints = Array.from(cleaned);
-  return codePoints.length <= TITLE_MAX_CODE_POINTS ? cleaned : codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('');
+export function sanitizeFillTitle(raw: string): string {
+  const normalized = sanitizeDisplayTitle(raw);
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= TITLE_MAX_CODE_POINTS) return normalized;
+  return codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('').trimEnd();
 }
 
 function formatSafeClock(elapsedMs: number): string {
@@ -340,8 +335,20 @@ function formatSafeClock(elapsedMs: number): string {
 }
 const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, T.recordingIdle]);
 // Cache definitive non-owned checks per popup open so secondary re-renders never re-query the same meetingId (#4725, #10009).
+const VERIFIED_LEGACY_CHECKED_MAX = 500;
+const VERIFY_LEGACY_MAX_PER_PASS = 50;
 const verifiedLegacyChecked = new Set<string>();
 const verifiedLegacyInFlight = new Set<string>();
+
+function recordVerifiedLegacyChecked(key: string): void {
+  if (verifiedLegacyChecked.has(key)) {
+    verifiedLegacyChecked.delete(key);
+  } else if (verifiedLegacyChecked.size >= VERIFIED_LEGACY_CHECKED_MAX) {
+    const oldest = verifiedLegacyChecked.values().next().value;
+    if (oldest !== undefined) verifiedLegacyChecked.delete(oldest);
+  }
+  verifiedLegacyChecked.add(key);
+}
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
 const recentManualRefreshingAccounts = new Set<string>();
@@ -793,7 +800,7 @@ function recordingBanner(
             syncNoteComposerUi();
             if (!isBookmark && !noteInput.disabled) noteInput.focus();
           } else if (liveNotesMeetingId === recording.meetingId) {
-            void render();
+            void render().catch(() => undefined);
           }
         }
       }
@@ -970,11 +977,13 @@ async function syncSessionLiveNotes(
 ): Promise<void> {
   if (!recording) {
     resetLiveNoteState();
-    await clearSessionLiveNotes(chrome.storage.session);
+    await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
     return;
   }
   if (scopeMatch !== 'same') return;
-  const loaded = await loadSessionLiveNotes(chrome.storage.session, recording.meetingId);
+  const loaded = await loadSessionLiveNotes(chrome.storage.session, recording.meetingId).catch(
+    () => [] as LiveNoteSessionEntry[],
+  );
   if (liveNotesMeetingId !== recording.meetingId) {
     liveNotesMeetingId = recording.meetingId;
     liveNoteDraftText = '';
@@ -1013,8 +1022,15 @@ function buildRecoveryBanners(
   }
   const lost = readLost(rawLost[LOST_KEY]);
   if (lost) {
+    const account = activeAccount(state);
+    const expectedScope: ActiveAccountScope = {
+      appAddress: state.appAddress,
+      apiAddress: state.apiAddress,
+      orgId: me?.orgId ?? account?.orgId ?? null,
+      tokenId: me?.tokenId || account?.tokenId || null,
+    };
     return {
-      nodes: lostView(lost, recordingScopeMatch(lost, state, me)),
+      nodes: lostView(lost, recordingScopeMatch(lost, state, me), expectedScope),
       hasRecording: false,
     };
   }
@@ -1061,11 +1077,23 @@ async function renderRecoveryBanners(
         ) {
           const scopedLost: LostState = { ...latestLost, orgId: me.orgId, address: state.apiAddress, tokenId: me.tokenId };
           await area.set({ [LOST_KEY]: scopedLost }).catch(() => undefined);
-          return { nodes: lostView(scopedLost, 'same'), hasRecording: false };
+          const expectedScope: ActiveAccountScope = {
+            appAddress: latestState.appAddress,
+            apiAddress: latestState.apiAddress,
+            orgId: me.orgId,
+            tokenId: me.tokenId || null,
+          };
+          return { nodes: lostView(scopedLost, 'same', expectedScope), hasRecording: false };
         }
       }
     }
-    return { nodes: lostView(lost, 'other'), hasRecording: false };
+    const expectedScope: ActiveAccountScope = {
+      appAddress: state.appAddress,
+      apiAddress: state.apiAddress,
+      orgId: me.orgId,
+      tokenId: me.tokenId || null,
+    };
+    return { nodes: lostView(lost, 'other', expectedScope), hasRecording: false };
   }
   return buildRecoveryBanners(rawRecording, rawLost, state, me, onMount);
 }
@@ -1099,7 +1127,7 @@ async function render(): Promise<void> {
       resetRedetectState();
       resetMeetingFormPreferences();
       if (initRecScope !== 'same') {
-        await clearSessionLiveNotes(chrome.storage.session);
+        await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
       }
       if (notice !== T.signingIn) notice = '';
     }
@@ -1226,7 +1254,11 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
       notice = result.error === 'access_denied' ? T.signInDenied : T.signInFailed;
     } else {
       const done = await createClient(state.apiAddress, null).exchangeCode(result.code, pkce.verifier);
-      await rememberNotesExcluded(chrome.storage.session, done.orgId, scopesToAsk.includes(NOTES_SCOPE) && !done.scopes.includes(NOTES_SCOPE));
+      await rememberNotesExcluded(
+        chrome.storage.session,
+        done.orgId,
+        scopesToAsk.includes(NOTES_SCOPE) && !done.scopes.includes(NOTES_SCOPE),
+      ).catch(() => undefined);
       const next = withAccount(await loadState(area), {
         orgId: done.orgId,
         orgSlug: result.org,
@@ -1252,7 +1284,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
   } finally {
     signInBusy = false;
     syncSignInButtonsDisabled(false);
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -1436,7 +1468,7 @@ async function signedInView(
       }).catch(() => undefined);
       resetDiscardState();
       resetLiveNoteState();
-      await clearSessionLiveNotes(chrome.storage.session);
+      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
       resetAgendaState();
@@ -1512,7 +1544,10 @@ async function signedInView(
   }
   const features = visibleFeatures(me);
   let showNotesAsk = false;
-  if (!me.scopes.includes(NOTES_SCOPE) && !(await loadNotesExcluded(chrome.storage.session)).has(account.orgId)) {
+  if (
+    !me.scopes.includes(NOTES_SCOPE) &&
+    !(await loadNotesExcluded(chrome.storage.session).catch(() => new Set<string>())).has(account.orgId)
+  ) {
     if (serverModules?.apiAddress !== state.apiAddress) {
       serverModules = {
         apiAddress: state.apiAddress,
@@ -1935,7 +1970,7 @@ async function clipCurrentPage(state: State, orgId: string, token: string, actio
     if (op.isActive()) notice = error instanceof LudyError ? error.message : T.captureSaveFailed;
   } finally {
     op.end();
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -1947,7 +1982,7 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   if (!title) {
     scopeState.status = '';
     notice = T.captureTitleRequired;
-    await render();
+    await render().catch(() => undefined);
     return;
   }
   const started = captureDrafts.beginOp(state.apiAddress, orgId);
@@ -1991,7 +2026,7 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
     if (op.isActive()) notice = error instanceof LudyError ? error.message : T.captureSaveFailed;
   } finally {
     op.end();
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -2665,9 +2700,9 @@ async function refreshRecentMeetings(
       recentManualRefreshingAccounts.delete(accountKey);
       pendingForceRecentRefresh.delete(accountKey);
       if (anyChanged) {
-        void render();
+        void render().catch(() => undefined);
       } else if (!setRecentRefreshButtonState(false) && didForceAll) {
-        void render();
+        void render().catch(() => undefined);
       }
     }
   }
@@ -3114,7 +3149,7 @@ async function refreshAgenda(expectedScope: ActiveAccountScope, expectedScopeKey
     ) {
       return;
     }
-    await render();
+    await render().catch(() => undefined);
   } finally {
     if (seq === agendaRefreshSeq) {
       agendaRefreshing = false;
@@ -3349,24 +3384,29 @@ function formatLostTime(atMs: number): string {
   }
 }
 
-function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
+function lostView(lost: LostState, scopeMatch: ScopeMatch, expectedScope: ActiveAccountScope): Node[] {
   const time = formatLostTime(lost.at);
   const safeLostTitle = sanitizeDisplayTitle(lost.title) || T.agendaUntitled;
   const heading = time ? T.lostLine.replace('{time}', () => time) : T.lostTitle;
+  const reasonText =
+    typeof lost.reason === 'string' && Object.hasOwn(T.lostReasons, lost.reason)
+      ? T.lostReasons[lost.reason]
+      : T.lostReasons.unknown;
   const isUnscopedLegacy = !lost.orgId && !lost.tokenId;
   const details =
     scopeMatch === 'same'
       ? [
-          h('p', {}, `${safeLostTitle}: ${T.lostReasons[lost.reason]}`),
+          h('p', {}, `${safeLostTitle}: ${reasonText}`),
           h('p', { class: 'note' }, lost.uploaded ? T.lostUploaded : T.lostKept),
           h(
             'button',
             {
+              type: 'button',
               class: 'btn-secondary btn-sm',
               id: 'lost-dismiss',
               disabled: dismissLostBusy,
               'aria-busy': dismissLostBusy ? 'true' : undefined,
-              onclick: () => void dismissLost(),
+              onclick: () => void dismissLost(lost.meetingId, expectedScope),
             },
             T.lostDismiss,
           ),
@@ -3378,11 +3418,12 @@ function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
                 h(
                   'button',
                   {
+                    type: 'button',
                     class: 'btn-secondary btn-sm',
                     id: 'lost-dismiss',
                     disabled: dismissLostBusy,
                     'aria-busy': dismissLostBusy ? 'true' : undefined,
-                    onclick: () => void dismissLost(),
+                    onclick: () => void dismissLost(lost.meetingId, expectedScope),
                   },
                   T.lostDismiss,
                 ),
@@ -3399,7 +3440,7 @@ function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
   ];
 }
 
-async function dismissLost(): Promise<void> {
+async function dismissLost(targetMeetingId: string, expectedScope: ActiveAccountScope): Promise<void> {
   if (dismissLostBusy) return;
   dismissLostBusy = true;
   const btn = document.getElementById('lost-dismiss') as HTMLButtonElement | null;
@@ -3407,18 +3448,41 @@ async function dismissLost(): Promise<void> {
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
   }
+  const matchesTargetAndScope = (currentState: State | null, rawLost: Record<string, unknown> | null): boolean => {
+    if (currentState === null || rawLost === null) return false;
+    if (!sameActiveAccountScope(expectedScope, accountScopeFromState(currentState))) return false;
+    const currentLost = readLost(rawLost[LOST_KEY]);
+    if (!currentLost || currentLost.meetingId !== targetMeetingId) return false;
+    const isUnscopedLegacy = !currentLost.orgId && !currentLost.tokenId;
+    return isUnscopedLegacy || recordingScopeMatch(currentLost, currentState, null) === 'same';
+  };
   try {
+    const [currentState, rawRec, rawLost] = await Promise.all([
+      loadState(area).catch(() => null),
+      area.get(RECORDING_KEY).catch(() => null),
+      area.get(LOST_KEY).catch(() => null),
+    ]);
+    if (!matchesTargetAndScope(currentState, rawLost)) return;
     // Only clear "!" when RECORDING_KEY read succeeded and no recording is active, so dismissing a stale lost banner never erases an active REC badge.
-    const rawRec = await area.get(RECORDING_KEY).catch(() => null);
     if (rawRec !== null && !rawRec[RECORDING_KEY]) {
       // Clear "!" before removing LOST_KEY so background storage.onChanged can upgrade to live-call badge without racing.
       await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
       await chrome.action.setTitle({ title: 'Ludy' }).catch(() => undefined);
+      const [recheckState, recheckLost] = await Promise.all([
+        loadState(area).catch(() => null),
+        area.get(LOST_KEY).catch(() => null),
+      ]);
+      if (!matchesTargetAndScope(recheckState, recheckLost)) return;
     }
     await area.remove(LOST_KEY).catch(() => undefined);
   } finally {
     dismissLostBusy = false;
-    await render();
+    const currentBtn = document.getElementById('lost-dismiss') as HTMLButtonElement | null;
+    if (currentBtn) {
+      currentBtn.disabled = false;
+      currentBtn.removeAttribute?.('aria-busy');
+    }
+    await render().catch(() => undefined);
   }
 }
 
@@ -4060,84 +4124,115 @@ const legacyKey = (address: string, orgId: string, tokenId: string, meetingId: s
   `${address}\0${orgId}\0${tokenId}\0${meetingId}`;
 
 async function verifyLegacyPending(candidates: RecordingMeta[], state: State, me: Me, token: string): Promise<void> {
-  const toCheck = candidates.filter((m) => {
+  const toCheck: RecordingMeta[] = [];
+  const claimedKeys = new Set<string>();
+  for (const m of candidates) {
+    if (toCheck.length >= VERIFY_LEGACY_MAX_PER_PASS) break;
     const key = legacyKey(state.apiAddress, me.orgId, me.tokenId, m.meetingId);
-    return !verifiedLegacyChecked.has(key) && !verifiedLegacyInFlight.has(key);
-  });
+    if (verifiedLegacyChecked.has(key) || verifiedLegacyInFlight.has(key)) continue;
+    verifiedLegacyInFlight.add(key);
+    claimedKeys.add(key);
+    toCheck.push(m);
+  }
   if (toCheck.length === 0) return;
-  for (const m of toCheck) verifiedLegacyInFlight.add(legacyKey(state.apiAddress, me.orgId, me.tokenId, m.meetingId));
-  const client = createClient(state.apiAddress, token);
-  const queue = [...toCheck];
-  const pendingOwned: string[] = [];
+
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let flushChain: Promise<void> = Promise.resolve();
+  let disposed = false;
 
-  const runFlush = async (): Promise<void> => {
-    const batch = pendingOwned.splice(0, pendingOwned.length);
-    if (batch.length === 0) return;
-    // Re-check store rows, RECORDING_KEY, scope keys, and active account once per batch rather than per item (#4725).
-    const [currentState, currentLeft, rawRec, rawExistingScopes] = await Promise.all([
-      loadState(area),
-      store.list(me.orgId).catch(() => [] as RecordingMeta[]),
-      area.get(RECORDING_KEY),
-      area.get(batch.map(pendingScopeKey)),
-    ]);
-    const currentAccount = activeAccount(currentState);
-    if (currentState.apiAddress !== state.apiAddress || currentAccount?.orgId !== me.orgId || currentAccount.token !== token) return;
-    const liveIds = new Set(currentLeft.map((row) => row.meetingId));
-    const activeRec = rawRec[RECORDING_KEY] as RecordingState | undefined;
-    const recoveredScopes: Record<string, RecordingScope> = {};
-    for (const meetingId of batch) {
-      if (!liveIds.has(meetingId)) continue;
-      if (activeRec && activeRec.meetingId === meetingId) continue;
-      const scopeKey = pendingScopeKey(meetingId);
-      const existingScope = readPendingScope(rawExistingScopes[scopeKey]);
-      if (existingScope && recordingScopeMatch(existingScope, currentState, me) !== 'unverified') continue;
-      recoveredScopes[scopeKey] = { orgId: me.orgId, address: state.apiAddress, tokenId: me.tokenId };
-    }
-    if (Object.keys(recoveredScopes).length > 0) {
-      const saved = await area.set(recoveredScopes).then(() => true, () => false);
-      if (saved) void render();
-    }
-  };
+  try {
+    const client = createClient(state.apiAddress, token);
+    const queue = [...toCheck];
+    const pendingOwned: string[] = [];
 
-  const enqueueFlush = (): Promise<void> => {
+    const runFlush = async (): Promise<void> => {
+      const batch = pendingOwned.splice(0, pendingOwned.length);
+      if (batch.length === 0) return;
+      try {
+        // Re-check store rows, RECORDING_KEY, scope keys, and active account once per batch rather than per item (#4725).
+        const [currentState, currentLeft, rawRec, rawExistingScopes] = await Promise.all([
+          loadState(area),
+          store.list(me.orgId).catch(() => [] as RecordingMeta[]),
+          area.get(RECORDING_KEY),
+          area.get(batch.map(pendingScopeKey)),
+        ]);
+        const currentAccount = activeAccount(currentState);
+        if (
+          currentState.appAddress !== state.appAddress ||
+          currentState.apiAddress !== state.apiAddress ||
+          currentAccount?.orgId !== me.orgId ||
+          currentAccount.token !== token
+        ) {
+          return;
+        }
+        const liveIds = new Set(currentLeft.map((row) => row.meetingId));
+        const activeRec = rawRec[RECORDING_KEY] as RecordingState | undefined;
+        const recoveredScopes: Record<string, RecordingScope> = {};
+        for (const meetingId of batch) {
+          if (!liveIds.has(meetingId)) continue;
+          if (activeRec && activeRec.meetingId === meetingId) continue;
+          const scopeKey = pendingScopeKey(meetingId);
+          const existingScope = readPendingScope(rawExistingScopes[scopeKey]);
+          if (existingScope && recordingScopeMatch(existingScope, currentState, me) !== 'unverified') continue;
+          recoveredScopes[scopeKey] = { orgId: me.orgId, address: state.apiAddress, tokenId: me.tokenId };
+        }
+        if (Object.keys(recoveredScopes).length > 0) {
+          const saved = await area.set(recoveredScopes).then(() => true, () => false);
+          if (saved) void render().catch(() => undefined);
+        }
+      } catch {
+        // Keep legacy scope flush resilient to transient storage failures.
+      }
+    };
+
+    const enqueueFlush = (): Promise<void> => {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      flushChain = flushChain.then(runFlush, runFlush);
+      return flushChain;
+    };
+
+    const scheduleFlush = (): void => {
+      if (disposed || flushTimer !== undefined) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined;
+        void enqueueFlush();
+      }, 0);
+    };
+
+    const worker = async (): Promise<void> => {
+      while (queue.length > 0) {
+        const m = queue.shift();
+        if (!m) break;
+        const key = legacyKey(state.apiAddress, me.orgId, me.tokenId, m.meetingId);
+        try {
+          const status = await client.extensionMeetingOwned(m.meetingId, {
+            signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
+          });
+          if (status === 'not_owned') recordVerifiedLegacyChecked(key);
+          else if (status === 'owned') {
+            pendingOwned.push(m.meetingId);
+            scheduleFlush();
+          }
+        } catch {
+          // Isolate per-item errors so sibling items still verify and failed items can retry later.
+        } finally {
+          claimedKeys.delete(key);
+          verifiedLegacyInFlight.delete(key);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(5, toCheck.length) }, worker));
+    await enqueueFlush();
+  } catch {
+    // Keep background legacy verification non-fatal.
+  } finally {
+    disposed = true;
     clearTimeout(flushTimer);
     flushTimer = undefined;
-    flushChain = flushChain.then(runFlush, runFlush);
-    return flushChain;
-  };
-
-  const scheduleFlush = (): void => {
-    if (flushTimer !== undefined) return;
-    flushTimer = setTimeout(() => {
-      flushTimer = undefined;
-      void enqueueFlush();
-    }, 0);
-  };
-
-  const worker = async (): Promise<void> => {
-    while (queue.length > 0) {
-      const m = queue.shift();
-      if (!m) break;
-      const key = legacyKey(state.apiAddress, me.orgId, me.tokenId, m.meetingId);
-      try {
-        const status = await client.extensionMeetingOwned(m.meetingId, {
-          signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
-        });
-        if (status === 'not_owned') verifiedLegacyChecked.add(key);
-        else if (status === 'owned') {
-          pendingOwned.push(m.meetingId);
-          scheduleFlush();
-        }
-      } finally {
-        verifiedLegacyInFlight.delete(key);
-      }
-    }
-  };
-
-  await Promise.all(Array.from({ length: Math.min(5, toCheck.length) }, worker));
-  await enqueueFlush();
+    for (const key of claimedKeys) verifiedLegacyInFlight.delete(key);
+  }
 }
 
 async function confirmDiscardRecording(
@@ -4196,12 +4291,23 @@ async function retryPendingRecording(
 ): Promise<void> {
   if (retryBusyId !== null || inFlightDiscardIds.has(meta.id) || inFlightRetryIds.has(meta.id)) return;
   const opSeq = ++retryOpSeq;
+  const expectedScope: ActiveAccountScope = {
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
+    orgId: me.orgId,
+    tokenId: me.tokenId || null,
+  };
   retryBusyId = meta.id;
   inFlightRetryIds.add(meta.id);
   if (confirmDiscardId === meta.id) confirmDiscardId = null;
-  await render();
   let uploadedOk = false;
+  let attemptedUpload = false;
   try {
+    await render();
+    if (opSeq !== retryOpSeq) return;
+    const afterRenderScope = await readActiveAccountScope();
+    if (opSeq !== retryOpSeq || !sameActiveAccountScope(expectedScope, afterRenderScope)) return;
+    attemptedUpload = true;
     const { uploads } = await client
       .config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
       .catch(() => ({ uploads: 'direct' as const }));
@@ -4246,13 +4352,13 @@ async function retryPendingRecording(
     }
     const sameActiveOrg =
       latestState !== null && stillSignedIn && activeAccount(latestState)?.orgId === me.orgId;
-    if (opSeq === retryOpSeq && sameActiveOrg) {
+    if (attemptedUpload && opSeq === retryOpSeq && sameActiveOrg) {
       notice = uploadedOk ? T.uploaded : T.uploadFailed;
     }
     inFlightRetryIds.delete(meta.id);
     if (opSeq === retryOpSeq && retryBusyId === meta.id) retryBusyId = null;
     if (opSeq === retryOpSeq || sameActiveOrg) {
-      await render();
+      await render().catch(() => undefined);
     }
   }
 }
@@ -4290,7 +4396,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       unscoped.push(m);
     }
   }
-  if (unscoped.length > 0) void verifyLegacyPending(unscoped, state, me, token);
+  if (unscoped.length > 0) void verifyLegacyPending(unscoped, state, me, token).catch(() => undefined);
   idle.sort((a, b) => {
     const aStarted = typeof a.startedAt === 'number' && Number.isFinite(a.startedAt) ? a.startedAt : Number.MAX_SAFE_INTEGER;
     const bStarted = typeof b.startedAt === 'number' && Number.isFinite(b.startedAt) ? b.startedAt : Number.MAX_SAFE_INTEGER;
@@ -4389,4 +4495,4 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
   ];
 }
 
-void render();
+void render().catch(() => undefined);

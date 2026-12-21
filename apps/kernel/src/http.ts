@@ -222,7 +222,8 @@ import {
 } from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
-import { appUrl, publicAuthUrl, type Config } from './config.ts';
+import { apiOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
+import { buildEmailApiV1OpenApiSpec } from './email-api-v1-openapi.ts';
 import { corsMiddleware } from './cors.ts';
 import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
@@ -7553,7 +7554,7 @@ export function createHttpApp(deps: HttpDeps) {
   };
   const previewFrameAncestors = [
     ...new Set(
-      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.CORS_ALLOWED_ORIGINS].filter(
+      ["'self'", previewOriginOrNull(appUrl(config)), previewOriginOrNull(config.PUBLIC_URL), ...config.APP_URL_ALIASES, ...config.CORS_ALLOWED_ORIGINS].filter(
         (origin): origin is string => Boolean(origin),
       ),
     ),
@@ -7941,6 +7942,35 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (error) {
       return problem(c, error);
     }
+  });
+
+  // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind session bearer auth.
+  // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
+  // Intentionally skips `resolveOrg` / org membership checks (and ignores `x-ludy-org`) because the OpenAPI document
+  // is static, tenant-free API contract metadata and leaks zero organization data.
+  const allowedApiOrigins = apiOrigins(config);
+  app.get('/api/email/openapi.json', (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('referrer-policy', 'no-referrer');
+    c.header('x-content-type-options', 'nosniff');
+    c.header('vary', 'Host', { append: true });
+    if (config.TRUSTED_PROXY_HOPS > 0) {
+      c.header('vary', 'X-Forwarded-Host', { append: true });
+    }
+    if (!runtime.installed('email')) return c.notFound();
+    const activeOrigin = resolveAllowedApiOrigin(
+      config,
+      {
+        host: c.req.header('host'),
+        xForwardedHost: c.req.header('x-forwarded-host'),
+      },
+      allowedApiOrigins,
+    );
+    const spec = buildEmailApiV1OpenApiSpec({
+      activeOrigin,
+      allowedOrigins: allowedApiOrigins,
+    });
+    return c.json(spec, 200);
   });
 
   // The member approves the Ludy extension for the org of the request (issue #2582): the sign-in page of the app calls this
@@ -8353,14 +8383,7 @@ export function createHttpApp(deps: HttpDeps) {
     const origin = c.req.header('origin');
     if (origin === undefined) return;
     const reqOrigin = new URL(c.req.url).origin;
-    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
-    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
-    const permitted =
-      origin === reqOrigin ||
-      origin === publicOrigin ||
-      origin === appOrigin ||
-      config.CORS_ALLOWED_ORIGINS.includes(origin);
-    if (!permitted) {
+    if (!isAllowedAppOrigin(origin, config, reqOrigin)) {
       throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
     }
   };

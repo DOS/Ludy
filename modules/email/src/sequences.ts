@@ -45,14 +45,17 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   enforceMarketingGuardInTx,
+  readMarketingSetting,
   resolveOrgMarketingFrom,
   type CampaignRenderContextResult,
 } from './campaigns.ts';
 import {
   computeSequenceFunnel,
+  defaultLegalAddressForPack,
   normalizeAndValidateUtmConfig,
   normalizeCampaignSubject,
   renderEmailTemplate,
+  resolveEmailDefaultPublicUrl,
   resolveSequenceUtmParams,
   sampleMergeFields,
   slugifyUtmParam,
@@ -61,6 +64,8 @@ import {
   type SequenceFunnelStepDeliveryMetrics,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
+import { readOrgEmailLocale } from './org-locale.ts';
+import { deploymentPublicUrl } from './settings.ts';
 
 const ALL_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 const MEMBERS = ['owner', 'admin', 'member'] as const;
@@ -257,12 +262,8 @@ function bumpCount(counts: EmailSequenceEnrollmentCounts, status: EmailSequenceE
 }
 
 async function readQcLabelEnabled(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
-  const row = await ctx.trx
-    .selectFrom('ludy_email.marketing_setting')
-    .select('qc_label_enabled')
-    .where('org_id', '=', ctx.orgId)
-    .executeTakeFirst();
-  return row ? row.qc_label_enabled : true;
+  const setting = await readMarketingSetting(ctx);
+  return setting.qcLabelEnabled;
 }
 
 async function ensureActiveTopic(ctx: Pick<QueryContext, 'trx' | 'orgId'>, topicId: string): Promise<{ id: string; name: string }> {
@@ -1656,7 +1657,7 @@ export const emailSequenceRenderContext = defineQuery({
     contactPointId: zId,
     topicId: zId,
     brandName: z.string().default('Ludy'),
-    publicUrl: z.string().default('https://ludy.vn'),
+    publicUrl: z.string().trim().min(1).max(340).optional(),
     unsubscribeUrl: z.string().nullable().default(null),
   }),
   access: 'system',
@@ -1779,12 +1780,23 @@ export const emailSequenceRenderContext = defineQuery({
     const qcLabelEnabled = await readQcLabelEnabled(ctx);
     const subjectTemplate = normalizeCampaignSubject(step.subject, qcLabelEnabled);
     const blocks = parseBlocks(step.blocks);
-    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
-    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
+    const orgLocale = await readOrgEmailLocale(ctx);
+    const resolvedPublicUrl = resolveEmailDefaultPublicUrl({
+      explicitPublicUrl: input.publicUrl,
+      configuredPublicUrl: deploymentPublicUrl(),
+      localizationPack: orgLocale.localizationPack,
+    });
     const locale: EmailTemplateLocale = step.locale === 'en' ? 'en' : 'vi';
+    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, resolvedPublicUrl, {
+      locale,
+      localizationPack: orgLocale.localizationPack,
+    });
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${resolvedPublicUrl}/unsubscribe/preview`;
     const footer: MarketingFooterContext = {
       legalName: from.orgName || input.brandName,
-      legalAddress: locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+      legalAddress:
+        orgLocale.address?.trim() ||
+        defaultLegalAddressForPack(orgLocale.localizationPack, locale, orgLocale.countryCode),
       topicReason:
         locale === 'vi'
           ? `bạn đã đăng ký nhận "${seq.topic_name}"`

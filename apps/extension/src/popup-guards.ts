@@ -20,6 +20,15 @@ interface PopupConcurrency {
   ) => Promise<boolean>;
 }
 
+function safeClearTimers(clearActiveTimers: () => void): void {
+  if (typeof clearActiveTimers !== 'function') return;
+  try {
+    clearActiveTimers();
+  } catch {
+    // Isolate timer cleanup errors so they never abort render startup or mask commit/onMount errors.
+  }
+}
+
 /** Coordinates popup render passes and notice-copy operations against stale async completions. */
 export function createPopupConcurrency(): PopupConcurrency {
   let renderSeq = 0;
@@ -29,21 +38,21 @@ export function createPopupConcurrency(): PopupConcurrency {
   return {
     async runRender(clearActiveTimers, build) {
       const seq = ++renderSeq;
-      clearActiveTimers();
+      safeClearTimers(clearActiveTimers);
       const onMount: Array<() => void> = [];
       const isCurrent = () => seq === renderSeq;
       const commit = await build({ isCurrent, onMount });
-      if (!commit || !isCurrent()) return false;
+      if (typeof commit !== 'function' || !isCurrent()) return false;
       commitSeq += 1;
       try {
         commit();
         if (!isCurrent()) return false;
         for (const run of onMount) {
           if (!isCurrent()) return false;
-          run();
+          if (typeof run === 'function') run();
         }
       } catch (err) {
-        if (isCurrent()) clearActiveTimers();
+        if (isCurrent()) safeClearTimers(clearActiveTimers);
         throw err;
       }
       return isCurrent();
@@ -59,13 +68,20 @@ export function createPopupConcurrency(): PopupConcurrency {
       const op = ++noticeOpSeq;
       let copied = false;
       try {
-        await writeClipboard();
-        copied = true;
+        if (typeof writeClipboard === 'function') {
+          await writeClipboard();
+          copied = true;
+        }
       } catch {
         copied = false;
       }
       if (seq !== renderSeq || committed !== commitSeq || op !== noticeOpSeq) return false;
-      onResult(copied);
+      if (typeof onResult !== 'function') return false;
+      try {
+        onResult(copied);
+      } catch {
+        return false;
+      }
       return true;
     },
   };
@@ -107,7 +123,7 @@ async function safeContainsActiveTab(
 function mayRemoveActiveTab(removed: unknown): boolean {
   try {
     if (Array.isArray(removed)) return removed.includes('activeTab');
-    if (typeof removed === 'object' && removed !== null && 'permissions' in removed) {
+    if (typeof removed === 'object' && removed !== null && Object.hasOwn(removed, 'permissions')) {
       const perms = (removed as { permissions?: unknown }).permissions;
       if (Array.isArray(perms)) return perms.includes('activeTab');
     }
@@ -125,18 +141,20 @@ export function createActiveTabTracker(): ActiveTabTracker {
   let baselinePromise: Promise<void> | null = null;
   let baselineSeq = 0;
   let activatedForPopup: boolean | null = null;
+  let baselineProvisional = false;
   let justGranted = false;
   let stateSeq = 0;
 
   const captureBaseline = async (permissions: ActiveTabPermissionApi | null | undefined): Promise<void> => {
-    if (activatedForPopup !== null) return;
+    if (activatedForPopup !== null && !baselineProvisional) return;
     if (!baselinePromise || baselineSeq !== stateSeq) {
       const seq = ++stateSeq;
       baselineSeq = seq;
       const pending = safeContainsActiveTab(permissions)
         .then((held) => {
-          if (seq === stateSeq && activatedForPopup === null) {
+          if (seq === stateSeq && (activatedForPopup === null || baselineProvisional)) {
             activatedForPopup = held;
+            baselineProvisional = false;
           }
         })
         .finally(() => {
@@ -155,6 +173,7 @@ export function createActiveTabTracker(): ActiveTabTracker {
       if (!granted) return;
       stateSeq += 1;
       if (activatedForPopup === null) activatedForPopup = false;
+      baselineProvisional = false;
       if (!activatedForPopup) justGranted = true;
     },
 
@@ -165,6 +184,7 @@ export function createActiveTabTracker(): ActiveTabTracker {
       }
       stateSeq += 1;
       if (activatedForPopup === null) activatedForPopup = false;
+      baselineProvisional = false;
       justGranted = !activatedForPopup;
       return justGranted;
     },
@@ -176,13 +196,20 @@ export function createActiveTabTracker(): ActiveTabTracker {
       if (seq !== stateSeq) return;
       if (!stillHeld) {
         activatedForPopup = false;
+        baselineProvisional = false;
         justGranted = false;
+      } else if (activatedForPopup === null) {
+        // Record confirmed held state so activatedForPopup is never stranded at null after an intervening
+        // removal check; keep baselineProvisional true so a later explicit captureBaseline() can still re-query.
+        activatedForPopup = true;
+        baselineProvisional = true;
       }
     },
 
     onCaptureSucceeded() {
       stateSeq += 1;
       activatedForPopup = true;
+      baselineProvisional = false;
       justGranted = false;
     },
 
@@ -199,23 +226,55 @@ export interface ActiveAccountScope {
   tokenId: string | null;
 }
 
+function readValidAccountScope(value: unknown): ActiveAccountScope | null {
+  try {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+    if (
+      !Object.hasOwn(value, 'appAddress') ||
+      !Object.hasOwn(value, 'apiAddress') ||
+      !Object.hasOwn(value, 'orgId') ||
+      !Object.hasOwn(value, 'tokenId')
+    ) {
+      return null;
+    }
+    const raw = value as Record<string, unknown>;
+    const appAddress = raw.appAddress;
+    const apiAddress = raw.apiAddress;
+    const orgId = raw.orgId;
+    const tokenId = raw.tokenId;
+    if (typeof appAddress !== 'string' || appAddress.trim() === '') return null;
+    if (typeof apiAddress !== 'string' || apiAddress.trim() === '') return null;
+    if (orgId !== null && (typeof orgId !== 'string' || orgId.trim() === '')) return null;
+    if (tokenId !== null && (typeof tokenId !== 'string' || tokenId.trim() === '')) return null;
+    return { appAddress, apiAddress, orgId, tokenId };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Checks strict equality across app/api origin, active org, and tokenId (#11047).
- * Fail-closed on null <-> populated tokenId transitions: signedInView persists me.tokenId
- * before mounting controls, so any mid-flight change between null and a populated tokenId
- * indicates a cleared or re-authenticated session and must never pass as the same scope.
+ * Fail-closed on null <-> populated tokenId transitions, non-objects, throwing getters,
+ * missing own properties, or blank/whitespace-only addresses and IDs.
  */
 export function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
   if (a === null && b === null) return true;
-  if (!a || !b) return false;
-  if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
-  if (a.tokenId !== b.tokenId) return false;
-  return true;
+  if (a === null || b === null) return false;
+  const scopeA = readValidAccountScope(a);
+  const scopeB = readValidAccountScope(b);
+  if (!scopeA || !scopeB) return false;
+  return (
+    scopeA.appAddress === scopeB.appAddress &&
+    scopeA.apiAddress === scopeB.apiAddress &&
+    scopeA.orgId === scopeB.orgId &&
+    scopeA.tokenId === scopeB.tokenId
+  );
 }
 
 export type TabCaptureErrorReason = 'tabActiveStream' | 'tabUnsupported' | 'reopenRequired' | 'device';
 
 const MAX_TAB_CAPTURE_URL_LENGTH = 16_384;
+const MAX_TAB_CAPTURE_ERROR_SCAN_LENGTH = 4_096;
 const MAX_TAB_CAPTURE_ERROR_LENGTH = 512;
 
 const RESTRICTED_TAB_CAPTURE_SCHEMES = new Set([
@@ -223,21 +282,61 @@ const RESTRICTED_TAB_CAPTURE_SCHEMES = new Set([
   'chrome-extension:',
   'chrome-untrusted:',
   'chrome-search:',
+  'chrome-native:',
   'edge:',
   'edge-extension:',
+  'edge-untrusted:',
   'brave:',
+  'brave-extension:',
   'opera:',
   'vivaldi:',
+  'vivaldi-extension:',
   'about:',
   'devtools:',
   'view-source:',
   'moz-extension:',
+  'data:',
+  'javascript:',
+  'blob:',
 ]);
 
 const ACTIVE_STREAM_RE = /\bactive\s+(?:media\s+)?stream\b/;
 const ALREADY_CAPTURING_RE = /\balready\s+(?:being\s+)?captur(?:ed|ing)\b/;
 const RESTRICTED_SCHEME_IN_MSG_RE =
-  /\b(?:chrome|chrome-extension|chrome-untrusted|chrome-search|edge|edge-extension|brave|opera|vivaldi|about|devtools|view-source|moz-extension):/;
+  /\b(?:chrome-extension|chrome-untrusted|chrome-search|chrome-native|chrome|edge-extension|edge-untrusted|edge|brave-extension|brave|opera|vivaldi-extension|vivaldi|about|devtools|view-source|moz-extension|data|javascript|blob):/;
+
+// Strips control, bidi override/isolate, lone-surrogate, and invisible spoofing characters before matching.
+const UNTRUSTED_INVISIBLE_OR_CONTROL_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u2800\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)/u;
+
+function isLineBreakOrTab(cp: number): boolean {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0b ||
+    cp === 0x0c ||
+    cp === 0x0d ||
+    cp === 0x85 ||
+    cp === 0x2028 ||
+    cp === 0x2029
+  );
+}
+
+function decodePathnameSafely(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname.replace(/(?:%[0-9a-fA-F]{2})+/g, (encoded) => {
+      try {
+        return decodeURIComponent(encoded);
+      } catch {
+        return encoded.replace(/%[0-7][0-9a-fA-F]/g, (asciiHex) =>
+          String.fromCharCode(Number.parseInt(asciiHex.slice(1), 16)),
+        );
+      }
+    });
+  }
+}
 
 /** Returns true for browser-internal or extension-store URLs that Chrome tabCapture refuses to record. */
 export function isUnsupportedTabCaptureUrl(tabUrl?: string | null): boolean {
@@ -259,7 +358,7 @@ export function isUnsupportedTabCaptureUrl(tabUrl?: string | null): boolean {
   let hostEnd = host.length;
   while (hostEnd > 0 && host.charCodeAt(hostEnd - 1) === 46) hostEnd -= 1;
   if (hostEnd !== host.length) host = host.slice(0, hostEnd);
-  const path = parsed.pathname.toLowerCase();
+  const path = decodePathnameSafely(parsed.pathname).toLowerCase().replace(/\/+/g, '/');
   return (
     host === 'chromewebstore.google.com' ||
     (host === 'chrome.google.com' && (path === '/webstore' || path.startsWith('/webstore/'))) ||
@@ -281,8 +380,25 @@ function readBoundedErrorMessage(err: unknown): string {
     return '';
   }
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  const bounded = raw.length > MAX_TAB_CAPTURE_ERROR_LENGTH ? raw.slice(0, MAX_TAB_CAPTURE_ERROR_LENGTH) : raw;
-  return bounded.replace(/\s+/g, ' ').trim().toLowerCase();
+  const scan = raw.length > MAX_TAB_CAPTURE_ERROR_SCAN_LENGTH ? raw.slice(0, MAX_TAB_CAPTURE_ERROR_SCAN_LENGTH) : raw;
+  let scrubbed = '';
+  for (const ch of scan) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (isLineBreakOrTab(cp)) {
+      scrubbed += ' ';
+      continue;
+    }
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    if (UNTRUSTED_INVISIBLE_OR_CONTROL_RE.test(ch)) continue;
+    scrubbed += ch;
+  }
+  const cleaned = scrubbed.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (cleaned.length <= MAX_TAB_CAPTURE_ERROR_LENGTH) return cleaned;
+  let end = MAX_TAB_CAPTURE_ERROR_LENGTH;
+  const lastCode = cleaned.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  return cleaned.slice(0, end);
 }
 
 /**

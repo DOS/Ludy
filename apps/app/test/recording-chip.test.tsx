@@ -29,7 +29,7 @@ const { setLocalRecording } = await import('../src/lib/recording-indicator.ts');
 
 const render = (seed?: { meetingId: string; startedAt: string }) => {
   const client = new QueryClient();
-  if (seed) client.setQueryData(['recordingNow'], { recording: seed });
+  if (seed) client.setQueryData(['recordingNow', 'acme'], { recording: seed });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <IntlProvider locale="en" messages={catalog('en')}>

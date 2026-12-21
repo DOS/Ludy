@@ -126,7 +126,13 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
       );
     case '/$slug/stock':
       return (
-        <Link to="/$slug/stock" params={params} className={className} data-testid={testId}>
+        <Link
+          to="/$slug/stock"
+          params={params}
+          {...(report.stockTab ? { hash: report.stockTab } : {})}
+          className={className}
+          data-testid={testId}
+        >
           {children}
         </Link>
       );
@@ -139,10 +145,10 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
   }
 }
 
-export function FrequentReportsCard({ slug }: { slug: string }) {
+export function FrequentReportsCard({ slug, isGlobalPack = false }: { slug: string; isGlobalPack?: boolean | undefined }) {
   const t = useTranslations('financeReports');
   const locale = useLocale();
-  const reports = getFrequentFinanceReports();
+  const reports = getFrequentFinanceReports({ isGlobalPack });
 
   return (
     <section aria-labelledby="frequent-reports-heading" className="mt-8" data-testid="frequent-reports-card">

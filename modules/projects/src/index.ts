@@ -204,6 +204,20 @@ export {
   projectWorkOrderUpdate,
 };
 import {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+} from './work-order-audit.ts';
+export {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+};
+import {
   projectChangeOrderDraftQueries,
   projectChangeOrderDraftSource,
   type ProjectChangeOrderDraftSource,
@@ -222,6 +236,20 @@ export {
   projectEsignHandoffDraftQueries,
   projectEsignHandoffVyDraftSource,
   type ProjectEsignHandoffVyDraftSource,
+};
+import {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
+} from './portal-notifications.ts';
+export {
+  PORTAL_REMINDER_NOTIFICATION_KIND,
+  PROJECTS_PORTAL_ZNS_QUEUED_EVENT,
+  portalNotificationMonthKey,
+  projectPortalNotificationCommands,
+  projectPortalNotificationQueries,
 };
 import {
   projectPortalCashCsatDraftQueries,
@@ -1166,6 +1194,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectTimesheetBridgeCommands,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectPortalNotificationCommands,
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
@@ -1238,6 +1267,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectPortalNotificationQueries,
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
@@ -1261,4 +1291,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectClientDeliveryBriefQueries,
   ...projectPortalCashCsatDraftQueries,
   ...projectWorkOrderQueries,
+  ...projectWorkOrderAuditQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

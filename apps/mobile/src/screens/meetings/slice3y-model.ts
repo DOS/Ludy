@@ -26,19 +26,346 @@ export const GLOSSARY_TERM_DIGITS_MAX = 4;
 
 export const ORG_MINUTES_LINKS_MAX = 100;
 
-// Invisible/control character class matching the shared server sanitization rules.
-const INVISIBLE_PATTERN =
-  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
-const INVISIBLE_STRIP_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
-// Multiline variant keeps newline (U+000A) so user-edited reminder paragraphs remain intact.
-const INVISIBLE_KEEP_NEWLINE_PATTERN =
-  '(?:[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
-const INVISIBLE_KEEP_NEWLINE_RE = new RegExp(INVISIBLE_KEEP_NEWLINE_PATTERN, 'gu');
-const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const CONTROL_CHECK_RE = new RegExp(
-  `${INVISIBLE_PATTERN}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`,
-  'u',
-);
+// Sorted Unicode code-point ranges for Hermes-safe character classification (matching model.ts #11131).
+// React Native Hermes rejects ES2018 Unicode property escapes and regex lookbehinds, so all helpers
+// below use explicit UTF-16 code-unit loops and binary search over sorted code-point tables.
+const UNICODE_DECIMAL_DIGIT_RANGES: readonly (readonly [number, number])[] = [
+  [0x0030, 0x0039],
+  [0x0660, 0x0669],
+  [0x06f0, 0x06f9],
+  [0x07c0, 0x07c9],
+  [0x0966, 0x096f],
+  [0x09e6, 0x09ef],
+  [0x0a66, 0x0a6f],
+  [0x0ae6, 0x0aef],
+  [0x0b66, 0x0b6f],
+  [0x0be6, 0x0bef],
+  [0x0c66, 0x0c6f],
+  [0x0ce6, 0x0cef],
+  [0x0d66, 0x0d6f],
+  [0x0de6, 0x0def],
+  [0x0e50, 0x0e59],
+  [0x0ed0, 0x0ed9],
+  [0x0f20, 0x0f29],
+  [0x1040, 0x1049],
+  [0x1090, 0x1099],
+  [0x17e0, 0x17e9],
+  [0x1810, 0x1819],
+  [0x1946, 0x194f],
+  [0x19d0, 0x19d9],
+  [0x1a80, 0x1a89],
+  [0x1a90, 0x1a99],
+  [0x1b50, 0x1b59],
+  [0x1bb0, 0x1bb9],
+  [0x1c40, 0x1c49],
+  [0x1c50, 0x1c59],
+  [0xa620, 0xa629],
+  [0xa8d0, 0xa8d9],
+  [0xa900, 0xa909],
+  [0xa9d0, 0xa9d9],
+  [0xa9f0, 0xa9f9],
+  [0xaa50, 0xaa59],
+  [0xabf0, 0xabf9],
+  [0xff10, 0xff19],
+  [0x104a0, 0x104a9],
+  [0x10d30, 0x10d39],
+  [0x10d40, 0x10d49],
+  [0x11066, 0x1106f],
+  [0x110f0, 0x110f9],
+  [0x11136, 0x1113f],
+  [0x111d0, 0x111d9],
+  [0x112f0, 0x112f9],
+  [0x11450, 0x11459],
+  [0x114d0, 0x114d9],
+  [0x11650, 0x11659],
+  [0x116c0, 0x116c9],
+  [0x116d0, 0x116e3],
+  [0x11730, 0x11739],
+  [0x118e0, 0x118e9],
+  [0x11950, 0x11959],
+  [0x11bf0, 0x11bf9],
+  [0x11c50, 0x11c59],
+  [0x11d50, 0x11d59],
+  [0x11da0, 0x11da9],
+  [0x11de0, 0x11de9],
+  [0x11f50, 0x11f59],
+  [0x16130, 0x16139],
+  [0x16a60, 0x16a69],
+  [0x16ac0, 0x16ac9],
+  [0x16b50, 0x16b59],
+  [0x16d70, 0x16d79],
+  [0x1ccf0, 0x1ccf9],
+  [0x1d7ce, 0x1d7ff],
+  [0x1e140, 0x1e149],
+  [0x1e2f0, 0x1e2f9],
+  [0x1e4f0, 0x1e4f9],
+  [0x1e5f1, 0x1e5fa],
+  [0x1e950, 0x1e959],
+  [0x1fbf0, 0x1fbf9],
+];
+
+// Exact Unicode General_Category=Letter ranges across major living scripts (Latin, Vietnamese,
+// Greek/Extended, Cyrillic/Extended, Armenian, Georgian, Hebrew, Arabic, Syriac, Thaana,
+// Devanagari/Indic, Thai, Lao, Tibetan, Myanmar, Hangul Jamo U+1100..U+11FF inside 0x10fc..0x1248,
+// Ethiopic, Cherokee, Khmer, Mongolian, Coptic, CJK iteration marks, Kana, Bopomofo, Hangul,
+// and CJK Unified + Extensions B-I). Every range is strictly Unicode Letter (zero non-letters).
+const UNICODE_LETTER_RANGES: readonly (readonly [number, number])[] = [
+  [0x0041, 0x005a], [0x0061, 0x007a], [0x00aa, 0x00aa], [0x00b5, 0x00b5],
+  [0x00ba, 0x00ba], [0x00c0, 0x00d6], [0x00d8, 0x00f6], [0x00f8, 0x02c1],
+  [0x02c6, 0x02d1], [0x02e0, 0x02e4], [0x02ec, 0x02ec], [0x02ee, 0x02ee],
+  [0x0370, 0x0374], [0x0376, 0x0377], [0x037a, 0x037d], [0x037f, 0x037f],
+  [0x0386, 0x0386], [0x0388, 0x038a], [0x038c, 0x038c], [0x038e, 0x03a1],
+  [0x03a3, 0x03f5], [0x03f7, 0x0481], [0x048a, 0x052f], [0x0531, 0x0556],
+  [0x0559, 0x0559], [0x0560, 0x0588], [0x05d0, 0x05ea], [0x05ef, 0x05f2],
+  [0x0620, 0x064a], [0x066e, 0x066f], [0x0671, 0x06d3], [0x06d5, 0x06d5],
+  [0x06e5, 0x06e6], [0x06ee, 0x06ef], [0x06fa, 0x06fc], [0x06ff, 0x06ff],
+  [0x0710, 0x0710], [0x0712, 0x072f], [0x074d, 0x07a5], [0x07b1, 0x07b1],
+  [0x0904, 0x0939], [0x093d, 0x093d], [0x0950, 0x0950], [0x0958, 0x0961],
+  [0x0971, 0x0980], [0x0985, 0x098c], [0x098f, 0x0990], [0x0993, 0x09a8],
+  [0x09aa, 0x09b0], [0x09b2, 0x09b2], [0x09b6, 0x09b9], [0x09bd, 0x09bd],
+  [0x09ce, 0x09ce], [0x09dc, 0x09dd], [0x09df, 0x09e1], [0x09f0, 0x09f1],
+  [0x09fc, 0x09fc], [0x0a05, 0x0a0a], [0x0a0f, 0x0a10], [0x0a13, 0x0a28],
+  [0x0a2a, 0x0a30], [0x0a32, 0x0a33], [0x0a35, 0x0a36], [0x0a38, 0x0a39],
+  [0x0a59, 0x0a5c], [0x0a5e, 0x0a5e], [0x0a72, 0x0a74], [0x0a85, 0x0a8d],
+  [0x0a8f, 0x0a91], [0x0a93, 0x0aa8], [0x0aaa, 0x0ab0], [0x0ab2, 0x0ab3],
+  [0x0ab5, 0x0ab9], [0x0abd, 0x0abd], [0x0ad0, 0x0ad0], [0x0ae0, 0x0ae1],
+  [0x0af9, 0x0af9], [0x0b05, 0x0b0c], [0x0b0f, 0x0b10], [0x0b13, 0x0b28],
+  [0x0b2a, 0x0b30], [0x0b32, 0x0b33], [0x0b35, 0x0b39], [0x0b3d, 0x0b3d],
+  [0x0b5c, 0x0b5d], [0x0b5f, 0x0b61], [0x0b71, 0x0b71], [0x0b83, 0x0b83],
+  [0x0b85, 0x0b8a], [0x0b8e, 0x0b90], [0x0b92, 0x0b95], [0x0b99, 0x0b9a],
+  [0x0b9c, 0x0b9c], [0x0b9e, 0x0b9f], [0x0ba3, 0x0ba4], [0x0ba8, 0x0baa],
+  [0x0bae, 0x0bb9], [0x0bd0, 0x0bd0], [0x0c05, 0x0c0c], [0x0c0e, 0x0c10],
+  [0x0c12, 0x0c28], [0x0c2a, 0x0c39], [0x0c3d, 0x0c3d], [0x0c58, 0x0c5a],
+  [0x0c5c, 0x0c5d], [0x0c60, 0x0c61], [0x0c80, 0x0c80], [0x0c85, 0x0c8c],
+  [0x0c8e, 0x0c90], [0x0c92, 0x0ca8], [0x0caa, 0x0cb3], [0x0cb5, 0x0cb9],
+  [0x0cbd, 0x0cbd], [0x0cdc, 0x0cde], [0x0ce0, 0x0ce1], [0x0cf1, 0x0cf2],
+  [0x0d04, 0x0d0c], [0x0d0e, 0x0d10], [0x0d12, 0x0d3a], [0x0d3d, 0x0d3d],
+  [0x0d4e, 0x0d4e], [0x0d54, 0x0d56], [0x0d5f, 0x0d61], [0x0d7a, 0x0d7f],
+  [0x0d85, 0x0d96], [0x0d9a, 0x0db1], [0x0db3, 0x0dbb], [0x0dbd, 0x0dbd],
+  [0x0dc0, 0x0dc6], [0x0e01, 0x0e30], [0x0e32, 0x0e33], [0x0e40, 0x0e46],
+  [0x0e81, 0x0e82], [0x0e84, 0x0e84], [0x0e86, 0x0e8a], [0x0e8c, 0x0ea3],
+  [0x0ea5, 0x0ea5], [0x0ea7, 0x0eb0], [0x0eb2, 0x0eb3], [0x0ebd, 0x0ebd],
+  [0x0ec0, 0x0ec4], [0x0ec6, 0x0ec6], [0x0edc, 0x0edf], [0x0f00, 0x0f00],
+  [0x0f40, 0x0f47], [0x0f49, 0x0f6c], [0x0f88, 0x0f8c], [0x1000, 0x102a],
+  [0x103f, 0x103f], [0x1050, 0x1055], [0x105a, 0x105d], [0x1061, 0x1061],
+  [0x1065, 0x1066], [0x106e, 0x1070], [0x1075, 0x1081], [0x108e, 0x108e],
+  [0x10a0, 0x10c5], [0x10c7, 0x10c7], [0x10cd, 0x10cd], [0x10d0, 0x10fa],
+  [0x10fc, 0x1248], [0x124a, 0x124d], [0x1250, 0x1256], [0x1258, 0x1258],
+  [0x125a, 0x125d], [0x1260, 0x1288], [0x128a, 0x128d], [0x1290, 0x12b0],
+  [0x12b2, 0x12b5], [0x12b8, 0x12be], [0x12c0, 0x12c0], [0x12c2, 0x12c5],
+  [0x12c8, 0x12d6], [0x12d8, 0x1310], [0x1312, 0x1315], [0x1318, 0x135a],
+  [0x1380, 0x138f], [0x13a0, 0x13f5], [0x13f8, 0x13fd], [0x1780, 0x17b3],
+  [0x17d7, 0x17d7], [0x17dc, 0x17dc], [0x1820, 0x1878], [0x1880, 0x1884],
+  [0x1887, 0x18a8], [0x18aa, 0x18aa], [0x1c80, 0x1c8a], [0x1c90, 0x1cba],
+  [0x1cbd, 0x1cbf], [0x1ce9, 0x1cec], [0x1cee, 0x1cf3], [0x1cf5, 0x1cf6],
+  [0x1cfa, 0x1cfa], [0x1d00, 0x1dbf], [0x1e00, 0x1f15], [0x1f18, 0x1f1d],
+  [0x1f20, 0x1f45], [0x1f48, 0x1f4d], [0x1f50, 0x1f57], [0x1f59, 0x1f59],
+  [0x1f5b, 0x1f5b], [0x1f5d, 0x1f5d], [0x1f5f, 0x1f7d], [0x1f80, 0x1fb4],
+  [0x1fb6, 0x1fbc], [0x1fbe, 0x1fbe], [0x1fc2, 0x1fc4], [0x1fc6, 0x1fcc],
+  [0x1fd0, 0x1fd3], [0x1fd6, 0x1fdb], [0x1fe0, 0x1fec], [0x1ff2, 0x1ff4],
+  [0x1ff6, 0x1ffc], [0x2c60, 0x2ce4], [0x2ceb, 0x2cee], [0x2cf2, 0x2cf3],
+  [0x3005, 0x3006], [0x3041, 0x3096], [0x309d, 0x309f], [0x30a1, 0x30fa],
+  [0x30fc, 0x30ff], [0x3105, 0x312f], [0x3131, 0x318e], [0x31a0, 0x31bf],
+  [0x31f0, 0x31ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xa640, 0xa66e],
+  [0xa67f, 0xa69d], [0xa6a0, 0xa6e5], [0xa717, 0xa71f], [0xa722, 0xa788],
+  [0xa78b, 0xa7dc], [0xa7f1, 0xa7ff], [0xab30, 0xab5a], [0xab5c, 0xab69],
+  [0xac00, 0xd7a3], [0xf900, 0xfa6d], [0xfa70, 0xfad9], [0xff21, 0xff3a],
+  [0xff41, 0xff5a], [0xff66, 0xff9d], [0x20000, 0x2a6df], [0x2a700, 0x2b81d],
+  [0x2b820, 0x2cead], [0x2ceb0, 0x2ebe0], [0x2ebf0, 0x2ee5d], [0x2f800, 0x2fa1d],
+  [0x30000, 0x3134a], [0x31350, 0x323af],
+];
+
+function inCodePointRanges(
+  cp: number,
+  ranges: readonly (readonly [number, number])[],
+): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const range = ranges[mid];
+    if (!range) return false;
+    if (cp < range[0]) {
+      hi = mid - 1;
+    } else if (cp > range[1]) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Exact code-point predicate matching the shared server invisible/control sanitization class.
+function isInvisibleCodePoint(cp: number): boolean {
+  return (
+    cp <= 0x1f ||
+    (cp >= 0x7f && cp <= 0x9f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180e) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    cp === 0xffa0 ||
+    cp === 0xfeff ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f)
+  );
+}
+
+// Exact code-point predicate for Unicode General Category Format (Cf).
+function isFormatCodePoint(cp: number): boolean {
+  return (
+    cp === 0x00ad ||
+    (cp >= 0x0600 && cp <= 0x0605) ||
+    cp === 0x061c ||
+    cp === 0x06dd ||
+    cp === 0x070f ||
+    cp === 0x0890 ||
+    cp === 0x0891 ||
+    cp === 0x08e2 ||
+    cp === 0x180e ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0x2066 && cp <= 0x206f) ||
+    cp === 0xfeff ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    cp === 0xe0001 ||
+    (cp >= 0xe0020 && cp <= 0xe007f)
+  );
+}
+
+function isUnicodeLetterCodePoint(cp: number): boolean {
+  if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a)) return true;
+  if (cp < 0xaa) return false;
+  return inCodePointRanges(cp, UNICODE_LETTER_RANGES);
+}
+
+function isUnicodeDecimalDigitCodePoint(cp: number): boolean {
+  if (cp >= 0x30 && cp <= 0x39) return true;
+  if (cp < 0x0660) return false;
+  return inCodePointRanges(cp, UNICODE_DECIMAL_DIGIT_RANGES);
+}
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      if (isInvisibleCodePoint(cp)) return true;
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+    if (isInvisibleCodePoint(code)) return true;
+  }
+  return false;
+}
+
+function replaceUnsafeCharsWithSpace(
+  raw: string,
+  options: { keepNewline: boolean; includeFormat: boolean; stripBraces: boolean },
+): string {
+  if (raw.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isInvisibleCodePoint(cp) || (options.includeFormat && isFormatCodePoint(cp))) {
+            out += `${raw.slice(chunkStart, i)} `;
+            chunkStart = i + 2;
+          }
+          i += 1;
+          continue;
+        }
+      }
+      out += `${raw.slice(chunkStart, i)} `;
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += `${raw.slice(chunkStart, i)} `;
+      chunkStart = i + 1;
+      continue;
+    }
+    if (options.keepNewline && code === 0x0a) {
+      continue;
+    }
+    if (
+      isInvisibleCodePoint(code) ||
+      (options.includeFormat && isFormatCodePoint(code)) ||
+      (options.stripBraces && (code === 0x7b || code === 0x7d))
+    ) {
+      out += `${raw.slice(chunkStart, i)} `;
+      chunkStart = i + 1;
+    }
+  }
+  if (chunkStart === 0) return raw;
+  return out + raw.slice(chunkStart);
+}
+
+function hasUnicodeLetter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isUnicodeLetterCodePoint(cp)) return true;
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (isUnicodeLetterCodePoint(code)) return true;
+  }
+  return false;
+}
+
+function countUnicodeDecimalDigits(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (isUnicodeDecimalDigitCodePoint(cp)) count += 1;
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (isUnicodeDecimalDigitCodePoint(code)) count += 1;
+  }
+  return count;
+}
+
 const UUID_PATTERN_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const ISO_TIMESTAMP_RE =
@@ -84,7 +411,7 @@ function parseCalendarYmd(raw: string): { year: string; month: string; day: stri
 }
 
 function sanitizeIsoTimestamp(value: unknown): string | null {
-  if (typeof value !== 'string' || CONTROL_CHECK_RE.test(value)) return null;
+  if (typeof value !== 'string' || hasControlOrLoneSurrogate(value)) return null;
   const trimmed = value.trim();
   const match = ISO_TIMESTAMP_RE.exec(trimmed);
   if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
@@ -102,9 +429,12 @@ function sanitizeIsoTimestamp(value: unknown): string | null {
 }
 
 function cleanOneLine(raw: string): string {
-  return raw
-    .replace(LONE_SURROGATE_RE, ' ')
-    .replace(INVISIBLE_STRIP_RE, ' ')
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  return replaceUnsafeCharsWithSpace(raw, {
+    keepNewline: false,
+    includeFormat: false,
+    stripBraces: false,
+  })
     .replace(/\s+/gu, ' ')
     .trim()
     .normalize('NFC');
@@ -115,12 +445,13 @@ function stripRawUuids(text: string): string {
 }
 
 function cleanReminderLine(raw: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
   return stripRawUuids(
-    raw
-      .normalize('NFC')
-      .replace(LONE_SURROGATE_RE, ' ')
-      .replace(INVISIBLE_STRIP_RE, ' ')
-      .replace(/[\p{Cc}\p{Cf}{}]/gu, ' ')
+    replaceUnsafeCharsWithSpace(raw.normalize('NFC'), {
+      keepNewline: false,
+      includeFormat: true,
+      stripBraces: true,
+    })
       .replace(/\s+/gu, ' ')
       .trim(),
   );
@@ -256,15 +587,18 @@ export function buildMeetingReminderDraft(input: {
  * while stripping control/bidi/invisible characters, braces, and accidental raw UUIDs.
  */
 export function sanitizeReminderShareText(raw: string): string {
-  const normalized = raw
-    .normalize('NFC')
-    .replace(/\r\n?/g, '\n')
-    .replace(LONE_SURROGATE_RE, ' ')
-    .replace(INVISIBLE_KEEP_NEWLINE_RE, ' ')
-    .replace(/[{}]/g, ' ');
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const normalized = replaceUnsafeCharsWithSpace(
+    raw.normalize('NFC').replace(/\r\n?/g, '\n'),
+    {
+      keepNewline: true,
+      includeFormat: true,
+      stripBraces: true,
+    },
+  );
   const lines = normalized
     .split('\n')
-    .map((line) => stripRawUuids(line.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[ \t]+/gu, ' ').trim()));
+    .map((line) => stripRawUuids(line.replace(/[ \t]+/gu, ' ').trim()));
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -689,13 +1023,13 @@ export function cleanGlossaryTermText(raw: string): string {
  * no '@' / '://' / 'www.' after NFKC folding, and at most 4 Unicode decimal digits.
  */
 export function glossaryTermProblem(term: string): Exclude<GlossaryTermProblemCode, 'duplicate'> | null {
-  if (term === '') return 'empty';
+  if (typeof term !== 'string' || term === '') return 'empty';
   if (Array.from(term).length > GLOSSARY_TERM_MAX) return 'too-long';
-  if (CONTROL_CHECK_RE.test(term)) return 'control';
-  if (!/\p{L}/u.test(term)) return 'no-letter';
+  if (hasControlOrLoneSurrogate(term)) return 'control';
+  if (!hasUnicodeLetter(term)) return 'no-letter';
   const folded = term.normalize('NFKC');
   if (folded.includes('@') || /:\/\/|www\./i.test(folded)) return 'contact-or-url';
-  if ((folded.match(/\p{Nd}/gu) ?? []).length > GLOSSARY_TERM_DIGITS_MAX) return 'too-many-digits';
+  if (countUnicodeDecimalDigits(folded) > GLOSSARY_TERM_DIGITS_MAX) return 'too-many-digits';
   return null;
 }
 
