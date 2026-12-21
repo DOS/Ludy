@@ -114,6 +114,7 @@ describe('meeting grounding checks', () => {
     expect(numberWordsGrounded('Doanh thu ba tỷ năm nay.', 'Doanh thu ba tỷ.')).toBe(true);
     // but "năm" is the digit where a number word or a mark follows, and never cut from "năm trăm"
     expect(spokenNumbersIn('Doanh thu ba tỷ năm trăm.')).toEqual(['ba tỷ năm trăm']);
+    expect(spokenNumbersIn('Giá chốt ba triệu năm rồi.')).toEqual(['ba triệu năm']);
     expect(spokenNumbersIn('Doanh thu ba tỷ năm.')).toEqual(['ba tỷ năm']);
     // "tỉ" of a sentence, left as it is where the word after it does not end a number, is the cited "tỷ"
     expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi hai tỷ cho thiết bị.')).toBe(true);

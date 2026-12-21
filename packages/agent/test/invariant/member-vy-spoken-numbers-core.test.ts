@@ -31,6 +31,8 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Doanh thu ba tỷ.', 'Doanh thu ba tỷ năm trăm.'],
   ['Doanh thu ba tỷ năm.', 'Doanh thu ba tỷ năm nay.'],
   ['Doanh thu ba tỷ năm trăm.', 'Doanh thu ba tỷ năm nay.'],
+  // "ba triệu năm" can be "three and a half million", so "rồi" is no time word that ends the number: "ba triệu" is not grounded by it
+  ['Giá chốt ba triệu.', 'Giá chốt ba triệu năm rồi.'],
   // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
   ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
   ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],

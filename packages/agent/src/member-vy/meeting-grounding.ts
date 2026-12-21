@@ -396,9 +396,10 @@ const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
 const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn' };
 const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
 const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
-// "năm" after one of these and in front of one of these time words is the year ("ba tỷ năm nay", "hai triệu năm ngoái"): a whitelist of both, nothing else changes.
+// "năm" after one of these and in front of one of these time words is the year ("ba tỷ năm nay", "hai triệu năm ngoái"): a whitelist of both, nothing else changes. The time words are kept to those where the year reading clearly wins: in
+// speech "ba triệu năm" can be "three and a half million" ("năm" for the half), so a word after which that reading stays plausible is left out ("rồi": "ba triệu năm rồi" is not read as "ba triệu" and the year).
 const YEAR_AFTER_SCALE: ReadonlySet<string> = new Set(['trăm', 'nghìn', 'ngàn', 'triệu', 'tỷ', 'tỉ']);
-const TIME_WORD_AFTER_RE = /^\s+(?:nay|ngoái|tới|trước|sau|qua|này|kia|rồi)(?![\p{L}\p{N}])/iu;
+const TIME_WORD_AFTER_RE = /^\s+(?:nay|ngoái|tới|trước|sau|qua|này|kia)(?![\p{L}\p{N}])/iu;
 const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
 // A number ENDS where the text ends, at a mark, at a digit, at another number word or at a unit of a count or of money. "tỉ" is "tỷ", and "tư" or "mốt" after "mươi" is "bốn" or "một", only when the word ends the number: the
 // same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
