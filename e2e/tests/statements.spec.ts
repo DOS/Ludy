@@ -52,11 +52,15 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
   await test.step('on a desktop B01 has a start of year and B02 the same month last year', async () => {
     await expect(b01.getByRole('columnheader', { name: 'Số cuối kỳ' })).toBeVisible();
     await expect(startOfYear).toBeVisible();
+    await expect(b01.getByRole('columnheader', { name: 'Chênh lệch (VND)' })).toBeVisible();
+    await expect(b01.getByRole('columnheader', { name: 'Chênh lệch (%)' })).toBeVisible();
     await expect(b02.getByRole('columnheader', { name: 'Kỳ này' })).toBeVisible();
     await expect(lastYear).toBeVisible();
     await expect(before).toHaveCount(0);
-    // No entries in a new org: the start of year reads 0, not an error or a blank.
-    await expect(total.getByRole('cell').last()).toHaveText(/^0/);
+    // No entries in a new org: the start of year and Delta VND read 0, and Delta % reads N/A (prior is 0).
+    await expect(total.getByRole('cell').nth(3)).toHaveText(/^0/);
+    await expect(total.getByRole('cell').nth(4)).toHaveText(/^0/);
+    await expect(total.getByRole('cell').nth(5)).toHaveText('N/A');
   });
 
   await test.step('the period before replaces the column when picked, and a year has only its previous year', async () => {
@@ -75,7 +79,8 @@ test('shows the start-of-year and previous-period columns, on a desktop and on a
     await page.setViewportSize({ width: 360, height: 780 });
     await startOfYear.scrollIntoViewIfNeeded();
     await expect(startOfYear).toBeInViewport();
-    await expect(total.getByRole('cell').last()).toHaveText(/^0/);
+    await expect(total.getByRole('cell').nth(3)).toHaveText(/^0/);
+    await expect(total.getByRole('cell').nth(5)).toHaveText('N/A');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   });
 });
