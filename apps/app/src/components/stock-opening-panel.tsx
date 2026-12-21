@@ -109,7 +109,10 @@ export function StockOpeningPanel({
       setImportError(null);
       setImportWarnings([]);
       setIdempotencyKey(crypto.randomUUID());
-      await queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.stock.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
+      ]);
     },
   });
 

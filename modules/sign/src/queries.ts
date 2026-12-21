@@ -632,7 +632,7 @@ export const envelopeGet = defineQuery({
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
 
-    const [signers, fields, docRows, depositRow, isDirectLink, approvalSteps] = await Promise.all([
+    const [signers, fields, docRows, depositRow, isDirectLink, approvalSteps, createdEventRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.signer')
         .select([
@@ -756,6 +756,15 @@ export const envelopeGet = defineQuery({
             .executeTakeFirst(),
       isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
       listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
+      ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('seq', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
 
     const remindedSignerIds = signers
@@ -825,6 +834,16 @@ export const envelopeGet = defineQuery({
             },
           ];
 
+    const createdEventPayload =
+      createdEventRow?.payload_json && typeof createdEventRow.payload_json === 'object'
+        ? (createdEventRow.payload_json as Record<string, unknown>)
+        : null;
+    const directIntakePairs = parseJsonStringRecord(createdEventPayload?.intakeValues);
+    const directIntakeValues =
+      directIntakePairs.length > 0
+        ? Object.fromEntries(directIntakePairs.map((pair) => [pair.key, pair.value]))
+        : null;
+
     return {
       envelope: {
         id: env.id,
@@ -837,6 +856,7 @@ export const envelopeGet = defineQuery({
         sourceKind: env.source_kind,
         sourceId: env.source_id,
         isDirectLink,
+        ...(directIntakeValues ? { directIntakeValues } : {}),
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,
@@ -2119,7 +2139,7 @@ const signAiIntakeCheckSource = defineQuery({
       if (!tpl) {
         throw new DomainError('SIGN_TEMPLATE_NOT_FOUND', 404, 'Template not found');
       }
-      const [docRows, roleRows] = await Promise.all([
+      const [docRows, roleRows, directLinkRows] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_sign.template_document')
           .select(['merge_variables_json'])
@@ -2134,6 +2154,9 @@ const signAiIntakeCheckSource = defineQuery({
           .where('template_id', '=', tpl.id)
           .orderBy('routing_order', 'asc')
           .execute(),
+        sql<{ state: unknown }>`
+          SELECT ludy_sign.template_direct_link_state(${tpl.id}::uuid) AS state
+        `.execute(ctx.trx),
       ]);
       const unionVars: string[] = [];
       const seen = new Set<string>();
@@ -2145,7 +2168,24 @@ const signAiIntakeCheckSource = defineQuery({
           }
         }
       }
-      const mergeVariables = unionVars.length > 0 ? unionVars : parseJsonStringArray(tpl.merge_variables_json);
+      const baseVars = unionVars.length > 0 ? unionVars : parseJsonStringArray(tpl.merge_variables_json);
+      const mergeVariables: string[] = [...baseVars];
+      const mergeSeen = new Set<string>(mergeVariables);
+      const directState = directLinkRows.rows[0]?.state;
+      if (directState && typeof directState === 'object') {
+        const rawSchema = (directState as Record<string, unknown>).intakeSchema;
+        if (Array.isArray(rawSchema)) {
+          for (const item of rawSchema) {
+            if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).key === 'string') {
+              const k = String((item as Record<string, unknown>).key).trim();
+              if (k && !mergeSeen.has(k)) {
+                mergeSeen.add(k);
+                mergeVariables.push(k);
+              }
+            }
+          }
+        }
+      }
       return {
         aiStopped,
         mode: 'template',
@@ -2172,7 +2212,7 @@ const signAiIntakeCheckSource = defineQuery({
     assertCanAccessEnvelopeRow(ctx, envelope);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
 
-    const [fieldRows, signerRows] = await Promise.all([
+    const [fieldRows, signerRows, createdEventRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.field')
         .select(['field_key', 'label', 'field_type', 'value_text'])
@@ -2188,11 +2228,34 @@ const signAiIntakeCheckSource = defineQuery({
         .where('signer_role', '<>', 'cc')
         .orderBy('routing_order', 'asc')
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .where('event_type', '=', 'envelope_created')
+        .orderBy('seq', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
 
     const submittedValues: Array<{ key: string; label: string | null; value: string; isPricingTable?: boolean }> = [];
+    const seenSubmittedKeys = new Set<string>();
+    const createdPayload =
+      createdEventRow?.payload_json && typeof createdEventRow.payload_json === 'object'
+        ? (createdEventRow.payload_json as Record<string, unknown>)
+        : null;
+    for (const pair of parseJsonStringRecord(createdPayload?.intakeValues)) {
+      if (!seenSubmittedKeys.has(pair.key)) {
+        seenSubmittedKeys.add(pair.key);
+        submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      }
+    }
     for (const pair of parseJsonStringRecord(envelope.pending_merge_values_json)) {
-      submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      if (!seenSubmittedKeys.has(pair.key)) {
+        seenSubmittedKeys.add(pair.key);
+        submittedValues.push({ key: pair.key, label: null, value: pair.value });
+      }
     }
     for (const field of fieldRows) {
       const val = field.value_text?.trim() ?? '';

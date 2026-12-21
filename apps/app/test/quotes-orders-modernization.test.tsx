@@ -174,7 +174,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
-const { DealQuotes, summarizeDealQuotes } = await import('../src/components/deal-quotes.tsx');
+const { DealQuotes, summarizeDealQuotes, summarizeDealQuotesByCurrency } = await import('../src/components/deal-quotes.tsx');
 const { DealOrders } = await import('../src/components/deal-orders.tsx');
 
 const sampleDeal = {
@@ -619,5 +619,47 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     });
     expect(container.querySelector('[data-testid="order-shipping-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="order-delivery"]')).toBeNull();
+  });
+
+  it('groups mixed accepted currencies without summing them and renders USD totals for global orgs (#11194)', () => {
+    const grouped = summarizeDealQuotesByCurrency(
+      [
+        makeQuoteSummary(QUOTE_1_ID, { status: 'accepted', total: '1000.25', currency: 'USD' }),
+        makeQuoteSummary(QUOTE_2_ID, { status: 'accepted', total: '500.00', currency: 'EUR' }),
+        makeQuoteSummary('00000000-0000-4000-8000-000000000130', { status: 'accepted', total: '250.75', currency: 'USD' }),
+      ],
+      'USD',
+    );
+    expect(grouped).toEqual({
+      totalCount: 3,
+      draftCount: 0,
+      sentCount: 0,
+      acceptedCount: 3,
+      acceptedByCurrency: [
+        { currency: 'USD', count: 2, total: '1251' },
+        { currency: 'EUR', count: 1, total: '500' },
+      ],
+    });
+
+    setActiveLocale('en');
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [], baseCurrency: 'USD', localizationPack: 'global' });
+    testState.queryClient.setQueryData(['crm', 'quotes', 'byDeal', { dealId: DEAL_ID }], [
+      makeQuoteSummary(QUOTE_1_ID, { status: 'accepted', number: 'BG-2026-0001', total: '1000.25', currency: 'USD' }),
+      makeQuoteSummary(QUOTE_2_ID, { status: 'accepted', number: 'BG-2026-0002', total: '500.00', currency: 'EUR' }),
+    ]);
+    testState.queryClient.setQueryData(['crm', 'salesOrders', 'byDeal', { dealId: DEAL_ID }], [
+      makeOrderSummary(ORDER_1_ID, { total: '1000.25', currency: 'USD' }),
+    ]);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <DealQuotes deal={sampleDeal} canEdit />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('$1,000.25 · €500.00');
+    expect(html).not.toContain('1,500.25');
+    expect(html).not.toContain('₫');
   });
 });

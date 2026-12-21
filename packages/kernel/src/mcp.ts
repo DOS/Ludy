@@ -17,7 +17,7 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { LOCALIZATION_PACKS, MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { LOCALIZATION_PACKS, MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, PARTY_LIFECYCLE_STAGES, PARTY_TAG_MAX_LENGTH, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyLifecycleStage, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
@@ -331,6 +331,11 @@ export interface McpPartyRow {
   hasShareConsent: boolean;
   // Distinct referred customers and how many of them have at least one won referred deal (#8184).
   referrals: PartyReferralCounts;
+  // CRM profile classification & bulk-managed fields (#11198): never exposes target_notes.
+  tags: string[];
+  lifecycleStage: PartyLifecycleStage;
+  ownerUserId: string | null;
+  archived: boolean;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -384,7 +389,8 @@ export const mcpParties = defineQuery({
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
     const partyIds = found.rows.map((r) => r.id);
-    const [count, consents, shareConsentRows, referralCounts] = await Promise.all([
+    const crmOn = partyIds.length > 0 && ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
+    const [count, consents, shareConsentRows, referralCounts, profileRows] = await Promise.all([
       sql<{ n: number }>`
         SELECT count(*)::int AS n FROM ludy_kernel.party p
         WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
@@ -396,11 +402,40 @@ export const mcpParties = defineQuery({
             WHERE cs.org_id = ${ctx.orgId}::uuid AND cs.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
         : Promise.resolve({ rows: [] as Array<{ party_id: string }> }),
       resolvePartyReferralCounts(ctx, partyIds),
+      crmOn
+        ? sql<{
+            party_id: string;
+            tags: string[] | null;
+            lifecycle_stage: string | null;
+            target_owner_user_id: string | null;
+            archived_at: Date | string | null;
+          }>`
+            SELECT pp.party_id, pp.tags, pp.lifecycle_stage, pp.target_owner_user_id, pp.archived_at
+            FROM ludy_crm.party_profile pp
+            WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
+        : Promise.resolve({
+            rows: [] as Array<{
+              party_id: string;
+              tags: string[] | null;
+              lifecycle_stage: string | null;
+              target_owner_user_id: string | null;
+              archived_at: Date | string | null;
+            }>,
+          }),
     ]);
     const shareConsentedParties = new Set(shareConsentRows.rows.map((r) => r.party_id));
+    const profilesByPartyId = new Map(profileRows.rows.map((row) => [row.party_id, row]));
     const total = count.rows[0]?.n ?? 0;
     const parties = found.rows.map((r) => {
       const c = consents.get(r.id);
+      const profile = profilesByPartyId.get(r.id);
+      const stageRaw = profile?.lifecycle_stage ?? 'lead';
+      const lifecycleStage: PartyLifecycleStage = (PARTY_LIFECYCLE_STAGES as readonly string[]).includes(stageRaw)
+        ? (stageRaw as PartyLifecycleStage)
+        : 'lead';
+      const tags = (profile?.tags ?? [])
+        .map((tag) => plainLine(tag, PARTY_TAG_MAX_LENGTH))
+        .filter((tag) => tag.length > 0);
       return {
         id: r.id,
         kind: r.kind,
@@ -419,6 +454,10 @@ export const mcpParties = defineQuery({
         },
         hasShareConsent: shareConsentedParties.has(r.id),
         referrals: referralCounts.get(r.id) ?? ZERO_REFERRAL_COUNTS,
+        tags,
+        lifecycleStage,
+        ownerUserId: profile?.target_owner_user_id ?? null,
+        archived: profile?.archived_at !== null && profile?.archived_at !== undefined,
       };
     });
     return { parties, total, truncated: total > parties.length };

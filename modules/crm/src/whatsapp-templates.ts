@@ -138,6 +138,11 @@ function formatVndDisplay(raw: string): string {
   return `${formatMoney2(money(raw))} VND`;
 }
 
+function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
+  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
+  return `${formatMoney2(money(raw))} ${code}`;
+}
+
 function formatVnDate(date: Date): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Ho_Chi_Minh',
@@ -1059,6 +1064,7 @@ export const whatsappTemplateSendRead = defineQuery({
         'o.number as order_number',
         'o.buyer_name as order_buyer_name',
         'o.total as order_total',
+        'o.currency as order_currency',
         'o.order_date',
         't.name as business_name',
       ])
@@ -1111,7 +1117,7 @@ export const whatsappTemplateSendRead = defineQuery({
         ? row.order_date.slice(0, 10)
         : new Date(row.order_date).toISOString().slice(0, 10)
       : '';
-    const orderTotal = row.order_total ? formatVndDisplay(row.order_total) : '';
+    const orderTotal = row.order_total ? formatOrderAmountDisplay(row.order_total, row.order_currency) : '';
     const paymentAmount = row.receipt_amount_vnd ? formatVndDisplay(row.receipt_amount_vnd) : '';
     const paymentDate = row.receipt_date ?? '';
     const customerName = (row.booking_visitor_name ?? row.order_buyer_name ?? party.name ?? 'Quý khách').trim() || 'Quý khách';

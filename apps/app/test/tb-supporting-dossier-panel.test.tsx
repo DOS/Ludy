@@ -1039,4 +1039,33 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
     });
     expect(body.querySelector('[data-testid="dossier-scope-fiscal_year"]')?.textContent).toContain('FY 2027');
   });
+
+  it('keeps taxAuditDossierReadiness gated off when AI status is unknown (only ai.status === ready) (#11233)', () => {
+    testState.aiStatus = 'unknown';
+    seedQueries({
+      role: 'owner',
+      rollForward: SAMPLE_ROLL_FORWARD,
+      previewMonth: SAMPLE_PREVIEW_MONTH,
+      readinessMonth: {
+        ai: 'used',
+        summary: 'STALE_AI_READINESS_WHILE_UNKNOWN',
+        fallback: false,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <TbSupportingDossierPanel
+            slug="demo"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-ai-mode="fallback"');
+    expect(html).not.toContain('STALE_AI_READINESS_WHILE_UNKNOWN');
+  });
 });
