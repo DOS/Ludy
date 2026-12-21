@@ -408,6 +408,7 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     setSummaryEnabled(false);
     try {
       expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+      expect(await refuses(runtime.query('meetings.procedure.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('SUMMARY_OFF');
     } finally {
       setSummaryEnabled(true);
     }
@@ -415,6 +416,7 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
     try {
       expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'forbidden' });
+      expect(await refuses(runtime.query('meetings.procedure.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('VY_NOT_ALLOWED');
       expect(await refuses(ask('recorder', meetingId))).toBe('VY_NOT_ALLOWED');
     } finally {
       await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
@@ -423,6 +425,7 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
     try {
       expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'paused' });
+      expect(await refuses(runtime.query('meetings.procedure.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('AI_BUDGET_EXHAUSTED');
       expect(await ask('recorder', meetingId)).toEqual({ runId: null, proposal: null, reason: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', dropped: 0 });
     } finally {
       await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
@@ -431,9 +434,35 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     await sqlAdmin(`INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', 0, 80, true, $2)`, [orgId, users.owner]);
     try {
       expect(await procedureStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'budget' });
+      expect(await refuses(runtime.query('meetings.procedure.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toBe('AI_BUDGET_EXHAUSTED');
     } finally {
       await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
     }
     expect(modelCalls).toBe(0);
+  });
+
+  it('refuses meetings.procedure.start when transcript segments contain only whitespace without locking audio (#10485)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1, $2, $3, 0, 5, 'Hà', '   \t\n ', 'draft')`,
+      [orgId, randomUUID(), meetingId],
+    );
+    expect(await refuses(exec('recorder', 'meetings.procedure.start', { meetingId }))).toBe('TRANSCRIPT_EMPTY');
+    expect((await sqlAdmin<{ audio_used_at: string | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, meetingId])).rows[0]?.audio_used_at).toBeNull();
+  });
+
+  it('proposes and saves a procedure from a published-only transcript under Postgres RLS (#10485)', async () => {
+    const meetingId = await seedMeeting('recorder', []);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1, $2, $3, 10, 20, 'Nam', $4, 'published'), ($1, $5, $3, 20, 30, 'Hà', $6, 'published')`,
+      [orgId, randomUUID(), meetingId, STEP_LINE_1, randomUUID(), STEP_LINE_2],
+    );
+    const runId = await propose('recorder', meetingId);
+    const saved = await save('recorder', meetingId, runId);
+    expect(saved.meetingId).toBe(meetingId);
+    expect(saved.noteId).toBeTruthy();
+    expect(await notesOf(meetingId)).toHaveLength(1);
   });
 });

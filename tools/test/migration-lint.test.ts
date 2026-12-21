@@ -337,6 +337,50 @@ describe('migration lint: the allowlist', () => {
     ]);
     expect(edited[0]!.message).toContain('never edit or delete an applied migration');
   });
+
+  it('allows only a byte-identical rename of an excess duplicate version on the base branch', () => {
+    const baseFiles = [
+      '20270531120000_ludy_sign_validation_and_image_field.sql',
+      '20270531120000_ludy_finance_payment_collection.sql',
+      '20270531110000_ludy_kernel_org_purge_messenger.sql',
+    ];
+    const headFiles = [
+      '20270531120000_ludy_sign_validation_and_image_field.sql',
+      '20270531130000_ludy_finance_payment_collection.sql',
+      '20270531110000_ludy_kernel_org_purge_messenger.sql',
+    ];
+    const diff = [
+      'D\tsupabase/migrations/20270531120000_ludy_finance_payment_collection.sql',
+      'A\tsupabase/migrations/20270531130000_ludy_finance_payment_collection.sql',
+    ].join('\n');
+
+    // Pure byte-identical rename of an excess duplicate version to a strictly newer version passes.
+    expect(changedMigrations(diff, { baseFiles, headFiles, blobMatches: () => true })).toEqual({
+      added: ['20270531130000_ludy_finance_payment_collection.sql'],
+      edited: [],
+    });
+
+    // Any 1-byte content modification during rename is rejected.
+    expect(changedMigrations(diff, { baseFiles, headFiles, blobMatches: () => false }).edited.map((f: Finding) => f.rule)).toEqual(['no-edit-applied']);
+
+    // Deleting a non-duplicate migration is still rejected even if renamed to a newer version.
+    const nonDupDiff = [
+      'D\tsupabase/migrations/20270531110000_ludy_kernel_org_purge_messenger.sql',
+      'A\tsupabase/migrations/20270531140000_ludy_kernel_org_purge_messenger.sql',
+    ].join('\n');
+    expect(changedMigrations(nonDupDiff, { baseFiles, headFiles, blobMatches: () => true }).edited.map((f: Finding) => f.rule)).toEqual(['no-edit-applied']);
+
+    // Deleting both duplicates (leaving zero siblings at the old version) is rejected.
+    const noSiblingHead = ['20270531130000_ludy_finance_payment_collection.sql', '20270531110000_ludy_kernel_org_purge_messenger.sql'];
+    expect(changedMigrations(diff, { baseFiles, headFiles: noSiblingHead, blobMatches: () => true }).edited.map((f: Finding) => f.rule)).toEqual(['no-edit-applied']);
+
+    // Renaming to an older/equal version or mismatched suffix is rejected.
+    const olderDiff = [
+      'D\tsupabase/migrations/20270531120000_ludy_finance_payment_collection.sql',
+      'A\tsupabase/migrations/20270531100000_ludy_finance_payment_collection.sql',
+    ].join('\n');
+    expect(changedMigrations(olderDiff, { baseFiles, headFiles, blobMatches: () => true }).edited.map((f: Finding) => f.rule)).toEqual(['no-edit-applied']);
+  });
 });
 
 // #1225: the three blind spots that could change what a migration does to another module or how the file is read.

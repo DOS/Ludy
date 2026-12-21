@@ -70,6 +70,7 @@ vi.mock('../src/lib/api.ts', () => {
     getCurrentOrg: () => 'demo',
     errorMessage: String,
     isStepUpRequired: () => false,
+    uploadFiles: () => Promise.resolve({ files: [] }),
   };
 });
 
@@ -81,6 +82,14 @@ vi.mock('@tanstack/react-query', () => ({
     isFetching: false,
     refetch: () => Promise.resolve(),
   }),
+  useQueries: ({ queries }: { queries: ReadonlyArray<{ __path?: string }> }) =>
+    queries.map((options) => ({
+      data: data[options.__path ?? ''],
+      error: null,
+      isLoading: false,
+      isFetching: false,
+      refetch: () => Promise.resolve(),
+    })),
   useMutation: (options: { __path?: string }) => ({
     mutate: (variables: unknown) => calls.push({ path: options.__path ?? 'fn', variables }),
     isPending: false,

@@ -24,6 +24,11 @@ import { translatorFor } from '../src/i18n/runtime.ts';
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...rest }: { children?: React.ReactNode; to?: string } & Record<string, unknown>) => (
+    <a href={typeof to === 'string' ? to : '#'} {...rest}>
+      {children}
+    </a>
+  ),
   useParams: () => ({ slug: 'acme' }),
 }));
 

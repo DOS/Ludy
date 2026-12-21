@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import {
+  app,
+  BrowserWindow,
+  shell,
+  ipcMain,
+  Notification,
+  globalShortcut,
+  type IpcMainEvent,
+  type NotificationConstructorOptions,
+} from 'electron';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { isLoopbackHost, type DesktopConfig } from './config.ts';
+import { isExpectedUiOrigin, isWindowMainFrameSender } from './capture/ui-bundle.ts';
+
+const FOCUS_SHORTCUT = 'CommandOrControl+Shift+Space';
+const MAX_URL_LENGTH = 2048;
+const MAX_NOTIFICATION_CODE_POINTS = 256;
+const MAX_RAW_NOTIFICATION_INPUT = 4096;
+const MAX_NOTIFICATION_ROUTE_LENGTH = 256;
+const UNSAFE_URL_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const UNSAFE_NOTIFICATION_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const TRAILING_COMBINING_OR_SPACE_RE = /(?:\p{Mn}|\s)+$/u;
+const ORPHAN_TRAILING_COMBINING_RE = /(?:^|\s)\p{Mn}+$/u;
+const UNSAFE_ROUTE_CHAR_RE = /[\p{Cc}\p{Cf}\s\u2028\u2029]/u;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ENCODED_TRAVERSAL_OR_SEP_RE = /%(?:2f|5c|2e)/i;
+
+const OFFLINE_FALLBACK_HTML =
+  '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>Mất kết nối - Ludy</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box;color:#1f2937;background:#f9fafb;}main{max-width:440px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;box-shadow:0 1px 2px rgba(0,0,0,0.05);}h1{font-size:20px;margin:0 0 8px;}p{margin:0 0 8px;line-height:1.5;color:#374151;}.sub{font-size:13px;color:#4b5563;margin-top:12px;}</style></head><body><main><div role="alert"><h1>Không thể kết nối tới Ludy</h1><p>Vui lòng kiểm tra kết nối mạng rồi mở lại cửa sổ Ludy từ khay hệ thống.</p><p class="sub" lang="en">Offline: Unable to reach the Ludy server. Check your connection and reopen Ludy from the system tray.</p></div></main></body></html>';
+const OFFLINE_FALLBACK_URL = `data:text/html;charset=utf-8,${encodeURIComponent(OFFLINE_FALLBACK_HTML)}`;
+
+interface ParsedWorkspaceUrl {
+  readonly url: string;
+  readonly origin: string;
+}
+
+function parseNavigationUrl(rawUrl: unknown): URL | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (rawUrl.length === 0 || rawUrl.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(rawUrl) || LONE_SURROGATE_RE.test(rawUrl)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.href.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(parsed.href) || LONE_SURROGATE_RE.test(parsed.href)) return null;
+  return parsed;
+}
+
+function isValidOriginUrl(rawUrl: unknown, allowedOrigin: string): boolean {
+  const parsed = parseNavigationUrl(rawUrl);
+  if (!parsed) return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  return isExpectedUiOrigin(parsed.href, allowedOrigin);
+}
+
+function parseWorkspaceUrl(rawUrl: string | null | undefined): ParsedWorkspaceUrl | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (rawUrl.length > MAX_URL_LENGTH) return null;
+  if (UNSAFE_URL_CHAR_RE.test(rawUrl) || LONE_SURROGATE_RE.test(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.href.length > MAX_URL_LENGTH) return null;
+  const isAllowedProtocol =
+    parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname));
+  if (!isAllowedProtocol) return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.origin === 'null') return null;
+  return { url: parsed.href, origin: parsed.origin };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropertySafe(record: Record<string, unknown> | null, key: string): unknown {
+  if (!record) return undefined;
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeNotificationText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const rawTruncated = value.length > MAX_RAW_NOTIFICATION_INPUT;
+  const bounded = rawTruncated ? value.slice(0, MAX_RAW_NOTIFICATION_INPUT) : value;
+  const cleaned = bounded
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(UNSAFE_NOTIFICATION_TEXT_RE, '')
+    .normalize('NFC')
+    .trim();
+  if (cleaned.length === 0) return '';
+  let result = '';
+  let count = 0;
+  let codePointTruncated = false;
+  for (const cp of cleaned) {
+    if (count >= MAX_NOTIFICATION_CODE_POINTS) {
+      codePointTruncated = true;
+      break;
+    }
+    result += cp;
+    count += 1;
+  }
+  if (rawTruncated || codePointTruncated) {
+    return result.replace(TRAILING_COMBINING_OR_SPACE_RE, '');
+  }
+  return result.replace(ORPHAN_TRAILING_COMBINING_RE, '').trimEnd();
+}
+
+function hasTraversalSegment(candidate: string): boolean {
+  const pathOnly = candidate.split(/[?#]/, 1)[0] ?? '';
+  if (pathOnly.includes('..') || pathOnly.includes('\\') || pathOnly.includes('//')) return true;
+  const segments = pathOnly.split('/');
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') return true;
+  }
+  return false;
+}
+
+function isSafeNotificationRoute(route: unknown): route is string {
+  if (typeof route !== 'string') return false;
+  if (route.length === 0 || route.length > MAX_NOTIFICATION_ROUTE_LENGTH) return false;
+  if (!route.startsWith('/') || route.startsWith('//')) return false;
+  if (route.includes('\\') || route.includes('..') || route.includes('//')) return false;
+  if (UNSAFE_ROUTE_CHAR_RE.test(route) || LONE_SURROGATE_RE.test(route)) return false;
+  if (ENCODED_TRAVERSAL_OR_SEP_RE.test(route)) return false;
+  if (hasTraversalSegment(route)) return false;
+
+  let decoded = route;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) break;
+    decoded = next;
+    if (!decoded.startsWith('/') || decoded.startsWith('//')) return false;
+    if (decoded.includes('\\') || decoded.includes('..') || decoded.includes('//')) return false;
+    if (UNSAFE_ROUTE_CHAR_RE.test(decoded) || LONE_SURROGATE_RE.test(decoded)) return false;
+    if (ENCODED_TRAVERSAL_OR_SEP_RE.test(decoded)) return false;
+    if (hasTraversalSegment(decoded)) return false;
+    if (pass === 2) {
+      try {
+        if (decodeURIComponent(decoded) !== decoded) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  try {
+    const parsed = new URL(route, 'https://ludy.invalid');
+    if (parsed.origin !== 'https://ludy.invalid') return false;
+    if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return false;
+  } catch {
+    return false;
+  }
+
+  return true;
+}
+
+let workspaceWindow: BrowserWindow | null = null;
+let workspaceWindowOrigin: string | null = null;
+let workspaceOfflineFallbackActive = false;
+let openingWorkspace: Promise<void> | null = null;
+let openingWorkspaceOrigin: string | null = null;
+let workspaceGen = 0;
+
+function disposeWindow(win: BrowserWindow): void {
+  try {
+    if (win.isDestroyed()) return;
+  } catch {
+    return;
+  }
+  try {
+    if (typeof (win as { destroy?: () => void }).destroy === 'function') {
+      win.destroy();
+    } else {
+      win.close();
+    }
+  } catch {
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      // Ignore cleanup errors while disposing a superseded or closed window.
+    }
+  }
+}
+
+function hasExpectedWindowOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
+  try {
+    const wc = win.webContents as {
+      getURL?: () => string;
+      mainFrame?: { url?: string } | null;
+    };
+    if (typeof wc.getURL !== 'function') return false;
+    return isValidOriginUrl(wc.getURL(), allowedOrigin) && isValidOriginUrl(wc.mainFrame?.url, allowedOrigin);
+  } catch {
+    return false;
+  }
+}
+
+function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
+  if (workspaceOfflineFallbackActive) return false;
+  return hasExpectedWindowOrigin(win, allowedOrigin);
+}
+
+export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
+  let rawLudyUrl: string | null | undefined;
+  try {
+    rawLudyUrl = config?.ludyUrl;
+  } catch {
+    return Promise.resolve();
+  }
+  const parsed = parseWorkspaceUrl(rawLudyUrl);
+  if (!parsed) return Promise.resolve();
+  if (openingWorkspace && openingWorkspaceOrigin === parsed.origin) return openingWorkspace;
+
+  const previousOpening = openingWorkspace;
+  const allowedOrigin = parsed.origin;
+  workspaceGen += 1;
+  const gen = workspaceGen;
+
+  const run = async () => {
+    if (previousOpening) {
+      await previousOpening.catch(() => undefined);
+    }
+    if (gen !== workspaceGen) return;
+
+    if (workspaceWindow && !workspaceWindow.isDestroyed()) {
+      if (workspaceWindowOrigin === allowedOrigin) {
+        if (workspaceWindow.isMinimized()) workspaceWindow.restore();
+        workspaceWindow.show();
+        workspaceWindow.focus();
+        if (workspaceOfflineFallbackActive) {
+          const existing = workspaceWindow;
+          try {
+            await existing.loadURL(parsed.url);
+            if (
+              gen === workspaceGen &&
+              workspaceWindow === existing &&
+              !existing.isDestroyed() &&
+              hasExpectedWindowOrigin(existing, allowedOrigin)
+            ) {
+              workspaceOfflineFallbackActive = false;
+            }
+          } catch {
+            if (gen === workspaceGen && workspaceWindow === existing && !existing.isDestroyed()) {
+              workspaceOfflineFallbackActive = true;
+              await existing.loadURL(OFFLINE_FALLBACK_URL).catch(() => undefined);
+            }
+          }
+        }
+        return;
+      }
+      const staleWindow = workspaceWindow;
+      workspaceWindow = null;
+      workspaceWindowOrigin = null;
+      workspaceOfflineFallbackActive = false;
+      try {
+        staleWindow.close();
+      } catch {
+        // Ignore errors while closing a window bound to a previous origin.
+      }
+    }
+
+    if (gen !== workspaceGen) return;
+
+    const distDir = fileURLToPath(new URL('.', import.meta.url));
+    const preloadPath = resolve(distDir, 'workspace-preload.cjs');
+
+    const win = new BrowserWindow({
+      width: 1200,
+      height: 800,
+      minWidth: 800,
+      minHeight: 600,
+      show: false,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webviewTag: false,
+        preload: preloadPath,
+      },
+    });
+    if (gen !== workspaceGen) {
+      disposeWindow(win);
+      return;
+    }
+    workspaceWindow = win;
+    workspaceWindowOrigin = allowedOrigin;
+    workspaceOfflineFallbackActive = false;
+
+    win.webContents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+
+    win.webContents.on('will-navigate', (event, rawUrl) => {
+      try {
+        const target = parseNavigationUrl(rawUrl);
+        if (!target) {
+          event.preventDefault();
+          return;
+        }
+        if (target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
+          event.preventDefault();
+          if (workspaceWindow === win && !win.isDestroyed()) {
+            if (target.protocol === 'https:') {
+              if (target.username === '' && target.password === '') {
+                void shell.openExternal(target.href).catch(() => undefined);
+              }
+            }
+          }
+        }
+      } catch {
+        event.preventDefault();
+      }
+    });
+
+    win.webContents.on('will-redirect', (event, rawUrl) => {
+      try {
+        const target = parseNavigationUrl(rawUrl);
+        if (!target || target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
+          event.preventDefault();
+        }
+      } catch {
+        event.preventDefault();
+      }
+    });
+
+    win.webContents.setWindowOpenHandler((details) => {
+      try {
+        if (workspaceWindow !== win || win.isDestroyed()) {
+          return { action: 'deny' };
+        }
+        const target = parseNavigationUrl(details?.url);
+        if (target && target.username === '' && target.password === '') {
+          const url = target.href;
+          if (target.origin === allowedOrigin) {
+            if (!workspaceOfflineFallbackActive) {
+              void win.loadURL(url).catch(() => undefined);
+            }
+          } else if (target.protocol === 'https:') {
+            void shell.openExternal(url).catch(() => undefined);
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return { action: 'deny' };
+    });
+
+    win.webContents.on('did-finish-load', () => {
+      if (workspaceWindow !== win || workspaceWindowOrigin !== allowedOrigin || win.isDestroyed()) return;
+      if (hasExpectedWindowOrigin(win, allowedOrigin)) {
+        workspaceOfflineFallbackActive = false;
+      }
+    });
+
+    let shownOnInitialLoad = false;
+    const showInitialWindow = (): void => {
+      if (gen !== workspaceGen) return;
+      if (!shownOnInitialLoad && workspaceWindow === win && !win.isDestroyed()) {
+        shownOnInitialLoad = true;
+        win.show();
+      }
+    };
+
+    win.on('ready-to-show', () => {
+      showInitialWindow();
+    });
+
+    win.on('closed', () => {
+      if (workspaceWindow === win) {
+        workspaceWindow = null;
+        workspaceWindowOrigin = null;
+        workspaceOfflineFallbackActive = false;
+      }
+    });
+
+    const abortIfStale = (): boolean => {
+      if (gen === workspaceGen) return false;
+      if (workspaceWindow === win) {
+        workspaceWindow = null;
+        workspaceWindowOrigin = null;
+        workspaceOfflineFallbackActive = false;
+      }
+      disposeWindow(win);
+      return true;
+    };
+
+    try {
+      await win.loadURL(parsed.url);
+      if (abortIfStale()) return;
+      showInitialWindow();
+    } catch {
+      if (abortIfStale()) return;
+      if (!win.isDestroyed() && workspaceWindow === win) {
+        workspaceOfflineFallbackActive = true;
+        await win.loadURL(OFFLINE_FALLBACK_URL).catch(() => undefined);
+        if (abortIfStale()) return;
+        showInitialWindow();
+      }
+    }
+  };
+
+  const tracked = run().finally(() => {
+    if (openingWorkspace === tracked) {
+      openingWorkspace = null;
+      openingWorkspaceOrigin = null;
+    }
+  });
+  openingWorkspace = tracked;
+  openingWorkspaceOrigin = allowedOrigin;
+  return tracked;
+}
+
+export function closeWorkspaceWindow(): void {
+  workspaceGen += 1;
+  openingWorkspace = null;
+  openingWorkspaceOrigin = null;
+  const win = workspaceWindow;
+  workspaceWindow = null;
+  workspaceWindowOrigin = null;
+  workspaceOfflineFallbackActive = false;
+  if (win && !win.isDestroyed()) {
+    try {
+      win.close();
+    } catch {
+      // Ignore close errors during teardown.
+    }
+  }
+}
+
+export function getWorkspaceWindow(): BrowserWindow | null {
+  return workspaceWindow && !workspaceWindow.isDestroyed() ? workspaceWindow : null;
+}
+
+let workspaceHandlersRegistered = false;
+let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null = null;
+let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
+let focusShortcutOwned = false;
+let willQuitListener: (() => void) | null = null;
+let activeConfig: DesktopConfig | null = null;
+
+export function teardownWorkspaceHandlers(): void {
+  if (badgeCountListener) {
+    if (typeof ipcMain.removeListener === 'function') {
+      ipcMain.removeListener('workspace-set-badge-count', badgeCountListener);
+    }
+    badgeCountListener = null;
+  }
+  if (showNotificationListener) {
+    if (typeof ipcMain.removeListener === 'function') {
+      ipcMain.removeListener('workspace-show-notification', showNotificationListener);
+    }
+    showNotificationListener = null;
+  }
+  if (willQuitListener) {
+    if (typeof app.removeListener === 'function') {
+      app.removeListener('will-quit', willQuitListener);
+    }
+    willQuitListener = null;
+  }
+  if (focusShortcutOwned) {
+    focusShortcutOwned = false;
+    try {
+      globalShortcut.unregister(FOCUS_SHORTCUT);
+    } catch {
+      // Ignore shortcut unregister errors during shutdown or teardown.
+    }
+  }
+  activeConfig = null;
+  workspaceHandlersRegistered = false;
+  closeWorkspaceWindow();
+}
+
+export function __resetWorkspaceHandlersForTest(): void {
+  teardownWorkspaceHandlers();
+}
+
+export function setupWorkspaceHandlers(config: DesktopConfig): void {
+  activeConfig = config;
+  if (workspaceHandlersRegistered) return;
+  workspaceHandlersRegistered = true;
+
+  const getActiveConfig = (): DesktopConfig | null => activeConfig;
+
+  const isSenderValid = (event: IpcMainEvent): boolean => {
+    try {
+      if (!event || typeof event !== 'object') return false;
+      const parsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
+      if (!parsed) return false;
+      const allowedOrigin = parsed.origin;
+      if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return false;
+      if (!event.sender || typeof event.sender !== 'object') return false;
+      return isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin);
+    } catch {
+      return false;
+    }
+  };
+
+  badgeCountListener = (event: IpcMainEvent, count: unknown) => {
+    try {
+      if (!isSenderValid(event)) return;
+      if (typeof count === 'number' && count >= 0 && count <= 9999 && Number.isInteger(count)) {
+        app.setBadgeCount(count);
+      }
+    } catch {
+      // Ignore platform badge failures or malformed IPC payloads.
+    }
+  };
+  ipcMain.on('workspace-set-badge-count', badgeCountListener);
+
+  showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
+    try {
+      if (!isSenderValid(event)) return;
+      const createdOrigin = parseWorkspaceUrl(getActiveConfig()?.ludyUrl)?.origin;
+      if (!createdOrigin) return;
+      if (!Notification.isSupported()) return;
+
+      const safeOptions = isPlainRecord(options) ? options : null;
+      const sanitizedTitle = sanitizeNotificationText(title);
+      const safeTitle = sanitizedTitle.length > 0 ? sanitizedTitle : 'Ludy';
+      const rawBody = readOwnPropertySafe(safeOptions, 'body');
+      const sanitizedBody = sanitizeNotificationText(rawBody);
+      const safeBody = sanitizedBody.length > 0 ? sanitizedBody : undefined;
+      const rawRoute = readOwnPropertySafe(safeOptions, 'route');
+
+      const notificationOptions: NotificationConstructorOptions = {
+        title: safeTitle,
+        ...(safeBody !== undefined ? { body: safeBody } : {}),
+      };
+
+      const notification = new Notification(notificationOptions);
+      if (isSafeNotificationRoute(rawRoute)) {
+        const route = rawRoute;
+        notification.on('click', () => {
+          try {
+            const currentParsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
+            const w = getWorkspaceWindow();
+            if (!currentParsed || currentParsed.origin !== createdOrigin || !w || w.isDestroyed()) return;
+            if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== createdOrigin) return;
+            if (!isWindowAtOrigin(w, createdOrigin)) return;
+            if (w.isMinimized()) w.restore();
+            w.show();
+            w.focus();
+            w.webContents.send('workspace-navigate-route', route);
+          } catch {
+            // Ignore navigation errors when clicking a stale notification.
+          }
+        });
+      }
+      notification.show();
+    } catch {
+      // Ignore OS notification errors or malformed IPC payloads.
+    }
+  };
+  ipcMain.on('workspace-show-notification', showNotificationListener);
+
+  let registered = false;
+  try {
+    if (!globalShortcut.isRegistered(FOCUS_SHORTCUT)) {
+      registered =
+        globalShortcut.register(FOCUS_SHORTCUT, () => {
+          try {
+            const currentConfig = getActiveConfig();
+            if (!currentConfig) return;
+            const parsed = parseWorkspaceUrl(currentConfig.ludyUrl);
+            if (!parsed) return;
+            const win = getWorkspaceWindow();
+            if (
+              win &&
+              !win.isDestroyed() &&
+              workspaceWindowOrigin === parsed.origin &&
+              !workspaceOfflineFallbackActive
+            ) {
+              if (win.isMinimized()) win.restore();
+              win.show();
+              win.focus();
+            } else {
+              void ensureWorkspaceWindow(currentConfig);
+            }
+          } catch {
+            // Ignore shortcut activation errors.
+          }
+        }) === true;
+    }
+  } catch {
+    registered = false;
+  }
+
+  if (registered) {
+    focusShortcutOwned = true;
+  }
+
+  willQuitListener = () => {
+    willQuitListener = null;
+    teardownWorkspaceHandlers();
+  };
+  try {
+    app.once('will-quit', willQuitListener);
+  } catch {
+    willQuitListener = null;
+  }
+}

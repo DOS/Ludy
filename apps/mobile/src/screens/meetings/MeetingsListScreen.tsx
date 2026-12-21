@@ -2,18 +2,21 @@
 // Mobile meetings list screen: keyset-paginated meetings list, debounced title search, tenant-scoped offline cache, and drill-down to MeetingDetailScreen (issue #4889, Slice 3a).
 
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
   RefreshControl,
+  Share,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import type { SessionState } from '../../auth/session.ts';
 import { normalizeServerUrl } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
 import {
   activeRecordingStore,
   clientFor,
@@ -41,20 +44,36 @@ import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversa
 import {
   listMeetings,
   loadAgendaPrep,
+  loadMeetingsTodayFacts,
+  loadUpcomingAgenda,
   searchMeetingTranscripts,
   type LoadedAgendaPrep,
+  type LoadedUpcomingAgenda,
   type MeetingActionFailureReason,
 } from './actions.ts';
 import { evictMeetingFromSnapshot, type CachedMeetingsSnapshot } from './cache.ts';
+import { DecisionsView } from './DecisionsView.tsx';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
+import { MeetingInsightsView } from './MeetingInsightsView.tsx';
 import {
   buildMeetingsListWebPath,
+  buildRecordPrefillFromAgendaEvent,
   canRunTranscriptSearch,
+  canShowDecisionsSubTabView,
+  canShowDigestSubTabView,
+  canShowInsightsSubTabView,
+  canUsePersonalMeetingSettings,
   clearRevokedMeetingsQueries,
+  countDistinctSearchMeetings,
+  countSearchHitsByStage,
   createMeetingSearchDebouncer,
+  filterActiveUpcomingAgendaEvents,
+  filterSearchHitsByStage,
   formatMeetingDateTime,
   formatMeetingDuration,
+  formatSearchHitQuotePlainText,
   formatTranscriptClock,
+  groupSearchHitsByMeeting,
   MEETING_SEARCH_DEBOUNCE_MS,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -67,6 +86,7 @@ import {
   mergeSearchHitPages,
   nextMeetingCursor,
   nextTranscriptSearchOffset,
+  nextUpcomingExpiryDelayMs,
   normalizeMeetingSearchQuery,
   resolveMeetingsListAccessState,
   safeMeetingErrorKey,
@@ -74,11 +94,23 @@ import {
   type MeetingListItem,
   type MeetingSearchHit,
   type MeetingSearchResult,
+  type MeetingSearchStageFilter,
+  type MeetingsListSubTab,
+  type MeetingsTodayFacts,
+  type RecordMeetingPrefill,
+  type UpcomingAgendaEvent,
 } from './model.ts';
+import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
+import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
+import { TodayMeetingsHubCard } from './TodayMeetingsHubCard.tsx';
+import { copyOrShareQuoteText } from './transcript-search.ts';
+import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
+import { WeeklyDigestView } from './WeeklyDigestView.tsx';
 
 interface MeetingsListScreenProps {
   serverUrl: string;
@@ -101,7 +133,176 @@ interface MeetingsCursor {
   afterId: string;
 }
 
-type MeetingsSubTab = 'meetings' | 'actions';
+type MeetingsSubTab = MeetingsListSubTab;
+
+/** Fail-closed user binding: session must be bound to the exact non-empty userId (#11112). */
+export function isStrictlyBoundUser(bound: unknown, userId: unknown): boolean {
+  return (
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    typeof bound === 'string' &&
+    bound === userId
+  );
+}
+
+/** Fail-closed tenant-session binding check for MeetingsListScreen (#11112). */
+export function isMeetingsListSessionBound(input: {
+  sessionState: SessionState;
+  boundUserId: string | null;
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+}): boolean {
+  return (
+    typeof input.serverUrl === 'string' &&
+    input.serverUrl.trim().length > 0 &&
+    typeof input.orgSlug === 'string' &&
+    input.orgSlug.trim().length > 0 &&
+    input.sessionState.status === 'active' &&
+    !input.sessionState.readOnly &&
+    input.sessionState.serverUrl === input.serverUrl &&
+    input.sessionState.orgSlug === input.orgSlug &&
+    isStrictlyBoundUser(input.boundUserId, input.userId)
+  );
+}
+
+function safeRetryAfterSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return Math.max(1, Math.ceil(value));
+}
+
+function isWhitespaceCodeUnit(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x20 ||
+    code === 0x85 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function isInvisibleOrControlCodeUnit(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isInvisibleSurrogatePair(high: number, low: number): boolean {
+  if (high === 0xdb40) {
+    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
+  }
+  if (high === 0xd834) {
+    return low >= 0xdd73 && low <= 0xdd7a;
+  }
+  if (high === 0xd804) {
+    return low === 0xdcbd || low === 0xdccd;
+  }
+  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
+}
+
+function isCombiningMarkCodeUnit(code: number): boolean {
+  return (
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe20 && code <= 0xfe2f)
+  );
+}
+
+/**
+ * Hermes-safe NFC/diacritic/invisible-character folding for offline meeting title search (#11112).
+ * Uses explicit UTF-16 code-unit checks (zero Unicode property-escape regexes) so React Native
+ * Hermes stays 100% compatible while matching Vietnamese diacritics, NFD/NFC inputs, and `đ`/`Đ`.
+ */
+export function foldMeetingTitleForOfflineSearch(value: string): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let scrubbed = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (!isInvisibleSurrogatePair(code, next)) {
+          scrubbed += value.slice(i, i + 2);
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isWhitespaceCodeUnit(code)) {
+      scrubbed += ' ';
+      continue;
+    }
+    if (isInvisibleOrControlCodeUnit(code)) {
+      continue;
+    }
+    scrubbed += value.charAt(i);
+  }
+
+  const decomposed = scrubbed.normalize('NFD');
+  let folded = '';
+  let prevSpace = true;
+  for (let i = 0; i < decomposed.length; i += 1) {
+    const code = decomposed.charCodeAt(i);
+    if (isCombiningMarkCodeUnit(code)) continue;
+    if (code === 0x20) {
+      if (!prevSpace) {
+        folded += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    prevSpace = false;
+    if (code === 0x0111 || code === 0x0110) {
+      folded += 'd';
+    } else {
+      folded += decomposed.charAt(i);
+    }
+  }
+  return folded.trim().toLowerCase();
+}
+
+export function matchesOfflineMeetingTitle(title: string, query: string): boolean {
+  const foldedQuery = foldMeetingTitleForOfflineSearch(query);
+  if (foldedQuery.length === 0) return false;
+  return foldMeetingTitleForOfflineSearch(title).includes(foldedQuery);
+}
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -126,14 +327,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const sharePort = useMemo<SharePort>(
+    () =>
+      createSharePort({
+        openShareSheet: (content) => Share.share(content),
+      }),
+    [],
+  );
 
+  const activeRecording = useSyncExternalStore(activeRecordingStore.subscribe, activeRecordingStore.get);
+  const isRecordingActive = activeRecording !== null;
   const [rawQuery, setRawQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [recordingOpen, setRecordingOpen] = useState(() =>
     activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }),
   );
+  const [recordPrefill, setRecordPrefill] = useState<RecordMeetingPrefill | null>(null);
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
   const [pendingUploadCount, setPendingUploadCount] = useState(0);
+  const [pendingAgendaIds, setPendingAgendaIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(() =>
     isValidUuid(initialMeetingId) ? initialMeetingId : null,
   );
@@ -142,53 +354,85 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [selectedSearchQuery, setSelectedSearchQuery] = useState<string | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
+  const [openingWeb, setOpeningWeb] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+  const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
+  const [orgAdminOpen, setOrgAdminOpen] = useState(false);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
+  const [agendaClockMs, setAgendaClockMs] = useState(() => Date.now());
+  const [searchStageFilter, setSearchStageFilter] = useState<MeetingSearchStageFilter>('all');
+  const [searchGroupedByMeeting, setSearchGroupedByMeeting] = useState(false);
+  const [copyingQuoteSegmentId, setCopyingQuoteSegmentId] = useState<string | null>(null);
+  const [searchQuoteFeedback, setSearchQuoteFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+  const [, setSessionBindingTick] = useState(0);
 
   const mountedRef = useRef(true);
-  const debouncedQueryRef = useRef('');
-  debouncedQueryRef.current = debouncedQuery;
+  const openWebSeqRef = useRef(0);
+  const openingWebRef = useRef(false);
+  const quoteShareSeqRef = useRef(0);
+  const copyingQuoteRef = useRef(false);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const prevScopeRef = useRef<string | null>(null);
+  const consumedInitialMeetingRef = useRef<string | null>(null);
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
+  const uploadedQueueIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     const debouncer = debouncerRef.current;
     return () => {
       mountedRef.current = false;
+      openWebSeqRef.current += 1;
+      openingWebRef.current = false;
+      quoteShareSeqRef.current += 1;
+      copyingQuoteRef.current = false;
       debouncer.cancel();
     };
   }, []);
 
   useEffect(() => {
-    if (isValidUuid(initialMeetingId)) {
-      setRecordingOpen(false);
-      setSelectedMeetingId(initialMeetingId);
-      setSelectedMeetingSummary(null);
-      setSelectedSegmentId(null);
-      setSelectedSearchQuery(null);
-      onInitialMeetingConsumed?.();
-    }
-  }, [initialMeetingId, onInitialMeetingConsumed]);
-
-  useEffect(() => {
     let cancelled = false;
+    const nextScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+    const scopeChanged = prevScopeRef.current !== null && prevScopeRef.current !== nextScope;
+    prevScopeRef.current = nextScope;
+    scopeRef.current = nextScope;
     debouncerRef.current.cancel();
-    debouncedQueryRef.current = '';
     setRawQuery('');
     setDebouncedQuery('');
+    if (scopeChanged) {
+      setSelectedMeetingId(null);
+      setSelectedMeetingSummary(null);
+    }
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
     setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
+    setRecordPrefill(null);
+    setPendingAgendaIds(new Set());
+    uploadedQueueIdsRef.current.clear();
+    setAgendaClockMs(Date.now());
     setCachedSnapshot(null);
     setCacheLoaded(false);
+    openWebSeqRef.current += 1;
+    openingWebRef.current = false;
+    setOpeningWeb(false);
     setWebFeedback(null);
+    setPersonalSettingsOpen(false);
+    setOrgAdminOpen(false);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
+    quoteShareSeqRef.current += 1;
+    copyingQuoteRef.current = false;
+    setSearchStageFilter('all');
+    setSearchGroupedByMeeting(false);
+    setCopyingQuoteSegmentId(null);
+    setSearchQuoteFeedback(null);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -200,13 +444,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     void meetingsCache
       .load(serverUrl, orgSlug, userId)
       .then((snap) => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current && scopeRef.current === nextScope) {
           setCachedSnapshot(snap);
           setCacheLoaded(true);
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current && scopeRef.current === nextScope) {
           setCachedSnapshot(null);
           setCacheLoaded(true);
         }
@@ -218,13 +462,42 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
+    if (!isValidUuid(initialMeetingId)) {
+      consumedInitialMeetingRef.current = null;
+      return;
+    }
+    if (consumedInitialMeetingRef.current === initialMeetingId) {
+      return;
+    }
+    consumedInitialMeetingRef.current = initialMeetingId;
+    setRecordingOpen(false);
+    setRecordPrefill(null);
+    setSelectedMeetingId(initialMeetingId);
+    setSelectedMeetingSummary(null);
+    setSelectedSegmentId(null);
+    setSelectedSearchQuery(null);
+    onInitialMeetingConsumed?.();
+  }, [initialMeetingId, onInitialMeetingConsumed]);
+
+  useEffect(() => {
+    if (typeof session.subscribe !== 'function') return;
+    return session.subscribe(() => {
+      if (mountedRef.current) {
+        setSessionBindingTick((n) => n + 1);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     if (liveOrgId && userId) {
       setResolvedOrgId(liveOrgId);
-      void meetingRecordingQueueStore.rememberVerifiedOrgId(
-        { serverUrl, orgId: liveOrgId, orgSlug, userId },
-        { expectedEpoch: meetingRecordingQueueStore.epoch() },
-      );
+      void meetingRecordingQueueStore
+        .rememberVerifiedOrgId(
+          { serverUrl, orgId: liveOrgId, orgSlug, userId },
+          { expectedEpoch: meetingRecordingQueueStore.epoch() },
+        )
+        .catch(() => undefined);
       return () => {
         cancelled = true;
       };
@@ -253,46 +526,115 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     [serverUrl, resolvedOrgId, orgSlug, userId],
   );
 
+  const handleRecordingUploaded = useCallback(() => {
+    if (!userId) return;
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug, userId ?? ''] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'load-week', serverUrl, orgSlug, userId ?? ''] }),
+    ]);
+  }, [qc, serverUrl, orgSlug, userId]);
+
   useEffect(() => {
     if (!recordingScope) {
       setPendingUploadCount(0);
+      setPendingAgendaIds(new Set());
+      uploadedQueueIdsRef.current.clear();
       return;
     }
     let cancelled = false;
+    let initialized = false;
+    const expectedScope = `${recordingScope.serverUrl}:${recordingScope.orgSlug}:${recordingScope.userId}`;
+    uploadedQueueIdsRef.current.clear();
     const syncCount = () => {
-      void meetingRecordingController.load(recordingScope).then((items) => {
-        if (cancelled) return;
-        const pending = items.filter((i) => i.status !== 'uploaded').length;
-        setPendingUploadCount(pending);
-      });
+      const startEpoch = meetingsCache.epoch();
+      void meetingRecordingController
+        .load(recordingScope)
+        .then((items) => {
+          if (cancelled || !mountedRef.current || scopeRef.current !== expectedScope) return;
+          const pending = items.filter((i) => i.status !== 'uploaded').length;
+          setPendingUploadCount(pending);
+          const queuedAgenda = new Set<string>();
+          let sawNewUpload = false;
+          for (const item of items) {
+            if ((item.status === 'queued' || item.status === 'uploading') && item.agendaId) {
+              queuedAgenda.add(item.agendaId.toLowerCase());
+            }
+            if (item.status === 'uploaded') {
+              if (!initialized) {
+                uploadedQueueIdsRef.current.add(item.id);
+              } else if (!uploadedQueueIdsRef.current.has(item.id)) {
+                uploadedQueueIdsRef.current.add(item.id);
+                sawNewUpload = true;
+              }
+            }
+          }
+          initialized = true;
+          setPendingAgendaIds(queuedAgenda);
+          if (sawNewUpload && meetingsCache.epoch() === startEpoch) handleRecordingUploaded();
+        })
+        .catch(() => {
+          if (cancelled || !mountedRef.current || scopeRef.current !== expectedScope) return;
+          setPendingUploadCount(0);
+          setPendingAgendaIds(new Set());
+        });
     };
     syncCount();
     const unsub = meetingRecordingController.subscribe(syncCount);
     if (isActiveTab && !isReadOnly) {
-      void meetingRecordingController.drain(recordingScope, { isOffline: isReadOnly, isReadOnly });
+      void Promise.resolve(
+        meetingRecordingController.drain(recordingScope, { isOffline: isReadOnly, isReadOnly }),
+      ).catch(() => undefined);
     }
     return () => {
       cancelled = true;
       unsub();
     };
-  }, [recordingScope, isActiveTab, isReadOnly]);
+  }, [recordingScope, isActiveTab, isReadOnly, handleRecordingUploaded]);
+
+  function isSessionBoundToScope(): boolean {
+    return isMeetingsListSessionBound({
+      sessionState: session.state(),
+      boundUserId: session.boundUserId(),
+      serverUrl,
+      orgSlug,
+      userId,
+    });
+  }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
-    const cur = session.state();
     return (
       mountedRef.current &&
       scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      isSessionBoundToScope()
     );
   }
 
+  function createFencedKernelErrorReporter(
+    activeScope: string,
+    startEpoch: number,
+    signal: AbortSignal,
+  ) {
+    return (err: unknown) => {
+      if (signal.aborted) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      void session.reportKernelError(err);
+    };
+  }
+
+  const sessionBound = isSessionBoundToScope();
+
   function handleQueryChange(next: string) {
     setRawQuery(next);
+    const activeScope = scopeRef.current;
     debouncerRef.current.schedule(next, (normalized) => {
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
       setDebouncedQuery(normalizeMeetingSearchQuery(normalized));
     });
   }
@@ -301,7 +643,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncerRef.current.cancel();
     setRawQuery('');
     setDebouncedQuery('');
+    setSearchStageFilter('all');
+    setSearchQuoteFeedback(null);
   }
+
+  useEffect(() => {
+    setSearchStageFilter('all');
+    setSearchQuoteFeedback(null);
+  }, [debouncedQuery]);
 
   const aiEnabledQuery = useQuery<boolean>({
     queryKey: ['server-config-ai', serverUrl],
@@ -328,11 +677,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await listMeetings(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
         },
         {
           search: debouncedQuery,
@@ -341,16 +693,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         },
       );
 
-      const cur = session.state();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
-
-      if (!stillActive) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
@@ -360,7 +703,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           outcome.reason === 'auth' ||
           (!pageParam && outcome.reason === 'not-found');
         if (isScopeRevocation) {
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
           clearRevokedMeetingsQueries(qc, {
             serverUrl,
             orgSlug,
@@ -384,13 +727,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             items: outcome.value,
             expectedEpoch: startEpoch,
             signal,
-            isSessionStillActive: () => {
-              const s = session.state();
-              return s.status === 'active' && !s.readOnly && s.serverUrl === serverUrl && s.orgSlug === orgSlug;
-            },
+            isSessionStillActive: () => isSessionBoundToScope(),
           })
           .then((saved) => {
-            if (saved && mountedRef.current && scopeRef.current === activeScope) {
+            if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
               setCachedSnapshot(saved);
             }
           })
@@ -403,7 +743,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       if (lastPage.length < MEETINGS_PAGE_LIMIT) return undefined;
       return nextMeetingCursor(lastPage) ?? undefined;
     },
-    enabled: !isReadOnly && isActiveTab && cacheLoaded,
+    enabled: !isReadOnly && isActiveTab && cacheLoaded && sessionBound && childRevocationReason === null,
     retry: false,
     staleTime: 15_000,
   });
@@ -411,6 +751,188 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const errorReason = meetingsQuery.isError ? (meetingsQuery.error.reason ?? null) : null;
   const listScopeBlocked =
     errorReason === 'module-disabled' || errorReason === 'auth' || childRevocationReason !== null;
+  const canUsePersonalSettings = canUsePersonalMeetingSettings({ role });
+  const canManageOrgAdmin = canManageOrgMeetingsAdmin({ role });
+
+  const todayQueryKey = useMemo(
+    () => ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const todayQuery = useQuery<MeetingsTodayFacts, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: todayQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadMeetingsTodayFacts(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
+        },
+        { role },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && canUsePersonalSettings && !listScopeBlocked && sessionBound,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    };
+  }, [qc, todayQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    }
+  }, [qc, todayQueryKey, isReadOnly, listScopeBlocked]);
+
+  const upcomingAgendaQueryKey = useMemo(
+    () => ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const upcomingAgendaQuery = useQuery<LoadedUpcomingAgenda, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: upcomingAgendaQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadUpcomingAgenda(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
+        },
+        { role },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && !listScopeBlocked && sessionBound,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: upcomingAgendaQueryKey, exact: true });
+    };
+  }, [qc, upcomingAgendaQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: upcomingAgendaQueryKey, exact: true });
+    }
+  }, [qc, upcomingAgendaQueryKey, isReadOnly, listScopeBlocked]);
+
+  useEffect(() => {
+    if (
+      upcomingAgendaQuery.isSuccess ||
+      (isActiveTab &&
+        subTab === 'meetings' &&
+        debouncedQuery === '' &&
+        !recordingOpen &&
+        !selectedMeetingId)
+    ) {
+      setAgendaClockMs(Date.now());
+    }
+  }, [
+    upcomingAgendaQuery.isSuccess,
+    upcomingAgendaQuery.dataUpdatedAt,
+    isActiveTab,
+    subTab,
+    debouncedQuery,
+    recordingOpen,
+    selectedMeetingId,
+  ]);
+
+  const upcomingEventsForExpiry = useMemo(
+    () =>
+      !isReadOnly &&
+      !listScopeBlocked &&
+      isActiveTab &&
+      subTab === 'meetings' &&
+      debouncedQuery === '' &&
+      !recordingOpen &&
+      !selectedMeetingId &&
+      upcomingAgendaQuery.isSuccess &&
+      upcomingAgendaQuery.data.enabled
+        ? filterActiveUpcomingAgendaEvents(upcomingAgendaQuery.data.events, agendaClockMs)
+        : [],
+    [
+      isReadOnly,
+      listScopeBlocked,
+      isActiveTab,
+      subTab,
+      debouncedQuery,
+      recordingOpen,
+      selectedMeetingId,
+      upcomingAgendaQuery.isSuccess,
+      upcomingAgendaQuery.data,
+      agendaClockMs,
+    ],
+  );
+
+  useEffect(() => {
+    if (upcomingEventsForExpiry.length === 0) return;
+    const delayMs = nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, Date.now());
+    if (delayMs === null) return;
+    const timer = setTimeout(() => {
+      setAgendaClockMs(Date.now());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [upcomingEventsForExpiry]);
 
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
@@ -421,38 +943,57 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     queryKey: prepQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadAgendaPrep(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
         },
         { role },
       );
 
-      const cur = session.state();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
-
-      if (!stillActive) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && role !== 'viewer' && !listScopeBlocked,
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && role !== 'viewer' && !listScopeBlocked && sessionBound,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: prepQueryKey, exact: true });
+    };
+  }, [qc, prepQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: prepQueryKey, exact: true });
+    }
+  }, [qc, prepQueryKey, isReadOnly, listScopeBlocked]);
 
   const transcriptSearchQueryKey = useMemo(
     () => ['meetings', 'transcript-search', serverUrl, orgSlug, userId ?? '', debouncedQuery] as const,
@@ -465,6 +1006,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     cacheLoaded &&
     role !== 'viewer' &&
     !listScopeBlocked &&
+    sessionBound &&
     canRunTranscriptSearch(debouncedQuery);
 
   // `meetings.search` is an audited read; keep staleTime at 30s and refetchOnWindowFocus disabled.
@@ -481,11 +1023,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       const startEpoch = meetingsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
       const requestedQuery = debouncedQuery;
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await searchMeetingTranscripts(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: createFencedKernelErrorReporter(activeScope, startEpoch, signal),
         },
         {
           q: requestedQuery,
@@ -500,11 +1045,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       }
 
       if (!outcome.ok) {
-        if (
-          (outcome.reason === 'module-disabled' || outcome.reason === 'auth') &&
-          debouncedQueryRef.current === requestedQuery
-        ) {
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
           clearRevokedMeetingsQueries(qc, {
             serverUrl,
             orgSlug,
@@ -513,6 +1055,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           if (mountedRef.current && scopeRef.current === activeScope) {
             setCachedSnapshot(null);
             setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
           }
         }
         throw Object.assign(new Error(outcome.reason), {
@@ -536,24 +1079,39 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   });
 
   async function handleOpenWeb() {
-    setWebFeedback(null);
+    if (openingWebRef.current) return;
     const url = buildWebUrl(serverUrl, orgSlug, buildMeetingsListWebPath(), SERVER_POLICY);
     const allowedOrigin = normalizeServerUrl(serverUrl);
     if (!url || !allowedOrigin) {
       setWebFeedback(t('approvals.outcome.webError'));
       return;
     }
-    const ok = await externalBrowser.openWeb(url, allowedOrigin);
-    if (!ok) setWebFeedback(t('approvals.outcome.webError'));
-  }
 
-  const handleRecordingUploaded = useCallback(() => {
-    void Promise.all([
-      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
-    ]);
-  }, [qc, serverUrl, orgSlug]);
+    openingWebRef.current = true;
+    const seq = ++openWebSeqRef.current;
+    const activeScope = scopeRef.current;
+    setOpeningWeb(true);
+    setWebFeedback(null);
+    try {
+      let ok = false;
+      try {
+        ok = await externalBrowser.openWeb(url, allowedOrigin);
+      } catch {
+        ok = false;
+      }
+      if (!mountedRef.current || scopeRef.current !== activeScope || openWebSeqRef.current !== seq) {
+        return;
+      }
+      if (!ok) setWebFeedback(t('approvals.outcome.webError'));
+    } finally {
+      if (openWebSeqRef.current === seq) {
+        openingWebRef.current = false;
+      }
+      if (mountedRef.current && scopeRef.current === activeScope && openWebSeqRef.current === seq) {
+        setOpeningWeb(false);
+      }
+    }
+  }
 
   function handleOpenMeetingById(targetMeetingId: string) {
     const matched = displayedItems.find((item) => item.id === targetMeetingId) ?? null;
@@ -571,7 +1129,51 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingId(hit.meetingId);
   }
 
-  const searchErrorReason = transcriptSearchQuery.isError ? (transcriptSearchQuery.error.reason ?? null) : null;
+  async function handleCopySearchQuote(hit: MeetingSearchHit) {
+    if (copyingQuoteRef.current || copyingQuoteSegmentId !== null) return;
+    const quoteText = formatSearchHitQuotePlainText(hit);
+    if (quoteText === '') return;
+
+    copyingQuoteRef.current = true;
+    const seq = ++quoteShareSeqRef.current;
+    const activeScope = scopeRef.current;
+    setCopyingQuoteSegmentId(hit.segmentId);
+    setSearchQuoteFeedback(null);
+    try {
+      let outcome: Awaited<ReturnType<typeof copyOrShareQuoteText>> = 'unavailable';
+      try {
+        outcome = await copyOrShareQuoteText(
+          quoteText,
+          sharePort,
+          t('meetings.search.copyQuote'),
+        );
+      } catch {
+        outcome = 'unavailable';
+      }
+      if (!mountedRef.current || scopeRef.current !== activeScope || quoteShareSeqRef.current !== seq) {
+        return;
+      }
+      if (outcome === 'copied') {
+        setSearchQuoteFeedback({ tone: 'info', text: t('meetings.search.quoteCopied') });
+      } else if (outcome === 'shared') {
+        setSearchQuoteFeedback({ tone: 'info', text: t('meetings.search.quoteShared') });
+      } else if (outcome === 'unavailable') {
+        setSearchQuoteFeedback({ tone: 'danger', text: t('meetings.search.quoteUnavailable') });
+      }
+    } finally {
+      if (quoteShareSeqRef.current === seq) {
+        copyingQuoteRef.current = false;
+      }
+      if (mountedRef.current && scopeRef.current === activeScope && quoteShareSeqRef.current === seq) {
+        setCopyingQuoteSegmentId(null);
+      }
+    }
+  }
+
+  const searchErrorReason = transcriptSearchQuery.isError ? (transcriptSearchQuery.error?.reason ?? null) : null;
+  const searchRetryAfterSeconds = transcriptSearchQuery.isError
+    ? safeRetryAfterSeconds(transcriptSearchQuery.error?.retryAfterSeconds)
+    : null;
   const access = resolveMeetingsListAccessState({
     meetingsErrorReason: errorReason,
     searchErrorReason,
@@ -585,18 +1187,65 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   useEffect(() => {
     if (isBlocked) {
       setOpenActionsTotal(null);
+      setPersonalSettingsOpen(false);
+      setOrgAdminOpen(false);
+      setSelectedMeetingId(null);
+      setSelectedMeetingSummary(null);
+      setSelectedSegmentId(null);
+      setSelectedSearchQuery(null);
     }
   }, [isBlocked]);
 
   function handleRefreshMeetings() {
+    setAgendaClockMs(Date.now());
+    if (isReadOnly || !isSessionBoundToScope()) return;
     setChildRevocationReason(null);
     void meetingsQuery.refetch();
+    if (!isReadOnly && !isBlocked) {
+      void upcomingAgendaQuery.refetch();
+      if (canUsePersonalSettings) {
+        void todayQuery.refetch();
+      }
+    }
     if (role !== 'viewer' && !isBlocked) {
       void prepQuery.refetch();
     }
     if (transcriptSearchEnabled) {
       void transcriptSearchQuery.refetch();
     }
+  }
+
+  const handleInitialPrefillConsumed = useCallback(() => {
+    setRecordPrefill(null);
+  }, []);
+
+  function handleRecordTodayEvent(event: UpcomingAgendaEvent) {
+    if (!canUsePersonalSettings || isReadOnly || isBlocked) return;
+    if (activeRecordingStore.get() !== null) return;
+    if (event.meetingId) {
+      handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    setRecordingOpen(true);
+  }
+
+  function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
+    if (role === 'viewer' || isReadOnly || isBlocked) return;
+    if (activeRecordingStore.get() !== null) return;
+    if (event.meetingId) {
+      handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    const endMs = Date.parse(event.endsAt);
+    if (!Number.isNaN(endMs) && endMs <= Date.now()) {
+      setAgendaClockMs(Date.now());
+      return;
+    }
+    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    setRecordingOpen(true);
   }
 
   if (recordingOpen) {
@@ -611,13 +1260,27 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         userId={userId}
         locale={locale}
         isReadOnly={isReadOnly}
-        onBack={() => setRecordingOpen(false)}
+        initialPrefill={recordPrefill}
+        onInitialPrefillConsumed={handleInitialPrefillConsumed}
+        onBack={() => {
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+        }}
         onRecordingUploaded={handleRecordingUploaded}
+        onOpenMeeting={(meetingId) => {
+          if (!isValidUuid(meetingId)) return;
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+          setSelectedMeetingSummary(null);
+          setSelectedSegmentId(null);
+          setSelectedSearchQuery(null);
+          setSelectedMeetingId(meetingId.toLowerCase());
+        }}
       />
     );
   }
 
-  if (selectedMeetingId) {
+  if (selectedMeetingId && !isBlocked) {
     return (
       <MeetingDetailScreen
         key={`meeting-detail:${serverUrl}:${orgSlug}:${userId ?? ''}:${selectedMeetingId}`}
@@ -638,26 +1301,56 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
         }}
+        onOpenMeeting={handleOpenMeetingById}
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
-            prev && prev.serverUrl === serverUrl && prev.orgSlug === orgSlug
+            prev && prev.serverUrl === serverUrl && prev.orgSlug === orgSlug && prev.userId === userId
               ? evictMeetingFromSnapshot(prev, notFoundId)
               : prev,
           );
+        }}
+        onMeetingRenamed={(renamedId, nextTitle) => {
+          setSelectedMeetingSummary((prev) =>
+            prev?.id === renamedId ? { ...prev, title: nextTitle } : prev,
+          );
+          setCachedSnapshot((prev) => {
+            if (!prev || prev.serverUrl !== serverUrl || prev.orgSlug !== orgSlug || prev.userId !== userId) {
+              return prev;
+            }
+            const existingDetail = Object.hasOwn(prev.details, renamedId) ? prev.details[renamedId] : undefined;
+            return {
+              ...prev,
+              meetings: prev.meetings.map((m) =>
+                m.id === renamedId ? { ...m, title: nextTitle } : m,
+              ),
+              details: existingDetail
+                ? {
+                    ...prev.details,
+                    [renamedId]: {
+                      ...existingDetail,
+                      meeting: { ...existingDetail.meeting, title: nextTitle },
+                    },
+                  }
+                : prev.details,
+            };
+          });
         }}
       />
     );
   }
 
   const liveItems = meetingsQuery.data ? mergeMeetingPages(meetingsQuery.data.pages) : [];
+  const foldedOfflineQuery = isOffline && debouncedQuery ? foldMeetingTitleForOfflineSearch(debouncedQuery) : '';
   const displayedItems = isBlocked
     ? []
     : isOffline
       ? debouncedQuery
-        ? (cachedSnapshot?.meetings ?? []).filter((m) =>
-            m.title.toLowerCase().includes(debouncedQuery.toLowerCase()),
-          )
+        ? foldedOfflineQuery.length === 0
+          ? []
+          : (cachedSnapshot?.meetings ?? []).filter((m) =>
+              foldMeetingTitleForOfflineSearch(m.title).includes(foldedOfflineQuery),
+            )
         : (cachedSnapshot?.meetings ?? [])
       : liveItems;
 
@@ -665,6 +1358,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     !isBlocked && transcriptSearchQuery.data
       ? mergeSearchHitPages(transcriptSearchQuery.data.pages.map((p) => p.hits))
       : [];
+  const searchStageCounts = countSearchHitsByStage(transcriptHits);
+  const searchDistinctMeetingsCount = countDistinctSearchMeetings(transcriptHits);
+  const filteredTranscriptHits = filterSearchHitsByStage(transcriptHits, searchStageFilter);
+  const groupedTranscriptHits = searchGroupedByMeeting
+    ? groupSearchHitsByMeeting(filteredTranscriptHits)
+    : [];
   const lastTranscriptPage =
     !isBlocked && transcriptSearchQuery.data && transcriptSearchQuery.data.pages.length > 0
       ? transcriptSearchQuery.data.pages[transcriptSearchQuery.data.pages.length - 1] ?? null
@@ -706,6 +1405,24 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             selected={subTab === 'actions'}
             onPress={() => setSubTab('actions')}
           />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.decisions')}
+            selected={subTab === 'decisions'}
+            onPress={() => setSubTab('decisions')}
+          />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.digest')}
+            selected={subTab === 'digest'}
+            onPress={() => setSubTab('digest')}
+          />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.insights')}
+            selected={subTab === 'insights'}
+            onPress={() => setSubTab('insights')}
+          />
         </View>
       ) : null}
     </View>
@@ -714,6 +1431,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   if (access.showOpenActionsView) {
     return (
       <OpenActionsView
+        key={`open-actions:${serverUrl}:${orgSlug}:${userId ?? ''}`}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -733,8 +1451,90 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     );
   }
 
+  const showDecisionsView = canShowDecisionsSubTabView({ subTab, isBlocked });
+  if (showDecisionsView) {
+    return (
+      <DecisionsView
+        key={`decisions:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showDecisionsView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showDigestView = canShowDigestSubTabView({ subTab, isBlocked });
+  if (showDigestView) {
+    return (
+      <WeeklyDigestView
+        key={`digest:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showDigestView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showInsightsView = canShowInsightsSubTabView({ subTab, isBlocked });
+  if (showInsightsView) {
+    return (
+      <MeetingInsightsView
+        key={`insights:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showInsightsView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
   const prepErrorReason = prepQuery.isError ? (prepQuery.error.reason ?? null) : null;
   const prepIsOffline = isReadOnly || prepErrorReason === 'offline';
+  const upcomingAgendaData =
+    !isReadOnly &&
+    !isBlocked &&
+    debouncedQuery === '' &&
+    upcomingAgendaQuery.isSuccess &&
+    upcomingAgendaQuery.data.enabled &&
+    upcomingAgendaQuery.data.events.length > 0
+      ? upcomingAgendaQuery.data
+      : null;
+  const activeUpcomingEvents = upcomingAgendaData
+    ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, agendaClockMs)
+    : [];
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -772,7 +1572,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 {access.showRecordButton ? (
                   <PrimaryButton
                     label={t('meetings.recordButton')}
-                    onPress={() => setRecordingOpen(true)}
+                    onPress={() => {
+                      setRecordPrefill(null);
+                      setRecordingOpen(true);
+                    }}
                   />
                 ) : null}
                 {access.showSearchControls && rawQuery.length > 0 ? (
@@ -785,7 +1588,24 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     onPress={handleRefreshMeetings}
                   />
                 ) : null}
-                <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
+                {!isBlocked && canUsePersonalSettings ? (
+                  <SecondaryButton
+                    label={t('meetings.settings.openButton')}
+                    onPress={() => setPersonalSettingsOpen(true)}
+                  />
+                ) : null}
+                {!isBlocked && canManageOrgAdmin ? (
+                  <SecondaryButton
+                    label={t('meetings.admin.openButton')}
+                    onPress={() => setOrgAdminOpen(true)}
+                  />
+                ) : null}
+                <SecondaryButton
+                  label={t('meetings.openWeb')}
+                  busy={openingWeb}
+                  disabled={openingWeb}
+                  onPress={() => void handleOpenWeb()}
+                />
               </View>
             </View>
 
@@ -825,6 +1645,39 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
+              <TodayMeetingsHubCard
+                key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+                today={todayQuery.data ?? null}
+                isLoading={todayQuery.isPending && !isReadOnly}
+                isError={todayQuery.isError}
+                errorReason={todayQuery.isError ? (todayQuery.error.reason ?? null) : null}
+                isOffline={isReadOnly}
+                role={role}
+                locale={locale}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordTodayEvent}
+                onOpenPersonalSettings={() => setPersonalSettingsOpen(true)}
+                onRetry={() => void todayQuery.refetch()}
+              />
+            ) : null}
+
+            {upcomingAgendaData && activeUpcomingEvents.length > 0 ? (
+              <UpcomingMeetingsCard
+                events={activeUpcomingEvents}
+                more={upcomingAgendaData.more}
+                role={role}
+                locale={locale}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                nowMs={agendaClockMs}
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordUpcomingEvent}
+              />
             ) : null}
 
             {access.showPrepCard && debouncedQuery === '' ? (
@@ -878,9 +1731,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     <View style={{ gap: 8 }}>
                       <Banner tone="danger">
                         <Body tone="danger">
-                          {searchErrorReason === 'rate-limited' && transcriptSearchQuery.error.retryAfterSeconds
+                          {searchErrorReason === 'rate-limited' && searchRetryAfterSeconds !== null
                             ? t('meetings.detail.error.rateLimitedWait', {
-                                seconds: String(transcriptSearchQuery.error.retryAfterSeconds),
+                                seconds: String(searchRetryAfterSeconds),
                               })
                             : searchErrorReason === 'rate-limited' || searchErrorReason === 'kernel-step-up'
                               ? t(safeMeetingErrorKey(searchErrorReason))
@@ -898,63 +1751,253 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     ) : null
                   ) : (
                     <View style={{ gap: 10 }}>
-                      {transcriptHits.map((hit) => {
-                        const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
-                        const heldLabel = formatDateTimeShort(hit.heldAt, locale);
-                        const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
-                        return (
-                          <Pressable
-                            key={hit.segmentId}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('meetings.search.hitA11y', {
-                              title: hit.meetingTitle,
-                              time: clockLabel,
-                              speaker: hit.speakerLabel,
-                              text: hit.text,
-                            })}
-                            onPress={() => handleOpenSearchHit(hit)}
-                            style={[
-                              styles.card,
-                              {
-                                minHeight: 48,
-                                borderColor: palette.border,
-                                backgroundColor: palette.surface,
-                              },
-                            ]}
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('meetings.search.summary', {
+                          hits: transcriptSearchQuery.hasNextPage
+                            ? `${transcriptHits.length}+`
+                            : String(transcriptHits.length),
+                          meetings: String(searchDistinctMeetingsCount),
+                        })}
+                      </Text>
+
+                      <View
+                        accessibilityLabel={t('meetings.search.stageFilterLabel')}
+                        style={styles.actionsRow}
+                      >
+                        <ChoiceChip
+                          label={t('meetings.search.stageAll', {
+                            count: String(searchStageCounts.all),
+                          })}
+                          selected={searchStageFilter === 'all'}
+                          onPress={() => setSearchStageFilter('all')}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.stagePublished', {
+                            count: String(searchStageCounts.published),
+                          })}
+                          selected={searchStageFilter === 'published'}
+                          onPress={() => setSearchStageFilter('published')}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.stageDraft', {
+                            count: String(searchStageCounts.draft),
+                          })}
+                          selected={searchStageFilter === 'draft'}
+                          onPress={() => setSearchStageFilter('draft')}
+                        />
+                      </View>
+
+                      <View
+                        accessibilityLabel={t('meetings.search.viewModeLabel')}
+                        style={styles.actionsRow}
+                      >
+                        <ChoiceChip
+                          label={t('meetings.search.viewFlat')}
+                          selected={!searchGroupedByMeeting}
+                          onPress={() => setSearchGroupedByMeeting(false)}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.viewGrouped')}
+                          selected={searchGroupedByMeeting}
+                          onPress={() => setSearchGroupedByMeeting(true)}
+                        />
+                      </View>
+
+                      {searchQuoteFeedback ? (
+                        <Banner tone={searchQuoteFeedback.tone}>
+                          <Body
+                            tone={searchQuoteFeedback.tone === 'danger' ? 'danger' : 'normal'}
                           >
-                            <View style={styles.actionsRow}>
-                              <Badge label={clockLabel} tone="info" />
-                              {hit.stage === 'draft' ? (
-                                <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
-                              ) : null}
-                            </View>
-                            <Text style={[styles.cardTitle, { color: palette.text }]}>
-                              {hit.meetingTitle}
-                            </Text>
-                            <Text style={[styles.meta, { color: palette.muted }]}>
-                              {`${heldLabel} · ${hit.speakerLabel}`}
-                            </Text>
-                            <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
-                              {parts.map((part, idx) =>
-                                part.mark ? (
-                                  <Text
-                                    key={`${hit.segmentId}-m-${idx}`}
-                                    style={{
-                                      backgroundColor: palette.warningBg,
-                                      color: palette.warning,
-                                      fontWeight: '700',
-                                    }}
-                                  >
-                                    {part.text}
+                            {searchQuoteFeedback.text}
+                          </Body>
+                        </Banner>
+                      ) : null}
+
+                      {filteredTranscriptHits.length === 0 ? (
+                        <View style={{ gap: 8 }}>
+                          <Body tone="muted">{t('meetings.search.stageEmpty')}</Body>
+                          <SecondaryButton
+                            label={t('meetings.search.stageReset')}
+                            onPress={() => setSearchStageFilter('all')}
+                          />
+                        </View>
+                      ) : searchGroupedByMeeting ? (
+                        <View style={{ gap: 10 }}>
+                          {groupedTranscriptHits.map((group) => {
+                            const heldLabel = formatDateTimeShort(group.heldAt, locale);
+                            return (
+                              <View
+                                key={group.meetingId}
+                                style={[
+                                  styles.card,
+                                  {
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.surface,
+                                    gap: 10,
+                                  },
+                                ]}
+                              >
+                                <View style={styles.row}>
+                                  <View style={{ flex: 1, gap: 2 }}>
+                                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                                      {group.meetingTitle}
+                                    </Text>
+                                    <Text style={[styles.meta, { color: palette.muted }]}>
+                                      {heldLabel}
+                                    </Text>
+                                  </View>
+                                  <Badge
+                                    label={t('meetings.search.groupHitCount', {
+                                      count: String(group.hits.length),
+                                    })}
+                                    tone="info"
+                                  />
+                                </View>
+
+                                {group.hits.map((hit) => {
+                                  const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+                                  const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
+                                  return (
+                                    <View
+                                      key={hit.segmentId}
+                                      style={{
+                                        borderTopWidth: 1,
+                                        borderTopColor: palette.border,
+                                        paddingTop: 8,
+                                        gap: 8,
+                                      }}
+                                    >
+                                      <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('meetings.search.hitA11y', {
+                                          title: hit.meetingTitle,
+                                          time: clockLabel,
+                                          speaker: hit.speakerLabel,
+                                          text: hit.text,
+                                        })}
+                                        onPress={() => handleOpenSearchHit(hit)}
+                                        style={{ minHeight: 48, gap: 6 }}
+                                      >
+                                        <View style={styles.actionsRow}>
+                                          <Badge label={clockLabel} tone="info" />
+                                          {hit.stage === 'draft' ? (
+                                            <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
+                                          ) : null}
+                                        </View>
+                                        <Text style={[styles.meta, { color: palette.muted }]}>
+                                          {hit.speakerLabel}
+                                        </Text>
+                                        <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
+                                          {parts.map((part, idx) =>
+                                            part.mark ? (
+                                              <Text
+                                                key={`${hit.segmentId}-gm-${idx}`}
+                                                style={{
+                                                  backgroundColor: palette.warningBg,
+                                                  color: palette.warning,
+                                                  fontWeight: '700',
+                                                }}
+                                              >
+                                                {part.text}
+                                              </Text>
+                                            ) : (
+                                              <Text key={`${hit.segmentId}-gm-${idx}`}>{part.text}</Text>
+                                            ),
+                                          )}
+                                        </Text>
+                                      </Pressable>
+                                      <SecondaryButton
+                                        label={t('meetings.search.copyQuote')}
+                                        accessibilityLabel={t('meetings.search.copyQuoteA11y', {
+                                          title: hit.meetingTitle,
+                                          time: clockLabel,
+                                        })}
+                                        busy={copyingQuoteSegmentId === hit.segmentId}
+                                        disabled={copyingQuoteSegmentId !== null}
+                                        onPress={() => void handleCopySearchQuote(hit)}
+                                      />
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View style={{ gap: 10 }}>
+                          {filteredTranscriptHits.map((hit) => {
+                            const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+                            const heldLabel = formatDateTimeShort(hit.heldAt, locale);
+                            const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
+                            return (
+                              <View
+                                key={hit.segmentId}
+                                style={[
+                                  styles.card,
+                                  {
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.surface,
+                                    gap: 8,
+                                  },
+                                ]}
+                              >
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={t('meetings.search.hitA11y', {
+                                    title: hit.meetingTitle,
+                                    time: clockLabel,
+                                    speaker: hit.speakerLabel,
+                                    text: hit.text,
+                                  })}
+                                  onPress={() => handleOpenSearchHit(hit)}
+                                  style={{ minHeight: 48, gap: 6 }}
+                                >
+                                  <View style={styles.actionsRow}>
+                                    <Badge label={clockLabel} tone="info" />
+                                    {hit.stage === 'draft' ? (
+                                      <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
+                                    ) : null}
+                                  </View>
+                                  <Text style={[styles.cardTitle, { color: palette.text }]}>
+                                    {hit.meetingTitle}
                                   </Text>
-                                ) : (
-                                  <Text key={`${hit.segmentId}-m-${idx}`}>{part.text}</Text>
-                                ),
-                              )}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                                  <Text style={[styles.meta, { color: palette.muted }]}>
+                                    {`${heldLabel} · ${hit.speakerLabel}`}
+                                  </Text>
+                                  <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
+                                    {parts.map((part, idx) =>
+                                      part.mark ? (
+                                        <Text
+                                          key={`${hit.segmentId}-m-${idx}`}
+                                          style={{
+                                            backgroundColor: palette.warningBg,
+                                            color: palette.warning,
+                                            fontWeight: '700',
+                                          }}
+                                        >
+                                          {part.text}
+                                        </Text>
+                                      ) : (
+                                        <Text key={`${hit.segmentId}-m-${idx}`}>{part.text}</Text>
+                                      ),
+                                    )}
+                                  </Text>
+                                </Pressable>
+                                <SecondaryButton
+                                  label={t('meetings.search.copyQuote')}
+                                  accessibilityLabel={t('meetings.search.copyQuoteA11y', {
+                                    title: hit.meetingTitle,
+                                    time: clockLabel,
+                                  })}
+                                  busy={copyingQuoteSegmentId === hit.segmentId}
+                                  disabled={copyingQuoteSegmentId !== null}
+                                  onPress={() => void handleCopySearchQuote(hit)}
+                                />
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
 
                       {lastTranscriptPage?.capped ? (
                         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1061,6 +2104,41 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           );
         }}
       />
+      <MeetingsPersonalSettingsModal
+        visible={personalSettingsOpen && !isBlocked}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        onClose={() => setPersonalSettingsOpen(false)}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+          setPersonalSettingsOpen(false);
+        }}
+      />
+      {canManageOrgAdmin ? (
+        <MeetingsOrgAdminModal
+          visible={orgAdminOpen && !isBlocked}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          onClose={() => setOrgAdminOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+          onScopeRevoked={(reason) => {
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setOrgAdminOpen(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

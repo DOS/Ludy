@@ -11,7 +11,7 @@ const streamUp = (page: Page) => page.waitForResponse((r) => /\/api\/stream(\?|$
 test('an owner switches Social off and on again from Settings', async ({ page }) => {
   await signUp(page, newEmail('org-apps'));
   const slug = await createOrg(page, 'Công ty chọn ứng dụng');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'apps');
 
   const social = page.getByTestId('org-app-social');
@@ -69,7 +69,7 @@ test('an owner switches Social off and on again from Settings', async ({ page })
 
   // The screen does not open for anyone in the company: the address goes to the overview.
   await page.goto(`/${slug}/social`);
-  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
 
   // Back on: everything is where it was.
   await page.goto(`/${slug}/settings/apps`);
@@ -78,7 +78,7 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await page.goto(`/${slug}/social`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/social`));
   // The screen is there, not a loading or an error state: Marketing is active in the App Switcher and the Social page shows its own subtitle.
-  await expect(page.getByRole('complementary').getByTestId('app-switcher-trigger')).toContainText('Marketing');
+  await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: /Marketing/ })).toBeVisible();
   await expect(page.getByRole('main').getByText('Soạn một lần, chỉnh theo từng kênh')).toBeVisible();
 });
 
@@ -97,7 +97,7 @@ test('an open screen of an app goes to the overview when the owner switches the 
   await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-social').getByText('Đã tắt')).toBeVisible();
 
-  await expect(other).toHaveURL(new RegExp(`/${slug}/overview$`), { timeout: 15_000 });
+  await expect(other).toHaveURL(new RegExp(`/${slug}/vy$`), { timeout: 15_000 });
 });
 
 // A screen that stays is rendered again, not rebuilt: what its user has typed is kept while its app list changes.

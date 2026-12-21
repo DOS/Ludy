@@ -48,7 +48,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   const slug = await createOrg(page, 'Công ty Social A11y');
 
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang A11y');
 

@@ -34,7 +34,7 @@ export function projectCustomFieldsAi(
   return { reader, budget };
 }
 
-function deterministicReason(
+export function deterministicReason(
   locale: 'vi' | 'en',
   cause: 'disabled' | 'budget' | 'rate_limit' | 'unavailable',
 ): string {

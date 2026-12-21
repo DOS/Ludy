@@ -339,26 +339,28 @@ export function buildDeterministicPortalFeedbackDigest(
     if (counts.changesRequested > 0) parts.push(`${counts.changesRequested} revision request(s)`);
     if (counts.comment > 0) parts.push(`${counts.comment} comment(s)`);
     if (counts.approved > 0) parts.push(`${counts.approved} approval(s)`);
+    const scopeSuffix = ` (latest up to ${MAX_PROMPT_FEEDBACK} reviewed)`;
     const prefix = contextLabel
-      ? `Portal "${contextLabel}" has ${counts.total} client feedback item(s)`
-      : `This portal has ${counts.total} client feedback item(s)`;
+      ? `Portal "${contextLabel}" has ${counts.total} client feedback item(s)${scopeSuffix}`
+      : `This portal has ${counts.total} client feedback item(s)${scopeSuffix}`;
     const unrepliedNote =
       counts.unreplied > 0
         ? `, including ${counts.unreplied} unreplied item(s)`
-        : ', all already replied';
+        : ', all reviewed items already replied';
     summaryRaw = `${prefix} (${parts.join(', ')})${unrepliedNote}. Review each draft reply or suggested revision task below before confirming.`;
   } else {
     const parts: string[] = [];
     if (counts.changesRequested > 0) parts.push(`${counts.changesRequested} yêu cầu chỉnh sửa`);
     if (counts.comment > 0) parts.push(`${counts.comment} nhận xét`);
     if (counts.approved > 0) parts.push(`${counts.approved} đã duyệt`);
+    const scopeSuffix = ` trong tối đa ${MAX_PROMPT_FEEDBACK} mục gần nhất`;
     const prefix = contextLabel
-      ? `Cổng "${contextLabel}" đang có ${counts.total} phản hồi từ khách hàng`
-      : `Cổng khách hàng đang có ${counts.total} phản hồi`;
+      ? `Cổng "${contextLabel}" có ${counts.total} phản hồi từ khách hàng${scopeSuffix}`
+      : `Cổng khách hàng có ${counts.total} phản hồi${scopeSuffix}`;
     const unrepliedNote =
       counts.unreplied > 0
         ? `, trong đó ${counts.unreplied} mục chưa trả lời`
-        : ', tất cả đều đã được phản hồi';
+        : ', các mục đã rà soát đều đã được phản hồi';
     summaryRaw = `${prefix} (${parts.join(', ')})${unrepliedNote}. Hãy kiểm tra câu trả lời nháp hoặc xác nhận trước khi tạo việc chỉnh sửa.`;
   }
 
@@ -377,6 +379,7 @@ export function projectPortalFeedbackDigestInstructions(locale: 'vi' | 'en'): st
     'Keep summary to 1 to 3 concise plain-text sentences.',
     `List at most ${MAX_DIGEST_ITEMS} items prioritizing unreplied changes_requested first, then unreplied comment, then remaining changes_requested, then approved.`,
     'For every item, set sourceFeedbackId strictly to one of the provided feedback_id values from the feedback list; never invent or alter a sourceFeedbackId.',
+    'Every item issueSummary, suggestedTaskTitle, and draftReply MUST strictly agree with that item verdict (never say a changes_requested or comment item was approved, and never say an approved item requested revisions), and every count in summary MUST match the structured counts for the latest reviewed feedback.',
     `Provide a concise issueSummary (<= ${ISSUE_SUMMARY_MAX} chars), an imperative suggestedTaskTitle (<= ${TASK_TITLE_MAX} chars), and a polite draftReply (<= ${DRAFT_REPLY_MAX} chars).`,
     'Never claim a reply was already sent or a task was already created; every draft waits for explicit human confirmation.',
     'Write plain text only: no markdown headings or code blocks, no URLs or links, no email addresses or phone numbers, no negative numbers, and no invented monetary amounts or account/ID tokens.',
@@ -402,6 +405,7 @@ export function projectPortalFeedbackDigestPrompt(input: ProjectPortalFeedbackDi
   return [
     'Structured context:',
     `- Language: ${LANGUAGE[input.locale]}`,
+    `- Scope: latest up to ${MAX_PROMPT_FEEDBACK} recent feedback items`,
     `- Total feedback: ${counts.total}`,
     `- Changes requested: ${counts.changesRequested}`,
     `- Comments: ${counts.comment}`,
@@ -418,6 +422,189 @@ export function projectPortalFeedbackDigestPrompt(input: ProjectPortalFeedbackDi
   ].join('\n');
 }
 
+const EN_NEGATED_OR_PENDING_APPROVAL_RE =
+  /\b(?:0|zero|not|never|has\s+not|have\s+not|did\s+not|didn't|haven't|hasn't|not\s+yet|no|without|pending|awaiting|before|for(?:\s+your|\s+client)?|seeking|request(?:ing|ed)?)\s+(?:your\s+|client\s+|final\s+)?(?:(?:items?|deliverables?|feedback)\s+)?(?:approv(?:ed|als?|ing)|sign(?:ed)?\s*off|accept(?:ed|ance))\b|\bto\s+(?:be\s+)?approv(?:ed|e)\b/giu;
+const VI_NEGATED_OR_PENDING_APPROVAL_RE =
+  /(?:^|[^\p{L}\d])0\s+(?:(?:mục|hạng\s+mục|lượt|phản\s+hồi)\s+)?(?:đã\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt(?=$|[^\p{L}])|(?:^|[^\p{L}])(?:chưa|không|chờ|đợi|trước\s+khi|cần|xin|(?:để|nhờ|mời)(?:\s+(?:anh\/chị|anh|chị|bạn|quý\s+khách|khách(?:\s+hàng)?))?)\s+(?:được\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt(?=$|[^\p{L}])|(?:^|[^\p{L}])(?:chưa|không)\s+đồng\s+ý\s+(?:duyệt|chốt)(?=$|[^\p{L}])/giu;
+const EN_POSITIVE_APPROVAL_RE =
+  /\b(?:approved|signed\s*off(?:\s+on)?|accepted\s+(?:the\s+|this\s+)?(?:deliverable|design|layout|work|draft|version|milestone|banner|page)|thank(?:s|\s+you)\s+for\s+(?:your\s+)?(?:approving|approval|signing\s*off)|confirm(?:ed|ing)?\s+(?:your\s+|the\s+)?approval|after\s+(?:your\s+)?approval)\b/iu;
+const VI_POSITIVE_APPROVAL_RE =
+  /(?:^|[^\p{L}])(?:đã\s+(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt|xác\s+nhận\s+(?:phê\s+)?duyệt|đồng\s+ý\s+(?:duyệt|chốt)|cảm\s+ơn\s+[^.!?,]{0,40}(?:đã\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt|sau\s+khi\s+(?:phê\s+)?duyệt)(?=$|[^\p{L}])/iu;
+
+const EN_NEGATED_REVISION_RE =
+  /\b(?:0|zero|no|not|never|without)\s+(?:further\s+)?(?:(?:items?|deliverables?|feedback)\s+)?(?:changes?\s+requested|change\s+requests?|revisions?\s+(?:requests?|requested|needed|required)|revision\s+(?:requests?|notes?)|request(?:ed|ing)\s+(?:changes?|revisions?)|edits?\s+needed|rejection)\b/giu;
+const VI_NEGATED_REVISION_RE =
+  /(?:^|[^\p{L}\d])(?:0\s+(?:(?:mục|hạng\s+mục|phản\s+hồi)\s+)?|(?:không|chưa)\s+(?:có\s+|cần\s+)?)(?:yêu\s+cầu\s+)?(?:chỉnh\s+sửa|sửa\s+lại|từ\s+chối)(?=$|[^\p{L}])/giu;
+const EN_POSITIVE_REVISION_RE =
+  /\b(?:requested?\s+(?:changes?|revisions?|edits?|updates?)|ask(?:ed|ing)\s+for\s+(?:changes?|revisions?|edits?)|changes?\s+requested|revision\s+(?:request|notes?)|rejected(?:\s+the|\s+this)?|did\s+not\s+approve|not\s+approved|has\s+not\s+approved)\b|^\s*revise\b/iu;
+const VI_POSITIVE_REVISION_RE =
+  /(?:^|[^\p{L}])(?:yêu\s+cầu\s+(?:chỉnh\s+sửa|sửa\s+lại|thay\s+đổi|cập\s+nhật)|góp\s+ý\s+chỉnh\s+sửa|cần\s+chỉnh\s+sửa|từ\s+chối|chưa\s+(?:phê\s+)?duyệt|không\s+(?:phê\s+)?duyệt)(?=$|[^\p{L}])|^\s*chỉnh\s+sửa(?=$|[^\p{L}])/iu;
+const EXPLICIT_REVISION_VERDICT_RE =
+  /\b(?:changes?\s+requested|requested?\s+(?:changes?|revisions?)|rejected(?:\s+the|\s+this)?)\b|(?:^|[^\p{L}])(?:yêu\s+cầu\s+chỉnh\s+sửa|từ\s+chối)(?=$|[^\p{L}])/iu;
+
+const ALL_REPLIED_CLAIM_RE =
+  /\b(?:all\s+(?:(?:reviewed|client|recent|latest)\s+)?(?:feedback(?:\s+items?)?|items?|messages?)\s*(?:(?:are|have\s+been|were)\s+)?(?:already\s+)?replied|no\s+unreplied|zero\s+unreplied|0\s+unreplied|none\s+unreplied)\b|(?:^|[^\p{L}])(?:tất\s+cả\s+(?:đều\s+)?(?:đã\s+(?:được\s+)?)?(?:phản\s+hồi|trả\s+lời)|không\s+(?:còn\s+)?(?:mục\s+nào\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi)|0\s+(?:mục\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi))(?=$|[^\p{L}])/iu;
+
+const NUMBER_WORDS: Readonly<Record<string, number>> = {
+  zero: 0,
+  no: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  một: 1,
+  hai: 2,
+  ba: 3,
+  bốn: 4,
+  năm: 5,
+  sáu: 6,
+  bảy: 7,
+  tám: 8,
+  chín: 9,
+  mười: 10,
+};
+
+const COUNT_NUM_PATTERN =
+  '(?:\\d+|zero|no|one|two|three|four|five|six|seven|eight|nine|ten|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)';
+
+const COUNT_MENTION_PATTERNS: ReadonlyArray<{
+  field: keyof ProjectPortalFeedbackDigestCounts;
+  re: RegExp;
+}> = [
+  {
+    field: 'changesRequested',
+    re: new RegExp(
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(unreplied|pending|new)\\s+)?(?:revision\\s+requests?|changes?\\s+requested|change\\s+requests?|revision\\s+items?|(?:mục\\s+)?yêu\\s+cầu\\s+chỉnh\\s+sửa)(?:\\s+(chưa\\s+(?:trả\\s+lời|phản\\s+hồi)|mới))?(?=$|[^\\p{L}\\d])`,
+      'giu',
+    ),
+  },
+  {
+    field: 'approved',
+    re: new RegExp(
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(unreplied|pending|new)\\s+)?(?:approvals?|approved\\s+(?:items?|deliverables?|feedback)|(?:mục\\s+|lượt\\s+)?(?:đã\\s+)?(?:phê\\s+)?duyệt)(?:\\s+(chưa\\s+(?:trả\\s+lời|phản\\s+hồi)|mới))?(?=$|[^\\p{L}\\d])`,
+      'giu',
+    ),
+  },
+  {
+    field: 'comment',
+    re: new RegExp(
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(unreplied|pending|new)\\s+)?(?:comments?|nhận\\s+xét|bình\\s+luận)(?:\\s+(chưa\\s+(?:trả\\s+lời|phản\\s+hồi)|mới))?(?=$|[^\\p{L}\\d])`,
+      'giu',
+    ),
+  },
+  {
+    field: 'unreplied',
+    re: new RegExp(
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:unreplied(?:\\s+(?:items?|feedback|messages?))?|items?\\s+awaiting\\s+reply|(?:(?:mục|phản\\s+hồi)\\s+)?chưa\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi))(?=$|[^\\p{L}\\d])`,
+      'giu',
+    ),
+  },
+  {
+    field: 'total',
+    re: new RegExp(
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(?:total\\s+|recent\\s+|latest\\s+)?(?:client\\s+)?feedback\\s+items?|(?:total\\s+|recent\\s+|latest\\s+)?client\\s+feedback|(?:tổng\\s+)?phản\\s+hồi(?:\\s+(?:từ\\s+khách\\s+hàng|khách\\s+hàng|gần\\s+nhất))?)(?!\\s+(?:chưa\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi)|đã\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi)|đã\\s+(?:xác\\s+nhận\\s+)?(?:phê\\s+)?duyệt|yêu\\s+cầu\\s+(?:chỉnh\\s+)?sửa|cần\\s+(?:chỉnh\\s+)?sửa|góp\\s+ý|nhận\\s+xét|awaiting\\s+reply|unreplied|replied|approved|requesting\\s+(?:changes?|revisions?)|with\\s+(?:changes?|revisions?)|changes?\\s+requested|revisions?|pending))(?=$|[^\\p{L}\\d])`,
+      'giu',
+    ),
+  },
+];
+
+const UNREPLIED_QUALIFIER_RE = /^(?:unreplied|pending|chưa\s+(?:trả\s+lời|phản\s+hồi))$/iu;
+
+const SCOPE_CAP_PREFIX_RE = /(?:up\s+to|latest\s+up\s+to|max(?:imum)?(?:\s+of)?|tối\s+đa|trong\s+tối\s+đa)\s*$/iu;
+
+function normalizeCheckText(raw: string): string {
+  return raw.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function hasPositiveApprovalClaim(raw: string): boolean {
+  const masked = normalizeCheckText(raw)
+    .replace(EN_NEGATED_OR_PENDING_APPROVAL_RE, ' ')
+    .replace(VI_NEGATED_OR_PENDING_APPROVAL_RE, ' ');
+  return EN_POSITIVE_APPROVAL_RE.test(masked) || VI_POSITIVE_APPROVAL_RE.test(masked);
+}
+
+function hasPositiveRevisionClaim(raw: string): boolean {
+  const masked = normalizeCheckText(raw)
+    .replace(EN_NEGATED_REVISION_RE, ' ')
+    .replace(VI_NEGATED_REVISION_RE, ' ');
+  return EN_POSITIVE_REVISION_RE.test(masked) || VI_POSITIVE_REVISION_RE.test(masked);
+}
+
+function hasExplicitRevisionVerdictClaim(raw: string): boolean {
+  const masked = normalizeCheckText(raw)
+    .replace(EN_NEGATED_REVISION_RE, ' ')
+    .replace(VI_NEGATED_REVISION_RE, ' ');
+  return EXPLICIT_REVISION_VERDICT_RE.test(masked);
+}
+
+function parseCountToken(token: string): number | null {
+  const normalized = token.toLowerCase();
+  if (/^\d+$/.test(normalized)) return Number.parseInt(normalized, 10);
+  const mapped = NUMBER_WORDS[normalized];
+  return mapped === undefined ? null : mapped;
+}
+
+function isItemAlignedWithVerdict(
+  verdict: ProjectPortalFeedbackDigestVerdict,
+  item: { issueSummary: string; suggestedTaskTitle: string; draftReply: string },
+): boolean {
+  const fields = [item.issueSummary, item.suggestedTaskTitle, item.draftReply];
+  if (verdict === 'changes_requested') {
+    return !fields.some((field) => hasPositiveApprovalClaim(field));
+  }
+  if (verdict === 'approved') {
+    return !fields.some((field) => hasPositiveRevisionClaim(field));
+  }
+  // verdict === 'comment': neither an approval nor a formal changes_requested verdict.
+  return !fields.some(
+    (field) => hasPositiveApprovalClaim(field) || hasExplicitRevisionVerdictClaim(field),
+  );
+}
+
+function isSummaryAlignedWithCounts(
+  summary: string,
+  counts: ProjectPortalFeedbackDigestCounts,
+): boolean {
+  if (counts.approved === 0 && hasPositiveApprovalClaim(summary)) return false;
+  if (counts.changesRequested === 0 && hasPositiveRevisionClaim(summary)) return false;
+  if (counts.unreplied > 0 && ALL_REPLIED_CLAIM_RE.test(summary)) return false;
+
+  const normalized = normalizeCheckText(summary);
+  for (const { field, re } of COUNT_MENTION_PATTERNS) {
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null = re.exec(normalized);
+    while (match !== null) {
+      const token = match[1];
+      const prefixQualifier = match[2];
+      const suffixQualifier = match[3];
+      const parsed = token ? parseCountToken(token) : null;
+      if (parsed !== null) {
+        const before = normalized.slice(0, match.index);
+        if (field === 'total' && SCOPE_CAP_PREFIX_RE.test(before)) {
+          match = re.exec(normalized);
+          continue;
+        }
+        const expected = counts[field];
+        const qualifier = prefixQualifier ?? suffixQualifier;
+        if (qualifier) {
+          if (parsed > expected) return false;
+          if (UNREPLIED_QUALIFIER_RE.test(qualifier) && parsed > counts.unreplied) return false;
+        } else if (parsed !== expected) {
+          return false;
+        }
+      }
+      match = re.exec(normalized);
+    }
+  }
+  return true;
+}
+
 export function verifyProjectPortalFeedbackDigestOutput(
   output: ProjectPortalFeedbackDigestAiOutput | null | undefined,
   input: ProjectPortalFeedbackDigestInput,
@@ -428,6 +615,9 @@ export function verifyProjectPortalFeedbackDigestOutput(
   if (!isSafeFeedbackText(output.summary)) return null;
   const summary = plainLine(output.summary, SUMMARY_MAX);
   if (!summary) return null;
+
+  const counts = countPortalFeedback(input.feedback);
+  if (!isSummaryAlignedWithCounts(summary, counts)) return null;
 
   const feedbackById = new Map<string, ProjectPortalFeedbackDigestItemInput>();
   for (const fb of input.feedback) {
@@ -465,6 +655,11 @@ export function verifyProjectPortalFeedbackDigestOutput(
     const draftReply = plainLine(raw.draftReply, DRAFT_REPLY_MAX);
     if (!issueSummary || !suggestedTaskTitle || !draftReply) return null;
 
+    // Verdict agreement: prose MUST agree with sourceFeedback.verdict.
+    if (!isItemAlignedWithVerdict(sourceFeedback.verdict, { issueSummary, suggestedTaskTitle, draftReply })) {
+      return null;
+    }
+
     if (seenIds.has(sourceFeedback.id)) continue;
     seenIds.add(sourceFeedback.id);
 
@@ -483,7 +678,6 @@ export function verifyProjectPortalFeedbackDigestOutput(
 
   if (input.feedback.length > 0 && items.length === 0) return null;
 
-  const counts = countPortalFeedback(input.feedback);
   return {
     summary,
     counts,

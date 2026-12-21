@@ -818,6 +818,10 @@ export const timesheetPeriodPublish = defineCommand({
 
     let chatCounts = { queuedChatCount: 0, deduplicatedChatCount: 0, skippedNoOptInCount: 0 };
     if (parsed.notifyEmployees && snapshots.length > 0) {
+      await ctx.emit('hr.timesheet.published', {
+        periodId: period.id,
+        legalEntityId,
+      });
       chatCounts = await enqueueTimesheetChatNotices(ctx, {
         periodId: period.id,
         month: period.month,

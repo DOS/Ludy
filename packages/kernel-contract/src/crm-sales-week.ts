@@ -140,6 +140,7 @@ export type SalesWeekStaleDeal = z.infer<typeof zSalesWeekStaleDeal>;
 export const zSalesWeekSummary = z.strictObject({
   weekStart: zSalesWeekStart,
   weekEnd: z.string().regex(ISO_DATE_RE),
+  baseCurrency: zCurrency.optional(),
   newContacts: z.strictObject({
     total: z.number().int().min(0),
     bySource: z.array(zSalesWeekContactSourceCount),

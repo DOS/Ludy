@@ -1,4 +1,6 @@
 import { mcpFinanceQueries } from './mcp.ts';
+import { booksHealthQueries } from './books-health.ts';
+import { adInvoicePostingStatus } from './ad-invoice-posting.ts';
 import { financeOverdueReceivablesSignals } from './signals-overdue-receivables.ts';
 import { financeSalesSignals } from './signals-sales.ts';
 export { MCP_LINES_PER_INVOICE, zMcpInvoicesInput } from './mcp.ts';
@@ -9,6 +11,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, withIntakeAiApplyAuth, type FinanceCommandList, type FinanceQueryList, type IntakeAiApplyGrant } from './intake.ts';
@@ -38,20 +41,35 @@ import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } fro
 import { bankBalanceCheck } from './bank-balance-check.ts';
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
-import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
+import {
+  bankStatementConfirm,
+  bankStatementLines,
+  bankStatementParsePdfTarget,
+  bankStatementReject,
+  bankStatementStage,
+} from './bank-statement-file.ts';
+export {
+  parseUploadedBankStatementPdf,
+  type BankStatementParsePdfTarget,
+  type ParseUploadedBankStatementPdfDeps,
+} from './bank-statement-file.ts';
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
 import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
 import { bankVoucherLinkCommands, bankVoucherLinkQueries } from './bank-voucher-link.ts';
+import { bankFeeSettlementCommands, bankFeeSettlementQueries, learnedBankFeeAccount, proposeBankFeeSettlementsWithLy } from './bank-fee-settlement.ts';
+export { learnedBankFeeAccount, proposeBankFeeSettlementsWithLy };
+export type { LyBankFeeAiFacts, LyBankFeeAiReader, LyFeeProposalSweepResult } from './bank-fee-settlement.ts';
 import { bankAccountRuleCommands, bankAccountRuleQueries } from './bank-account-rules.ts';
 import { bankPartyRuleCommands, bankPartyRuleQueries } from './bank-rules.ts';
 import { financeToday } from './today.ts';
 import { periodLock, periodLockStateQuery, periodUnlock } from './period-lock.ts';
 import { booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-regime.ts';
 import { bookEntitiesList } from './legal-entity.ts';
-import { statementsExport, statementsPeriodQuery } from './statements.ts';
+import { statementLineDrilldownQuery, statementsExport, statementsPeriodQuery } from './statements.ts';
 export { balances } from './statements.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
+import { printPayload } from './voucher-print.ts';
 import { missingInvoicesReminderSet, missingInvoicesRemind, missingInvoicesRequest, missingInvoicesStatus } from './missing-invoices.ts';
 import { searchQuery } from './search.ts';
 import { documentExports } from './document-exports.ts';
@@ -65,6 +83,7 @@ import { stockCostingCommands, stockCostingQueries } from './stock-costing.ts';
 import { stockWarehouseCommands, stockWarehouseQueries } from './stock-warehouse.ts';
 import { stockTransferCommands, stockTransferQueries } from './stock-transfer.ts';
 import { stockLotCommands, stockLotQueries } from './stock-lot.ts';
+import { paymentCollectionCommands, paymentCollectionQueries } from './payment-collection.ts';
 import { paymentReminderCommands, paymentReminderQueries } from './payment-reminders.ts';
 import { financeAgingQuery } from './aging.ts';
 import { financeCashForecastQuery } from './cash-forecast.ts';
@@ -76,18 +95,53 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
-import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
+import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
+import { financeInventoryHealthWorkbenchQuery } from './inventory-health.ts';
+import {
+  financeManagerialPnlQuery,
+  financeSupplierRiskScanQuery,
+  financeTaxRiskAuditQuery,
+} from './tax-risk-audit.ts';
+import {
+  evaluateCitExpenseEvidencePeriod,
+  financeCitEvidencePeriodQuery,
+  zCitEvidencePeriodInput,
+  type CitEvidencePeriodInput,
+} from './cit-expense-evidence.ts';
+import {
+  TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES,
+  TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES,
+  evaluateTbSupportingRollForwardPeriod,
+  financeTaxAuditDossierExportCommand,
+  financeTaxAuditDossierOriginalFilesQuery,
+  financeTaxAuditDossierPreviewQuery,
+  financeTbSupportingPeriodQuery,
+  isAllowedTaxDossierOriginalContentType,
+  isAllowedTaxDossierOriginalFileSource,
+  normalizeExplanationPeriodYm,
+  taxAuditDossierCommands,
+  taxAuditDossierQueries,
+  taxFilingPeriodsForMonths,
+  withTaxAuditDossierOriginalFiles,
+  type TaxAuditDossierOriginalFileCandidate,
+  type TaxAuditDossierOriginalFilesMeta,
+  type TaxAuditDossierVerifiedFileMeta,
+  type TaxAuditDossierVerifiedOriginalsGrant,
+} from './tax-audit-dossier.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
 import { carryForwardCommands, carryForwardQueries } from './carry-forward.ts';
 import { fctCommands, fctQueries } from './fct.ts';
+import { financeTaxCalendarHubQuery } from './tax-calendar-hub.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { expenseBudgetCommands, expenseBudgetQueries } from './expense-budgets.ts';
 import { recurringExpenseCommands, recurringExpenseQueries } from './recurring-expenses.ts';
+import { recurringSalesInvoiceCommands, recurringSalesInvoiceQueries } from './recurring-sales.ts';
+export * from './domain/recurring-sales.ts';
 export {
   buildRecurringVoucherDescription,
   clampDayToMonth,
@@ -112,9 +166,10 @@ import { financeForm01TndnQuery } from './form-01-tndn.ts';
 import { exportReceivableReview, financeReceivableReviewQuery } from './receivable-review.ts';
 import { financeAdvanceListQuery } from './advance-list.ts';
 import { financeAdvanceSettleCandidatesQuery, financeAdvanceSettlePrepareQuery } from './advance-settle-candidates.ts';
+import { employeeAdvanceCommands, employeeAdvanceQueries } from './employee-advance.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
-import { salesOrderSettlementQuery } from './sales-order-settlement.ts';
+import { salesOrderPeriodActivityQuery, salesOrderSettlementQuery } from './sales-order-settlement.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
 import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
@@ -184,8 +239,27 @@ import { supplierBankAccountCommands, supplierBankAccountQueries } from './suppl
 import { supplierPaymentCommands, supplierPaymentQueries } from './supplier-payment.ts';
 import { supplierPaymentPayableQueries } from './supplier-payment-payable.ts';
 import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from './supplier-payment-bank-file.ts';
+import {
+  SUPPLIER_VIETQR_MEMO_PREFIX,
+  buildSupplierPaymentVietQrMemo,
+  matchesSupplierPaymentMemo,
+  resolveSupplierBankForVietQr,
+  supplierPaymentVietQrCommands,
+  supplierPaymentVietQrGet,
+  supplierPaymentVietQrQueries,
+} from './supplier-payment-vietqr.ts';
+export {
+  SUPPLIER_VIETQR_MEMO_PREFIX,
+  buildSupplierPaymentVietQrMemo,
+  matchesSupplierPaymentMemo,
+  resolveSupplierBankForVietQr,
+  supplierPaymentVietQrGet,
+};
 import { supplierPaymentSettleCommands, supplierPaymentSettleQueries } from './supplier-payment-settle.ts';
 import { bankMultiMatchCandidates } from './bank-multi-match.ts';
+import { documentRequestCommands, documentRequestQueries } from './document-request.ts';
+import { balanceConfirmationCommands, balanceConfirmationQueries } from './balance-confirmation-request.ts';
+export { summarizeBalanceDisputeWithAi } from './balance-confirmation-request.ts';
 import { einvoiceIssueCommands, einvoiceIssueQueries } from './einvoice-issue.ts';
 import { einvoiceJobCommands } from './einvoice-job.ts';
 export { EINVOICE_DUE_PAGE, einvoiceDue } from './einvoice-job.ts';
@@ -326,7 +400,7 @@ export { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketpl
 export type { MarketplaceProposalFacts } from './marketplace-proposal-facts.ts';
 export type { OriginalsFacts } from './original-difference.ts';
 export { readMarketplaceIncomeFile, recordMarketplaceIncomeReadFailure, type MarketplaceIncomeFileDeps } from './marketplace-income.ts';
-export { NOT_A_STATEMENT, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
+export { NOT_A_STATEMENT, pdfStatementFileRows, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
 export {
   checkPortalList,
   firstPerOutcome,
@@ -446,6 +520,7 @@ export * from './domain/money.ts';
 export * from './domain/ledger.ts';
 export { postJournalEntry, postNewEntry, sourceRevisionError } from './ledger.ts';
 export * from './domain/b03-cash-flow.ts';
+export * from './domain/statement-variance.ts';
 export * from './domain/b09-notes.ts';
 export * from './domain/tt133-reports.ts';
 export * from './domain/tt99-reports.ts';
@@ -459,24 +534,33 @@ export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
 export * from './domain/fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
+export * from './domain/pdf-bank-statement-parser.ts';
+export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
 export {
+  parseUploadedTaxFilingReceipt,
   readVerifiedTaxFilingReceipt,
   taxFilingReceiptCommands,
   taxFilingReceiptList,
   taxFilingReceiptMeta,
+  taxFilingReceiptParseTarget,
   taxFilingReceiptQueries,
   taxFilingReceiptRecord,
   zTaxFilingReceiptListInput,
   zTaxFilingReceiptMetaInput,
+  zTaxFilingReceiptParseInput,
   zTaxFilingReceiptRecordInput,
+  type ParseUploadedTaxFilingReceiptDeps,
   type TaxFilingReceiptListInput,
   type TaxFilingReceiptListItem,
   type TaxFilingReceiptListResult,
   type TaxFilingReceiptMeta,
   type TaxFilingReceiptMetaInput,
+  type TaxFilingReceiptParseInput,
+  type TaxFilingReceiptParseResult,
+  type TaxFilingReceiptParseTarget,
   type TaxFilingReceiptRecordInput,
   type TaxFilingReceiptRecordResult,
 } from './tax-filing-receipt.ts';
@@ -513,17 +597,21 @@ export {
   OWNER_TAX_BRIEF_INVALIDATED_REASONS,
   OWNER_TAX_BRIEF_RISK_LEVELS,
   computeBriefSha256,
+  computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
   computeTotalTaxPayable,
   computeVatPayable,
   positivePayable,
   quarterOfMonth,
+  relevantReceiptPeriodsForMonth,
   requiredConfirmationRiskLevel,
   resolveConfirmationStatus,
+  type ConfirmationStatusSubject,
   type OwnerTaxBriefCitSummary,
   type OwnerTaxBriefConfirmationStatus,
   type OwnerTaxBriefFctSummary,
   type OwnerTaxBriefInvalidatedReason,
+  type OwnerTaxBriefLedgerEntriesFingerprintInput,
   type OwnerTaxBriefLedgerFingerprintInput,
   type OwnerTaxBriefPitSummary,
   type OwnerTaxBriefRiskLevel,
@@ -550,24 +638,78 @@ export {
   carryForwardList,
   carryForwardQueries,
   carryForwardResolve,
+  carryForwardRetry,
   dismissPeriodCarryForward,
+  portalInvoiceCarryForwardSourceRef,
   snapshotPeriodCarryForward,
   zCarryForwardListInput,
   zCarryForwardResolveInput,
+  zCarryForwardRetryInput,
   type CarryForwardItemView,
   type CarryForwardListInput,
   type CarryForwardListResult,
   type CarryForwardResolveInput,
   type CarryForwardResolveResult,
+  type CarryForwardRetryInput,
+  type CarryForwardRetryResult,
+  type CarryForwardSnapshotDeps,
+  type CarryForwardSnapshotResult,
 } from './carry-forward.ts';
 export {
   financeManagerialPnlPeriod,
+  financeSupplierRiskScan,
   financeTaxRiskAuditPeriod,
   zManagerialPnlPeriodInput,
+  zSupplierRiskScanInput,
   zTaxRiskAuditPeriodInput,
   type ManagerialPnlPeriodInput,
+  type SupplierRiskScanInput,
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
+export * from './domain/supplier-risk.ts';
+export * from './domain/cit-expense-evidence.ts';
+export {
+  evaluateCitExpenseEvidencePeriod,
+  financeCitEvidencePeriodQuery,
+  zCitEvidencePeriodInput,
+  type CitEvidencePeriodInput,
+};
+export * from './domain/tb-supporting-rollforward.ts';
+export * from './tax-audit-dossier-zip.ts';
+export {
+  TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES,
+  TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES,
+  evaluateTbSupportingRollForwardPeriod,
+  financeTaxAuditDossierExportCommand,
+  financeTaxAuditDossierOriginalFilesQuery,
+  financeTaxAuditDossierPreviewQuery,
+  financeTbSupportingPeriodQuery,
+  isAllowedTaxDossierOriginalContentType,
+  isAllowedTaxDossierOriginalFileSource,
+  normalizeExplanationPeriodYm,
+  taxAuditDossierCommands,
+  taxAuditDossierQueries,
+  taxFilingPeriodsForMonths,
+  withTaxAuditDossierOriginalFiles,
+  type TaxAuditDossierOriginalFileCandidate,
+  type TaxAuditDossierOriginalFilesMeta,
+  type TaxAuditDossierVerifiedFileMeta,
+  type TaxAuditDossierVerifiedOriginalsGrant,
+};
+export {
+  financeWorkingCapitalWorkbench,
+  financeWorkingCapitalWorkbenchQuery,
+  zFinanceWorkingCapitalInput,
+  type FinanceWorkingCapitalInput,
+} from './working-capital.ts';
+export * from './domain/working-capital.ts';
+export {
+  financeInventoryHealthWorkbench,
+  financeInventoryHealthWorkbenchQuery,
+  zFinanceInventoryHealthInput,
+  type FinanceInventoryHealthInput,
+} from './inventory-health.ts';
+export * from './domain/inventory-health.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -605,8 +747,11 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...recurringExpenseCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
+
 export const financeQueries: FinanceQueryList = [
+  ...booksHealthQueries,
+  adInvoicePostingStatus,
   ...mcpFinanceQueries,
   financeOverdueReceivablesSignals,
   financeSalesSignals,
@@ -629,6 +774,7 @@ export const financeQueries: FinanceQueryList = [
   ...bankAccountNumberQueries,
   bankStatementStage,
   bankStatementLines,
+  bankStatementParsePdfTarget,
   ...statementsHtkkQueries,
   fileForExtraction,
   purchaseLookup,
@@ -655,6 +801,7 @@ export const financeQueries: FinanceQueryList = [
   ledgerAccountQuery,
   ledgerBookQuery,
   statementsPeriodQuery,
+  statementLineDrilldownQuery,
   financeCashForecastQuery,
   ...cashForecastItemQueries,
   financeAgingQuery,
@@ -664,6 +811,9 @@ export const financeQueries: FinanceQueryList = [
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeTaxRiskAuditQuery,
+  financeSupplierRiskScanQuery,
+  financeCitEvidencePeriodQuery,
+  ...taxAuditDossierQueries,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
@@ -676,6 +826,7 @@ export const financeQueries: FinanceQueryList = [
   financeExpenseVarianceQuery,
   ...expenseBudgetQueries,
   ...recurringExpenseQueries,
+  ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
   financeCitEstimateQuery,
@@ -683,8 +834,10 @@ export const financeQueries: FinanceQueryList = [
   financeReceivableReviewQuery,
   financeAdvanceListQuery,
   financeAdvanceSettleCandidatesQuery, financeAdvanceSettlePrepareQuery,
+  ...employeeAdvanceQueries,
   partyInvoiceSummaryQuery,
   salesOrderSettlementQuery,
+  salesOrderPeriodActivityQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,
   openingBalancePreview,
@@ -716,17 +869,21 @@ export const financeQueries: FinanceQueryList = [
   bankInternalTransferMatches,
   bankBalanceCheck,
   bankOpenLines,
+  ...bankFeeSettlementQueries,
   bankMultiMatchCandidates,
   ...bankGroupQueries,
   ...bankVoucherLinkQueries,
   ...bankAccountRuleQueries,
   ...bankPartyRuleQueries,
+  ...documentRequestQueries,
+  ...balanceConfirmationQueries,
   ...collectionSettingQueries,
   ...stockSettingQueries,
   ...stockCostingQueries,
   ...stockWarehouseQueries,
   ...stockTransferQueries,
   ...stockLotQueries,
+  ...paymentCollectionQueries,
   ...paymentReminderQueries,
   ...einvoiceQueries,
   ...einvoiceCorrectionQueries,
@@ -735,6 +892,7 @@ export const financeQueries: FinanceQueryList = [
   ...supplierPaymentQueries,
   ...supplierPaymentPayableQueries,
   ...supplierPaymentBankFileQueries,
+  ...supplierPaymentVietQrQueries,
   ...supplierPaymentSettleQueries,
   ...orderHandoffQueries,
   ...einvoiceConnectionQueries,
@@ -784,6 +942,11 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  financeWorkingCapitalWorkbenchQuery,
+  financeInventoryHealthWorkbenchQuery,
+  financeTaxCalendarHubQuery,
+  financeFixedAssetCapitalizationGuardQuery,
+  printPayload,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,
@@ -834,12 +997,27 @@ export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
+export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';
 export * from './domain/fct.ts';
 export * from './domain/fct-01ntnn-xml.ts';
+export * from './domain/tax-calendar-hub.ts';
 export * from './domain/tt58-profile.ts';
 export { buildFct01NtnnXml, fctCommands, fctQueries, toFctExportInput, type FctDeclaration } from './fct.ts';
 export { buildFctWorkbook, type FctExportInput, type FctExportRow } from './fct-export.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';
 export * as voucherPrint from './voucher-print.ts';
+
+export {
+  DOCUMENT_REQUEST_REMINDER_DUE,
+  DOCUMENT_REQUEST_REMINDER_SWEEP_MS,
+  autoCloseDocumentRequestsForBankLines,
+  sweepFinanceDocumentRequestReminders,
+} from './document-request.ts';
+export {
+  buildDocumentRequestReminderDraft,
+  rankDocumentRequestCandidates,
+  type DocumentRequestBankLineFact,
+  type DocumentRequestCandidateDoc,
+} from './domain/document-request-match.ts';

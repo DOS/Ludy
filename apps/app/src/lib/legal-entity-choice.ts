@@ -22,9 +22,9 @@ export function effectiveFiscalYearEndMonth(
   return chosen?.kind === 'household' ? 12 : (profileFiscalYearEndMonth ?? 12);
 }
 
-// The screens that work in one entity: the finance books (the tax portal's purchase list among them), the Overview
-// (the VAT return filed per entity) and Settings (the learned account rules per entity). The switcher shows on these
-// only.
+// The screens that work in one entity: the finance books (the tax portal's purchase list and recurring sales invoices
+// under `sales-invoices/recurring` among them), the Overview (the VAT return filed per entity) and Settings (the learned
+// account rules per entity). The switcher shows on these only.
 const ENTITY_SCREENS: ReadonlySet<string> = new Set(['accounting', 'documents', 'journal', 'vouchers', 'bank', 'fixed-assets', 'budgets', 'ledger', 'vat', 'portal-invoices', 'customers', 'payment-reminders', 'sales-invoices', 'stock', 'marketplace', 'overview', 'settings']);
 
 // Whether a path (/<slug>/<screen>/... or legacy /<slug>/<screen>/...) is one of the screens that work in one entity.

@@ -28,6 +28,7 @@ export function FormDialog({
   label,
   testId,
   submitTestId,
+  wide = false,
   busy = false,
   dirty = false,
   submitLabel,
@@ -43,6 +44,8 @@ export function FormDialog({
   label?: string | undefined;
   testId?: string | undefined;
   submitTestId?: string | undefined;
+  // A 2-column form dialog takes a wider column from sm up.
+  wide?: boolean;
   busy?: boolean;
   // The form holds input that has not been saved: closing it asks first, and says what is lost.
   dirty?: boolean;
@@ -78,7 +81,7 @@ export function FormDialog({
     formRef.current?.querySelector<HTMLElement>('input:not([type=hidden]):not(:disabled), textarea:not(:disabled), select:not(:disabled)')?.focus();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: event.nativeEvent.isComposing })) return;
+    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) return;
     event.preventDefault();
     if (!busy && !asking && !submitDisabled) event.currentTarget.requestSubmit();
   };
@@ -91,7 +94,7 @@ export function FormDialog({
         if (!open) requestClose();
       }}
     >
-      <DialogContent closeLabel={root('common.close')} {...(testId ? { 'data-testid': testId } : {})}>
+      <DialogContent closeLabel={root('common.close')} className={wide ? 'sm:max-w-2xl' : undefined} {...(testId ? { 'data-testid': testId } : {})}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}

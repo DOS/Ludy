@@ -10,10 +10,11 @@ import { isSafeReminderDisplayName } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import { zId } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { orgLocale } from './book-currency.ts';
 import { noticeLevel, reminderLang, templateWords, totalOf, type NoticeLevel, type ReminderLang, type ReminderWords } from './domain/payment-reminder.ts';
 import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { oneLine } from './missing-invoices.ts';
-import { bookCurrency, customerPaused, loadCustomers, nothingOverdue, orgName } from './payment-reminders.ts';
+import { customerPaused, loadCustomers, nothingOverdue, orgName } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -56,7 +57,8 @@ export const mcpPaymentReminder = defineQuery({
     if (!customer || customer.overdue.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
     const level = noticeLevel(customer.overdue) as NoticeLevel;
-    const lang = reminderLang(customer.overdue);
+    const { baseCurrency, localizationPack } = await orgLocale(ctx);
+    const lang = reminderLang(customer.overdue, localizationPack);
     const name = oneLine(customer.name);
     // Oldest first, so a cut keeps the invoices that matter most; the total is of all of them.
     const oldest = [...customer.overdue].sort((a, b) => b.daysOverdue - a.daysOverdue || (a.id < b.id ? -1 : 1));
@@ -65,7 +67,7 @@ export const mcpPaymentReminder = defineQuery({
       name,
       level,
       lang,
-      currency: await bookCurrency(ctx),
+      currency: baseCurrency,
       invoices: oldest.slice(0, MCP_REMINDER_INVOICES_MAX).map((i) => ({ series: oneLine(i.series, 20), number: oneLine(i.number, 40), date: i.date, dueDate: i.dueDate, daysOverdue: i.daysOverdue, amountDue: i.amountDue })),
       invoiceCount: customer.overdue.length,
       total: totalOf(customer.overdue),

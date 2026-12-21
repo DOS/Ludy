@@ -67,10 +67,17 @@ vi.mock('../src/routes/settings/notifications-card.tsx', () => ({ NotificationPr
 
 const pages = await import('../src/routes/settings/pages.tsx');
 
-const org = (role: 'owner' | 'admin' | 'member', externallySynced?: boolean) => ({
+const org = (
+  role: 'owner' | 'admin' | 'member',
+  externallySynced?: boolean,
+  locale: { countryCode?: string; localizationPack?: 'vn' | 'global'; baseCurrency?: string } = {},
+) => ({
   slug: 'acme',
   name: 'Acme',
   role,
+  countryCode: locale.countryCode ?? 'VN',
+  localizationPack: locale.localizationPack ?? 'vn',
+  baseCurrency: locale.baseCurrency ?? 'VND',
   members: [{ userId: 'u1', email: 'a@example.test', displayName: 'An', role }],
   address: '12 Nguyễn Huệ',
   contactEmail: null,
@@ -82,10 +89,16 @@ const org = (role: 'owner' | 'admin' | 'member', externallySynced?: boolean) => 
   ...(externallySynced !== undefined ? { externallySynced } : {}),
 });
 
-function render(page: keyof typeof pages, role: 'owner' | 'admin' | 'member' = 'owner', locale: 'vi' | 'en' = 'vi', externallySynced?: boolean): string {
+function render(
+  page: keyof typeof pages,
+  role: 'owner' | 'admin' | 'member' = 'owner',
+  locale: 'vi' | 'en' = 'vi',
+  externallySynced?: boolean,
+  orgLocale?: { countryCode?: string; localizationPack?: 'vn' | 'global'; baseCurrency?: string },
+): string {
   const qc = client.current;
   qc.clear();
-  qc.setQueryData(['org', 'get'], org(role, externallySynced));
+  qc.setQueryData(['org', 'get'], org(role, externallySynced, orgLocale));
   qc.setQueryData(['me', 'get'], { userId: 'u1', orgs: [] });
   qc.setQueryData(['org', 'taxProfile'], { obligations: ['vat_return', 'pit_withholding'], pitFilingPeriod: 'month', fiscalYearEndMonth: 12 });
   qc.setQueryData(['org', 'proposalPolicy'], { remindAfterDays: 3, escalateAfterDays: 7, expireAfterDays: null });
@@ -108,6 +121,19 @@ describe('which cards each tab of Settings holds', () => {
     expect(html).toContain('Acme');
     expect(html).toContain('12 Nguyễn Huệ');
     expect(html).toContain('Hồ sơ thuế');
+    expect(html).toContain('data-testid="org-locale-field"');
+  });
+
+  it('Tổ chức (Global pack): hides Vietnam tax profile and MST/VAT prompts (#11155)', () => {
+    const html = render('SettingsOrgPage', 'owner', 'en', false, {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    expect(html).toContain('Global / International');
+    expect(html).toContain('USD');
+    expect(html).not.toContain('Tax profile');
+    expect(html).not.toContain('VAT filing period');
   });
 
   it('Thành viên và quyền: the members and the approval rule with its reminders under it', () => {
@@ -271,8 +297,8 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(html).toContain('0101234567');
     expect(html).toContain('Theo quý');
     expect(html).toContain('Tờ khai thuế GTGT, Tờ khai thuế TNCN khấu trừ');
-    // Mã số thuế, Kỳ khai thuế GTGT and Lịch thuế, one edit button each; no select or checkbox until "Sửa" is pressed.
-    expect(html.match(/>Sửa<\/button>/g)).toHaveLength(3);
+    // Khu vực, Mã số thuế, Kỳ khai thuế GTGT and Lịch thuế, one edit button each; no select or checkbox until "Sửa" is pressed.
+    expect(html.match(/>Sửa<\/button>/g)).toHaveLength(4);
     expect(html).not.toContain('<select');
     expect(html).not.toContain('type="checkbox"');
   });
@@ -289,9 +315,9 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('offers no edit button to a member, and says the same in English', () => {
     const html = render('SettingsOrgPage', 'member');
     expect(html).not.toContain('>Sửa</button>');
-    // The tax code keeps its own wording ("Change"); the other two say "Edit".
+    // The tax code keeps its own wording ("Change"); the other three (Region/Country, VAT period, Tax calendar) say "Edit".
     const en = render('SettingsOrgPage', 'admin', 'en');
-    expect(en.match(/>Edit<\/button>/g)).toHaveLength(2);
+    expect(en.match(/>Edit<\/button>/g)).toHaveLength(3);
     expect(en).toContain('>Change</button>');
   });
 

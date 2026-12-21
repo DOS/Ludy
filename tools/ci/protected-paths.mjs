@@ -18,6 +18,7 @@ export const PROTECTED_PATHS = [
   // CI, repository config and the agent harness.
   [/^\.github\/workflows\//, 'CI workflow'],
   [/^\.github\/actions\//, 'CI action'],
+  [/^\.github\/codeql\//, 'CodeQL scan config'],
   [/^\.github\/CODEOWNERS$/, 'code owners'],
   [/^\.githooks\//, 'git hook'],
   [/^tools\/install-git-hooks\.mjs$/, 'git hook installer'],
@@ -56,6 +57,8 @@ export const PROTECTED_PATHS = [
   // early), so they count as test runner config in any directory.
   [/(^|\/)playwright(\.[a-z]+)?\.config\.[cm]?[jt]s$/, 'test runner config'],
   [/(^|\/)global-(setup|teardown)\.[cm]?[jt]s$/, 'test runner global setup'],
+  // The db project's template database (#9386): its setup decides which test databases a migration really builds.
+  [/^tools\/test-db\//, 'test runner global setup'],
   // This gate itself: the detection script and the invariant suite.
   [/^tools\/ci\//, 'protected-path gate'],
   [/(^|\/)test\/invariant\//, 'invariant suite'],
@@ -72,10 +75,10 @@ export const PROTECTED_PATHS = [
   [/^packages\/kernel-contract\/src\/engage-proposals\.ts$/, 'Engage proposal kinds (approval policy membership)'],
   [/(^|\/)auth(\/|\.ts$|-[^/]*\.ts$)/, 'authentication'],
   [/^apps\/kernel\/src\/(auth|sessions)[^/]*\.ts$/, 'identity adapter'],
-  [/^apps\/kernel\/src\/http\.ts$/, 'HTTP edge (authentication, inbound secret)'],
+  [/^apps\/kernel\/src\/(http|[^/]*-webhook|misa-amis-callback)\.ts$/, 'HTTP edge (authentication, inbound secret)'],
   [/^apps\/kernel\/src\/oauth-(server|adapter)\.ts$/, 'OAuth 2.1 authorization server'],
   [/^apps\/kernel\/src\/mcp-(endpoint|protocol|engage-write|proposal-tools|wake[^/]*)\.ts$/, 'MCP edge, write/proposal tools and wake-up webhook'],
-  [/^apps\/kernel\/src\/(public-edge|public-page-gate|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|report-link|minutes-link|notes-share-link|booking-page|short-link|bio-page|email-signup|email-unsubscribe|email-unsubscribe-tokens|email-click|calendar-feed|booking-feed|projects-public-roadmap|projects-portal|projects-intake-link)\.ts$/, 'public-link capability resolver'],
+  [/^apps\/kernel\/src\/(public-edge|public-page-gate|document-request-link|balance-confirm-link|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|report-link|minutes-link|notes-share-link|booking-page|short-link|bio-page|email-signup|email-unsubscribe|email-unsubscribe-tokens|email-click|calendar-feed|booking-feed|projects-public-roadmap|projects-portal|projects-intake-link|projects-work-order-link|projects-calendar-feed|notes-todo-feed|hr-preboarding-http|hr-interview-booking-http|hr-careers-http|hr-kiosk-http|email-open|sign-api-v1|email-api-v1)\.ts$/, 'public-link capability resolver'],
   [/^apps\/kernel\/src\/(media-ticket|email-preview-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
   [/^apps\/kernel\/src\/credential-reseal\.ts$/, 'credential and key rotation resealer'],

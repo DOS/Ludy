@@ -20,6 +20,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { stampBooks } from './books-stamp.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { closingDescription, closingLines, type AccountBalance, type ClosingLine } from './domain/year-closing.ts';
@@ -139,8 +140,9 @@ export const prepareYearClosing = defineCommand({
     const legalEntityId = await resolveLegalEntity(ctx, requested);
     const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
     const yearEndDate = await assertClosable(ctx, year, legalEntityId, fyEndMonth);
+    const bookCurrency = await orgBookCurrency(ctx);
     const payload = await buildClosing(ctx, year, yearEndDate, legalEntityId);
-    return { kind: JOURNAL_VOUCHER_KIND, command: YEAR_CLOSING_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: YEAR_CLOSING_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 

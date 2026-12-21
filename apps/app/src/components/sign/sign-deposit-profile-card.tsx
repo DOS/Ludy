@@ -562,6 +562,9 @@ export function SignDepositProfileSettingsCard({ slug }: { slug: string | null }
       <CardHeader className="space-y-1">
         <CardTitle className="text-base">{t('title')}</CardTitle>
         <CardDescription>{t('subtitle')}</CardDescription>
+        <p className="text-xs text-muted-foreground" data-testid="sign-deposit-profile-tingee-hint">
+          {t('tingeeCollectionHint')}
+        </p>
       </CardHeader>
       <CardContent>
         {query.isPending ? (

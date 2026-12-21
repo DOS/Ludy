@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The bottom account popover and org switcher (#3579, #4502), end to end: active org context stays visible on the
-// bottom trigger, opening the account popover reveals OrgMenu, multi-org link, segmented theme & language controls,
-// and sign-out. Escape closes layered popups cleanly, and on a phone all controls inside the drawer stay >= 44px.
+// The top-right account popover and org switcher (#3579, #4502, #11001), end to end: active org context stays visible
+// on the trigger, opening the account popover reveals OrgMenu (with no retired /clients link), segmented theme &
+// language controls, and sign-out. Escape closes layered popups cleanly, and on a phone all controls inside the drawer
+// stay >= 44px.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openLedger } from '../lib/finance-nav.ts';
@@ -16,7 +17,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   const first = await createOrg(page, 'Công ty Hoa Sen');
   await page.goto('/onboarding');
   const second = await createOrg(page, 'Công ty Hướng Dương');
-  await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
   const topBar = page.getByRole('banner');
   const trigger = accountButton(topBar);
 
@@ -28,9 +29,9 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await expect(topBar.getByRole('link', { name: 'Thêm tổ chức' })).toHaveCount(0);
   });
 
-  await test.step('opening the account popover shows OrgMenu and multi-org navigation', async () => {
+  await test.step('opening the account popover shows OrgMenu without the retired /clients link', async () => {
     await trigger.click();
-    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toBeVisible();
+    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
     const button = orgButton(topBar);
     await expect(button).toHaveAccessibleName('Tổ chức: Công ty Hướng Dương');
     await button.click();
@@ -88,7 +89,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     for (let i = 0; i < names.indexOf('Công ty Hoa Sen'); i += 1) await page.keyboard.press('ArrowDown');
     await expect(target).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/${first}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
     await expect(trigger).toHaveAccessibleName(new RegExp(String.raw`^Tài khoản: .*Công ty Hoa Sen`));
     await expect(trigger).toHaveAttribute('title', /Công ty Hoa Sen/);
   });
@@ -138,12 +139,12 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await combobox.fill('doi to chuc');
     await page.keyboard.press('Enter');
     await palette.getByRole('option', { name: 'Công ty Hướng Dương' }).click();
-    await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
 
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
     const secondRecentGroup = palette.getByRole('group', { name: 'Gần đây' });
-    await expect(secondRecentGroup).toContainText('Tổng quan');
+    await expect(secondRecentGroup).toContainText('Không gian làm việc Vy');
     await expect(secondRecentGroup).not.toContainText('Sổ sách');
     await expect(secondRecentGroup).not.toContainText('Tổng quan tài chính');
     await expect(palette).not.toContainText('Sổ sách');
@@ -197,7 +198,7 @@ test('on a phone the account popover and org menu open inside the drawer, with 4
   expect((await target.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   expect((await page.getByRole('menuitem', { name: 'Thêm tổ chức' }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await target.click();
-  await expect(page).toHaveURL(new RegExp(`/${first}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${first}/vy$`));
   // Picking an org closes the drawer, as every link in it does.
   await expect(drawer).toBeHidden();
 });

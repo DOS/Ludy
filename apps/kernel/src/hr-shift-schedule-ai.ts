@@ -91,6 +91,9 @@ export async function checkHrShiftScheduleWithLy(
     exceedsOtCap: item.exceedsOtCap,
     shiftCodes: item.shiftCodes,
     dates: item.dates,
+    ...(item.isCrossBranchFloater !== undefined
+      ? { isCrossBranchFloater: item.isCrossBranchFloater }
+      : {}),
   }));
 
   const deterministic = buildDeterministicShiftScheduleCheck({
@@ -150,7 +153,11 @@ export async function checkHrShiftScheduleWithLy(
     };
   };
 
-  if (source.counts.totalAssignments === 0 && source.counts.openSlotsCount === 0) {
+  if (
+    source.counts.totalAssignments === 0 &&
+    source.counts.openSlotsCount === 0 &&
+    (source.counts.understaffedGapsCount ?? 0) === 0
+  ) {
     return finish('no_data', null, null, null);
   }
 

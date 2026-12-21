@@ -2,7 +2,7 @@
 // HR Stage 11B (#6514, S11-2): Annual leave year-end carry-over batch preview/commit, Q1 expiry,
 // and deterministic unused-leave payout settlement into payroll adjustments on /hr/attendance.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CARRYOVER_DEFAULT_ANNUAL_DAYS,
@@ -21,11 +21,14 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText } from './ui.tsx';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
@@ -42,6 +45,37 @@ const STATUS_BADGE: Record<HrLeaveCarryoverStatus, 'outline' | 'secondary' | 'wa
   settled: 'success',
   cancelled: 'secondary',
 };
+
+function HrLeaveCarryoverSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-carryover-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-4 bg-muted px-3">
+        <Skeleton className="h-3 w-28" />
+        <Skeleton className="h-3 w-16" />
+        <Skeleton className="h-3 w-14" />
+        <Skeleton className="h-3 w-14" />
+        <Skeleton className="h-3 flex-1" />
+        <Skeleton className="h-3 w-20" />
+      </div>
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex h-10 items-center gap-4 px-3">
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="h-3.5 w-14" />
+          <Skeleton className="h-3.5 w-14" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-5 w-20 rounded-full" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: string | undefined }) {
   const t = useTranslations('hrAttendance.carryover');
@@ -100,7 +134,16 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
         payoutMode,
       });
     },
-    onSuccess: () => void refreshCarryover(),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('previewBtn'), 'success');
+      void refreshCarryover();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const commitMut = useMutation({
@@ -114,7 +157,16 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
         ...(legalEntityId ? { legalEntityId } : {}),
       });
     },
-    onSuccess: () => void refreshCarryover(),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('commitBtn'), 'success');
+      void refreshCarryover();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const expireMut = useMutation({
@@ -128,7 +180,16 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
         ...(legalEntityId ? { legalEntityId } : {}),
       });
     },
-    onSuccess: () => void refreshCarryover(),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('expireBtn'), 'success');
+      void refreshCarryover();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const settleMut = useMutation({
@@ -138,7 +199,16 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
         adjustmentMonth,
         settleRemainingCarried,
       }),
-    onSuccess: () => void refreshCarryover(),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('settleBtn'), 'success');
+      void refreshCarryover();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const cancelMut = useMutation({
@@ -146,7 +216,16 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
       client.hr.payroll.leave.carryover.cancel({
         entryId,
       }),
-    onSuccess: () => void refreshCarryover(),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('cancelBtn'), 'success');
+      void refreshCarryover();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const data = fromYearValid ? listQ.data : undefined;
@@ -305,7 +384,10 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
             <NativeSelect
               id="hr-carryover-status-filter"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as HrLeaveCarryoverStatus | '')}
+              onChange={(e) => {
+                const next = e.target.value as HrLeaveCarryoverStatus | '';
+                startTransition(() => setStatusFilter(next));
+              }}
               className={PHONE_SELECT_TARGET}
               data-testid="hr-carryover-status-filter"
             >
@@ -329,7 +411,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
       </div>
 
       {summary && (
-        <div className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 rounded-lg bg-muted/30 p-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <div className="text-xs text-muted-foreground">{t('summaryCarried')}</div>
             <div className="mt-0.5 text-sm font-semibold tabular-nums" data-testid="hr-carryover-summary-carried">
@@ -361,7 +443,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
       {fromYearValid && listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
 
       {!fromYearValid || fromYear === null || toYear === null ? null : listQ.isPending ? (
-        <TableSkeleton columns={9} rows={3} />
+        <HrLeaveCarryoverSkeleton />
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-carryover-empty">
           {t('empty', { fromYear: String(fromYear), toYear: String(toYear) })}

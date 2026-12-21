@@ -30,6 +30,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
@@ -259,7 +260,9 @@ async function buildCount(
   lines: readonly LineRow[],
   books?: Map<string, { bookQuantity: string; averageCost: string | null }>,
   preloadedItems?: Map<string, ItemRow>,
+  bookCurrency?: string,
 ): Promise<Built> {
+  const currency = bookCurrency ?? (await orgBookCurrency(ctx));
   const figures = books ?? (await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id));
   const items = preloadedItems ?? (await loadItems(ctx, lines.map((l) => l.item_id)));
   const lotIds = [...new Set(lines.map((l) => l.lot_id).filter((id): id is string => id !== null))];
@@ -300,7 +303,7 @@ async function buildCount(
       unitCost: line.unit_cost,
     };
   });
-  const result = countDifferences(inputs, head.loss_norm_percent);
+  const result = countDifferences(inputs, head.loss_norm_percent, currency);
   return { head, worked: result, hash: fingerprint(result, lines) };
 }
 
@@ -458,7 +461,8 @@ export const prepareStockCount = defineCommand({
     requireDraft(head);
     await assertOpenDate(ctx, head.legal_entity_id, head.count_date);
     await assertCountOrder(ctx, head.legal_entity_id, head.id, head.count_date);
-    const built = await buildCount(ctx, head, lines);
+    const bookCurrency = await orgBookCurrency(ctx);
+    const built = await buildCount(ctx, head, lines, undefined, undefined, bookCurrency);
     if (built.worked.unpriced.length > 0) {
       const named = built.worked.unpriced.slice(0, 5).map((u) => u.code).join(', ');
       throw new DomainError(
@@ -474,7 +478,7 @@ export const prepareStockCount = defineCommand({
     await assertLedgerOpen(ctx, head.count_date, head.legal_entity_id);
     await assertPostable(ctx, built);
     const payload = proposalOf(built);
-    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_COUNT_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_COUNT_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -621,6 +625,7 @@ export const listStockCounts = defineQuery({
     // The surplus of each confirmed count (what its adjustments brought in), and the voucher that resolved it or the proposal of one that waits (#3712 slice 2a).
     const confirmedCountIds = rows.filter((r) => r.status === 'confirmed').map((r) => r.id);
     const resolutions = await surplusStandingBatch(ctx, confirmedCountIds);
+    const bookCurrency = await orgBookCurrency(ctx);
     const books = new Map<string, Awaited<ReturnType<typeof bookFigures>>>();
     const out: StockCount[] = [];
     for (const head of rows) {
@@ -633,7 +638,7 @@ export const listStockCounts = defineQuery({
           figures = await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id);
           books.set(key, figures);
         }
-        shown = (await buildCount(ctx, head, lines, figures, items)).worked.lines;
+        shown = (await buildCount(ctx, head, lines, figures, items, bookCurrency)).worked.lines;
       } else {
         shown = lines.map((line) => {
           const item = items.get(line.item_id);
@@ -667,7 +672,7 @@ export const listStockCounts = defineQuery({
         createdAt: iso(head.created_at),
         confirmedAt: head.confirmed_at === null ? null : iso(head.confirmed_at),
         voucherId: head.voucher_id,
-        surplus: head.status === 'confirmed' ? surplusAmount(shown.map((l) => ({ amount: l.value }))) : '0',
+        surplus: head.status === 'confirmed' ? surplusAmount(shown.map((l) => ({ amount: l.value })), bookCurrency) : '0',
         surplusVoucherId: resolutions.get(head.id)?.voucherId ?? null,
         surplusProposalId: resolutions.get(head.id)?.proposalId ?? null,
         lines: shown.map((l, idx) => ({

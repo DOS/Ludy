@@ -15,6 +15,7 @@ export interface SupplierPayableCandidate {
   total: string;
   isReserved: boolean;
   fxSettledBookVnd?: string | undefined;
+  namedSettledVnd?: string | undefined;
   hasActiveFxSettlement: boolean;
 }
 
@@ -48,7 +49,8 @@ export function allocateAskablePayables(candidates: readonly SupplierPayableCand
   for (const c of reserved) {
     if (left.lessThanOrEqualTo(0)) break;
     const fxSettled = c.fxSettledBookVnd ? money(c.fxSettledBookVnd) : money(0);
-    const remainingBook = Decimal.max(money(c.total).minus(fxSettled), 0);
+    const namedSettled = c.namedSettledVnd ? money(c.namedSettledVnd) : money(0);
+    const remainingBook = Decimal.max(money(c.total).minus(fxSettled).minus(namedSettled), 0);
     if (remainingBook.lessThanOrEqualTo(0)) continue;
     const take = Decimal.min(remainingBook, left);
     left = left.minus(take);
@@ -61,7 +63,8 @@ export function allocateAskablePayables(candidates: readonly SupplierPayableCand
     if (left.lessThanOrEqualTo(0)) break;
     const total = money(c.total);
     const fxSettled = c.fxSettledBookVnd ? money(c.fxSettledBookVnd) : money(0);
-    const remainingBook = Decimal.max(total.minus(fxSettled), 0);
+    const namedSettled = c.namedSettledVnd ? money(c.namedSettledVnd) : money(0);
+    const remainingBook = Decimal.max(total.minus(fxSettled).minus(namedSettled), 0);
     if (remainingBook.lessThanOrEqualTo(0)) continue;
     const due = Decimal.min(left, remainingBook);
     left = left.minus(due);

@@ -19,6 +19,9 @@ Until an environment has its secrets, a run still builds and pushes the release 
 - `pilot` deploys only `v*` tags whose commit is on `main`; any other tag fails the run before anything is built.
 - Task PRs merge into `dev`, which triggers `beta` deployment (`dev-<first 12 characters of the commit>`). Until `beta` host secrets (`DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS`) are configured in the GitHub `beta` environment, `deploy.yml` builds cleanly and skips the remote host deploy step.
 - The commit must have passed CI: the run waits up to 30 minutes for the check runs named in the variable `DEPLOY_REQUIRED_CHECKS` (one name per line; default `Lint, typecheck, test` and `Playwright on docker compose`) and stops if one did not succeed.
+  On `dev`, `.github/workflows/dev-ci.yml` runs `ci.yml` and `e2e.yml` in parallel inside a single `dev-ci-refs/heads/dev` concurrency group (`cancel-in-progress: false`) and emits both required check-run names (`Lint, typecheck, test` and `Playwright on docker compose`) on the exact same commit SHA, preventing the two suites from drifting out of phase across separate queues (#10174). Because GitHub keeps at most one waiting run per concurrency group, rapid merges to `dev` cancel intermediate commits' `dev-ci.yml` runs before they start, leaving no check runs on those commits; this is expected and does not indicate a failing commit.
+  A push to `dev` whose commit is no longer the head of `dev` and had a check cancelled or failed first runs `catchup_green_dev` once the newer head has its own live or succeeded deploy run: it reads the live `beta` build SHA from `https://beta-api.ludy.vn/version`, scans the newest 30 commits on `dev` until reaching that live build, and if it finds a newer green `dev` commit strictly ahead of live `beta`, it builds and deploys that commit immediately instead of stranding it (#10174). A manual `workflow_dispatch` to `beta` on `dev` whose own checks were cancelled (never failed) runs the same catch-up. When no newer green `dev` commit ahead of live `beta` exists, the superseded push ends green with a `superseded` notice, builds and deploys nothing, and the newer commit's run deploys `beta` (#9567). While a non-head `dev` commit's checks are still running, it is skipped only once that newer `dev` head has its own deploy run **and** every required check on that newer head has already passed (`completed` and `success`, `head_checks_green`, #10153), so rapid merges to `dev` do not starve `beta` deployments while newer commits are still queued or running. When the newer head has no live deploy run (a `[skip ci]` commit, a push by `GITHUB_TOKEN`), nothing is skipped. Tags, `pilot`, manual runs with real failures and the current `dev` head still stop on a red check.
+  `.github/workflows/beta-freshness.yml` runs hourly (`15 * * * *`, plus `workflow_dispatch`, read-only with zero secrets) to compare `https://beta-api.ludy.vn/version` (`build`) against recent `dev` commits and fails red if `beta` lags more than 2 hours behind a green `dev` commit or more than 4 hours behind `dev` with no green commits (#10153).
 - One deploy per environment runs at a time; a second one waits. GitHub keeps only one waiting run per environment: when a third arrives, the one that was waiting is cancelled. Check the Actions list after queuing a rollback behind a running deploy.
 - `pilot` runs only commits of `main`, for a rollback too: start a manual run from `main` or from a `v*` tag.
 
@@ -34,7 +37,7 @@ The workflow builds `ghcr.io/<owner>/<repo>` (the kernel image, `Dockerfile`, wi
 6. Roll the app. With separate `worker` and `api` services, the **worker first**: it must still be running after `LUDY_WORKER_SETTLE` seconds (15), then the API. With the all-in-one `ludy` service (the default `docker-compose.yml`, for a laptop), that one container; the pilot runs the separate services ([The pilot layout](#the-pilot-layout)). Toward an older build (usually a rollback, or the recovery after a failed deploy; also a deploy of an older tag), the **API first**, then the worker, still checked the same way, so a newer API does not serve beside an older worker (plan §3.5; its `/readyz` waits while a live worker runs an older build, #1952, #1965). Older is by the build time the image carries (`LUDY_BUILD_TIME`, recorded as `BUILD_EPOCH` in the release's `release.env`); between releases without one (images from before #1952), by when each was deployed. So a second rollback, back to the newer build, rolls the worker first again.
 7. Wait for `/readyz` (`LUDY_READY_TIMEOUT`, 300 seconds): it answers 200 only when every migration in the image is in the ledger and the session check can read Supabase Auth's tables.
 8. Start the prober (when its profile is on), then run the smoke test on the loopback port.
-9. On success, record the release as current. On a failure in steps 4 to 8, deploy the release that ran before again (same steps without the migration), run the smoke test on it, and exit 1.
+9. On success, record the release as current, prune release directories beyond `LUDY_KEEP_RELEASES`, and prune truly dangling images (`<none>:<none>@<none>`) plus old unreferenced images from the repositories deployed in this `$DEPLOY_DIR` whose IDs are not referenced by any existing container or any retained `releases/*/release.env` (never calling `docker image prune`, non-fatal on warning, never touching Docker volumes, networks, or containers, and never running on rollback; #10568). On a failure in steps 4 to 8, deploy the release that ran before again (same steps without the migration), run the smoke test on it, and exit 1.
 
 When `DEPLOY_PUBLIC_URL` is set, the workflow then runs the same smoke test through the public URL (DNS, TLS, reverse proxy). If that fails, it rolls back with `deploy.sh rollback` and the run fails.
 
@@ -374,7 +377,7 @@ From a shell on the server, the same in one command:
 bash /opt/ludy/.deploy/deploy.sh rollback --dir /opt/ludy
 ```
 
-This one has no registry credentials, so it needs the previous images on the host: do not run `docker image prune -a` (or `docker system prune -a`) there, which removes them. Plain `docker image prune` (dangling images only) is safe.
+This one has no registry credentials, so it needs the previous images on the host: do not run `docker image prune` (even without `-a`) or `docker system prune` there, because images pulled by digest have no `RepoTags` and Docker treats unused digest-pinned rollback images as dangling. After every healthy `deploy`, `deploy.sh` automatically prunes truly dangling (`<none>:<none>@<none>`) images and unreferenced images from this deployment's repositories via `docker rmi` while strictly preserving every image referenced by any existing container or any retained `releases/*/release.env` (never touching volumes or networks, and never pruning during `rollback`, #10568).
 
 `bash /opt/ludy/.deploy/deploy.sh status --dir /opt/ludy` shows the current and previous releases and the last lines of `.deploy/history.log`. The host keeps the last 5 release directories (`LUDY_KEEP_RELEASES`); a rollback reaches only the one before the current. To go further back, run the workflow by hand from an older tag: it builds that tag again (new digests) and deploys it like any release, migrations included (they are already applied, so nothing changes in the schema).
 
@@ -385,3 +388,71 @@ This one has no registry credentials, so it needs the previous images on the hos
 - **Exit 3:** the deploy and the rollback both failed. On the server: `docker compose ps` and `docker compose logs --tail 100 ludy auth` in the stack directory, and `/readyz` (`curl -s http://127.0.0.1:8080/readyz`) for the reason (`database`, `schema`, `auth_grants`).
 - **The run was cancelled or the connection dropped:** the script on the host ignores the hangup and finishes, so the result is in `.deploy/history.log` (`deploy.sh status`). A run stopped by a signal is logged there as "interrupted"; check `docker compose ps` and deploy or roll back again.
 - **"another deploy (pid N) is running":** a deploy holds the lock `.deploy/lock`. A lock whose process is gone is removed by the next run.
+
+## Dual-domain Production setup (`app.ludy.so` and `api.ludy.so`, #11158)
+
+Ludy supports serving a single `apps/app` build and a single kernel deployment on both `app.ludy.vn` / `api.ludy.vn` and `app.ludy.so` / `api.ludy.so` without duplicating infrastructure or breaking existing integrations. `PUBLIC_URL` (`https://api.ludy.vn`) stays the single canonical OAuth/MCP issuer and webhook origin so existing webhooks, MCP grants, and OAuth clients continue working unchanged.
+
+Do not apply these Production steps until the release containing `#11158` is deployed and the owner approves the Production rollout.
+
+### 1. Cloudflare DNS (`ludy.so` zone)
+
+1. **`app.ludy.so`:** Add the CNAME record pointing to Vercel's custom domain target (as shown when attaching the domain in Vercel; keep DNS-only while Vercel issues its TLS certificate).
+2. **`api.ludy.so`:** Point `api.ludy.so` to the same API ingress as `api.ludy.vn` (Cloudflare proxied CNAME/A to the API load balancer or Cloud Run domain mapping) with Full (strict) TLS and valid origin certificate.
+
+### 2. Cloud Run / API ingress (`api.ludy.so`)
+
+1. Map `api.ludy.so` on the API's external Application Load Balancer or Cloud Run domain mapping (or Caddy reverse proxy on a VPS) to the same kernel backend service as `api.ludy.vn`.
+2. Provision and verify the managed TLS certificate for `api.ludy.so`.
+3. Keep `TRUSTED_PROXY_HOPS` consistent across both `api.ludy.vn` and `api.ludy.so` (if `api.ludy.so` traverses the same proxy chain as `api.ludy.vn`, no change is needed; otherwise align the proxy path so both hostnames append the same number of `X-Forwarded-For` hops).
+
+### 3. Kernel environment (`api` and `worker`)
+
+Update the Production `.env` (or secret/env manager) for the kernel:
+
+```env
+PUBLIC_URL=https://api.ludy.vn
+PUBLIC_URL_ALIASES=https://api.ludy.so
+APP_URL=https://app.ludy.vn
+APP_URL_ALIASES=https://app.ludy.so
+CORS_ALLOWED_ORIGINS=https://app.ludy.vn,https://app.ludy.so
+```
+
+- Every origin in `APP_URL_ALIASES` must be `https://` and must also appear in `CORS_ALLOWED_ORIGINS`; the kernel refuses to boot otherwise.
+- `PUBLIC_URL_ALIASES` lists exact `https://` API alias origins explicitly allowed for host-aware developer metadata (such as `GET /api/email/openapi.json` `servers`); arbitrary untrusted `Host` / `X-Forwarded-Host` headers are rejected and fall back to `PUBLIC_URL`.
+- Only explicitly listed `PUBLIC_URL` and `PUBLIC_URL_ALIASES` origins appear in OpenAPI `servers` (never guessed from `APP_URL_ALIASES`).
+- Do **not** change `PUBLIC_URL`: it remains `https://api.ludy.vn` for OAuth/MCP issuer metadata, webhooks, and canonical links.
+- If `S3_PRESIGNED_URLS=true`, also add `https://app.ludy.so` to the object storage bucket's CORS `AllowedOrigins` list.
+- Restart or redeploy the kernel after updating the environment variables.
+
+### 4. DOS ID OAuth App redirect URI
+
+In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CLIENT_ID`:
+
+1. Keep `https://app.ludy.vn/oauth-login/callback` registered.
+2. Add `https://app.ludy.so/oauth-login/callback` as an allowed redirect URI.
+3. If `AUTH_HOSTED_LOGIN_URL` is used instead of `AUTH_SIGN_IN=oauth`, add `https://app.ludy.so/hosted-login/callback` to the hosted login provider's redirect allowlist.
+4. For self-hosted bundled Supabase Auth (GoTrue), set `GOTRUE_URI_ALLOW_LIST=https://app.ludy.vn/**,https://app.ludy.so/**` in `.env` and restart the `auth` service.
+5. Third-party integration OAuth callbacks (Google Calendar, Meta, Zoom, etc.) remain registered on canonical `APP_URL` (`https://app.ludy.vn`); initiate those third-party connections from `https://app.ludy.vn`.
+
+### 5. Vercel (`apps/app` project)
+
+1. Attach `app.ludy.so` as a Production custom domain on the `apps/app` Vercel project (alongside `app.ludy.vn`) and wait for TLS verification.
+2. In Vercel Project Settings -> Environment Variables (Production), keep `VITE_API_URL=https://api.ludy.vn` and add:
+   ```env
+   VITE_API_URL_ALIASES=https://app.ludy.so=https://api.ludy.so
+   ```
+   `apps/app/src/lib/api-base.ts` routes `https://app.ludy.so` requests to `https://api.ludy.so` and falls back to `VITE_API_URL` for `https://app.ludy.vn` and any other origin. `apps/app/vite-csp.ts` automatically includes `https://api.ludy.so` in the build-time `<meta>` CSP (`connect-src`, `media-src`, and `frame-src`).
+3. Trigger a fresh Production build of the `release` branch so the new `VITE_API_URL_ALIASES` value and CSP meta tag are baked into the served bundle.
+
+### 6. Verification and rollback
+
+- **Preflight check:** Run `pnpm pilot:check --url https://api.ludy.vn` with the updated Production env and confirm `Split app and API` passes and CORS preflights succeed for both `https://app.ludy.vn` and `https://app.ludy.so` while rejecting an unlisted origin.
+- **API alias check:** Confirm `curl -fsS https://api.ludy.so/version` returns the same build SHA as `https://api.ludy.vn/version`, and that an `OPTIONS` preflight from `Origin: https://app.ludy.so` to `https://api.ludy.so/api/rpc/me/get` returns `204` with `Access-Control-Allow-Origin: https://app.ludy.so` and no `Access-Control-Allow-Credentials`.
+- **Browser check:** Open `https://app.ludy.so`, sign in through DOS ID, verify `/api/config` and `/api/rpc/*` go to `https://api.ludy.so` with zero CSP or CORS errors, and confirm `https://app.ludy.vn` continues routing to `https://api.ludy.vn`.
+- **Rollback:**
+  1. Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`.
+  2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS`, and remove `https://api.ludy.so` from `PUBLIC_URL_ALIASES` on the kernel (and remove `https://app.ludy.so` from object storage bucket CORS if `S3_PRESIGNED_URLS=true`), then restart the kernel.
+  3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
+  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`. Because Email API Playground on `https://app.ludy.so` hands out `https://api.ludy.so` in snippets and OpenAPI `servers` (#11196), announce a deprecation/migration notice window so external Email API integrators move to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
+

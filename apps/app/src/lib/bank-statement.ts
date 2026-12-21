@@ -66,6 +66,43 @@ export function statementRows(rows: SheetRows, mapping: StatementMapping): BankS
 }
 
 export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;
+export const MAX_PDF_STATEMENT_BYTES = 10 * 1024 * 1024;
+
+export function isPdfStatementFile(file: { name: string; type?: string }): boolean {
+  return /\.pdf$/i.test(file.name) || file.type?.toLowerCase() === 'application/pdf';
+}
+
+export interface StatementBalanceVerification {
+  status: 'verified' | 'mismatch' | 'unknown';
+  mismatchCount: number;
+}
+
+export function resolveStatementBalanceVerification(options: {
+  balanceRowCount: number;
+  breakCount: number;
+  pdfBalanceVerified?: boolean | undefined;
+  pdfBalanceMismatchCount?: number | undefined;
+}): StatementBalanceVerification {
+  const safeBreaks = Math.max(0, options.breakCount);
+  if (options.pdfBalanceVerified !== undefined) {
+    const totalMismatch = Math.max(Math.max(0, options.pdfBalanceMismatchCount ?? 0), safeBreaks);
+    if (totalMismatch > 0) {
+      return { status: 'mismatch', mismatchCount: totalMismatch };
+    }
+    if (options.pdfBalanceVerified) {
+      return { status: 'verified', mismatchCount: 0 };
+    }
+    return { status: 'unknown', mismatchCount: 0 };
+  }
+  if (safeBreaks > 0) {
+    return { status: 'mismatch', mismatchCount: safeBreaks };
+  }
+  // At least two balance rows are required for balanceBreaks() to verify a transition.
+  if (options.balanceRowCount < 2) {
+    return { status: 'unknown', mismatchCount: 0 };
+  }
+  return { status: 'verified', mismatchCount: 0 };
+}
 
 // A picked file as rows: an .xlsx workbook's first sheet, else CSV (UTF-8, or UTF-16 with its byte order mark, as
 // Excel saves "Unicode text").

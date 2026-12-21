@@ -38,7 +38,7 @@ test('post an invoice of a locked month in the first open month, keeping its inv
   await page.goto('/');
   await signInNewUser(page, newEmail('late'));
   const slug = await createOrg(page, 'Công ty Hóa đơn muộn');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('lock the month before last', async () => {
     await openApp(page, 'Tài chính');

@@ -29,6 +29,7 @@ import { HomeCustomizePanel } from '../components/home-customize-panel.tsx';
 import { HomeVyBar } from '../components/home-vy-bar.tsx';
 import { MoneyTiles } from '../components/money-tiles.tsx';
 import { OrgNotesPanel } from '../components/notes-panel.tsx';
+import { OverviewOkrCard } from '../components/projects/overview-okr-card.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
 import { HomeStockExpiryCard } from '../components/stock-lots.tsx';
 import { SinceYesterday, useSinceYesterday } from '../components/since-yesterday.tsx';
@@ -94,7 +95,7 @@ const APP_CARD = {
   // The HR app opens on its staff list (#2530); its status link has no figure, since a count of employees is a payroll read.
   hr: { to: '/$slug/hr/employees', icon: 'appHr' },
 } as const satisfies Partial<Record<AppId, { to: string; icon: NavIconName }>>;
-const OTHER_CARD_ICON = { teamwork: 'appTeamwork', sign: 'signEnvelopes', ai: 'appAi' } as const satisfies Partial<Record<AppId, NavIconName>>;
+const OTHER_CARD_ICON = { messenger: 'messenger', teamwork: 'appTeamwork', sign: 'signEnvelopes', analytics: 'appAnalytics', ai: 'agents' } as const satisfies Partial<Record<AppId, NavIconName>>;
 
 const HOUR_MS = 60 * 60 * 1000;
 const WEEK_MS = 7 * 24 * HOUR_MS;
@@ -391,10 +392,11 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   const dues = overview.data?.taxDues ?? [];
   // The VAT return in the tax calendar already says when it is due; otherwise the next one is named on its own.
   const vatListed = vat !== null && dues.some((d) => d.obligation === 'vat_return' && d.period === vat.period);
-  const canChooseVat = financeOn && (role === 'owner' || role === 'admin');
-  const noFilingPeriod = financeOn && overview.data !== undefined && overview.data.vatFilingPeriod === null;
+  const isGlobalOrg = orgDetailMatchesSlug && orgPermissions.orgDetail.data?.localizationPack === 'global';
+  const canChooseVat = financeOn && !isGlobalOrg && (role === 'owner' || role === 'admin');
+  const noFilingPeriod = financeOn && !isGlobalOrg && overview.data !== undefined && overview.data.vatFilingPeriod === null;
 
-  const quickStart = quickStartSteps({ modules, role, vatChosen: overview.data?.vatFilingPeriod != null });
+  const quickStart = quickStartSteps({ modules, role, vatChosen: isGlobalOrg || overview.data?.vatFilingPeriod != null });
   const waitingLoaded = allCounted(counts, ['failedFiles', 'notifications', 'tasks']);
   const day1Settled = (me.isSuccess || orgDetailMatchesSlug) && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
   const day1Error = Boolean(failed) || today.isError || (me.isError && !orgDetailMatchesSlug);
@@ -523,6 +525,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   };
 
   const renderFinanceTaxBlock = () => {
+    if (isGlobalOrg) return null;
     const canCollapseEmpty = Boolean(overview.data) && dues.length === 0 && (!noFilingPeriod || !canChooseVat);
     if (canCollapseEmpty) {
       return (
@@ -785,6 +788,14 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
       {/* Concise lot expiry warning strip on Home when expired or expiring-soon lots exist (#7042; hidden when 0). */}
       <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready && bootstrapSettled} />
+
+      {/* OKR & weekly check-in nudge card when Projects OKRs are enabled and active goals exist (#9478; hidden otherwise). */}
+      <OverviewOkrCard
+        slug={slug}
+        bootstrapSettled={bootstrapSettled}
+        canReadHr={isMemberOrAbove}
+        canManageHr={isAdmin}
+      />
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (

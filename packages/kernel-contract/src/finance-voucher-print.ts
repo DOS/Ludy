@@ -36,5 +36,6 @@ export const zFinanceVoucherPrintPayloadResult = z.object({
   lines: z.array(zFinanceVoucherPrintPayloadLine),
   signatures: z.array(z.string()),
   draftWatermark: z.boolean(),
+  watermarkKind: z.enum(['draft', 'reversed', 'voided']).optional(),
 });
 export type FinanceVoucherPrintPayloadResult = z.infer<typeof zFinanceVoucherPrintPayloadResult>;

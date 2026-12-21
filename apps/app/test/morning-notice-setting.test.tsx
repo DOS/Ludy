@@ -163,4 +163,19 @@ describe('MorningNoticeSetting', () => {
     expect(vyEnabledVi).toContain(catalog('vi').notifications.morningNotice.vyLinesLabel);
     expect(vyEnabledVi).toContain(catalog('vi').notifications.morningNotice.fullNotice);
   });
+
+  it('shows quick morning time preset chips only when enabled and marks the active minute (#9838)', () => {
+    const offHtml = render({ enabled: false, minute: 420 });
+    expect(offHtml).not.toContain('data-testid="morning-notice-presets"');
+
+    const onHtml = render({ enabled: true, minute: 450 });
+    expect(onHtml).toContain('data-testid="morning-notice-presets"');
+    for (const preset of [390, 420, 450, 480, 510]) {
+      const btn = new RegExp(`<button[^>]*data-testid="morning-notice-preset-${preset}"[^>]*>`).exec(onHtml)?.[0] ?? '';
+      expect(btn).toContain(`aria-pressed="${preset === 450 ? 'true' : 'false'}"`);
+      expect(btn).toContain('max-md:min-h-11');
+    }
+    expect(onHtml).toContain('>06:30<');
+    expect(onHtml).toContain('>08:30<');
+  });
 });

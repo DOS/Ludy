@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -60,6 +60,8 @@ import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
+import { isConsentMethodNotAllowed } from '../lib/meeting-record-workbench.ts';
 import {
   checkDocxTranscriptSize,
   needsServerTranscriptExtract,
@@ -73,6 +75,7 @@ import {
 } from '../lib/transcript-file.ts';
 import {
   EMPTY_MEETING_FILTER,
+  clearOrgScopedMeetingFilters,
   countActiveMeetingFilters,
   entityChoicesOf,
   filterAndSortMeetings,
@@ -81,8 +84,10 @@ import {
   isMeetingsTab,
   labelChoicesOf,
   labelsByMeetingOf,
+  parseMeetingsFilterUrl,
   parseMeetingsTab,
   sliceMeetingRowBadges,
+  syncMeetingsFilterUrl,
   syncMeetingsTabUrl,
   type MeetingListFilter,
   type MeetingMediaFilter,
@@ -90,7 +95,9 @@ import {
   type MeetingsTab,
 } from '../lib/meetings-list.ts';
 import '../styles/meetings-ux.css';
+import { isImeComposing } from '../lib/ime.ts';
 import { toast } from '../lib/toast.ts';
+import { startSafeViewTransition } from '../lib/view-transition.ts';
 
 const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'destructive'> = {
   ready: 'success',
@@ -99,7 +106,63 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
+const EDITABLE_SHORTCUT_GUARD_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
+const OVERLAY_SHORTCUT_GUARD_SELECTOR =
+  'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="sheet-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"]';
+
+function isHiddenOrClosedOverlay(node: Element): boolean {
+  return (
+    node.hasAttribute('hidden') ||
+    node.getAttribute('aria-hidden') === 'true' ||
+    node.getAttribute('data-state') === 'closed' ||
+    node.hasAttribute('data-closed') ||
+    node.closest('[hidden], [inert]') !== null
+  );
+}
+
+function hasVisibleOpenOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = typeof document.querySelectorAll === 'function' ? document : document.body;
+  if (!root || typeof root.querySelectorAll !== 'function') return false;
+  for (const node of root.querySelectorAll(OVERLAY_SHORTCUT_GUARD_SELECTOR)) {
+    if (!isHiddenOrClosedOverlay(node)) return true;
+  }
+  return false;
+}
+
+function isEditableOrInOverlay(el: Element | null): boolean {
+  if (!el) return false;
+  if ('isContentEditable' in el && (el as HTMLElement).isContentEditable === true) return true;
+  return el.closest(`${EDITABLE_SHORTCUT_GUARD_SELECTOR}, ${OVERLAY_SHORTCUT_GUARD_SELECTOR}`) !== null;
+}
+
 type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
+
+/** Resolves an optional initial utility tool deep-link (`?tool=digest` or `?tool=ask`) on arrival. */
+export function parseMeetingsTool(search: string | null | undefined): UtilityTool | null {
+  if (!search) return null;
+  try {
+    const tool = new URLSearchParams(search).get('tool');
+    return tool === 'digest' || tool === 'ask' ? tool : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearAskToolUrl(): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  try {
+    const params = new URLSearchParams(window.location.search ?? '');
+    if (params.get('tool') !== 'ask') return;
+    params.delete('tool');
+    const query = params.toString();
+    const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash ?? ''}`;
+    window.history.replaceState(window.history.state ?? null, '', next);
+  } catch {
+    // Ignore history API restrictions in sandboxed environments.
+  }
+}
 
 /** Updates overflow-aware start/end edge fade attributes on the horizontal Meetings tablist. */
 export function updateTabListFade(list: HTMLElement | null): void {
@@ -130,6 +193,15 @@ export function RetentionSettingsCard() {
   const [draft, setDraft] = useState<MeetingSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A synchronous lock: two clicks in the same frame both see `saving === false`, so the state alone would send the write twice.
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const current = draft ?? settingsQuery.data ?? null;
 
   const change = (patch: Partial<MeetingSettings>) => {
@@ -141,18 +213,21 @@ export function RetentionSettingsCard() {
   };
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
       await orpc.meetings.settings.set.call(draft);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.settings.key() });
+      if (!mountedRef.current) return;
       setDraft(null);
       toast(t('saved'), 'success');
     } catch (err) {
-      setError(errorMessage(err));
+      if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -201,7 +276,7 @@ export function RetentionSettingsCard() {
         </div>
         {error ? <ErrorText>{error}</ErrorText> : null}
         {canEdit ? (
-          <Button onClick={() => void save()} loading={saving} disabled={!draft}>
+          <Button onClick={() => void save()} loading={saving} disabled={!draft || saving}>
             {t('save')}
           </Button>
         ) : (
@@ -220,18 +295,29 @@ export function NewMeetingFormPanel({
   onCreated: (meetingId: string) => void;
 }) {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [context, setContext] = useState<MeetingContextValue>({ projectId: '', partyId: '', dealId: '' });
   const [keepVideo, setKeepVideo] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
-  // A strict org accepts only a written method (A2, #3160): the unwritten one is not offered, and a choice made before the policy loaded is dropped.
-  const consentPolicy = useConsentPolicy();
-  useEffect(() => {
-    if (consentPolicy === 'strict' && consentMethod === 'told_at_start') setConsentMethod('');
-  }, [consentPolicy, consentMethod]);
   const [consentAgreed, setConsentAgreed] = useState(false);
+  // Default standard orgs submit in 1 click without a consent box (#9908); strict orgs require an explicit written method and confirmation (#3160).
+  const consentPolicy = useConsentPolicy();
+  const strictConsent = consentPolicy === 'strict';
+  const prevStrictRef = useRef(strictConsent);
+  useEffect(() => {
+    const enteringStrict = !prevStrictRef.current && strictConsent;
+    prevStrictRef.current = strictConsent;
+    if (strictConsent && (enteringStrict || consentMethod === 'told_at_start')) {
+      setConsentMethod('');
+      if (enteringStrict) setConsentAgreed(false);
+    }
+  }, [strictConsent, consentMethod]);
+  const effectiveConsentMethod: LiveConsentMethod | '' = strictConsent
+    ? (consentMethod === 'told_at_start' ? '' : consentMethod)
+    : 'told_at_start';
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   // A transcript file the recorder already has (#6177): read and checked here with the contract's parser; the server parses the same text again. It replaces the recording: choosing one turns the media inputs off.
@@ -242,6 +328,7 @@ export function NewMeetingFormPanel({
   const [transcriptExtracting, setTranscriptExtracting] = useState(false);
   const transcriptPick = useRef(0);
   const transcriptAbort = useRef<AbortController | null>(null);
+  const transcriptInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => {
     transcriptAbort.current?.abort();
   }, []);
@@ -249,6 +336,8 @@ export function NewMeetingFormPanel({
   const transcriptKey = useRef(crypto.randomUUID());
   const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
   const [submitting, setSubmitting] = useState(false);
+  // A synchronous lock next to the state: a double click or Enter in the same frame sees the old `submitting` and would make two meetings.
+  const submittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // A failed upload leaves the meeting created: a retry keeps it and sends only the media that has not gone yet.
@@ -266,11 +355,34 @@ export function NewMeetingFormPanel({
     context.partyId !== '' ||
     context.dealId !== '' ||
     keepVideo ||
-    consentMethod !== '' ||
-    consentAgreed ||
+    (strictConsent && (consentMethod !== '' || consentAgreed)) ||
     audioFile !== null ||
     videoFile !== null ||
     transcriptFile !== null;
+
+  // Picking a recording replaces the transcript file: a refused or half-read transcript must not keep blocking the form once audio or video is chosen.
+  const dropTranscriptForMedia = () => {
+    transcriptPick.current += 1;
+    transcriptAbort.current?.abort();
+    transcriptAbort.current = null;
+    setTranscriptFile(null);
+    setTranscriptProblem(null);
+    setTranscriptReading(false);
+    setTranscriptExtracting(false);
+    if (transcriptInputRef.current) transcriptInputRef.current.value = '';
+  };
+
+  const pickMedia = (kind: 'audio' | 'video', file: File | null) => {
+    if (file !== null) dropTranscriptForMedia();
+    if (kind === 'audio') setAudioFile(file);
+    else setVideoFile(file);
+  };
+
+  const toggleKeepVideo = (checked: boolean) => {
+    setKeepVideo(checked);
+    // A video chosen and then not kept would still turn the transcript input off and keep the form dirty.
+    if (!checked && !uploadedRef.current.has('video')) setVideoFile(null);
+  };
 
   const pickTranscript = async (file: File | null): Promise<void> => {
     const pick = (transcriptPick.current += 1);
@@ -341,18 +453,18 @@ export function NewMeetingFormPanel({
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || submittingRef.current) return;
     setFormError(null);
 
     if (!title.trim()) {
       setFormError(t('form.titleRequired'));
       return;
     }
-    if (!consentMethod) {
+    if (strictConsent && !effectiveConsentMethod) {
       setFormError(t('form.consentMethodRequired'));
       return;
     }
-    if (!consentAgreed) {
+    if (strictConsent && !consentAgreed) {
       setFormError(t('form.consentRequired'));
       return;
     }
@@ -366,6 +478,7 @@ export function NewMeetingFormPanel({
       return;
     }
 
+    submittingRef.current = true;
     try {
       setSubmitting(true);
       if (transcriptFile !== null) {
@@ -374,7 +487,7 @@ export function NewMeetingFormPanel({
           title: title.trim(),
           language,
           visibility,
-          consentMethod,
+          consentMethod: effectiveConsentMethod as LiveConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           consentConfirmed: true,
           format: transcriptFile.format,
@@ -393,7 +506,7 @@ export function NewMeetingFormPanel({
           language,
           visibility,
           keepVideo,
-          consentMethod,
+          consentMethod: effectiveConsentMethod as LiveConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
@@ -418,8 +531,12 @@ export function NewMeetingFormPanel({
       toast(t('created'), 'success');
       onCreated(created.meetingId);
     } catch (err) {
+      if (isConsentMethodNotAllowed(err)) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+      }
       setFormError(errorMessage(err));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -440,7 +557,7 @@ export function NewMeetingFormPanel({
           <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
             {t('form.cancel')}
           </Button>
-          <Button type="submit" disabled={!consentAgreed || !consentMethod || transcriptReading || transcriptProblem !== null} loading={submitting}>
+          <Button type="submit" disabled={(strictConsent && (!consentAgreed || !effectiveConsentMethod)) || transcriptReading || transcriptProblem !== null || submitting} loading={submitting}>
             {t('form.submit')}
           </Button>
         </>
@@ -451,16 +568,35 @@ export function NewMeetingFormPanel({
 
       <div className="space-y-1">
         <Label htmlFor="meeting-title">{t('form.title')}</Label>
-        <Input
-          id="meeting-title"
-          autoFocus
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t('form.titlePlaceholder')}
-          required
-          disabled={meetingCreated}
-          maxLength={200}
-        />
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <Input
+            id="meeting-title"
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={t('form.titlePlaceholder')}
+            required
+            disabled={meetingCreated || submitting}
+            maxLength={QUICK_TITLE_MAX_CHARS}
+            className="min-w-0 flex-1"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={meetingCreated || submitting}
+            aria-label={t('form.quickTitleAria')}
+            onClick={() => {
+              if (meetingCreated || submitting) return;
+              setFormError(null);
+              setTitle(formatQuickMeetingTitle(locale));
+            }}
+            data-testid="new-meeting-quick-title"
+          >
+            {t('form.quickTitle')}
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -471,7 +607,7 @@ export function NewMeetingFormPanel({
             className="w-full"
             value={language}
             onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}
-            disabled={meetingCreated}
+            disabled={meetingCreated || submitting}
           >
             <NativeSelectOption value="vi">{t('form.langVi')}</NativeSelectOption>
             <NativeSelectOption value="en">{t('form.langEn')}</NativeSelectOption>
@@ -485,7 +621,7 @@ export function NewMeetingFormPanel({
             className="w-full"
             value={visibility}
             onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}
-            disabled={meetingCreated}
+            disabled={meetingCreated || submitting}
           >
             <NativeSelectOption value="attendees">{t('form.visibilityAttendees')}</NativeSelectOption>
             <NativeSelectOption value="org">{t('form.visibilityOrg')}</NativeSelectOption>
@@ -511,8 +647,8 @@ export function NewMeetingFormPanel({
           type="file"
           accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
           aria-describedby="meeting-audio-hint"
-          onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-          disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading}
+          onChange={(e) => pickMedia('audio', e.target.files?.[0] ?? null)}
+          disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading || submitting}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
@@ -523,12 +659,13 @@ export function NewMeetingFormPanel({
         <Label htmlFor="meeting-transcript-file">{t('form.transcriptFile')}</Label>
         <Input
           id="meeting-transcript-file"
+          ref={transcriptInputRef}
           type="file"
           accept=".vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
           aria-describedby={`meeting-transcript-file-hint${transcriptProblem !== null ? ' meeting-transcript-file-error' : ''}${audioFile !== null || videoFile !== null ? ' meeting-transcript-file-off' : ''}`}
           aria-invalid={transcriptProblem !== null}
           onChange={(e) => void pickTranscript(e.target.files?.[0] ?? null)}
-          disabled={meetingCreated || audioFile !== null || videoFile !== null}
+          disabled={meetingCreated || audioFile !== null || videoFile !== null || submitting}
         />
         <p id="meeting-transcript-file-hint" className="text-xs text-muted-foreground">
           {t('form.transcriptFileHint')}
@@ -560,8 +697,8 @@ export function NewMeetingFormPanel({
           <Checkbox
             id="keep-video"
             checked={keepVideo}
-            onCheckedChange={(checked) => setKeepVideo(Boolean(checked))}
-            disabled={meetingCreated || transcriptFile !== null}
+            onCheckedChange={(checked) => toggleKeepVideo(Boolean(checked))}
+            disabled={meetingCreated || transcriptFile !== null || transcriptReading || submitting}
           />
           <Label htmlFor="keep-video" className="cursor-pointer max-md:min-h-11">
             {t('form.keepVideo')}
@@ -575,56 +712,57 @@ export function NewMeetingFormPanel({
               id="meeting-video"
               type="file"
               accept="video/*,.mp4,.mov,.webm,.m4v"
-              onChange={(e) => setVideoFile(e.target.files?.[0] ?? null)}
-              disabled={uploadedKinds.includes('video') || transcriptFile !== null}
+              onChange={(e) => pickMedia('video', e.target.files?.[0] ?? null)}
+              disabled={uploadedKinds.includes('video') || transcriptFile !== null || transcriptReading || submitting}
             />
           </div>
         )}
       </div>
 
-      {/* Mandatory Consent Gate Box */}
-      <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
-        <div className="text-sm font-semibold text-foreground">
-          {t('form.consentSectionTitle')}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t('form.consentNotice')}
-        </p>
-        <RecordingNotice meetingLanguage={language} />
+      {/* Mandatory Consent Gate Box (shown only for strict orgs, #9908) */}
+      {strictConsent && (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+          <div className="text-sm font-semibold text-foreground">
+            {t('form.consentSectionTitle')}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t('form.consentNotice')}
+          </p>
+          <RecordingNotice meetingLanguage={language} />
 
-        <div className="space-y-1">
-          <Label htmlFor="consent-method" className="text-xs">
-            {t('form.consentMethod')}
-          </Label>
-          <NativeSelect
-            id="consent-method"
-            className="w-full"
-            value={consentMethod}
-            onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)}
-            required
-            disabled={meetingCreated}
-          >
-            <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
-            {consentPolicy === 'standard' && <NativeSelectOption value="told_at_start">{t('form.toldAtStart')}</NativeSelectOption>}
-            <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
-            <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
-            <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
-          </NativeSelect>
-          {consentPolicy === 'strict' && <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>}
-        </div>
+          <div className="space-y-1">
+            <Label htmlFor="consent-method" className="text-xs">
+              {t('form.consentMethod')}
+            </Label>
+            <NativeSelect
+              id="consent-method"
+              className="w-full"
+              value={effectiveConsentMethod}
+              onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)}
+              required
+              disabled={meetingCreated || submitting}
+            >
+              <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
+              <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
+              <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
+              <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
+            </NativeSelect>
+            <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>
+          </div>
 
-        <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
-          <Checkbox
-            id="consent-agreed"
-            checked={consentAgreed}
-            onCheckedChange={(c) => setConsentAgreed(Boolean(c))}
-            disabled={meetingCreated}
-          />
-          <Label htmlFor="consent-agreed" className="cursor-pointer text-xs leading-snug font-medium text-foreground max-md:min-h-11">
-            {t('form.consentConfirmCheckbox')}
-          </Label>
+          <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
+            <Checkbox
+              id="consent-agreed"
+              checked={consentAgreed}
+              onCheckedChange={(c) => setConsentAgreed(Boolean(c))}
+              disabled={meetingCreated || submitting}
+            />
+            <Label htmlFor="consent-agreed" className="cursor-pointer text-xs leading-snug font-medium text-foreground max-md:min-h-11">
+              {t('form.consentConfirmCheckbox')}
+            </Label>
+          </div>
         </div>
-      </div>
+      )}
     </FormPanel>
   );
 }
@@ -634,25 +772,161 @@ export function MeetingsPage() {
   const tLabels = useTranslations('meetings.labels');
   const f = useFormat();
   const navigate = useNavigate();
+  const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const meetingsOn = meetingsInstalled();
 
-  const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
-    try {
-      return parseMeetingsTab(window.location.search);
-    } catch {
-      return 'recorded';
+  const readInitialLocation = () => {
+    const routerLoc = router?.state.location;
+    if (routerLoc && typeof routerLoc.searchStr === 'string') {
+      return { search: routerLoc.searchStr, href: routerLoc.href };
     }
+    try {
+      const search = window.location.search ?? '';
+      return { search, href: `${window.location.pathname ?? ''}${search}${window.location.hash ?? ''}` };
+    } catch {
+      return { search: '', href: '' };
+    }
+  };
+  const [initialLocation] = useState(readInitialLocation);
+  const [initialUrlState] = useState(() => parseMeetingsFilterUrl(initialLocation.search));
+
+  // The weekly notice's mail and push open the page with ?tool=digest (#4967), and Vy deep-links open ?tool=ask. Any other value, or none, opens nothing.
+  const [startTool] = useState<UtilityTool | null>(() => parseMeetingsTool(initialLocation.search));
+  const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
+    if (startTool === 'ask') return 'recorded';
+    return parseMeetingsTab(initialLocation.search);
   });
+  const [activeTool, setActiveTool] = useState<UtilityTool | null>(startTool);
+  const [openedTools, setOpenedTools] = useState<ReadonlySet<UtilityTool>>(() => new Set(startTool ? [startTool] : []));
+  const [askDeepLinkActive, setAskDeepLinkActive] = useState<boolean>(() => startTool === 'ask');
+  const [askDeepLinkSeq, setAskDeepLinkSeq] = useState(0);
+  const askDeepLinkActiveRef = useRef(askDeepLinkActive);
+  askDeepLinkActiveRef.current = askDeepLinkActive;
+  const lastResolvedHrefRef = useRef(initialLocation.href);
+  const scrolledAskRef = useRef(false);
+  const revealedAskRef = useRef(false);
+  const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
+  const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setFilter((cur) => clearOrgScopedMeetingFilters(cur));
+  }
+  const nonSearchSyncKey = (f: MeetingListFilter, s: MeetingSort): string =>
+    JSON.stringify([
+      f.status,
+      f.visibility,
+      f.media,
+      f.platform,
+      f.label,
+      f.partyId,
+      f.dealId,
+      f.projectId,
+      f.mineOnly,
+      f.hasOpenActions,
+      f.dateRange,
+      s,
+    ]);
+  const lastSyncedUrlRef = useRef<{ search: string; rest: string }>({
+    search: initialUrlState.filter.search.trim(),
+    rest: nonSearchSyncKey(initialUrlState.filter, initialUrlState.sort),
+  });
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-    const onPopState = () => {
-      setActiveTab(parseMeetingsTab(window.location.search));
+    const nextSearch = filter.search.trim();
+    const nextRest = nonSearchSyncKey(filter, sort);
+    const prev = lastSyncedUrlRef.current;
+    if (nextSearch === prev.search && nextRest === prev.rest) return;
+    const searchOnlyChange = nextRest === prev.rest && nextSearch !== '';
+    if (searchOnlyChange) {
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        if (cancelled) return;
+        syncMeetingsFilterUrl({ filter, sort });
+        lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+      }, 150);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+    syncMeetingsFilterUrl({ filter, sort });
+    lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    return undefined;
+  }, [filter, sort]);
+  const flushSearchUrlSync = () => {
+    const nextSearch = filter.search.trim();
+    const nextRest = nonSearchSyncKey(filter, sort);
+    if (nextSearch !== lastSyncedUrlRef.current.search || nextRest !== lastSyncedUrlRef.current.rest) {
+      syncMeetingsFilterUrl({ filter, sort });
+      lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    }
+  };
+  useEffect(() => {
+    const activateAskDeepLink = () => {
+      setActiveTab('recorded');
+      setActiveTool('ask');
+      setOpenedTools((prev) => (prev.has('ask') ? prev : new Set([...prev, 'ask'])));
+      scrolledAskRef.current = false;
+      revealedAskRef.current = false;
+      askDeepLinkActiveRef.current = true;
+      setAskDeepLinkActive(true);
+      setAskDeepLinkSeq((n) => n + 1);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+
+    const unsubRouter =
+      typeof router?.subscribe === 'function'
+        ? router.subscribe('onResolved', ({ toLocation }) => {
+            const hrefChanged = toLocation.href !== lastResolvedHrefRef.current;
+            lastResolvedHrefRef.current = toLocation.href;
+            if (hrefChanged && /^\/[^/]+\/meetings\/?$/u.test(toLocation.pathname)) {
+              const nextUrlState = parseMeetingsFilterUrl(toLocation.searchStr);
+              lastSyncedUrlRef.current = {
+                search: nextUrlState.filter.search.trim(),
+                rest: nonSearchSyncKey(nextUrlState.filter, nextUrlState.sort),
+              };
+              setFilter(nextUrlState.filter);
+              setSort(nextUrlState.sort);
+            }
+            if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
+              activateAskDeepLink();
+            }
+          })
+        : undefined;
+
+    const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    const onPopState = () => {
+      const nextSearch = window.location.search ?? '';
+      lastResolvedHrefRef.current = `${window.location.pathname ?? ''}${nextSearch}${window.location.hash ?? ''}`;
+      const nextTool = parseMeetingsTool(nextSearch);
+      setActiveTab(nextTool === 'ask' ? 'recorded' : parseMeetingsTab(nextSearch));
+      setActiveTool(nextTool);
+      if (nextTool !== null) {
+        setOpenedTools((prev) => (prev.has(nextTool) ? prev : new Set([...prev, nextTool])));
+      }
+      const nextUrlState = parseMeetingsFilterUrl(nextSearch);
+      lastSyncedUrlRef.current = {
+        search: nextUrlState.filter.search.trim(),
+        rest: nonSearchSyncKey(nextUrlState.filter, nextUrlState.sort),
+      };
+      setFilter(nextUrlState.filter);
+      setSort(nextUrlState.sort);
+      scrolledAskRef.current = false;
+      revealedAskRef.current = false;
+      const isAsk = nextTool === 'ask';
+      askDeepLinkActiveRef.current = isAsk;
+      setAskDeepLinkActive(isAsk);
+      if (isAsk) setAskDeepLinkSeq((n) => n + 1);
+    };
+    if (hasWindowPop) window.addEventListener('popstate', onPopState);
+    return () => {
+      unsubRouter?.();
+      if (hasWindowPop) window.removeEventListener('popstate', onPopState);
+    };
+  }, [router]);
   useEffect(() => {
     const list = tabsListRef.current;
     if (!list) return;
@@ -694,27 +968,69 @@ export function MeetingsPage() {
   }, [activeTab]);
   const handleTabChange = (value: string) => {
     if (!isMeetingsTab(value)) return;
-    setActiveTab(value);
+    askDeepLinkActiveRef.current = false;
+    if (value !== 'recorded') clearAskToolUrl();
     syncMeetingsTabUrl(value);
-  };
-  // The weekly notice's mail and push open the page with ?tool=digest (#4967): the "this week" card is open on arrival. Any other value, or none, opens nothing.
-  const [startTool] = useState<UtilityTool | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('tool') === 'digest' ? 'digest' : null;
-    } catch {
-      return null;
+    if (value === activeTab) {
+      setAskDeepLinkActive(false);
+      return;
     }
-  });
-  const [activeTool, setActiveTool] = useState<UtilityTool | null>(startTool);
-  const [openedTools, setOpenedTools] = useState<ReadonlySet<UtilityTool>>(() => new Set(startTool ? [startTool] : []));
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [filter, setFilter] = useState<MeetingListFilter>(EMPTY_MEETING_FILTER);
-  const [sort, setSort] = useState<MeetingSort>('started_desc');
+    startSafeViewTransition(() => {
+      setAskDeepLinkActive(false);
+      setActiveTab(value);
+    });
+  };
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
+  const askStatusResolved =
+    useQuery({
+      ...orpc.meetings.ask.status.queryOptions({ input: {} }),
+      enabled: meetingsOn && askDeepLinkActive,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+    }).data !== undefined;
+
+  useEffect(() => {
+    if (!askDeepLinkActive || revealedAskRef.current || activeTab !== 'recorded' || activeTool !== 'ask' || modalOpen || settingsOpen) {
+      return;
+    }
+    const panel = askPanelRef.current;
+    if (!panel) return;
+    if (!scrolledAskRef.current) {
+      scrolledAskRef.current = true;
+      panel.scrollIntoView?.({ block: 'nearest' });
+    }
+    const input =
+      typeof panel.querySelector === 'function'
+        ? panel.querySelector<HTMLElement>('[data-testid="meeting-ask-input"], #meeting-ask-input')
+        : null;
+    if (!input) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const body = typeof document !== 'undefined' ? document.body : null;
+    // Allow moving focus from neutral initial targets (body, route-focus h1/main, Vy drawer link, or Vy Sheet opener button),
+    // while never stealing focus if the user already moved into another page control or dialog.
+    const focusNeutral =
+      active === null ||
+      active === body ||
+      (active instanceof HTMLElement &&
+        (panel.contains(active) ||
+          active.tagName === 'H1' ||
+          active.tagName === 'MAIN' ||
+          (active.tagName === 'A' && active.closest('[data-testid="vy-drawer"]') !== null) ||
+          active.getAttribute('data-testid') === 'topbar-vy-btn' ||
+          active.getAttribute('data-testid') === 'phone-vy-btn'));
+    if (focusNeutral && typeof input.focus === 'function') {
+      input.focus({ preventScroll: true });
+    }
+    revealedAskRef.current = true;
+  }, [askDeepLinkActive, askDeepLinkSeq, activeTab, activeTool, modalOpen, settingsOpen, askStatusResolved]);
 
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
+  const currentUserId = useQuery(orpc.me.get.queryOptions()).data?.userId ?? null;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
@@ -780,25 +1096,40 @@ export function MeetingsPage() {
   const listedMeetings = entityMatches ?? allMeetings;
   // The labels of the rows listed (each row carries its own): the entity filter's rows may not all be among the unfiltered list's.
   const labelsByMeeting = useMemo(() => labelsByMeetingOf(listedMeetings), [listedMeetings]);
-  const filteredMeetings = useMemo(() => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds), [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds]);
+  const filteredMeetings = useMemo(
+    () => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, { currentUserId }),
+    [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, currentUserId],
+  );
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
 
-  // Scoped J/K focus navigation inside the Recorded DataTable without hijacking global or input/dialog keys (WCAG 2.1.4).
+  // Scoped Recorded-tab keyboard ergonomics: `/` focuses and selects #meeting-search, while `j`/`k` steps rows inside the DataTable without hijacking editable or overlay keys (WCAG 2.1.4).
   useEffect(() => {
     if (activeTab !== 'recorded' || modalOpen || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.repeat || e.defaultPrevented || isImeComposing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const targetEl = e.target instanceof Element ? e.target : null;
+
+      if (e.key === '/') {
+        if (isEditableOrInOverlay(active) || isEditableOrInOverlay(targetEl)) return;
+        if (hasVisibleOpenOverlay()) return;
+        const input = searchInputRef.current;
+        if (!input || input.disabled || input.hasAttribute('hidden') || input.closest('[hidden], [inert]') !== null) return;
+        if ('isConnected' in input && !input.isConnected) return;
+        e.preventDefault();
+        input.focus();
+        input.select?.();
+        return;
+      }
+
+      if (e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
       const container = tableContainerRef.current;
-      const active = document.activeElement;
       if (!container || !container.contains(active)) return;
-      const targetEl = e.target instanceof Element ? e.target : null;
-      const guardSelector =
-        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="alertdialog"], [data-slot="popover-content"], [data-slot="sheet-content"]';
-      if ((active instanceof Element && active.closest(guardSelector)) || targetEl?.closest(guardSelector)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="popover-content"], [data-slot="sheet-content"]')) return;
+      if (isEditableOrInOverlay(active) || isEditableOrInOverlay(targetEl)) return;
+      if (hasVisibleOpenOverlay()) return;
       const links = Array.from(container.querySelectorAll<HTMLElement>('[data-meeting-row-link]'));
       if (links.length === 0) return;
       const idx = active instanceof HTMLElement ? links.indexOf(active) : -1;
@@ -900,13 +1231,14 @@ export function MeetingsPage() {
   }
 
   const toggleTool = (tool: UtilityTool) => {
-    setActiveTool((cur) => {
-      const next = cur === tool ? null : tool;
-      if (next !== null) {
-        setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
-      }
-      return next;
-    });
+    askDeepLinkActiveRef.current = false;
+    setAskDeepLinkActive(false);
+    const next = activeTool === tool ? null : tool;
+    if (next !== 'ask') clearAskToolUrl();
+    setActiveTool(next);
+    if (next !== null) {
+      setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+    }
   };
 
   return (
@@ -989,7 +1321,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'digest' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'digest'}
                 aria-controls="meetings-tool-panel-digest"
                 data-testid="meetings-tool-digest"
@@ -1001,7 +1333,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'customerVoice' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'customerVoice'}
                 aria-controls="meetings-tool-panel-customer-voice"
                 data-testid="meetings-tool-customer-voice"
@@ -1013,7 +1345,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'ask' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'ask'}
                 aria-controls="meetings-tool-panel-ask"
                 data-testid="meetings-tool-ask"
@@ -1025,7 +1357,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'search' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'search'}
                 aria-controls="meetings-tool-panel-search"
                 data-testid="meetings-tool-search"
@@ -1037,7 +1369,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'trackers' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'trackers'}
                 aria-controls="meetings-tool-panel-trackers"
                 data-testid="meetings-tool-trackers"
@@ -1050,7 +1382,7 @@ export function MeetingsPage() {
                   type="button"
                   variant={activeTool === 'load' ? 'secondary' : 'outline'}
                   size="sm"
-                  className="max-md:min-h-11"
+                  className="meetings-tool-trigger max-md:min-h-11"
                   aria-expanded={activeTool === 'load'}
                   aria-controls="meetings-tool-panel-load"
                   data-testid="meetings-tool-load"
@@ -1066,7 +1398,7 @@ export function MeetingsPage() {
             <div id="meetings-tool-panel-customer-voice" hidden={activeTool !== 'customerVoice'}>
               {openedTools.has('customerVoice') && <MeetingCustomerVoice slug={slug} />}
             </div>
-            <div id="meetings-tool-panel-ask" hidden={activeTool !== 'ask'} className="rounded-lg border border-border bg-card p-4">
+            <div id="meetings-tool-panel-ask" ref={askPanelRef} hidden={activeTool !== 'ask'} className="rounded-lg border border-border bg-card p-4">
               {openedTools.has('ask') && <MeetingAsk slug={slug} />}
             </div>
             <div id="meetings-tool-panel-search" hidden={activeTool !== 'search'} className="rounded-lg border border-border bg-card p-4">
@@ -1093,11 +1425,24 @@ export function MeetingsPage() {
                     {t('searchLabel')}
                   </Label>
                   <Input
+                    ref={searchInputRef}
                     id="meeting-search"
                     type="search"
                     placeholder={t('searchPlaceholder')}
                     value={filter.search}
                     onChange={(e) => setFilter((cur) => ({ ...cur, search: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Escape' || e.defaultPrevented || isImeComposing(e) || e.metaKey || e.ctrlKey || e.altKey) {
+                        return;
+                      }
+                      e.preventDefault();
+                      if (filter.search !== '') {
+                        setFilter((cur) => (cur.search === '' ? cur : { ...cur, search: '' }));
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    onBlur={flushSearchUrlSync}
                     className="max-md:min-h-11"
                   />
                 </div>
@@ -1299,7 +1644,15 @@ export function MeetingsPage() {
                           size="sm"
                           className="max-md:min-h-11"
                           data-testid="meetings-filter-reset"
-                          onClick={() => setFilter((cur) => ({ ...EMPTY_MEETING_FILTER, search: cur.search }))}
+                          onClick={() =>
+                            setFilter((cur) => ({
+                              ...EMPTY_MEETING_FILTER,
+                              search: cur.search,
+                              mineOnly: cur.mineOnly,
+                              hasOpenActions: cur.hasOpenActions,
+                              dateRange: cur.dateRange,
+                            }))
+                          }
                         >
                           {t('filters.reset')}
                         </Button>
@@ -1322,9 +1675,6 @@ export function MeetingsPage() {
                   <NativeSelectOption value="duration_desc">{t('sort.durationDesc')}</NativeSelectOption>
                 </NativeSelect>
               }
-              hasActiveFilters={filterOrSearchActive}
-              onClearAll={() => setFilter(EMPTY_MEETING_FILTER)}
-              clearLabel={t('filters.reset')}
               activeChips={
                 activeChips.length > 0 && meetingsQuery.data !== undefined ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1334,7 +1684,7 @@ export function MeetingsPage() {
                         type="button"
                         onClick={chip.clear}
                         aria-label={t('filters.removeChip', { label: chip.label })}
-                        className="inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="meetings-filter-chip inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         data-testid={`meetings-chip-${chip.key}`}
                       >
                         <span>{chip.label}</span>
@@ -1345,6 +1695,70 @@ export function MeetingsPage() {
                 ) : undefined
               }
             />
+            <div
+              role="group"
+              aria-label={t('filters.quickTriageGroup')}
+              data-testid="meetings-quick-triage"
+              className="flex flex-wrap items-center gap-2"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={filter.mineOnly ? 'secondary' : 'outline'}
+                aria-pressed={filter.mineOnly}
+                className="max-md:min-h-11"
+                data-testid="meetings-preset-mine"
+                onClick={() => setFilter((cur) => ({ ...cur, mineOnly: !cur.mineOnly }))}
+              >
+                {t('filters.presetMine')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={filter.hasOpenActions ? 'secondary' : 'outline'}
+                aria-pressed={filter.hasOpenActions}
+                className="max-md:min-h-11"
+                data-testid="meetings-preset-open-actions"
+                onClick={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+              >
+                {t('filters.presetOpenActions')}
+              </Button>
+              {(
+                [
+                  ['7d', 'filters.presetRange7d'],
+                  ['30d', 'filters.presetRange30d'],
+                  ['this_month', 'filters.presetRangeThisMonth'],
+                ] as const
+              ).map(([rangeKey, labelKey]) => {
+                const active = filter.dateRange === rangeKey;
+                return (
+                  <Button
+                    key={rangeKey}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'secondary' : 'outline'}
+                    aria-pressed={active}
+                    className="max-md:min-h-11"
+                    data-testid={`meetings-preset-range-${rangeKey}`}
+                    onClick={() => setFilter((cur) => ({ ...cur, dateRange: cur.dateRange === rangeKey ? 'all' : rangeKey }))}
+                  >
+                    {t(labelKey)}
+                  </Button>
+                );
+              })}
+              {filterOrSearchActive && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:min-h-11 text-muted-foreground hover:text-foreground"
+                  data-testid="meetings-quick-triage-reset"
+                  onClick={() => setFilter(EMPTY_MEETING_FILTER)}
+                >
+                  {t('filters.reset')}
+                </Button>
+              )}
+            </div>
             <p
               role="status"
               className={filterOrSearchActive && meetingsQuery.data !== undefined ? 'text-xs text-muted-foreground' : 'sr-only'}
@@ -1357,7 +1771,9 @@ export function MeetingsPage() {
           </div>
 
           {meetingsQuery.isPending && !meetingsQuery.error ? (
-            <ListSkeleton />
+            <div className="meetings-shimmer" data-testid="meetings-list-skeleton">
+              <ListSkeleton />
+            </div>
           ) : meetingsQuery.error ? (
             <LoadError error={meetingsQuery.error} refetch={meetingsQuery.refetch} isFetching={meetingsQuery.isFetching} />
           ) : allMeetings.length === 0 ? (

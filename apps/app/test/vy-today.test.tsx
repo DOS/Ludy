@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for vy-today.ts pure helpers and VyTodayBriefCard (#10889).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { TodayCoworkers, TodayItem } from '@ludy/kernel-contract';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
+import type { TaskItem } from '../src/components/vy/vy-tasks-rail.tsx';
+import {
+  buildVyRailItems,
+  groupVyRailItems,
+  safeTodayHref,
+  safeTodayItemPath,
+  timeOfDayGreetingKey,
+  topBriefTodayItems,
+} from '../src/lib/vy-today.ts';
+import { HR_WATCH_ID_PREFIX } from '../src/lib/vy-hr-watches.ts';
+
+vi.mock('../src/components/today-brief.tsx', () => ({
+  TodayBrief: () => <div data-testid="today-brief-stub" />,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => {
+    const href = to.replace(/\$(\w+)/g, (_m, key: string) => params?.[key] ?? '');
+    return (
+      <a href={href} {...rest}>
+        {children}
+      </a>
+    );
+  },
+  useNavigate: () => vi.fn(),
+}));
+
+const { VyTodayBriefCard } = await import('../src/components/vy/vy-today-brief-card.tsx');
+
+const COWORKERS: TodayCoworkers = {
+  gm: 'Vy',
+  finance: 'Ly',
+  sales: 'Dy',
+  marketing: 'Uy',
+};
+
+function makeTodayItem(over: Partial<TodayItem> & Pick<TodayItem, 'id' | 'app' | 'kind' | 'href'>): TodayItem {
+  return {
+    title: { key: 'finance.proposals' },
+    ...over,
+  };
+}
+
+describe('vy-today pure helpers (#10889)', () => {
+  it('validates safe in-app TodayItem paths and rejects external/traversal URLs', () => {
+    expect(safeTodayHref('/inbox')).toBe('/inbox');
+    expect(safeTodayHref('/hr/employees?focus=probation')).toBe('/hr/employees?focus=probation');
+    for (const bad of [
+      '',
+      'https://evil.example/inbox',
+      '//evil.example/inbox',
+      '/\\evil.example',
+      '/inbox/../settings',
+      '/inbox/%2e%2e/settings',
+      '/inbox//double',
+      '/in box',
+      'javascript:alert(1)',
+    ]) {
+      expect(safeTodayHref(bad), bad).toBeNull();
+    }
+    expect(
+      safeTodayItemPath('acme', makeTodayItem({ id: 'probation-ending', app: 'hr', kind: 'deadline', href: '/hr/employees' })),
+    ).toBe('/acme/hr/employees?focus=probation');
+  });
+
+  it('returns top 3 actionable Today items excluding annotations and unsafe hrefs', () => {
+    const items: TodayItem[] = [
+      makeTodayItem({ id: 'ann', app: 'finance', kind: 'flag', severity: 'block', annotates: 'proposal', href: '/inbox' }),
+      makeTodayItem({ id: 'flag-1', app: 'finance', kind: 'flag', severity: 'block', href: '/inbox/1' }),
+      makeTodayItem({ id: 'prop-1', app: 'finance', kind: 'proposal', href: '/inbox/2' }),
+      makeTodayItem({ id: 'msg-1', app: 'conversations', kind: 'message', href: '/social/inbox' }),
+      makeTodayItem({ id: 'due-1', app: 'finance', kind: 'deadline', href: '/vat' }),
+    ];
+    const top = topBriefTodayItems(items, 3);
+    expect(top.map((i) => i.id)).toEqual(['flag-1', 'prop-1', 'msg-1']);
+  });
+
+  it('combines, maps sections, and deduplicates Today items, user tasks, and HR watches', () => {
+    const todayItems: TodayItem[] = [
+      makeTodayItem({ id: 'f1', app: 'finance', kind: 'flag', severity: 'block', href: '/inbox', amount: '1250000' }),
+      makeTodayItem({ id: 'p1', app: 'finance', kind: 'proposal', href: '/inbox/p1', count: 3 }),
+      makeTodayItem({ id: 't-dup', app: 'projects', kind: 'deadline', href: '/tasks/task-1' }),
+      makeTodayItem({ id: 'hr-dup', app: 'hr', kind: 'deadline', href: '/hr/payroll' }),
+    ];
+    const tasks: TaskItem[] = [
+      { id: 'task-1', title: 'Duplicate Task 1', status: 'inProgress', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+      { id: 'task-2', title: 'Active Task 2', status: 'inProgress', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+      { id: 'task-3', title: 'Waiting Task 3', status: 'tracking', timestamp: 'Today', sourceRecords: [], planSteps: [] },
+    ];
+    const hrWatches: TaskItem[] = [
+      {
+        id: `${HR_WATCH_ID_PREFIX}draft-payroll`,
+        title: 'Duplicate HR Payroll',
+        status: 'readyForReview',
+        timestamp: 'Due 2026-12-30',
+        sourceRecords: [],
+        planSteps: [],
+        href: '/hr/payroll',
+        owner: 'Ly',
+      },
+      {
+        id: `${HR_WATCH_ID_PREFIX}probation`,
+        title: 'Probation ending',
+        status: 'needsInput',
+        timestamp: 'Due 2026-12-25',
+        sourceRecords: [],
+        planSteps: [],
+        href: '/hr/employees',
+        owner: 'Ly',
+      },
+    ];
+
+    const unified = buildVyRailItems({
+      slug: 'acme',
+      todayItems,
+      coworkers: COWORKERS,
+      tasks,
+      hrWatches,
+      resolveTodayTitle: (item) => `Title:${item.id}`,
+      formatMoney: (amount) => `${amount} VND`,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (w) => `Due ${w}`,
+    });
+
+    // task-1 was deduplicated against todayItems; distinct HR watches sharing paths are all preserved
+    expect(unified.map((i) => i.id)).toEqual([
+      'today:finance:f1',
+      'today:finance:p1',
+      'today:hr:hr-dup',
+      'today:projects:t-dup',
+      'task-2',
+      'task-3',
+      `${HR_WATCH_ID_PREFIX}draft-payroll`,
+      `${HR_WATCH_ID_PREFIX}probation`,
+    ]);
+    expect(unified.find((i) => i.id === 'today:finance:f1')?.owner).toBe('Ly');
+    expect(unified.find((i) => i.id === 'today:finance:f1')?.amountLabel).toBe('1250000 VND');
+
+    const allGroups = groupVyRailItems(unified, 'all');
+    expect(allGroups.map((g) => g.section)).toEqual(['important', 'inProgress', 'suggested', 'tracking']);
+
+    const suggestedOnly = groupVyRailItems(unified, 'suggested');
+    expect(suggestedOnly.map((g) => g.section)).toEqual(['suggested']);
+    expect(suggestedOnly[0]?.items.map((i) => i.id)).toEqual(['today:finance:p1', `${HR_WATCH_ID_PREFIX}draft-payroll`]);
+  });
+
+  it('promotes proposal items to important when a proposal annotation carries block or warn severity', () => {
+    const unified = buildVyRailItems({
+      slug: 'acme',
+      todayItems: [
+        makeTodayItem({ id: 'ann-block', app: 'finance', kind: 'flag', severity: 'block', annotates: 'proposal', href: '/inbox' }),
+        makeTodayItem({ id: 'prop-1', app: 'finance', kind: 'proposal', href: '/inbox/p1' }),
+      ],
+      coworkers: COWORKERS,
+      tasks: [],
+      hrWatches: [],
+      resolveTodayTitle: (item) => `Title:${item.id}`,
+      formatMoney: (amount) => `${amount} VND`,
+      formatDate: (iso) => iso,
+      formatDateTime: (iso) => iso,
+      todayLabel: 'Today',
+      dueLabel: (w) => `Due ${w}`,
+    });
+    expect(unified).toHaveLength(1);
+    expect(unified[0]?.section).toBe('important');
+    expect(unified[0]?.severity).toBe('block');
+  });
+
+  it('resolves time-of-day greeting buckets cleanly', () => {
+    expect(timeOfDayGreetingKey(new Date(2026, 11, 20, 9, 0))).toBe('morning');
+    expect(timeOfDayGreetingKey(new Date(2026, 11, 20, 14, 0))).toBe('afternoon');
+    expect(timeOfDayGreetingKey(new Date(2026, 11, 20, 20, 0))).toBe('evening');
+  });
+});
+
+describe('VyTodayBriefCard SSR (#10889)', () => {
+  function renderCard(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    setActiveLocale(locale);
+    try {
+      return renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <I18nProvider>{node}</I18nProvider>
+        </QueryClientProvider>,
+      );
+    } finally {
+      setActiveLocale('vi');
+    }
+  }
+
+  it('renders deterministic summary and top 3 action links when AI is off or canUseVy is false', () => {
+    const items: TodayItem[] = [
+      makeTodayItem({ id: 'f1', app: 'finance', kind: 'flag', severity: 'block', href: '/inbox', amount: '500000' }),
+      makeTodayItem({ id: 'p1', app: 'crm', kind: 'proposal', href: '/deals' }),
+    ];
+    const html = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        userName="Minh"
+        orgName="Acme"
+        gmName="Vy"
+        canUseVy={false}
+        aiOn={false}
+        todayItems={items}
+        coworkers={COWORKERS}
+        todayPending={false}
+        openTaskCount={1}
+        financeOn={true}
+        resolveTodayTitle={(i) => `Item ${i.id}`}
+        now={new Date(2026, 11, 20, 9, 30)}
+      />,
+      'vi',
+    );
+    expect(html).toContain('Chào buổi sáng, Minh');
+    expect(html).toContain('Bảng chi tiết');
+    expect(html).toContain('href="/acme/overview"');
+    expect(html).toContain('data-testid="vy-brief-summary"');
+    expect(html).toContain('Item f1');
+    expect(html).toContain('Item p1');
+    expect(html).toContain('href="/acme/inbox"');
+    expect(html).toContain('href="/acme/deals"');
+    expect(html).not.toContain('Hỏi Ly');
+    expect(html).not.toContain('Hỏi Dy');
+  });
+
+  it('renders compact Day-1 quickstart when org has zero items and zero open tasks', () => {
+    const html = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        orgName="Acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={true}
+        todayItems={[]}
+        coworkers={COWORKERS}
+        todayPending={false}
+        openTaskCount={0}
+        financeOn={true}
+        resolveTodayTitle={(i) => i.id}
+        now={new Date(2026, 11, 20, 15, 0)}
+      />,
+      'vi',
+    );
+    expect(html).toContain('Chào buổi chiều, Acme');
+    expect(html).toContain('data-testid="vy-brief-day1"');
+    expect(html).toContain('href="/acme/guide"');
+  });
+
+  it('renders an explicit error notice instead of empty state when today.list fails', () => {
+    const html = renderCard(
+      <VyTodayBriefCard
+        slug="acme"
+        orgName="Acme"
+        gmName="Vy"
+        canUseVy={true}
+        aiOn={false}
+        todayItems={[]}
+        coworkers={COWORKERS}
+        todayPending={false}
+        todayError={new Error('network down')}
+        openTaskCount={0}
+        financeOn={true}
+        resolveTodayTitle={(i) => i.id}
+        now={new Date(2026, 11, 20, 15, 0)}
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="vy-brief-error"');
+    expect(html).not.toContain('data-testid="vy-brief-day1"');
+  });
+});

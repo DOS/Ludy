@@ -4,6 +4,7 @@
 import {
   SIGN_FIELD_TYPES,
   clampFieldBox,
+  normalizeFieldPrefillValue,
   roundNorm,
   type DraftFieldPlacement,
   type NormalizedBox,
@@ -28,8 +29,122 @@ export const STUDIO_PALETTE_GROUPS: readonly StudioPaletteGroup[] = [
   { id: 'signature', fieldTypes: ['signature', 'initials', 'date'] },
   { id: 'details', fieldTypes: ['text', 'number'] },
   { id: 'inputs', fieldTypes: ['checkbox', 'dropdown', 'radio'] },
-  { id: 'actions', fieldTypes: ['stamp', 'attachment', 'formula', 'pricing_table'] },
+  { id: 'actions', fieldTypes: ['stamp', 'image', 'attachment', 'formula', 'pricing_table'] },
 ] as const;
+
+export type StudioContactPresetId = 'full_name' | 'email' | 'company' | 'title' | 'phone';
+
+export interface StudioContactPreset {
+  readonly id: StudioContactPresetId;
+  readonly fieldType: 'text';
+  readonly fieldKey: string;
+}
+
+// 1-click Contact Info auto-fill presets (Slice 96, #9614): place a text field with semantic label,
+// deterministic fieldKey, and signer/CRM prefillValue.
+export const STUDIO_CONTACT_PRESETS: readonly StudioContactPreset[] = [
+  { id: 'full_name', fieldType: 'text', fieldKey: 'contact_full_name' },
+  { id: 'email', fieldType: 'text', fieldKey: 'contact_email' },
+  { id: 'company', fieldType: 'text', fieldKey: 'contact_company' },
+  { id: 'title', fieldType: 'text', fieldKey: 'contact_title' },
+  { id: 'phone', fieldType: 'text', fieldKey: 'contact_phone' },
+] as const;
+
+export interface StudioCrmContactContext {
+  readonly kind?: string | null | undefined;
+  readonly name?: string | null | undefined;
+  readonly email?: string | null | undefined;
+  readonly phone?: string | null | undefined;
+  readonly jobTitle?: string | null | undefined;
+  readonly company?: { readonly name?: string | null | undefined } | null | undefined;
+}
+
+export interface StudioSignerPrefillSource {
+  readonly name?: string | null | undefined;
+  readonly email?: string | null | undefined;
+  readonly phone?: string | null | undefined;
+  readonly roleLabel?: string | null | undefined;
+}
+
+export function filterStudioContactPresets(
+  presets: readonly StudioContactPreset[],
+  rawQuery: string,
+  resolveLabel: (presetId: StudioContactPresetId) => string,
+): StudioContactPreset[] {
+  const normalized = normalizeSearchText(rawQuery);
+  if (!normalized) {
+    return [...presets];
+  }
+  return presets.filter((preset) => {
+    const label = normalizeSearchText(resolveLabel(preset.id));
+    const key = normalizeSearchText(preset.id.replace(/_/g, ' '));
+    return label.includes(normalized) || key.includes(normalized);
+  });
+}
+
+function normalizePhoneDigits(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/\D+/g, '');
+}
+
+export function matchCrmContactForSigner(
+  signer: StudioSignerPrefillSource | null | undefined,
+  crmContacts: readonly StudioCrmContactContext[] = [],
+): StudioCrmContactContext | null {
+  if (!signer || crmContacts.length === 0) return null;
+  const signerEmail = signer.email?.trim().toLowerCase() ?? '';
+  if (signerEmail) {
+    const byEmail = crmContacts.find((c) => (c.email?.trim().toLowerCase() ?? '') === signerEmail);
+    if (byEmail) return byEmail;
+  }
+  const signerPhone = normalizePhoneDigits(signer.phone);
+  if (signerPhone.length >= 7) {
+    const byPhone = crmContacts.find((c) => {
+      const candidate = normalizePhoneDigits(c.phone);
+      return candidate.length >= 7 && candidate === signerPhone;
+    });
+    if (byPhone) return byPhone;
+  }
+  const signerName = normalizeSearchText(signer.name ?? '');
+  if (signerName) {
+    const byName = crmContacts.find((c) => normalizeSearchText(c.name ?? '') === signerName);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function resolveContactPresetPrefillValue(
+  presetId: StudioContactPresetId,
+  signer: StudioSignerPrefillSource | null | undefined,
+  crmContacts: readonly StudioCrmContactContext[] = [],
+): string | null {
+  if (!signer) return null;
+  const crmMatch = matchCrmContactForSigner(signer, crmContacts);
+  switch (presetId) {
+    case 'full_name':
+      return normalizeFieldPrefillValue(signer.name);
+    case 'email':
+      return normalizeFieldPrefillValue(signer.email ?? crmMatch?.email);
+    case 'company':
+      return normalizeFieldPrefillValue(
+        crmMatch?.company?.name ?? (crmMatch?.kind === 'company' ? crmMatch.name : null),
+      );
+    case 'title':
+      return normalizeFieldPrefillValue(crmMatch?.jobTitle ?? signer.roleLabel);
+    case 'phone':
+      return normalizeFieldPrefillValue(signer.phone ?? crmMatch?.phone);
+  }
+}
+
+export function resolveUniqueContactFieldKey(baseKey: string, existingKeys: ReadonlySet<string>): string {
+  if (!existingKeys.has(baseKey)) return baseKey;
+  let counter = 2;
+  let candidate = `${baseKey}_${counter}`;
+  while (existingKeys.has(candidate)) {
+    counter += 1;
+    candidate = `${baseKey}_${counter}`;
+  }
+  return candidate;
+}
 
 export function filterStudioPaletteGroups(
   groups: readonly StudioPaletteGroup[],
@@ -174,6 +289,7 @@ export function cloneFieldPlacement(field: DraftFieldPlacement): DraftFieldPlace
     options: clonedOptions,
     condition: field.condition ? { ...field.condition } : field.condition ?? null,
     formula: field.formula ? { ...field.formula } : field.formula ?? null,
+    validation: field.validation ? { ...field.validation } : field.validation ?? null,
   };
 }
 
@@ -204,13 +320,15 @@ export function areFieldSnapshotsEqual(
       left.required !== right.required ||
       left.proposedByAi !== right.proposedByAi ||
       left.fieldKey !== right.fieldKey ||
-      left.fontSizePt !== right.fontSizePt
+      left.fontSizePt !== right.fontSizePt ||
+      (left.prefillValue ?? null) !== (right.prefillValue ?? null)
     ) {
       return false;
     }
     if (JSON.stringify(left.options ?? null) !== JSON.stringify(right.options ?? null)) return false;
     if (JSON.stringify(left.condition ?? null) !== JSON.stringify(right.condition ?? null)) return false;
     if (JSON.stringify(left.formula ?? null) !== JSON.stringify(right.formula ?? null)) return false;
+    if (JSON.stringify(left.validation ?? null) !== JSON.stringify(right.validation ?? null)) return false;
   }
   return true;
 }
@@ -303,6 +421,8 @@ export function canRedoFieldHistory(state: FieldHistoryState): boolean {
 
 const SIGN_FIELD_TYPE_SET: ReadonlySet<string> = new Set(SIGN_FIELD_TYPES);
 const STUDIO_DRAG_PAYLOAD_PREFIX = 'ludy-sign-field:';
+const STUDIO_CONTACT_PRESET_ID_SET: ReadonlySet<string> = new Set(STUDIO_CONTACT_PRESETS.map((p) => p.id));
+const STUDIO_CONTACT_DRAG_PAYLOAD_PREFIX = 'ludy-sign-contact:';
 
 export function encodeStudioDragPayload(fieldType: SignFieldType): string {
   return `${STUDIO_DRAG_PAYLOAD_PREFIX}${fieldType}`;
@@ -314,6 +434,20 @@ export function decodeStudioDragPayload(raw: string | null | undefined): SignFie
   if (!trimmed.startsWith(STUDIO_DRAG_PAYLOAD_PREFIX)) return null;
   const candidate = trimmed.slice(STUDIO_DRAG_PAYLOAD_PREFIX.length);
   return SIGN_FIELD_TYPE_SET.has(candidate) ? (candidate as SignFieldType) : null;
+}
+
+export function encodeStudioContactPresetDragPayload(presetId: StudioContactPresetId): string {
+  return `${STUDIO_CONTACT_DRAG_PAYLOAD_PREFIX}${presetId}`;
+}
+
+export function decodeStudioContactPresetDragPayload(
+  raw: string | null | undefined,
+): StudioContactPresetId | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith(STUDIO_CONTACT_DRAG_PAYLOAD_PREFIX)) return null;
+  const candidate = trimmed.slice(STUDIO_CONTACT_DRAG_PAYLOAD_PREFIX.length);
+  return STUDIO_CONTACT_PRESET_ID_SET.has(candidate) ? (candidate as StudioContactPresetId) : null;
 }
 
 export function computeDropNormalizedCoords(

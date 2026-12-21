@@ -2,7 +2,13 @@
 // The provisional cost of stock by month (#2513): the weighted average per item for the month, carried from month to month, in exact decimals.
 import { describe, expect, it } from 'vitest';
 import { money } from '@ludy/l10n-vn';
-import { monthFigures, monthFiguresWithLayers, nextMonth, type CostMove } from '../src/domain/stock-cost.ts';
+import {
+  foldOpenMonthsWithLayers,
+  monthFigures,
+  monthFiguresWithLayers,
+  nextMonth,
+  type CostMove,
+} from '../src/domain/stock-cost.ts';
 
 const buy = (date: string, quantity: string, value: string): CostMove => ({ date, quantity, value });
 const sell = (date: string, quantity: string): CostMove => ({ date, quantity: `-${quantity}`, value: null });
@@ -219,5 +225,67 @@ describe('FIFO costing and layer carry-over (#7039)', () => {
     expect(res?.layers).toEqual([
       { sourceDate: '2026-10-08', sourceMoveId: 'p1', remainingQuantity: '6', unitCost: '100000', remainingValue: '600000' },
     ]);
+  });
+
+  it('foldOpenMonthsWithLayers produces bit-for-bit identical figures and layers to per-month monthFiguresWithLayers across all 3 costing methods (Audit R13-1 #6)', () => {
+    const moves: CostMove[] = [
+      { id: 'p1', date: '2026-01-05', quantity: '10', value: '1000000' },
+      { id: 's1', date: '2026-01-18', quantity: '-4', value: null },
+      { id: 't1', date: '2026-02-04', quantity: '-3', value: null, sourceType: 'transfer' },
+      { id: 't2', date: '2026-02-04', quantity: '3', value: null, sourceType: 'transfer' },
+      { id: 'p2', date: '2026-03-02', quantity: '6', value: '750000' },
+      { id: 's2', date: '2026-03-10', quantity: '-8', value: null },
+      { id: 'r2', date: '2026-03-15', quantity: '2', value: null, returnOfMoveId: 's2' },
+      { id: 'p3', date: '2026-04-01', quantity: '5', value: '700000' },
+      { id: 'rev3', date: '2026-04-03', quantity: '-5', value: '-700000', sourceType: 'reversal', reversesMoveId: 'p3' },
+      { id: 's3', date: '2026-05-12', quantity: '-3', value: null },
+    ];
+    const opening = { quantity: '2', value: '180000' };
+    const openingLayers = [
+      {
+        sourceDate: '2025-12-15',
+        sourceMoveId: 'open-1',
+        remainingQuantity: '2',
+        unitCost: '90000',
+        remainingValue: '180000',
+      },
+    ];
+    const monthsWithMoves = ['2026-01', '2026-03', '2026-04', '2026-05'] as const;
+
+    for (const method of ['monthly_weighted_average', 'moving_average', 'fifo'] as const) {
+      for (const scale of [0, 4] as const) {
+        const opts = {
+          scale,
+          method,
+          opening,
+          ...(method === 'fifo' ? { openingLayers } : {}),
+        };
+        const folded = foldOpenMonthsWithLayers(moves, '2026-06', opts);
+        // Balanced-transfer-only month 2026-02 is excluded from folded map; target upToMonth 2026-06 is present
+        expect(folded.has('2026-02')).toBe(false);
+        expect(folded.has('2026-06')).toBe(true);
+        for (const m of [...monthsWithMoves, '2026-06']) {
+          expect(folded.get(m)).toEqual(monthFiguresWithLayers(moves, m, opts));
+        }
+      }
+    }
+
+    // includeLayers: false omits intermediate FIFO layer snapshots while preserving identical figures & unpricedMove
+    const noLayers = foldOpenMonthsWithLayers(moves, '2026-06', {
+      scale: 0,
+      method: 'fifo',
+      includeLayers: false,
+      opening,
+      openingLayers,
+    });
+    for (const m of [...monthsWithMoves, '2026-06']) {
+      const ref = monthFiguresWithLayers(moves, m, { scale: 0, method: 'fifo', opening, openingLayers });
+      expect(noLayers.get(m)?.figures).toEqual(ref?.figures);
+      expect(noLayers.get(m)?.unpricedMove).toEqual(ref?.unpricedMove);
+      expect(noLayers.get(m)?.layers).toEqual([]);
+    }
+
+    // Empty moves without opening balance -> empty map
+    expect(foldOpenMonthsWithLayers([], '2026-06').size).toBe(0);
   });
 });

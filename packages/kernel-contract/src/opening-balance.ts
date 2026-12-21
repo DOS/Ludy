@@ -93,7 +93,7 @@ export const OPENING_ENTRY_ERRORS = [
 ] as const;
 export type OpeningEntryError = (typeof OPENING_ENTRY_ERRORS)[number];
 
-const zWholeAmount = z.string().regex(/^-?\d{1,24}$/, 'whole amount');
+const zBookTotalAmount = z.string().regex(/^-?\d{1,24}(?:\.\d{1,4})?$/, 'book-currency amount');
 
 export const zOpeningBalancePreview = z.object({
   asOf: zLocalDate,
@@ -118,8 +118,8 @@ export const zOpeningBalancePreview = z.object({
       errors: z.array(z.enum(OPENING_ROW_ERRORS)),
     }),
   ),
-  // Whole VND. Each amount fits an amount column, but their sum over many rows may not, so no 16-digit limit here.
-  totals: z.object({ debit: zWholeAmount, credit: zWholeAmount, difference: zWholeAmount }),
+  // Book-currency totals (up to 4 decimals). Each amount fits an amount column, but their sum over many rows may not, so no 16-digit limit here.
+  totals: z.object({ debit: zBookTotalAmount, credit: zBookTotalAmount, difference: zBookTotalAmount }),
   errors: z.array(z.enum(OPENING_ENTRY_ERRORS)),
   // The opening entry in force (not reversed), which must be reversed before another is posted.
   openingEntry: z.object({ id: zId, entryDate: zLocalDate }).nullable(),

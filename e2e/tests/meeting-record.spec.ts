@@ -38,14 +38,13 @@ test('a recording survives a reload, is recovered from the device and uploaded, 
   await signInNewUser(page, newEmail('meeting-record'));
   const slug = await createOrg(page, 'Công ty Ghi Âm Họp');
 
-  await test.step('recording cannot start without the confirmation', async () => {
+  await test.step('default standard org hides consent box and enables 1-click Start once title is entered (#9908)', async () => {
     await page.goto(`/${slug}/meetings/record`);
-    await page.getByLabel('Tiêu đề cuộc họp').fill('Họp giao ban thử nghiệm');
     const start = page.getByRole('button', { name: 'Bắt đầu ghi' });
     await expect(start).toBeDisabled();
-    await page.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    await expect(start).toBeDisabled();
-    await page.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    await expect(page.locator('#record-consent-method')).toHaveCount(0);
+    await expect(page.locator('#record-consent-agreed')).toHaveCount(0);
+    await page.getByLabel('Tiêu đề cuộc họp').fill('Họp giao ban thử nghiệm');
     await expect(start).toBeEnabled();
     expect(sql(`SELECT 1 FROM ludy_meetings.meeting m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = :'slug'`, { slug })).toHaveLength(0);
   });

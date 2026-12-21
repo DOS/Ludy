@@ -247,7 +247,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 1 x 0815 x 555 x 651 x ', '1 x 0815 x 555 x 651 x 216 x 505 zalo.me ', '0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 x 11 x 12 x 13 x 14 x 15 x 16 x 17 x 18 zalo.me ', '- '.repeat(39) + '0815 x 555 x 651 x 216 x 505 x 832 x zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 1 x 0815 x 555 x 651 x ', '1 x 0815 x 555 x 651 x 216 x 505 zalo.me ', '0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 x 11 x 12 x 13 x 14 x 15 x 16 x 17 x 18 zalo.me ', '- '.repeat(39) + '0815 x 555 x 651 x 216 x 505 x 832 x zalo.me ', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51, ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -403,9 +403,6 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     }
   });
 
-  // A schedule whose groups, joined, are an assigned mobile number is returned today (a leak on dev too, #9346 item 9): `zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51`. No test asserts such a keep; this is the case to hold when it is taken.
-  it.todo('holds a schedule whose joined groups are an assigned mobile number, such as zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51 (#9346 item 9)');
-
   it('keeps long lists and short groups in front of a number that does not start like a phone number', () => {
     // No assertion here requires a phone-shaped figure to be returned.
     expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
@@ -419,6 +416,30 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     // Minutes 01 to 09 read the same way (the review bot of #9345): an hour, then minutes and hours in turn, is a list of times and its first group is no junk in front of a number.
     expect(scrubContactDetails('meet.google.com/x 14 giờ 05, 15 giờ 30, 16 giờ 00', 300)).toContain('14 giờ 05');
     expect(scrubContactDetails('14 giờ 05, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).toContain('15 giờ 30');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
+  });
+});
+
+describe('scrubContactDetails: a list of times whose groups join to an assigned mobile number is held (#9346)', () => {
+  // The minutes and hours of a list of times read as the digits of a number without its first group ("9 giờ 08, 15 giờ 55, 16 giờ 51" is the hour 9 and then a 0 with 9 digits). The list of times is left alone only when what follows its first group does not start
+  // like an assigned mobile number (032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089, 090 to 099).
+  it('holds a list of times whose minutes and hours, after the first hour, join to an assigned mobile number', () => {
+    for (const text of [
+      'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51',
+      '9 giờ 08, 15 giờ 55, 16 giờ 51 zalo.me',
+      'meet.google.com/x 14 giờ 08, 15 giờ 30, 16 giờ 00',
+      'zalo.me 9 giờ 09, 10 giờ 30, 11 giờ 00',
+      'zalo.me 9 giờ 03, 22 giờ 30, 23 giờ 00',
+      'zalo.me 1 x 09 x 12 x 34 x 13 x 45',
+      'zalo.me 1 x 08 x 15 x 55 x 16 x 51',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps a list of times whose minutes and hours join to a start that is no assigned prefix', () => {
+    // No assertion here requires a phone-shaped figure to be returned: these runs start with 00 or 051.
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
     expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
   });
 });

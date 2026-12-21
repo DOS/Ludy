@@ -7,6 +7,7 @@ import {
   allocationProblems,
   exactSubset,
   fitOf,
+  layOpenInvoices,
   openInvoices,
   suggestManyToOne,
   suggestOneToMany,
@@ -46,6 +47,32 @@ describe('openInvoices', () => {
       ['a', '50'],
       ['b', '100'],
     ]);
+  });
+
+  it('tracks remaining unallocated balance across pages when newer invoices are already settled (#9291)', () => {
+    // Newest page has only named/FX-settled invoices while party balance is still 300 -> remainingBalance stays 300.
+    const page1 = layOpenInvoices('300', [
+      { ...inv('4', '2026-09-04', '200'), settled: '200' },
+      { ...inv('3', '2026-09-03', '150'), settled: '150' },
+    ]);
+    expect(page1.invoices).toEqual([]);
+    expect(page1.remainingBalance).toBe('300');
+
+    // Next older page covers 250 and leaves 50 still unallocated.
+    const page2 = layOpenInvoices(page1.remainingBalance, [
+      inv('2', '2026-09-02', '100'),
+      inv('1', '2026-09-01', '150'),
+    ]);
+    expect(page2.invoices.map((i) => [i.id, i.open])).toEqual([
+      ['1', '150'],
+      ['2', '100'],
+    ]);
+    expect(page2.remainingBalance).toBe('50');
+
+    // Once balance is fully covered, remainingBalance drops to 0.
+    const page3 = layOpenInvoices(page2.remainingBalance, [inv('0', '2026-08-31', '200')]);
+    expect(page3.invoices.map((i) => [i.id, i.open])).toEqual([['0', '50']]);
+    expect(page3.remainingBalance).toBe('0');
   });
 });
 

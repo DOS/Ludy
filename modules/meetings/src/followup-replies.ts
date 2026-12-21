@@ -32,8 +32,9 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { sql } from 'kysely';
 import { followupItemFingerprint } from './followup-stamp.ts';
 import { vyReason } from './ask.ts';
+import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { openMeeting, userOf } from './transcript.ts';
+import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const FOLLOWUP_REPLY_FEATURE = 'meetings.followup_reply';
 
@@ -93,8 +94,15 @@ function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp:
 }
 
 async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
-  const res = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
-  return res.status === 'ok' && res.value.autoDraft === true;
+  try {
+    const res = await ctx.query<{ autoDraft: boolean }>('kernel.conversation.auto_draft', {});
+    return res.status === 'ok' && res.value.autoDraft === true;
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 interface SentMail {
@@ -139,62 +147,69 @@ async function loadFollowupMailAndIdentities(
   const newestFirst: Array<{ to_address: string | null; message_id_header: string; provider: string | null; provider_message_id: string | null; created_at: Date; payload?: unknown }> = includePayload
     ? await baseQuery.select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at', 'payload']).execute()
     : await baseQuery.select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at']).execute();
-  const sent: SentMail[] = newestFirst
+  const allSent: SentMail[] = newestFirst
     .reverse()
-    .flatMap((m) =>
-      m.to_address === null
-        ? []
-        : [
-            {
-              to_address: m.to_address.toLowerCase(),
-              message_id_header: m.message_id_header,
-              provider: m.provider,
-              provider_message_id: m.provider_message_id,
-              created_at: m.created_at,
-              ...(includePayload ? readFollowupStamp(m.payload) : { stampKind: 'legacy' as const, stamp: emptyStamp }),
-            },
-          ],
-    );
+    .flatMap((m) => {
+      const toAddress = m.to_address?.trim().toLowerCase() ?? '';
+      if (toAddress === '') return [];
+      return [
+        {
+          to_address: toAddress,
+          message_id_header: m.message_id_header,
+          provider: m.provider,
+          provider_message_id: m.provider_message_id,
+          created_at: m.created_at,
+          ...(includePayload ? readFollowupStamp(m.payload) : { stampKind: 'legacy' as const, stamp: emptyStamp }),
+        },
+      ];
+    });
   // The mails past the cap are counted only when the cap was reached (one more query then, as for the items).
   let mailsCut = 0;
   if (newestFirst.length >= MAILS_MAX) {
     const total = await wentOut.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst();
     mailsCut = Math.max(0, Number(total?.n ?? 0) - newestFirst.length);
   }
-  const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
-  if (addresses.length === 0) {
+  const addresses = [...new Set(allSent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
+  const keptAddressSet = new Set(addresses);
+  const sent = allSent.filter((m) => keptAddressSet.has(m.to_address));
+
+  // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
+  // rather than answer "no reply" from a lookup that could see nothing (even when no follow-up mails exist yet).
+  const inboxAccess = await hasInboxEmailAccess(trx, orgId);
+  if (!inboxAccess || addresses.length === 0) {
+    return { addresses, inboxAccess, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
+  }
+
+  const idKeys = [...new Set(sent.map((m) => m.message_id_header.trim().toLowerCase()).filter(Boolean))];
+  const sesPatterns = [
+    ...new Set(
+      sent.flatMap((m) => {
+        const providerId = m.provider_message_id?.trim().toLowerCase() ?? '';
+        return m.provider === 'ses' && providerId !== ''
+          ? [`^<${escapeRegex(providerId)}@([a-z0-9-]+\\.)?amazonses\\.com>$`]
+          : [];
+      }),
+    ),
+  ];
+  if (idKeys.length === 0 && sesPatterns.length === 0) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
-  // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
-  // rather than answer "no reply" from a lookup that could see nothing.
-  if (!(await hasInboxEmailAccess(trx, orgId))) {
-    return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
-  }
-
-  // The Inbox identities of the recipients: the exact address decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short IN list.
+  // The Inbox identities of the recipients: the exact address (trimmed, case-insensitive) decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short list.
   const identities = await trx
     .selectFrom('ludy_kernel.conversation_identity')
     .select(['id', 'external_user_id'])
     .where('org_id', '=', orgId)
     .where('provider', '=', 'email')
     .where('erased_at', 'is', null)
-    .where('external_user_id', 'in', addresses)
+    .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(external_user_id)) = ANY (${addresses}::text[])`)
     .execute();
   if (identities.length === 0) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
-  const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.toLowerCase()]));
+  const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.trim().toLowerCase()]));
   const firstMailAt = new Date(Math.min(...sent.map((m) => m.created_at.getTime())));
-  const idKeys = [...new Set(sent.map((m) => m.message_id_header.trim().toLowerCase()))];
-  const sesPatterns = [
-    ...new Set(
-      sent.flatMap((m) =>
-        m.provider === 'ses' && m.provider_message_id !== null ? [`^<${escapeRegex(m.provider_message_id.toLowerCase())}@([a-z0-9-]+\\.)?amazonses\\.com>$`] : [],
-      ),
-    ),
-  ];
 
   return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns, mailsCut };
 }
@@ -206,16 +221,18 @@ function matchedSentMail(
   receivedAt: Date,
   emailRefs: readonly string[],
 ): SentMail | null {
-  const refs = new Set(emailRefs.map((r) => r.trim().toLowerCase()));
-  const sesIds = new Set(sesProviderIdsFromRefs([...emailRefs]));
+  const trimmedRefs = emailRefs.map((r) => r.trim()).filter(Boolean);
+  const refs = new Set(trimmedRefs.map((r) => r.toLowerCase()));
+  const sesIds = new Set(sesProviderIdsFromRefs(trimmedRefs).map((id) => id.toLowerCase()));
   const receivedMs = receivedAt.getTime();
   for (let i = sent.length - 1; i >= 0; i -= 1) {
     const mail = sent[i]!;
+    if (mail.to_address !== address || mail.created_at.getTime() > receivedMs) continue;
+    const messageId = mail.message_id_header.trim().toLowerCase();
+    const providerId = mail.provider_message_id?.trim().toLowerCase() ?? '';
     if (
-      mail.to_address === address &&
-      mail.created_at.getTime() <= receivedMs &&
-      (refs.has(mail.message_id_header.trim().toLowerCase()) ||
-        (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id)))
+      (messageId !== '' && refs.has(messageId)) ||
+      (mail.provider === 'ses' && providerId !== '' && sesIds.has(providerId))
     ) {
       return mail;
     }
@@ -239,7 +256,7 @@ export function followupRepliesQuery(messagesMax: number) {
       const unanswered = (inboxAccess: boolean) =>
         zFollowupReplies.parse({ meetingId: input.meetingId, recipients: loaded.addresses.map((address) => ({ address, repliedAt: null, conversationId: null })), unverified: 0, inboxAccess });
       if (!loaded.inboxAccess) return unanswered(false);
-      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) return unanswered(true);
+      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null || (loaded.idKeys.length === 0 && loaded.sesPatterns.length === 0)) return unanswered(true);
 
       // No body column: the text of a reply is not read here.
       const messages = await ctx.trx
@@ -248,6 +265,7 @@ export function followupRepliesQuery(messagesMax: number) {
         .select(['m.conversation_id', 'm.received_at', 'm.email_refs', 'm.sender_verified', 'c.identity_id'])
         .where('m.org_id', '=', ctx.orgId)
         .where('m.direction', '=', 'in')
+        .where('m.platform_removed_at', 'is', null)
         .where('c.kind', '=', 'email')
         .where('c.identity_id', 'in', [...loaded.addressOfIdentity.keys()])
         .where('m.received_at', '>=', loaded.firstMailAt)
@@ -257,6 +275,7 @@ export function followupRepliesQuery(messagesMax: number) {
                                    OR pg_catalog.lower(pg_catalog.btrim(r.x)) ~ ANY (${loaded.sesPatterns}::text[]))`,
         )
         .orderBy('m.received_at', 'desc')
+        .orderBy('m.id', 'desc')
         .limit(messagesMax)
         .execute();
 
@@ -271,7 +290,7 @@ export function followupRepliesQuery(messagesMax: number) {
           continue;
         }
         const seen = latest.get(address);
-        if (seen === undefined || message.received_at.getTime() >= seen.at.getTime()) latest.set(address, { at: message.received_at, conversationId: message.conversation_id });
+        if (seen === undefined || message.received_at.getTime() > seen.at.getTime()) latest.set(address, { at: message.received_at, conversationId: message.conversation_id });
       }
 
       return zFollowupReplies.parse({
@@ -404,7 +423,7 @@ function followupReplyFactsQuery(messagesMax: number) {
       if (!loaded.inboxAccess) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
-      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
+      if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null || (loaded.idKeys.length === 0 && loaded.sesPatterns.length === 0)) {
         return finish([], []);
       }
 
@@ -470,29 +489,83 @@ function followupReplyFactsQuery(messagesMax: number) {
         });
       }
 
-      const addressesWithKeptReply = new Set<string>();
+      // Group matched replies by address (preserving received_at DESC, id DESC order).
+      // Keep replies up to each address's oldest item-carrying reply so older orphan itemIds: [] replies are excluded while newer retractions (even within the same millisecond) stay eligible (#7509, #10227).
+      const matchedByAddress = new Map<string, typeof matchedReplies>();
       for (const reply of matchedReplies) {
-        if (reply.itemIds.length > 0) addressesWithKeptReply.add(reply.address);
+        const list = matchedByAddress.get(reply.address);
+        if (list) list.push(reply);
+        else matchedByAddress.set(reply.address, [reply]);
       }
-      if (addressesWithKeptReply.size === 0) {
+
+      const eligibleIds = new Set<string>();
+      const repliesByAddress = new Map<string, typeof matchedReplies>();
+      for (const [address, list] of matchedByAddress) {
+        let lastItemIdx = -1;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (list[i]!.itemIds.length > 0) {
+            lastItemIdx = i;
+            break;
+          }
+        }
+        if (lastItemIdx === -1) continue;
+        const slice = list.slice(0, lastItemIdx + 1);
+        repliesByAddress.set(address, slice);
+        for (const reply of slice) eligibleIds.add(reply.id);
+      }
+      if (eligibleIds.size === 0) {
         return finish([], []);
       }
 
-      // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
-      // The cap goes to the newest reply of each address first, then to the rest newest first (#7509): a meeting sent to 15 people is not read as 10 replies from the busiest few, with the quiet ones'
-      // newest answer cut. What the cap left out is counted, and the panel says so.
-      const eligible = matchedReplies.filter((reply) => reply.itemIds.length > 0 || addressesWithKeptReply.has(reply.address));
-      const chosen = new Set<string>();
-      const newestOfAddress = new Set<string>();
+      const eligible = matchedReplies.filter((reply) => eligibleIds.has(reply.id));
+
+      // Atomic retraction-safe bundle for an item-carrying reply: itself plus every unchosen newer reply (earlier index in received_at DESC, id DESC order) of the same address.
+      const neededIdsFor = (reply: (typeof eligible)[number], chosen: ReadonlySet<string>): string[] => {
+        const list = repliesByAddress.get(reply.address) ?? [];
+        const replyIdx = list.findIndex((other) => other.id === reply.id);
+        if (replyIdx === -1) return [];
+        const needed: string[] = [];
+        for (let i = 0; i <= replyIdx; i += 1) {
+          const other = list[i]!;
+          if (!chosen.has(other.id)) needed.push(other.id);
+        }
+        return needed;
+      };
+
+      const newestItemByAddress: Array<(typeof eligible)[number]> = [];
+      const seenAddress = new Set<string>();
       for (const reply of eligible) {
-        if (newestOfAddress.has(reply.address)) continue;
-        newestOfAddress.add(reply.address);
-        if (chosen.size < FOLLOWUP_REPLY_MESSAGES_MAX) chosen.add(reply.id);
+        if (reply.itemIds.length === 0 || seenAddress.has(reply.address)) continue;
+        seenAddress.add(reply.address);
+        newestItemByAddress.push(reply);
       }
+
+      const chosen = new Set<string>();
+      const trySelect = (reply: (typeof eligible)[number]): boolean => {
+        const needed = neededIdsFor(reply, chosen);
+        if (needed.length === 0) return true;
+        if (chosen.size + needed.length > FOLLOWUP_REPLY_MESSAGES_MAX) return false;
+        for (const id of needed) chosen.add(id);
+        return true;
+      };
+
+      // Pass 1a: prioritize addresses whose newest reply carries items (cost 1 slot) so lone itemIds: [] replies cannot starve active answers.
+      for (const reply of newestItemByAddress) {
+        if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
+        if (neededIdsFor(reply, chosen).length === 1) trySelect(reply);
+      }
+      // Pass 1b: include addresses whose newest item-carrying reply requires a retraction+item bundle when the full bundle fits together.
+      for (const reply of newestItemByAddress) {
+        if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
+        if (!chosen.has(reply.id)) trySelect(reply);
+      }
+      // Pass 2: fill remaining slots newest-first with additional item-carrying replies, atomically bundling any unchosen newer replies of the same address.
       for (const reply of eligible) {
         if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
-        chosen.add(reply.id);
+        if (reply.itemIds.length === 0 || chosen.has(reply.id)) continue;
+        trySelect(reply);
       }
+
       const chosenReplies = eligible.filter((reply) => chosen.has(reply.id));
       const replies: FollowupReplyFacts['replies'] = chosenReplies;
       const repliesCut = eligible.length - chosenReplies.length;
@@ -529,6 +602,20 @@ export const followupReplyStart = defineCommand({
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {
       throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+    }
+    // Hold the meeting row FOR NO KEY UPDATE and re-verify recorder ownership and text retention so concurrent delete, recorder change, or retention expiry cannot race kernel.member_vy.run.start (#10227).
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .executeTakeFirst();
+    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(new Date()))) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
+    if (locked.recorder_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
     }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: FOLLOWUP_REPLY_FEATURE,

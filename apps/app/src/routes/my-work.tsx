@@ -5,9 +5,9 @@
 // N, J, K, X and E work the to-dos from the keyboard (DESIGN.md §5.2). A to-do can be handed over to a position as a
 // team task, after the member confirms the text the team will read.
 import { isImeComposing } from '../lib/ime.ts';
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_DURATION_PRESETS,
@@ -51,38 +51,85 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
-import { MyWorkCalendarSyncBar } from '../components/my-work-calendar-sync-bar.tsx';
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
-import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
-import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
-import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
-import {
-  MyWorkSmartFilterDialog,
-  type ActiveSmartFilter,
-  type SmartFilterFormValue,
-} from '../components/my-work/my-work-smart-filters.tsx';
+import type { ActiveSmartFilter, SmartFilterFormValue } from '../components/my-work/my-work-smart-filters.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
-import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
-import { MyWorkShutdownModal } from '../components/my-work/my-work-shutdown-modal.tsx';
-import { MyWorkTimeboxCalendar } from '../components/my-work/my-work-timebox-calendar.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
-import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { refreshNotes } from '../components/notes-panel.tsx';
+import { notesInstalled, refreshNotes } from '../components/notes-panel.tsx';
+import { MyOnboardingSopCard } from '../components/notes/my-onboarding-sop-card.tsx';
 import { TimeInput } from '../components/time-input.tsx';
-import { TodoDetailModal } from '../components/todo-detail-modal.tsx';
-import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
+import { TeamworkMobileQuickBar } from '../components/projects/teamwork-mobile-quick-bar.tsx';
+
+const LazyMyWorkCalendarSyncBar = lazy(() =>
+  import('../components/my-work-calendar-sync-bar.tsx').then((m) => ({
+    default: m.MyWorkCalendarSyncBar,
+  })),
+);
+const LazyMyWorkSplitCalendarRail = lazy(() =>
+  import('../components/my-work-split-calendar-rail.tsx').then((m) => ({
+    default: m.MyWorkSplitCalendarRail,
+  })),
+);
+const LazyMyWorkVyPlannerPanel = lazy(() =>
+  import('../components/my-work-vy-planner.tsx').then((m) => ({
+    default: m.MyWorkVyPlannerPanel,
+  })),
+);
+const LazyMyWorkFocusBar = lazy(() =>
+  import('../components/my-work/my-work-focus-bar.tsx').then((m) => ({
+    default: m.MyWorkFocusBar,
+  })),
+);
+const LazyMyWorkSmartFilterDialog = lazy(() =>
+  import('../components/my-work/my-work-smart-filters.tsx').then((m) => ({
+    default: m.MyWorkSmartFilterDialog,
+  })),
+);
+const LazyMyWorkShortcutsDialog = lazy(() =>
+  import('../components/my-work/my-work-shortcuts-dialog.tsx').then((m) => ({
+    default: m.MyWorkShortcutsDialog,
+  })),
+);
+const LazyMyWorkShutdownModal = lazy(() =>
+  import('../components/my-work/my-work-shutdown-modal.tsx').then((m) => ({
+    default: m.MyWorkShutdownModal,
+  })),
+);
+const LazyMyWorkTimeboxCalendar = lazy(() =>
+  import('../components/my-work/my-work-timebox-calendar.tsx').then((m) => ({
+    default: m.MyWorkTimeboxCalendar,
+  })),
+);
+const LazyNoteImportDialog = lazy(() =>
+  import('../components/note-import-dialog.tsx').then((m) => ({
+    default: m.NoteImportDialog,
+  })),
+);
+const LazyTodoDetailModal = lazy(() =>
+  import('../components/todo-detail-modal.tsx').then((m) => ({
+    default: m.TodoDetailModal,
+  })),
+);
+const LazyTodoFeedDialog = lazy(() =>
+  import('../components/todo-feed-dialog.tsx').then((m) => ({
+    default: m.TodoFeedDialog,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { dismissToast, toast } from '../lib/toast.ts';
-import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
+import { findNextFreeTimeboxSlot, vietnamHolidaysForDays } from '../lib/my-work-timebox.ts';
 import {
   applyOptimisticTodoComplete,
   applyOptimisticTodoQuickUpdate,
@@ -562,7 +609,10 @@ export function TodoSourceBadge({ sourceNote, slug }: { sourceNote: TodoSourceNo
         search={{ note: sourceNote.id }}
         data-testid="todo-source-note"
         aria-label={t('openSourceNote', { title: sourceNote.title ?? '' })}
-        className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className={cn(
+          'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+          PHONE_TARGET,
+        )}
       >
         <span className="truncate">{t('sourceNoteBadge', { title: sourceNote.title ?? '' })}</span>
       </Link>
@@ -583,8 +633,14 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
     <section className="space-y-1 text-sm" data-testid="todo-editor-source-note">
       <h3 className="text-xs font-medium text-muted-foreground">{t('sourceNote')}</h3>
       {sourceNote.available ? (
-        <Link to="/$slug/notes" params={{ slug }} search={{ note: sourceNote.id }} data-testid="todo-detail-source-note" className="inline-block text-link hover:underline">
-          {sourceNote.title ?? ''}
+        <Link
+          to="/$slug/notes"
+          params={{ slug }}
+          search={{ note: sourceNote.id }}
+          data-testid="todo-detail-source-note"
+          className={cn('inline-flex min-w-6 max-md:min-w-11 max-w-full items-center min-h-6 text-link hover:underline', PHONE_TARGET)}
+        >
+          <span className="truncate">{sourceNote.title ?? ''}</span>
         </Link>
       ) : (
         <span className="text-subtle-foreground" data-testid="todo-detail-source-note-unavailable">
@@ -601,7 +657,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 }
 
 // A team task of a position the member holds (#1674): read here, worked on the task's own page.
-function TaskRow({
+export function TaskRow({
   task,
   slug,
   chart,
@@ -635,15 +691,22 @@ function TaskRow({
       )}
     >
       <Badge variant="secondary">{t('teamTask')}</Badge>
-      <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
-        {taskTitleText(task)}
+      <Link
+        to="/$slug/tasks/$id"
+        params={{ slug, id: task.id }}
+        className={cn('inline-flex min-w-[min(10rem,100%)] max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+      >
+        <span className="truncate">{taskTitleText(task)}</span>
       </Link>
       {properties.list && projectsActive && task.project && (
         <Link
           to="/$slug/projects/$id"
           params={{ slug, id: task.project.id }}
           data-testid="my-work-task-project"
-          className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className={cn(
+            'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            PHONE_TARGET,
+          )}
         >
           <span className="truncate">{task.project.name}</span>
         </Link>
@@ -687,7 +750,7 @@ function TaskRow({
   );
 }
 
-function TaskTableRow({
+export function TaskTableRow({
   task,
   slug,
   chart,
@@ -735,15 +798,22 @@ function TaskTableRow({
       <div role="cell" className="min-w-0 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{t('teamTask')}</Badge>
-          <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
-            {taskTitleText(task)}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: task.id }}
+            className={cn('inline-flex min-w-[min(10rem,100%)] max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+          >
+            <span className="truncate">{taskTitleText(task)}</span>
           </Link>
           {properties.list && projectsActive && task.project && (
             <Link
               to="/$slug/projects/$id"
               params={{ slug, id: task.project.id }}
               data-testid="my-work-task-project"
-              className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className={cn(
+                'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                PHONE_TARGET,
+              )}
             >
               <span className="truncate">{task.project.name}</span>
             </Link>
@@ -1001,7 +1071,7 @@ function ListEditDialog({
                 value={newSection}
                 onChange={(e) => setNewSection(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     if (isImeComposing(e)) return;
                     e.preventDefault();
                     addSection();
@@ -1367,11 +1437,15 @@ export function MyWorkPage() {
     }),
     [listView, effectiveListFilter, tagFilter, priorityFilter],
   );
+  const readLiveOrg = (): string | null | undefined => readLiveOrgSlug(getCurrentOrg);
+  const keepOrgPreviousData = createOrgScopedKeepPreviousData(queryClient, slug, readLiveOrg);
+  const liveOrgNow = readLiveOrg();
+  const sameLiveOrg = liveOrgNow === undefined || liveOrgNow === slug;
   const work = useQuery({
     ...orpc.notes.todos.myWork.queryOptions({ input: myWorkInput }),
     refetchInterval,
     enabled: needsWork,
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
   const hasTodoFilters = effectiveListFilter !== 'all' || tagFilter !== '' || priorityFilter !== null;
   const streakDoneQuery = useQuery({
@@ -1384,8 +1458,9 @@ export function MyWorkPage() {
     ...orpc.notes.todos.list.queryOptions({ input: closedInput }),
     refetchInterval,
     enabled: view === 'done' || view === 'trash',
-    placeholderData: (prev) =>
-      keepPreviousData(prev) ?? (view === 'done' && !hasTodoFilters ? streakDoneQuery.data : undefined),
+    placeholderData: (prev, prevQuery) =>
+      keepOrgPreviousData(prev, prevQuery) ??
+      (view === 'done' && !hasTodoFilters && sameLiveOrg ? streakDoneQuery.data : undefined),
   });
   const streakDoneItems = view === 'done' && !hasTodoFilters ? (closed.data ?? []) : (streakDoneQuery.data ?? []);
   const weeklyStreak = useMemo(() => computeWeeklyStreak(streakDoneItems, today, viewerTz), [streakDoneItems, today, viewerTz]);
@@ -1503,7 +1578,7 @@ export function MyWorkPage() {
     ...orpc.calendar.get.queryOptions({ input: { from: calendarRange.from, to: calendarRange.to } }),
     enabled: needsCalendarData,
     refetchInterval,
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
   const isListTransitioning = list.isPlaceholderData || (needsCalendarData && calendarQuery.isPlaceholderData);
   const openTodoEditor = (todoId: string) => {
@@ -1715,6 +1790,7 @@ export function MyWorkPage() {
   activeSlugRef.current = slug;
   const isSameOrgSession = (originEpoch: number, originSlug: string): boolean => {
     if (getCacheEpoch(queryClient) !== originEpoch) return false;
+    if (!isSameOrgContext(originSlug, activeSlugRef)) return false;
     const sharedOrg = getCurrentOrg();
     if (sharedOrg !== null && sharedOrg !== originSlug) return false;
     return activeSlugRef.current === originSlug;
@@ -1797,9 +1873,8 @@ export function MyWorkPage() {
 
       if (handle && v.what === 'complete') {
         const completeMeta = callMetaByVarRef.current.get(v);
-        const completeOutcome = new Promise<TodoCompleteResult | null>((resolve) => {
-          resolveComplete = resolve;
-        });
+        const { promise: completeOutcome, resolve } = Promise.withResolvers<TodoCompleteResult | null>();
+        resolveComplete = resolve;
         const nextDue = v.recurrence
           ? nextTodoOccurrenceDate(v.recurrence, v.dueOn ?? zonedDate(v.timeZone, Date.now()))
           : null;
@@ -2039,12 +2114,16 @@ export function MyWorkPage() {
 
   const focusBlockMutation = useMutation({
     mutationFn: async (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => {
-      const created = await client.notes.todos.create({
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
+      const originClient = clientForOrg(originSlug);
+      const created = await originClient.notes.todos.create({
         title: v.title,
         dueOn: v.dueOn,
         timeZone: viewerTz,
       });
-      return client.notes.todos.timeblock({
+      return originClient.notes.todos.timeblock({
         todoId: created.todoId,
         revision: created.revision,
         dueOn: v.dueOn,
@@ -2053,15 +2132,43 @@ export function MyWorkPage() {
         timeZone: viewerTz,
       });
     },
-    onSuccess: (_res, v) => {
+    onMutate: (v) => {
+      const originSlug = slug;
+      callMetaByVarRef.current.set(v, { originSlug });
+      const originEpoch = getCacheEpoch(queryClient);
+      return { originEpoch, originSlug };
+    },
+    onSuccess: (_res, v, ctx) => {
+      if (ctx && !isSameOrgSession(ctx.originEpoch, ctx.originSlug)) return;
       setTimeblockPrompt(null);
       toast(t('calendar.focusBlockSavedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
     },
-    onError: (err) => {
-      toast(errorMessage(err), 'error');
+    onError: (err, _v, ctx) => {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
+        toast(errorMessage(err), 'error');
+      }
     },
-    onSettled: refresh,
+    onSettled: (_data, _err, _v, ctx) => {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
+        refresh();
+      }
+    },
   });
+
+  const suggestFreeTimeForDay = (targetDay: string, durationMinutes: number): string => {
+    if (!calendarRange.days.includes(targetDay)) return '09:00';
+    const slot = findNextFreeTimeboxSlot(
+      [targetDay],
+      calendarItemsByDay,
+      calendarQuery.data?.hours,
+      vietnamHolidaysForDays([targetDay]),
+      durationMinutes,
+      targetDay,
+      Date.now(),
+      viewerTz,
+    );
+    return slot?.startTime ?? '09:00';
+  };
 
   const openTeamTaskFocusBlock = (item: MyWorkCalendarItem) => {
     const defaults = focusBlockDefaultsForTask(item);
@@ -2069,11 +2176,16 @@ export function MyWorkPage() {
     timeblockMutation.reset();
     untimeblockMutation.reset();
     focusBlockMutation.reset();
+    const itemStartMin = Number.isFinite(item.startMin) ? item.startMin : null;
+    const needsSmartTime = itemStartMin === null || itemStartMin <= 0 || itemStartMin >= 23 * 60 + 45;
+    const smartTime = needsSmartTime
+      ? suggestFreeTimeForDay(defaults.dueOn, defaults.durationMinutes)
+      : defaults.dueTime;
     setTimeblockPrompt({
       todo: null,
       title: defaults.title,
       dueOn: defaults.dueOn,
-      dueTime: defaults.dueTime,
+      dueTime: smartTime,
       durationMinutes: defaults.durationMinutes,
     });
   };
@@ -3170,8 +3282,14 @@ export function MyWorkPage() {
         )}
         {/* Handed over (#1674): the work is now the team's task, opened from here. */}
         {todo.status === 'handed_over' && todo.taskId && (
-          <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
-            <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: todo.taskId }}
+            data-testid="todo-handed-over"
+            className={cn('inline-flex min-w-0 max-w-full items-center gap-1 min-h-6 text-xs text-link hover:underline', PHONE_TARGET)}
+          >
+            <Badge variant="secondary">{t('handedOver')}</Badge>
+            <span className="truncate">{t('openTask')}</span>
           </Link>
         )}
         {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
@@ -3367,8 +3485,14 @@ export function MyWorkPage() {
               <DueChip todo={todo} showDue={false} showTimeblock={true} />
             )}
             {todo.status === 'handed_over' && todo.taskId && (
-              <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
-                <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+              <Link
+                to="/$slug/tasks/$id"
+                params={{ slug, id: todo.taskId }}
+                data-testid="todo-handed-over"
+                className={cn('inline-flex min-w-0 max-w-full items-center gap-1 min-h-6 text-xs text-link hover:underline', PHONE_TARGET)}
+              >
+                <Badge variant="secondary">{t('handedOver')}</Badge>
+                <span className="truncate">{t('openTask')}</span>
               </Link>
             )}
             {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
@@ -3816,7 +3940,13 @@ export function MyWorkPage() {
           : filtered.todos.length;
 
   return (
-    <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
+    <div
+      className={cn(
+        'space-y-3 px-4 pb-6 md:px-6',
+        writer && 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-6',
+      )}
+      data-testid="my-work-workspace"
+    >
       <MyWorkToolbar
         slug={slug}
         today={today}
@@ -3907,22 +4037,28 @@ export function MyWorkPage() {
         onOpenEditSmartFilter={openEditSmartFilterDialog}
         onTogglePinSmartFilter={togglePinSmartFilter}
       />
-      <MyWorkVyPlannerPanel
-        slug={slug}
-        open={vyOpen}
-        viewerTz={viewerTz}
-        triggerRef={vyTriggerRef}
-        onClose={() => setVyOpen(false)}
-      />
-      {writer && (
-        <MyWorkShutdownModal
-          slug={slug}
-          open={shutdownOpen}
-          onOpenChange={setShutdownOpen}
-          viewerTz={viewerTz}
-          weeklyStreak={weeklyStreak}
-          today={today}
-        />
+      {vyOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkVyPlannerPanel
+            slug={slug}
+            open={vyOpen}
+            viewerTz={viewerTz}
+            triggerRef={vyTriggerRef}
+            onClose={() => setVyOpen(false)}
+          />
+        </Suspense>
+      )}
+      {writer && shutdownOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkShutdownModal
+            slug={slug}
+            open={shutdownOpen}
+            onOpenChange={setShutdownOpen}
+            viewerTz={viewerTz}
+            weeklyStreak={weeklyStreak}
+            today={today}
+          />
+        </Suspense>
       )}
       <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">
@@ -3944,12 +4080,18 @@ export function MyWorkPage() {
                 <Link
                   to="/$slug/agents"
                   params={{ slug }}
-                  className="rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className={cn(
+                    'inline-flex min-w-0 max-w-full items-center min-h-6 rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    PHONE_TARGET,
+                  )}
                 >
-                  {t('openOrgChart')}
+                  <span className="truncate">{t('openOrgChart')}</span>
                 </Link>
               </AlertDescription>
             </Alert>
+          )}
+          {notesInstalled() && role !== 'viewer' && (
+            <MyOnboardingSopCard slug={slug} role={role} />
           )}
           {view === 'upcoming' && (
             <MyWorkDayStrip
@@ -4000,15 +4142,18 @@ export function MyWorkPage() {
             <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
           ) : view === 'calendar' ? (
             <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-calendar-view">
-              <MyWorkCalendarSyncBar
-                slug={slug}
-                connections={externalConnections}
-                feed={personalTodoFeed}
-                loading={syncStatusLoading}
-                writer={writer}
-                onOpenFeedDialog={() => setFeedDialogOpen(true)}
-              />
-              <MyWorkTimeboxCalendar
+              <Suspense fallback={null}>
+                <LazyMyWorkCalendarSyncBar
+                  slug={slug}
+                  connections={externalConnections}
+                  feed={personalTodoFeed}
+                  loading={syncStatusLoading}
+                  writer={writer}
+                  onOpenFeedDialog={() => setFeedDialogOpen(true)}
+                />
+              </Suspense>
+              <Suspense fallback={<ListSkeleton rows={4} />}>
+                <LazyMyWorkTimeboxCalendar
                 slug={slug}
                 locale={locale}
                 timeZone={viewerTz}
@@ -4027,6 +4172,7 @@ export function MyWorkPage() {
                 itemsByDay={calendarItemsByDay}
                 unscheduledTodos={unscheduledTodos}
                 teamTasks={filtered.tasks}
+                workingHours={calendarQuery.data?.hours}
                 writer={writer}
                 projectsActive={projectsActive}
                 timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || isListTransitioning}
@@ -4058,7 +4204,10 @@ export function MyWorkPage() {
                   if (isListTransitioning) return;
                   meetingPrepMutation.mutate(item);
                 }}
+                onOpenVyPlanner={() => setVyOpen(true)}
+                onNoFreeSlot={() => toast(t('calendar.noFreeSlotToast'), 'error')}
               />
+              </Suspense>
             </div>
           ) : view === 'upcoming' && upcoming ? (
             !upcomingHasAnyItems ? (
@@ -4660,8 +4809,13 @@ export function MyWorkPage() {
           {needsWork && effectiveListFilter === 'all' && work.data?.tasksTruncated && (
             <p className="text-xs text-subtle-foreground">
               {t('tasksTruncated')}{' '}
-              <Link to="/$slug/tasks" params={{ slug }} search={{ filter: 'mine' }} className="text-link underline">
-                {t('openTasks')}
+              <Link
+                to="/$slug/tasks"
+                params={{ slug }}
+                search={{ filter: 'mine' }}
+                className={cn('inline-flex min-w-0 max-w-full items-center min-h-6 text-link underline', PHONE_TARGET)}
+              >
+                <span className="truncate">{t('openTasks')}</span>
               </Link>
             </p>
           )}
@@ -4674,14 +4828,17 @@ export function MyWorkPage() {
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
         {showSplitCalendar && (
-          <MyWorkSplitCalendarRail
+          <Suspense fallback={<ListSkeleton rows={3} />}>
+            <LazyMyWorkSplitCalendarRail
             day={splitRailDay}
             today={today}
             dayHeading={dayBucketHeading(splitRailDay)}
             items={splitRailItems}
             unscheduledTodos={unscheduledTodos}
+            workingHours={calendarQuery.data?.hours}
+            timeZone={viewerTz}
             loading={calendarQuery.isPending}
-            transitioning={isListTransitioning}
+            transitioning={isListTransitioning || timeblockMutation.isPending || focusBlockMutation.isPending}
             error={calendarQuery.error}
             writer={writer}
             vyOpen={vyOpen}
@@ -4704,11 +4861,13 @@ export function MyWorkPage() {
               if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.reset();
               untimeblockMutation.reset();
+              const targetDay = todo.dueOn ?? splitRailDay;
+              const duration = todo.durationMinutes ?? 30;
               setTimeblockPrompt({
                 todo,
-                dueOn: todo.dueOn ?? splitRailDay,
-                dueTime: todo.dueTime ?? '09:00',
-                durationMinutes: todo.durationMinutes ?? 30,
+                dueOn: targetDay,
+                dueTime: todo.dueTime ?? suggestFreeTimeForDay(targetDay, duration),
+                durationMinutes: duration,
               });
             }}
             onQuickSchedule={(todo, targetDay) => {
@@ -4716,13 +4875,25 @@ export function MyWorkPage() {
               timeblockMutation.reset();
               untimeblockMutation.reset();
               focusBlockMutation.reset();
+              const duration = todo.durationMinutes ?? 30;
               setTimeblockPrompt({
                 todo,
                 dueOn: targetDay,
-                dueTime: todo.dueTime ?? '09:00',
-                durationMinutes: todo.durationMinutes ?? 30,
+                dueTime: todo.dueTime ?? suggestFreeTimeForDay(targetDay, duration),
+                durationMinutes: duration,
               });
             }}
+            onSmartSchedule={({ todo, dueOn, dueTime, durationMinutes }) => {
+              if (isListTransitioning || timeblockMutation.isPending || isOptimisticTodoId(todo.id)) return;
+              timeblockMutation.mutate({
+                todoId: todo.id,
+                revision: todo.revision,
+                dueOn,
+                dueTime,
+                durationMinutes,
+              });
+            }}
+            onNoFreeSlot={() => toast(t('calendar.noFreeSlotToast'), 'error')}
             onScheduleTeamTask={(item) => {
               if (isListTransitioning) return;
               openTeamTaskFocusBlock(item);
@@ -4734,52 +4905,64 @@ export function MyWorkPage() {
             creatingMeetingPrepId={creatingMeetingPrepId}
             onOpenVyPlanner={() => setVyOpen(true)}
           />
+          </Suspense>
         )}
       </div>
-      <MyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-      {focusSession && (
-        <MyWorkFocusBar
-          session={focusSession}
-          remainingSeconds={focusRemainingSeconds}
-          overlayOpen={focusOverlayOpen}
-          onOverlayOpenChange={setFocusOverlayOpen}
-          onToggleRunning={handleFocusToggleRunning}
-          onReset={handleFocusReset}
-          onSkipPhase={handleFocusSkipPhase}
-          onSelectFocusMinutes={handleFocusSelectMinutes}
-          onSelectBreakMode={handleFocusSelectBreak}
-          canCompleteTarget={canCompleteFocusTarget}
-          completePending={act.isPending}
-          onCompleteTarget={handleFocusCompleteTarget}
-          canSyncProjectTime={writer && projectsActive}
-          syncPending={focusSyncPending}
-          onToggleSyncProjectTime={handleFocusToggleSyncProjectTime}
-          onClose={handleFocusClose}
-        />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </Suspense>
       )}
-      <TodoDetailModal
-        todoId={editing}
-        lists={personalLists}
-        writer={writer}
-        onClose={() => {
-          setPendingOpenOptimisticId(null);
-          setEditing(null);
-        }}
-        onOpenTimeblock={(todo) => {
-          timeblockMutation.reset();
-          untimeblockMutation.reset();
-          setTimeblockPrompt({
-            todo,
-            dueOn: todo.dueOn ?? today,
-            dueTime: todo.dueTime ?? '09:00',
-            durationMinutes: todo.durationMinutes ?? 30,
-          });
-        }}
-        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
-        renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
-      />
+      {focusSession && (
+        <Suspense fallback={null}>
+          <LazyMyWorkFocusBar
+            session={focusSession}
+            remainingSeconds={focusRemainingSeconds}
+            overlayOpen={focusOverlayOpen}
+            onOverlayOpenChange={setFocusOverlayOpen}
+            onToggleRunning={handleFocusToggleRunning}
+            onReset={handleFocusReset}
+            onSkipPhase={handleFocusSkipPhase}
+            onSelectFocusMinutes={handleFocusSelectMinutes}
+            onSelectBreakMode={handleFocusSelectBreak}
+            canCompleteTarget={canCompleteFocusTarget}
+            completePending={act.isPending}
+            onCompleteTarget={handleFocusCompleteTarget}
+            canSyncProjectTime={writer && projectsActive}
+            syncPending={focusSyncPending}
+            onToggleSyncProjectTime={handleFocusToggleSyncProjectTime}
+            onClose={handleFocusClose}
+          />
+        </Suspense>
+      )}
+      {editing !== null && (
+        <Suspense fallback={null}>
+          <LazyTodoDetailModal
+            todoId={editing}
+            lists={personalLists}
+            writer={writer}
+            onClose={() => {
+              setPendingOpenOptimisticId(null);
+              setEditing(null);
+            }}
+            onOpenTimeblock={(todo) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: todo.dueOn ?? today,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+            renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
+          />
+        </Suspense>
+      )}
       {smartFilterDialog && (
-        <MyWorkSmartFilterDialog
+        <Suspense fallback={null}>
+          <LazyMyWorkSmartFilterDialog
           key={smartFilterDialog.mode === 'edit' ? `${smartFilterDialog.filter.id}:${smartFilterDialog.filter.revision}` : 'create'}
           open
           mode={smartFilterDialog.mode}
@@ -4820,6 +5003,7 @@ export function MyWorkPage() {
               : undefined
           }
         />
+        </Suspense>
       )}
       {writer && listDialog && (
         <ListEditDialog
@@ -4876,14 +5060,17 @@ export function MyWorkPage() {
         onCreateFocusBlock={(v) => !isListTransitioning && focusBlockMutation.mutate(v)}
         onClear={(v) => !isListTransitioning && untimeblockMutation.mutate(v)}
       />
-      {writer && (
-        <TodoFeedDialog
-          open={feedDialogOpen}
-          onOpenChange={setFeedDialogOpen}
-        />
+      {writer && feedDialogOpen && (
+        <Suspense fallback={null}>
+          <LazyTodoFeedDialog
+            open={feedDialogOpen}
+            onOpenChange={setFeedDialogOpen}
+          />
+        </Suspense>
       )}
-      {writer && (
-        <NoteImportDialog
+      {writer && importOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteImportDialog
           mode="todoist"
           open={importOpen}
           onOpenChange={setImportOpen}
@@ -4901,6 +5088,18 @@ export function MyWorkPage() {
               setListFilter('all');
             }
             if (result.todoIds[0]) setSelected(result.todoIds[0]);
+          }}
+        />
+        </Suspense>
+      )}
+      {writer && (
+        <TeamworkMobileQuickBar
+          orgSlug={slug}
+          lists={personalLists}
+          listId={activeList ? activeList.id : null}
+          timeZoneOverride={viewerTz}
+          onCreated={() => {
+            refresh();
           }}
         />
       )}

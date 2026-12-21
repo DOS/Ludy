@@ -326,7 +326,7 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
       expect(liveChunk).toMatchObject({ offsetMs: 15_000, durationMs: 15_000 });
       expect(mainChunk).toMatchObject({ offsetMs: 15_000 });
 
-      // Pause again and stop while paused -> main pre-pause audio flushes cleanly without a trailing live chunk.
+      // Pause again and stop while paused -> both main and final buffered live pre-pause audio flush cleanly with frozen active offsetMs.
       onPause();
       vi.advanceTimersByTime(20_000);
       const countBeforeStop = workerChunks.length;
@@ -335,7 +335,8 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
       const newChunks = workerChunks.slice(countBeforeStop);
       expect(newChunks.filter((c) => c.kind === 'main')).toHaveLength(1);
       expect(newChunks.find((c) => c.kind === 'main')?.offsetMs).toBe(15_000);
-      expect(newChunks.some((c) => c.kind === 'live')).toBe(false);
+      expect(newChunks.filter((c) => c.kind === 'live')).toHaveLength(1);
+      expect(newChunks.find((c) => c.kind === 'live')?.offsetMs).toBe(15_000);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
