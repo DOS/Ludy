@@ -1,0 +1,1305 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 39C Slice 2 PG17 DB integration tests (#10856, docs/plan/payroll.md section 40):
+// 1. Zero-migration CRM + Finance 131 read-only attribution (`crm.sales_order.commission_facts`,
+//    `crm.sales_target.progress`, `finance.sales_order.settlement`), quota attainment tiers,
+//    idempotent `hr.commission.statement.generate`, and seamless `apps_off` fallback
+//    (`confirmed_order` when Finance is off, `manual_batch` when CRM is off).
+// 2. Human-approved clawbacks (`hr.commission.clawback.scan`, `hr.commission.clawback.create`),
+//    anti-self-approval, VN Labor Code Art. 102 zero-VND net floor + `carryoverClawbackVnd`.
+// 3. Single-shot idempotent draft payroll sync (`hr.commission.sync_payroll`) into PIT-taxable /
+//    outside-BHXH `kpiCommission`, frozen-run refusal (`409 HR_RUN_NOT_DRAFT`), manual override
+//    refusal (`409 HR_COMMISSION_PAYROLL_NOT_SYNCED`), and zero `department-cost` double counting.
+// 4. Formula-safe XLSX export (`hr.commission.export_xlsx`): zero formula cells, neutralized
+//    `=HYPERLINK`/`+cmd`/`-SUM`/`@SUM`/`\t=1+1`, zero salary columns, zero raw VND/PII in
+//    `ludy_kernel.audit_event`, and L1 dept manager / rep / viewer `403`.
+// 5. Ly 3 deterministic `llmCost: 0` checks + optional metered brief (`generateHrCommissionBrief`):
+//    AI-off VI/EN parity, kill-switch & budget fallback, metered pseudonymized `E1..En`/`O1..On`
+//    path outside DB trx, L1 dept manager strict scoping (zero other-dept/salary data), viewer `403`.
+// 6. Content-free Vy watches (`hr.action_feed`, `llmCost: 0`): `commission-pending-approval` &
+//    `commission-clawback-review` scoped to owner/admin vs L1 dept manager (own dept, zero payroll
+//    watches) vs viewer (empty), plus Stage 37 content-free `hr.approval_waiting` notifications.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AI_FEATURES,
+  AiBudgetExhaustedError,
+  askCommissionBrief,
+  metered,
+  type AiMeter,
+} from '@ludy/agent';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  ORDER_SOURCE_KIND,
+  type HrActionFeedResult,
+  type HrCommissionClawbackCreateResult,
+  type HrCommissionClawbackScanResult,
+  type HrCommissionExportXlsxResult,
+  type HrCommissionPlanActionResult,
+  type HrCommissionStatementActionResult,
+  type HrCommissionStatementGenerateResult,
+  type HrCommissionStatementPreviewResult,
+  type HrCommissionSyncPayrollResult,
+  type HrDepartmentCostResult,
+  type HrDepartmentWritten,
+  type HrRunSheet,
+  type HrRunWritten,
+  type HrWritten,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+} from '@ludy/kernel-runtime';
+import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import {
+  hrCommands,
+  hrQueries,
+  inspectSalesCommissionWorkbook,
+  type HrCommissionBriefSourceData,
+} from '@ludy/mod-hr';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  generateHrCommissionBrief,
+  hrCommissionAi,
+  type HrCommissionBriefPorts,
+} from '../src/hr-commission-ai.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX, Ly & Vy (#10856)', () => {
+  const dbName = `ludy_test_hr39c2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let rt: Runtime;
+  let workerRt: Runtime;
+  const root = parseVaultKey(randomBytes(32).toString('base64'));
+  const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+
+  const asSystem = { type: 'system' as const, component: 'hr-notifications' };
+
+  async function setupOrg() {
+    const tag = randomUUID().slice(0, 8);
+    const db = createDb(appPool);
+    const person = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr39c2',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr39c2.test`,
+        name,
+      });
+
+    const owner = await person('owner', 'Chu Doanh Nghiep 39C2');
+    const admin = await person('admin', 'Quan Tri Nhan Su 39C2');
+    const deptMgrA = await person('deptmgra', 'Truong Phong Sales Nam');
+    const deptMgrB = await person('deptmgrb', 'Truong Phong Sales Bac');
+    const repA = await person('repa', 'Nguyen Van Sales Nam Bi Mat');
+    const repB = await person('repb', 'Tran Thi Sales Bac Bi Mat');
+    const unlinkedRep = await person('unlinked', 'Nhan Su Chua Lien Ket');
+    const viewer = await person('viewer', 'Nguoi Xem 39C2');
+
+    const { orgId } = await createOrg(rt, asUser(owner), `Cty Stage 39C-2 ${tag}`);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'),
+              ($1, $3, 'member'),
+              ($1, $4, 'member'),
+              ($1, $5, 'member'),
+              ($1, $6, 'member'),
+              ($1, $7, 'member'),
+              ($1, $8, 'viewer')`,
+      [orgId, admin, deptMgrA, deptMgrB, repA, repB, unlinkedRep, viewer],
+    );
+
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    await rt.execute('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
+    const openStageId = (
+      await adminPool.query<{ id: string }>(
+        "SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'open' LIMIT 1",
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const exec = <O>(
+      userId: string,
+      name: string,
+      input: unknown,
+      actor: ReturnType<typeof asUser> = asUser(userId),
+    ) => rt.execute<O>(name, input, { actor, orgId, idempotencyKey: randomUUID() });
+    const query = <O>(userId: string, name: string, input: unknown = {}) =>
+      rt.query<O>(name, input, { actor: asUser(userId), orgId });
+
+    const deptA = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Kinh doanh Mien Nam',
+      code: 'KD-MN',
+      payFunction: 'sales',
+    });
+    const deptB = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Kinh doanh Mien Bac',
+      code: 'KD-MB',
+      payFunction: 'sales',
+    });
+
+    await exec(owner, 'hr.department.set_manager', {
+      departmentId: deptA.departmentId,
+      managerUserId: deptMgrA,
+    });
+    await exec(owner, 'hr.department.set_manager', {
+      departmentId: deptB.departmentId,
+      managerUserId: deptMgrB,
+    });
+
+    const empA = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Nguyen Van Sales Nam Bi Mat',
+      departmentId: deptA.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    const empAId = empA.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empAId, userId: repA });
+
+    const empB = await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
+      displayName: 'Tran Thi Sales Bac Bi Mat',
+      departmentId: deptB.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '14000000',
+        region: 'I',
+      },
+    });
+    const empBId = empB.employeeId as string;
+    await exec(owner, 'hr.payroll.employee.link_member', { employeeId: empBId, userId: repB });
+
+    let seq = 0;
+    const createCustomer = async (name: string) => {
+      const id = randomUUID();
+      await adminPool.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', $3)",
+        [orgId, id, name],
+      );
+      return id;
+    };
+
+    const createSalesOrder = async (opts: {
+      buyerPartyId: string;
+      buyerName: string;
+      ownerUserId: string;
+      orderDate: string;
+      subtotalVnd: string;
+      vatVnd?: string;
+      status?: 'confirmed' | 'cancelled';
+      number?: string;
+    }) => {
+      seq += 1;
+      const dealId = randomUUID();
+      const quoteId = randomUUID();
+      const orderId = randomUUID();
+      const vat = opts.vatVnd ?? '0';
+      const total = money(opts.subtotalVnd).plus(money(vat)).toFixed(0);
+      const orderNumber = opts.number ?? `DH-39C2-${String(seq).padStart(4, '0')}`;
+      await adminPool.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, owner_user_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'A', $6, $7)`,
+        [orgId, dealId, opts.buyerPartyId, `Deal ${orderNumber}`, openStageId, opts.ownerUserId, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', $6, now() - interval '10 days', 'link', $7, $8, $9, $10)`,
+        [
+          orgId,
+          quoteId,
+          dealId,
+          opts.buyerPartyId,
+          owner,
+          `BG-${orderNumber}`,
+          entityId,
+          opts.subtotalVnd,
+          vat,
+          total,
+        ],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, status, buyer_name, subtotal, vat_amount, total, created_by, confirmed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, now() - interval '5 days')`,
+        [
+          orgId,
+          orderId,
+          quoteId,
+          dealId,
+          opts.buyerPartyId,
+          entityId,
+          orderNumber,
+          opts.orderDate,
+          opts.status ?? 'confirmed',
+          opts.buyerName,
+          opts.subtotalVnd,
+          vat,
+          total,
+          owner,
+        ],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, quantity, unit_price, vat_rate, amount, vat_amount)
+         VALUES ($1, $2, $3, 1, 'item', 'San pham B2B', 1, $4, '0%', $4, $5)`,
+        [orgId, randomUUID(), orderId, opts.subtotalVnd, vat],
+      );
+      return { orderId, dealId, orderNumber };
+    };
+
+    const recordSaleInvoice131 = async (opts: {
+      customerPartyId: string;
+      orderId: string;
+      invoiceNumber: string;
+      date: string;
+      totalVnd: string;
+    }) => {
+      const docId = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', $4, $5::date, 'VND', $6, 0, $6, 'sale', $7)`,
+        [orgId, docId, opts.customerPartyId, opts.invoiceNumber, opts.date, opts.totalVnd, entityId],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account, source_kind, source_id, source_line_no)
+         VALUES ($1, $2, 1, 'San pham B2B', $3, '511', $4, $5, 1)`,
+        [orgId, docId, opts.totalVnd, ORDER_SOURCE_KIND, opts.orderId],
+      );
+      const entryId = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3::date, 'ban hang 131', 'finance.purchase_document', $4, $5)`,
+        [orgId, entryId, opts.date, docId, entityId],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', $3, 0, $4, $5), ($1, $2, 2, '511', 0, $3, NULL, $5)`,
+        [orgId, entryId, opts.totalVnd, opts.customerPartyId, entityId],
+      );
+    };
+
+    const recordReceipt131 = async (opts: {
+      customerPartyId: string;
+      date: string;
+      amountVnd: string;
+    }) => {
+      const entryId = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3::date, 'thu tien 131', 'finance.journal_voucher', $4, $5)`,
+        [orgId, entryId, opts.date, randomUUID(), entityId],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '112', $3, 0, NULL, $5), ($1, $2, 2, '131', 0, $3, $4, $5)`,
+        [orgId, entryId, opts.amountVnd, opts.customerPartyId, entityId],
+      );
+    };
+
+    return {
+      orgId,
+      entityId,
+      owner,
+      admin,
+      deptMgrA,
+      deptMgrB,
+      repA,
+      repB,
+      unlinkedRep,
+      viewer,
+      deptA,
+      deptB,
+      empAId,
+      empBId,
+      exec,
+      query,
+      createCustomer,
+      createSalesOrder,
+      recordSaleInvoice131,
+      recordReceipt131,
+    };
+  }
+
+  function buildBriefPorts(orgId: string, userId: string): HrCommissionBriefPorts {
+    const actor = asUser(userId);
+    return {
+      read: (input) =>
+        rt.query<HrCommissionBriefSourceData>('hr.commission.brief.read', input, {
+          actor,
+          orgId,
+        }),
+      isAiStopped: async () =>
+        (
+          await rt.query<{ aiStopped: boolean }>('hr.commission.brief.ai_status', {}, {
+            actor,
+            orgId,
+          })
+        ).aiStopped,
+      record: (input) =>
+        rt.execute('hr.commission.brief.audit', input, {
+          actor,
+          orgId,
+          idempotencyKey: randomUUID(),
+        }),
+    };
+  }
+
+  beforeAll(async () => {
+    const rootPool = new pg.Client({ connectionString: ADMIN as string });
+    await rootPool.connect();
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+
+    const rtOpts = {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required' as const,
+    };
+    rt = new Runtime(createDb(appPool), rtOpts).register({
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...hrCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries,
+        ...financeQueries,
+        ...hrQueries,
+      ],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...hrCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries,
+        ...financeQueries,
+        ...hrQueries,
+      ],
+    });
+  }, 420_000);
+
+  afterAll(async () => {
+    await Promise.all([adminPool?.end(), appPool?.end(), workerPool?.end()]);
+    if (!ADMIN) return;
+    const rootPool = new pg.Client({ connectionString: ADMIN as string });
+    await rootPool.connect();
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
+  });
+
+  it('attributes live CRM orders + sales targets + Finance 131 settlements idempotently and falls back cleanly under apps_off', async () => {
+    const o = await setupOrg();
+
+    // Upsert a quota_attainment plan on collected_131 trigger (0..100% -> 4%, >=100% -> 6%).
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Chinh sach doanh so KPI',
+      presetKind: 'quota_attainment',
+      recognitionBasis: 'collected_131',
+      revenueBasis: 'subtotal_ex_vat',
+      tiers: [
+        { minAttainmentPct: '0', maxAttainmentPct: '100', ratePct: '4' },
+        { minAttainmentPct: '100', maxAttainmentPct: null, ratePct: '6' },
+      ],
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Monthly CRM sales target for repA: 100,000,000 VND.
+    await o.exec(o.owner, 'crm.sales_target.upsert', {
+      periodKind: 'month',
+      periodStart: '2026-10-01',
+      scopeKind: 'member',
+      userId: o.repA,
+      targetAmount: '100000000',
+    });
+
+    const custPaid = await o.createCustomer('Cong ty Da Thu 131');
+    const custUnpaid = await o.createCustomer('Cong ty Chua Thu 131');
+    const custUnmapped = await o.createCustomer('Cong ty Chua Lien Ket');
+
+    // Order 1: 120M VND, invoiced & fully paid on 131 -> eligible (120% attainment => 6% = 7,200,000).
+    const orderPaid = await o.createSalesOrder({
+      buyerPartyId: custPaid,
+      buyerName: 'Khach Hang Bi Mat A',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-05',
+      subtotalVnd: '120000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custPaid,
+      orderId: orderPaid.orderId,
+      invoiceNumber: '0000101',
+      date: '2026-10-06',
+      totalVnd: '120000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: custPaid,
+      date: '2026-10-08',
+      amountVnd: '120000000',
+    });
+
+    // Order 2: 50M VND, invoiced on 131 but unpaid -> ineligible under collected_131.
+    const orderUnpaid = await o.createSalesOrder({
+      buyerPartyId: custUnpaid,
+      buyerName: 'Khach Hang Bi Mat B',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-10',
+      subtotalVnd: '50000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: custUnpaid,
+      orderId: orderUnpaid.orderId,
+      invoiceNumber: '0000102',
+      date: '2026-10-11',
+      totalVnd: '50000000',
+    });
+
+    // Order 3: 40M VND owned by unlinked member -> skippedUnmapped.
+    await o.createSalesOrder({
+      buyerPartyId: custUnmapped,
+      buyerName: 'Khach Hang Bi Mat C',
+      ownerUserId: o.unlinkedRep,
+      orderDate: '2026-10-12',
+      subtotalVnd: '40000000',
+    });
+
+    // Preview live attribution (CRM + Finance 131 + Sales Targets).
+    const preview = await o.query<HrCommissionStatementPreviewResult>(
+      o.owner,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-10' },
+    );
+    expect(preview.crmUnavailable).toBe(false);
+    expect(preview.financeUnavailable).toBe(false);
+    expect(preview.quotaLoaded).toBe(true);
+    expect(preview.fallbackMode).toBe('live');
+    expect(preview.eligibleCount).toBe(1);
+    expect(preview.totalProjectedCommissionVnd).toBe('7200000');
+    // Zero buyer PII leaked in preview output.
+    expect(JSON.stringify(preview)).not.toContain('Khach Hang Bi Mat');
+
+    const paidCandidate = preview.lines.find((c) => c.sourceOrderId === orderPaid.orderId)!;
+    expect(paidCandidate).toMatchObject({
+      eligible: true,
+      settlementState: 'paid',
+      employeeId: o.empAId,
+      quotaTargetVnd: '100000000',
+      quotaAttainmentPct: '120.00',
+      commissionAmountVnd: '7200000',
+    });
+    expect(money(paidCandidate.effectiveRatePct).eq(money('6'))).toBe(true);
+
+    const unpaidCandidate = preview.lines.find((c) => c.sourceOrderId === orderUnpaid.orderId)!;
+    expect(unpaidCandidate.eligible).toBe(false);
+    expect(unpaidCandidate.skipReason).toBe('unpaid_131');
+
+    // Generate draft statements: creates 1 line; second run is 100% idempotent.
+    const gen1 = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10' },
+    );
+    expect(gen1.createdCount).toBe(1);
+    expect(gen1.skippedDuplicateCount).toBe(0);
+    expect(gen1.skippedUnmappedCount).toBe(1);
+    expect(gen1.skippedIneligibleCount).toBe(1);
+    expect(gen1.totalCreatedCommissionVnd).toBe('7200000');
+
+    const gen2 = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10' },
+    );
+    expect(gen2.createdCount).toBe(0);
+    expect(gen2.skippedDuplicateCount).toBe(1);
+    expect(gen2.totalCreatedCommissionVnd).toBe('0');
+
+    // Disable Finance in apps_off -> preview suggests confirmed_order fallback, override generates Order 2.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance']::text[] WHERE org_id = $1`,
+      [o.orgId],
+    );
+    const finOffPreview = await o.query<HrCommissionStatementPreviewResult>(
+      o.owner,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-10' },
+    );
+    expect(finOffPreview.crmUnavailable).toBe(false);
+    expect(finOffPreview.financeUnavailable).toBe(true);
+    expect(finOffPreview.fallbackMode).toBe('confirmed_order_only');
+    expect(finOffPreview.fallbackSuggestions).toContain('confirmed_order');
+
+    const genConfirmed = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10', recognitionBasisOverride: 'confirmed_order' },
+    );
+    expect(genConfirmed.financeUnavailable).toBe(true);
+    expect(genConfirmed.createdCount).toBe(1); // Order 2 attributed; Order 1 skipped as duplicate
+    expect(genConfirmed.skippedDuplicateCount).toBe(1);
+
+    // Disable CRM in apps_off -> preview falls back to manual_batch_only & manual_batch works 100%.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm', 'finance']::text[] WHERE org_id = $1`,
+      [o.orgId],
+    );
+    const crmOffPreview = await o.query<HrCommissionStatementPreviewResult>(
+      o.owner,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-10' },
+    );
+    expect(crmOffPreview.crmUnavailable).toBe(true);
+    expect(crmOffPreview.fallbackMode).toBe('manual_batch_only');
+    expect(crmOffPreview.fallbackSuggestions).toContain('manual_batch');
+    expect(crmOffPreview.lines).toEqual([]);
+
+    const manualLine = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o.empBId,
+        grossRevenueVnd: '25000000',
+        note: 'Manual fallback when CRM/Finance are off',
+      },
+    );
+    expect(manualLine.status).toBe('draft');
+
+    // Re-enable apps for cleanliness.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`,
+      [o.orgId],
+    );
+  });
+
+  it('scans and creates human-approved clawbacks, enforces Art. 102 zero floor + carryover, and syncs draft payroll idempotently into PIT-taxable outside-BHXH kpiCommission', async () => {
+    const o = await setupOrg();
+
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Hoa hong thu tien 5%',
+      presetKind: 'flat_rate',
+      recognitionBasis: 'collected_131',
+      revenueBasis: 'subtotal_ex_vat',
+      flatRatePct: '5',
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    const cust = await o.createCustomer('Cong ty Hoan Tru');
+    const order1 = await o.createSalesOrder({
+      buyerPartyId: cust,
+      buyerName: 'Cong ty Hoan Tru',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-04',
+      subtotalVnd: '100000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: cust,
+      orderId: order1.orderId,
+      invoiceNumber: '0000201',
+      date: '2026-10-05',
+      totalVnd: '100000000',
+    });
+    await o.recordReceipt131({
+      customerPartyId: cust,
+      date: '2026-10-06',
+      amountVnd: '100000000',
+    });
+
+    // Generate & approve 2026-10 commission (5,000,000 VND).
+    const gen = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10' },
+    );
+    expect(gen.createdCount).toBe(1);
+    const octLineId = gen.createdLineIds[0]!;
+
+    // Anti-self-approval: owner created the line, so admin approves it.
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.approve', { lineId: octLineId }),
+    ).rejects.toMatchObject({ status: 403 });
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: octLineId });
+
+    // Open and approve 2026-09 payroll run so it is frozen -> sync MUST refuse with 409 HR_RUN_NOT_DRAFT.
+    const savedRuleStatuses = PAYROLL_RULES.map((row) => row.status);
+    try {
+      for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
+      const sepRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-09' });
+      const sepSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+        runId: sepRun.runId,
+      });
+      await o.exec(o.owner, 'hr.payroll.run.approve', {
+        runId: sepRun.runId,
+        fingerprint: sepSheet.fingerprint,
+        acceptFlags: true,
+      });
+
+      await expect(
+        o.exec(o.owner, 'hr.commission.sync_payroll', {
+          periodMonth: '2026-09',
+          runId: sepRun.runId,
+        }),
+      ).rejects.toMatchObject({ status: 409, code: 'HR_RUN_NOT_DRAFT' });
+    } finally {
+      PAYROLL_RULES.forEach((row, idx) => {
+        (row as { status: string }).status = savedRuleStatuses[idx]!;
+      });
+    }
+
+    // Open 2026-10 draft run and capture baseline payroll figures for empA.
+    const octRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const baseSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: octRun.runId,
+    });
+    const baseLineA = baseSheet.lines.find((l) => l.employeeId === o.empAId)!;
+    const baseGross = money(baseLineA.figures!.gross);
+    const baseBhxh = money(baseLineA.figures!.employeeInsurance);
+    const baseTaxable = money(baseLineA.figures!.taxableIncome);
+    const basePit = money(baseLineA.figures!.pit);
+
+    // Sync 2026-10 approved commission into draft payroll -> PIT-taxable, outside-BHXH kpiCommission.
+    const sync1 = await o.exec<HrCommissionSyncPayrollResult>(
+      o.owner,
+      'hr.commission.sync_payroll',
+      { periodMonth: '2026-10', runId: octRun.runId },
+    );
+    expect(sync1).toMatchObject({
+      runId: octRun.runId,
+      periodMonth: '2026-10',
+      syncedLineCount: 1,
+      alreadySyncedCount: 0,
+      updatedEmployeeCount: 1,
+      totalGrossCommissionVnd: '5000000',
+      totalClawbackVnd: '0',
+      totalPayableCommissionVnd: '5000000',
+      totalCarryoverClawbackVnd: '0',
+      art102FlooredEmployees: [],
+    });
+
+    const sheetAfter1 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: octRun.runId,
+    });
+    const lineAfter1 = sheetAfter1.lines.find((l) => l.employeeId === o.empAId)!;
+    expect(lineAfter1.inputs.kpiCommission).toBe('5000000');
+    expect(lineAfter1.inputs.kpiCommissionFromEntries).toBe(true);
+    // Gross increases by exact 5,000,000; BHXH is UNCHANGED; taxableIncome & PIT increase.
+    expect(money(lineAfter1.figures!.gross).minus(baseGross).toFixed(0)).toBe('5000000');
+    expect(money(lineAfter1.figures!.employeeInsurance).eq(baseBhxh)).toBe(true);
+    expect(money(lineAfter1.figures!.taxableIncome).gt(baseTaxable)).toBe(true);
+    expect(money(lineAfter1.figures!.pit).gt(basePit)).toBe(true);
+
+    // Repeat sync is 100% idempotent (0 double-sync).
+    const sync2 = await o.exec<HrCommissionSyncPayrollResult>(
+      o.owner,
+      'hr.commission.sync_payroll',
+      { periodMonth: '2026-10', runId: octRun.runId },
+    );
+    expect(sync2.syncedLineCount).toBe(0);
+    expect(sync2.alreadySyncedCount).toBe(1);
+    const sheetAfter2 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: octRun.runId,
+    });
+    expect(sheetAfter2.lines.find((l) => l.employeeId === o.empAId)!.inputs.kpiCommission).toBe(
+      '5000000',
+    );
+
+    // Department cost summary does not double count synced commission.
+    const deptCost = await o.query<HrDepartmentCostResult>(
+      o.owner,
+      'hr.payroll.department_cost.summary',
+      { fromMonth: '2026-10', toMonth: '2026-10', includeDraftRuns: true },
+    );
+    const salesDeptCost = deptCost.departments.find((d) => d.departmentId === o.deptA.departmentId)!;
+    expect(salesDeptCost).toBeDefined();
+    expect(money(salesDeptCost.grossPay).eq(money(lineAfter1.figures!.gross))).toBe(true);
+
+    // Now cancel Order 1 in CRM -> scan detects clawback candidate for 5,000,000 VND.
+    await adminPool.query(
+      `UPDATE ludy_crm.sales_order SET status = 'cancelled' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, order1.orderId],
+    );
+    const scan = await o.query<HrCommissionClawbackScanResult>(
+      o.owner,
+      'hr.commission.clawback.scan',
+      { periodMonth: '2026-11', lookbackMonths: 6 },
+    );
+    expect(scan.crmUnavailable).toBe(false);
+    expect(scan.candidates).toHaveLength(1);
+    expect(scan.candidates[0]).toMatchObject({
+      sourceLineId: octLineId,
+      sourceOrderId: order1.orderId,
+      reason: 'order_cancelled',
+      suggestedClawbackAmountVnd: '-5000000',
+      hasExistingClawback: false,
+    });
+
+    // Create 2026-11 manual commission of 2,000,000 VND (5% of 40M) + clawback of -5,000,000 VND -> Art. 102 floor!
+    const novComm = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        grossRevenueVnd: '40000000',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: novComm.lineId });
+
+    const cbCreate = await o.exec<HrCommissionClawbackCreateResult>(
+      o.owner,
+      'hr.commission.clawback.create',
+      {
+        periodMonth: '2026-11',
+        items: [{ sourceLineId: octLineId, refundRatioPct: '100', note: 'Khach huy don hang' }],
+      },
+    );
+    expect(cbCreate.createdCount).toBe(1);
+    expect(cbCreate.totalClawbackVnd).toBe('-5000000');
+
+    // Duplicate clawback creation is idempotently skipped.
+    const cbCreateDup = await o.exec<HrCommissionClawbackCreateResult>(
+      o.owner,
+      'hr.commission.clawback.create',
+      {
+        periodMonth: '2026-11',
+        items: [{ sourceLineId: octLineId, refundRatioPct: '100' }],
+      },
+    );
+    expect(cbCreateDup.createdCount).toBe(0);
+    expect(cbCreateDup.skippedDuplicateCount).toBe(1);
+
+    // Human-approved clawback: creator (owner) cannot self-approve; admin approves.
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.approve', { lineId: cbCreate.createdLineIds[0]! }),
+    ).rejects.toMatchObject({ status: 403 });
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: cbCreate.createdLineIds[0]! });
+
+    // Sync 2026-11 draft payroll -> VN Labor Code Art. 102 floors payable commission at 0 VND with 3,000,000 carryover.
+    const novRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
+    const novSync = await o.exec<HrCommissionSyncPayrollResult>(
+      o.owner,
+      'hr.commission.sync_payroll',
+      { periodMonth: '2026-11', runId: novRun.runId },
+    );
+    expect(novSync.totalGrossCommissionVnd).toBe('2000000');
+    expect(novSync.totalClawbackVnd).toBe('5000000');
+    expect(novSync.totalPayableCommissionVnd).toBe('0');
+    expect(novSync.totalCarryoverClawbackVnd).toBe('3000000');
+    expect(novSync.art102FlooredEmployees).toEqual([
+      {
+        employeeId: o.empAId,
+        rawNetVnd: '-3000000',
+        payableCommissionVnd: '0',
+        carryoverClawbackVnd: '3000000',
+      },
+    ]);
+
+    const novSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: novRun.runId,
+    });
+    expect(novSheet.lines.find((l) => l.employeeId === o.empAId)!.inputs.kpiCommission).toBe('0');
+
+    // Manual kpiCommission override protection: refuse sync with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED.
+    const decComm = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: o.empAId,
+        grossRevenueVnd: '20000000',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: decComm.lineId });
+
+    const decRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-12' });
+    const decSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: decRun.runId,
+    });
+    const decLineA = decSheet.lines.find((l) => l.employeeId === o.empAId)!;
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: decLineA.lineId,
+      inputs: { kpiCommission: '999000' },
+    });
+
+    await expect(
+      o.exec(o.owner, 'hr.commission.sync_payroll', {
+        periodMonth: '2026-12',
+        runId: decRun.runId,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_PAYROLL_NOT_SYNCED' });
+  });
+
+  it('exports formula-safe XLSX with zero formula cells, zero salary columns, zero PII/VND in audit_event, and strict RBAC', async () => {
+    const o = await setupOrg();
+
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: '=HYPERLINK("https://evil.test","Click")',
+      presetKind: 'flat_rate',
+      recognitionBasis: 'collected_131',
+      revenueBasis: 'subtotal_ex_vat',
+      flatRatePct: '5',
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o.empAId,
+        sourceOrderNumber: '+cmd|\' /C calc\'!A0',
+        grossRevenueVnd: '60000000',
+        note: '\t=SUM(A1:A5) ghi chu doc hai',
+      },
+    );
+
+    // L1 dept manager, sales rep, and viewer MUST get 403.
+    for (const userId of [o.deptMgrA, o.repA, o.viewer]) {
+      await expect(
+        o.exec(userId, 'hr.commission.export_xlsx', { periodMonth: '2026-10', lang: 'vi' }),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+
+    const exported = await o.exec<HrCommissionExportXlsxResult>(
+      o.owner,
+      'hr.commission.export_xlsx',
+      { periodMonth: '2026-10', lang: 'vi' },
+    );
+    expect(exported.mimeType).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(exported.lineCount).toBe(1);
+    expect(exported.employeeCount).toBe(1);
+    expect(exported.payableCommissionVnd).toBe('3000000');
+
+    const inspection = await inspectSalesCommissionWorkbook(Buffer.from(exported.base64, 'base64'));
+    expect(inspection.sheetNames).toHaveLength(3);
+    expect(inspection.formulaCells).toBe(0);
+    for (const s of inspection.stringValues) {
+      expect(s).not.toMatch(/^(?:[\s\p{C}]*[=+\-@]|[\t\r\n])/u);
+    }
+    expect(inspection.stringValues).toContain('\'=HYPERLINK("https://evil.test","Click")');
+    expect(inspection.stringValues).toContain('\'+cmd|\' /C calc\'!A0');
+    expect(inspection.stringValues).toContain('\'\t=SUM(A1:A5) ghi chu doc hai');
+
+    // Audit event must carry ZERO raw VND amounts or employee names.
+    const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.commission.export_xlsx'`,
+      [o.orgId],
+    );
+    expect(auditRows).toHaveLength(1);
+    const auditJson = JSON.stringify(auditRows[0]!.detail);
+    expect(auditJson).not.toContain('3000000');
+    expect(auditJson).not.toContain('60000000');
+    expect(auditJson).not.toContain('Nguyen Van Sales Nam Bi Mat');
+  });
+
+  it('runs Ly 3 deterministic checks and metered hr.commission_brief outside DB trx with AI-off parity, kill-switch, budget fallback, and L1 department isolation', async () => {
+    expect(AI_FEATURES['hr.commission_brief']).toBe('hr');
+    const o = await setupOrg();
+
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Hoa hong don xac nhan 5%',
+      presetKind: 'flat_rate',
+      recognitionBasis: 'confirmed_order',
+      revenueBasis: 'subtotal_ex_vat',
+      flatRatePct: '5',
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Create 1 draft commission in Dept A (Finance 131 invoiced but UNPAID -> unpaid risk) and 1 in Dept B.
+    const cust = await o.createCustomer('Khach Hang Bi Mat Brief');
+    const orderUnpaid = await o.createSalesOrder({
+      buyerPartyId: cust,
+      buyerName: 'Khach Hang Bi Mat Brief',
+      ownerUserId: o.repA,
+      orderDate: '2026-10-08',
+      subtotalVnd: '80000000',
+    });
+    await o.recordSaleInvoice131({
+      customerPartyId: cust,
+      orderId: orderUnpaid.orderId,
+      invoiceNumber: '0000301',
+      date: '2026-10-09',
+      totalVnd: '80000000',
+    });
+    const briefGen = await o.exec<HrCommissionStatementGenerateResult>(
+      o.owner,
+      'hr.commission.statement.generate',
+      { periodMonth: '2026-10' },
+    );
+    expect(briefGen.createdCount).toBe(1);
+
+    await o.exec(o.owner, 'hr.commission.statement.create_manual', {
+      periodMonth: '2026-10',
+      employeeId: o.empBId,
+      grossRevenueVnd: '30000000',
+    });
+
+    // Rep and viewer MUST get 403.
+    for (const userId of [o.repA, o.viewer]) {
+      await expect(
+        generateHrCommissionBrief(
+          hrCommissionAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
+          buildBriefPorts(o.orgId, userId),
+          rt,
+          o.orgId,
+          asUser(userId),
+          { periodMonth: '2026-10', lang: 'vi' },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+
+    // 1. AI-off deterministic VI & EN parity.
+    const offVi = await generateHrCommissionBrief(
+      hrCommissionAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
+      buildBriefPorts(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { periodMonth: '2026-10', lang: 'vi' },
+    );
+    expect(offVi.scope).toBe('org');
+    expect(offVi.ai).toEqual({ ok: false, reason: 'off' });
+    expect(offVi.tainted).toBe(true);
+    expect(offVi.humanApprovalRequired).toBe(true);
+    expect(offVi.checks.map((c) => c.code)).toEqual([
+      'unpaid_order_commission_risk',
+      'duplicate_or_cancelled_order_clawback',
+      'commission_pool_margin_spike',
+    ]);
+    expect(offVi.checks.every((c) => c.llmCost === 0)).toBe(true);
+    expect(offVi.checks[0]!.count).toBe(1);
+    expect(offVi.checks[0]!.severity).toBe('warn');
+    expect(offVi.summary).toContain('2026-10');
+    expect(JSON.stringify(offVi)).not.toContain('Nguyen Van Sales Nam Bi Mat');
+    expect(JSON.stringify(offVi)).not.toContain('Khach Hang Bi Mat Brief');
+
+    // 2. Metered pseudonymized AI path (`admit:hr.commission_brief` + `record:hr.commission_brief`).
+    const meterEvents: string[] = [];
+    const testMeter: AiMeter = {
+      admit: async (call) => {
+        meterEvents.push(`admit:${call.feature}`);
+      },
+      record: async (call) => {
+        meterEvents.push(`record:${call.feature}`);
+      },
+    };
+    const aiRes = await generateHrCommissionBrief(
+      hrCommissionAi(
+        {
+          hrCommissionBrief: (briefInput, opts) =>
+            askCommissionBrief(briefInput, {
+              forbidden: opts?.forbidden,
+              generate: async () => {
+                const res = await metered('hr.commission_brief', async () => ({
+                  output: {
+                    summary:
+                      'Kỳ 2026-10: có 2 dòng hoa hồng (2 nháp), 1 rủi ro đơn chưa thu tiền 131 cần kiểm tra.',
+                    highlights: ['E1 với O1 có khoản hoa hồng 4.000.000 đồng chưa thu tiền 131.'],
+                    nextActions: ['Quản lý đối chiếu công nợ 131 trước khi duyệt hoa hồng.'],
+                  },
+                  usage: { inputTokens: 120, outputTokens: 80 },
+                }));
+                return { output: res.output, usage: res.usage };
+              },
+            }),
+        },
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+      ),
+      buildBriefPorts(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { periodMonth: '2026-10', lang: 'vi' },
+      testMeter,
+    );
+    expect(aiRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiRes.tainted).toBe(true);
+    expect(aiRes.humanApprovalRequired).toBe(true);
+    expect(meterEvents).toEqual(['admit:hr.commission_brief', 'record:hr.commission_brief']);
+
+    // 3. Budget exhaustion degrades cleanly to deterministic fallback.
+    const budgetMeter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
+      },
+      record: async () => {},
+    };
+    const budgetRes = await generateHrCommissionBrief(
+      hrCommissionAi(
+        {
+          hrCommissionBrief: (briefInput, opts) =>
+            askCommissionBrief(briefInput, {
+              forbidden: opts?.forbidden,
+              generate: async () => {
+                await metered('hr.commission_brief', async () => ({
+                  output: { summary: 'unused', highlights: [], nextActions: [] },
+                  usage: { inputTokens: 1, outputTokens: 1 },
+                }));
+                return { output: null };
+              },
+            }),
+        },
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+      ),
+      buildBriefPorts(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { periodMonth: '2026-10', lang: 'vi' },
+      budgetMeter,
+    );
+    expect(budgetRes.ai).toEqual({ ok: false, reason: 'budget' });
+
+    // 4. L1 department manager sees strictly own department (`scope: 'department'`, zero Dept B / salary data).
+    const deptMgrRes = await generateHrCommissionBrief(
+      hrCommissionAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
+      buildBriefPorts(o.orgId, o.deptMgrA),
+      rt,
+      o.orgId,
+      asUser(o.deptMgrA),
+      { periodMonth: '2026-10', lang: 'vi' },
+    );
+    expect(deptMgrRes.scope).toBe('department');
+    expect(deptMgrRes.summary).toContain('1 dòng hoa hồng');
+    expect(JSON.stringify(deptMgrRes)).not.toContain('1500000');
+    expect(JSON.stringify(deptMgrRes)).not.toContain('1.500.000');
+    expect(JSON.stringify(deptMgrRes)).not.toContain('15000000');
+    expect(JSON.stringify(deptMgrRes)).not.toContain('Tran Thi Sales Bac Bi Mat');
+
+    // 5. Kill switch (`ludy_kernel.kill_switch`) forces AI off without invoking generator.
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by)
+       VALUES ($1, 'module', 'hr', $2)`,
+      [o.orgId, o.owner],
+    );
+    let calledUnderKillSwitch = false;
+    const killRes = await generateHrCommissionBrief(
+      hrCommissionAi(
+        {
+          hrCommissionBrief: async () => {
+            calledUnderKillSwitch = true;
+            throw new Error('should not run when ai_stopped = true');
+          },
+        },
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+      ),
+      buildBriefPorts(o.orgId, o.owner),
+      rt,
+      o.orgId,
+      asUser(o.owner),
+      { periodMonth: '2026-10', lang: 'vi' },
+      testMeter,
+    );
+    expect(calledUnderKillSwitch).toBe(false);
+    expect(killRes.ai).toEqual({ ok: false, reason: 'off' });
+  });
+
+  it('surfaces content-free Vy commission watches in hr.action_feed with strict department/payroll isolation and dispatches Stage 37 hr.approval_waiting notifications', async () => {
+    const o = await setupOrg();
+
+    // Open a draft payroll run so payroll watches exist for owner, verifying L1 dept manager NEVER sees them.
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
+
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Hoa hong mac dinh 5%',
+      presetKind: 'flat_rate',
+      recognitionBasis: 'manual_batch',
+      revenueBasis: 'subtotal_ex_vat',
+      flatRatePct: '5',
+      isDefault: true,
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Create 1 draft commission in Dept A, 1 approved + draft clawback in Dept A, and 1 draft commission in Dept B.
+    const draftA = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o.empAId,
+        grossRevenueVnd: '50000000',
+      },
+    );
+    const approvedForCb = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-09',
+        employeeId: o.empAId,
+        grossRevenueVnd: '30000000',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: approvedForCb.lineId });
+
+    await o.exec<HrCommissionClawbackCreateResult>(o.owner, 'hr.commission.clawback.create', {
+      periodMonth: '2026-10',
+      items: [{ sourceLineId: approvedForCb.lineId, refundRatioPct: '100' }],
+    });
+
+    await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-10',
+        employeeId: o.empBId,
+        grossRevenueVnd: '40000000',
+      },
+    );
+
+    const nowIso = '2026-10-15T09:00:00+07:00';
+
+    // Owner sees both watches across all departments (`commission-pending-approval` = 2, `commission-clawback-review` = 1).
+    const ownerFeed = await o.query<HrActionFeedResult>(o.owner, 'hr.action_feed', { now: nowIso });
+    expect(ownerFeed.llmCost).toBe(0);
+    expect(ownerFeed.items.find((i) => i.id === 'commission-pending-approval')).toMatchObject({
+      category: 'commission_pending_approval',
+      count: 2,
+      href: '/hr/employees',
+      tabHint: 'commissions',
+    });
+    expect(ownerFeed.items.find((i) => i.id === 'commission-clawback-review')).toMatchObject({
+      category: 'commission_clawback_review',
+      count: 1,
+      href: '/hr/employees',
+      tabHint: 'commissions',
+    });
+    expect(ownerFeed.items.some((i) => i.id === 'draft-payroll-runs')).toBe(true);
+    // Strictly content-free: zero raw VND amounts or employee names.
+    const ownerFeedJson = JSON.stringify(ownerFeed);
+    expect(ownerFeedJson).not.toContain('2500000');
+    expect(ownerFeedJson).not.toContain('1500000');
+    expect(ownerFeedJson).not.toContain('Nguyen Van Sales Nam Bi Mat');
+    expect(ownerFeedJson).not.toContain('Tran Thi Sales Bac Bi Mat');
+
+    // L1 Dept Manager A sees ONLY Dept A's counts (1 pending commission, 1 clawback review), href '/hr/my', ZERO payroll watches.
+    const mgrAFeed = await o.query<HrActionFeedResult>(o.deptMgrA, 'hr.action_feed', {
+      now: nowIso,
+    });
+    expect(mgrAFeed.llmCost).toBe(0);
+    expect(mgrAFeed.items.find((i) => i.id === 'commission-pending-approval')).toMatchObject({
+      category: 'commission_pending_approval',
+      count: 1,
+      href: '/hr/my',
+      tabHint: 'commissions',
+    });
+    expect(mgrAFeed.items.find((i) => i.id === 'commission-clawback-review')).toMatchObject({
+      category: 'commission_clawback_review',
+      count: 1,
+      href: '/hr/my',
+      tabHint: 'commissions',
+    });
+    expect(
+      mgrAFeed.items.some(
+        (i) =>
+          i.id === 'draft-payroll-runs' ||
+          i.id === 'chuyen-can-near-miss' ||
+          i.id === 'branch-cost-spike',
+      ),
+    ).toBe(false);
+
+    // Viewer gets empty action feed.
+    const viewerFeed = await o.query<HrActionFeedResult>(o.viewer, 'hr.action_feed', {
+      now: nowIso,
+    });
+    expect(viewerFeed.items).toEqual([]);
+
+    // Stage 37 content-free `hr.approval.waiting` event emitted on commission create and dispatched via workerRt.
+    const { rows: outboxRows } = await adminPool.query<{
+      id: string;
+      payload: Record<string, unknown>;
+    }>(
+      `SELECT id, payload
+       FROM ludy_kernel.outbox_event
+       WHERE org_id = $1
+         AND type = 'hr.approval.waiting'
+         AND payload->>'requestKind' = 'commission_statement'
+         AND payload->>'requestId' = $2`,
+      [o.orgId, draftA.lineId],
+    );
+    expect(outboxRows).toHaveLength(1);
+    expect(outboxRows[0]!.payload.departmentManagerUserId).toBe(o.deptMgrA);
+
+    const dispatchRes = await workerRt.execute<{ sent: number }>(
+      'hr.notification.dispatch',
+      { eventId: outboxRows[0]!.id },
+      { actor: asSystem, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(dispatchRes.sent).toBeGreaterThanOrEqual(3); // owner, admin, deptMgrA
+
+    const { rows: notifRows } = await adminPool.query<{
+      user_id: string;
+      kind: string;
+      detail: Record<string, unknown>;
+    }>(
+      `SELECT user_id, kind, detail
+       FROM ludy_kernel.notification
+       WHERE org_id = $1
+         AND kind = 'hr.approval_waiting'`,
+      [o.orgId],
+    );
+    const notifiedUsers = new Set(notifRows.map((r) => r.user_id));
+    expect(notifiedUsers.has(o.owner)).toBe(true);
+    expect(notifiedUsers.has(o.admin)).toBe(true);
+    expect(notifiedUsers.has(o.deptMgrA)).toBe(true);
+    expect(notifiedUsers.has(o.deptMgrB)).toBe(false);
+    expect(notifiedUsers.has(o.repA)).toBe(false);
+    for (const row of notifRows) {
+      expect(row.detail).toEqual({});
+    }
+  });
+});

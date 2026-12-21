@@ -346,6 +346,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.staff-expense-pending';
     case 'petty-cash-cap-warning':
       return 'hr.ops.feed.items.petty-cash-cap-warning';
+    case 'commission-pending-approval':
+      return 'hr.ops.feed.items.commission-pending-approval';
+    case 'commission-clawback-review':
+      return 'hr.ops.feed.items.commission-clawback-review';
   }
 }
 
@@ -403,6 +407,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.staffExpensePending';
     case 'pettyCashCapWarning':
       return 'hr.ops.feed.brief.pettyCashCapWarning';
+    case 'commissionPendingApproval':
+      return 'hr.ops.feed.brief.commissionPendingApproval';
+    case 'commissionClawbackReview':
+      return 'hr.ops.feed.brief.commissionClawbackReview';
   }
 }
 

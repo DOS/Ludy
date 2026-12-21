@@ -1606,6 +1606,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrCommissionBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-10: có 4 dòng hoa hồng (2 nháp, 2 đã duyệt, 1 đã đồng bộ), phải trả ròng 14.000.000 đồng, 1 rủi ro đơn chưa thu tiền 131 và 1 cảnh báo thu hồi.',
+        highlights: [
+          'E1 với O1 có khoản hoa hồng 5.000.000 đồng chưa thu tiền 131.',
+          'E2 với O2 có đơn đã hủy trị giá hoa hồng 4.000.000 đồng cần lập thu hồi.',
+          'Quỹ hoa hồng đạt 18.000.000 đồng (9,0% doanh thu), tăng 50,0% so với trung bình 3 tháng.',
+        ],
+        nextActions: [
+          'Quản lý đối chiếu công nợ 131 và duyệt thu hồi trước khi đồng bộ bảng lương nháp.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

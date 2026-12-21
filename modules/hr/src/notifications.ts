@@ -132,11 +132,13 @@ export const hrNotificationDispatch = defineCommand({
     if (event.type === HR_APPROVAL_WAITING_EVENT) {
       const parsed = zHrApprovalWaitingEventPayload.safeParse(event.payload);
       if (!parsed.success) return { sent: 0 };
-      const { requestKind, requestId, legalEntityId, branchManagerUserId } = parsed.data;
+      const { requestKind, requestId, legalEntityId, branchManagerUserId, departmentManagerUserId } =
+        parsed.data;
 
-      // Stage 39B S39B-2 (#10651): staff_expense recipient routing uses kernel membership + LE scope
-      // directly under ludy_worker (zero SQL migrations, zero user_account access, strictly content-free).
-      if (requestKind === 'staff_expense') {
+      // Stage 39B S39B-2 (#10651) & Stage 39C S39C-2 (#10856): staff_expense & commission_statement
+      // recipient routing uses kernel membership + LE scope directly under ludy_worker
+      // (zero SQL migrations, zero user_account access, strictly content-free).
+      if (requestKind === 'staff_expense' || requestKind === 'commission_statement') {
         const tenant = await ctx.trx
           .selectFrom('ludy_kernel.tenant')
           .select(['status', 'apps_off'])
@@ -146,6 +148,11 @@ export const hrNotificationDispatch = defineCommand({
           return { sent: 0 };
         }
 
+        const l1ManagerUserId =
+          requestKind === 'staff_expense'
+            ? (branchManagerUserId ?? null)
+            : (departmentManagerUserId ?? null);
+
         const { rows: recipientRows } = await sql<{ user_id: string }>`
           SELECT m.user_id
           FROM ludy_kernel.tenant_member m
@@ -153,8 +160,8 @@ export const hrNotificationDispatch = defineCommand({
             AND (
               m.role IN ('owner', 'admin')
               OR (
-                ${branchManagerUserId ?? null}::uuid IS NOT NULL
-                AND m.user_id = ${branchManagerUserId ?? null}::uuid
+                ${l1ManagerUserId}::uuid IS NOT NULL
+                AND m.user_id = ${l1ManagerUserId}::uuid
                 AND m.role = 'member'
               )
             )
@@ -178,8 +185,14 @@ export const hrNotificationDispatch = defineCommand({
         const sent = await notifyMembers(ctx, {
           kind: HR_APPROVAL_WAITING_KIND,
           users,
-          key: `hr_approval_waiting:staff_expense:${requestId}`,
-          subject: { type: 'hr.staff_expense_request', id: requestId },
+          key: `hr_approval_waiting:${requestKind}:${requestId}`,
+          subject: {
+            type:
+              requestKind === 'staff_expense'
+                ? 'hr.staff_expense_request'
+                : 'hr.commission_statement_line',
+            id: requestId,
+          },
           legalEntityId,
           detail: {},
           eventId: event.id,

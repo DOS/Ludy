@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
+  CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
   zId,
@@ -18,6 +19,7 @@ import {
   zQuoteDecline,
   zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
+  zSalesOrderCommissionFactsQuery,
   zSalesOrderDeliver,
   zSalesOrderListQuery,
   zSalesOrderRef,
@@ -26,6 +28,8 @@ import {
   type QuoteDecided,
   type SalesOrder,
   type SalesOrderBuyer,
+  type SalesOrderCommissionFact,
+  type SalesOrderCommissionFactsResult,
   type SalesOrderDelivery,
   type SalesOrderDeliveryChanged,
   type SalesOrderHandoff,
@@ -44,6 +48,7 @@ import { logoFileOf } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
 type Reader = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -1048,5 +1053,84 @@ export const salesOrderUndeliver = defineCommand({
   },
 });
 
+// Bounded read-only sales-order facts for HR Stage 39C commission attribution (#10856).
+// Returns order financial totals and owner user id without raw buyer PII; strictly owner/admin.
+export const salesOrderCommissionFacts = defineQuery({
+  name: 'crm.sales_order.commission_facts',
+  input: zSalesOrderCommissionFactsQuery,
+  access: ADMINS,
+  handler: async (ctx, input): Promise<SalesOrderCommissionFactsResult> => {
+    userOf(ctx.actor);
+    const limit = Math.min(input.limit ?? CRM_SALES_ORDER_COMMISSION_FACTS_MAX, CRM_SALES_ORDER_COMMISSION_FACTS_MAX);
+    let q = ctx.trx
+      .selectFrom('ludy_crm.sales_order as o')
+      .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'o.org_id').onRef('d.id', '=', 'o.deal_id'))
+      .select([
+        'o.id',
+        'o.number',
+        'o.deal_id',
+        'o.party_id',
+        'o.issuer_entity_id',
+        'd.owner_user_id',
+        'o.created_by',
+        'o.order_date',
+        'o.status',
+        'o.subtotal',
+        'o.vat_amount',
+        'o.total',
+        'o.confirmed_at',
+        'o.cancelled_at',
+      ])
+      .where('o.org_id', '=', ctx.orgId);
+
+    if (input.issuerEntityId) {
+      q = q.where('o.issuer_entity_id', '=', input.issuerEntityId);
+    }
+    if (input.periodMonth) {
+      const [yearStr, monthStr] = input.periodMonth.split('-');
+      const year = Number(yearStr);
+      const month = Number(monthStr);
+      const monthStart = `${input.periodMonth}-01`;
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const monthEnd = `${input.periodMonth}-${String(lastDay).padStart(2, '0')}`;
+      q = q.where('o.order_date', '>=', monthStart).where('o.order_date', '<=', monthEnd);
+    }
+    if (input.orderIds && input.orderIds.length > 0) {
+      const uniqueIds = [...new Set(input.orderIds)];
+      q = q.where('o.id', 'in', uniqueIds);
+    }
+    if (!input.includeCancelled) {
+      q = q.where('o.status', '=', 'confirmed');
+    }
+
+    const rows = await q
+      .orderBy('o.order_date', 'asc')
+      .orderBy('o.created_at', 'asc')
+      .orderBy('o.id', 'asc')
+      .limit(limit + 1)
+      .execute();
+
+    const truncated = rows.length > limit;
+    const items: SalesOrderCommissionFact[] = rows.slice(0, limit).map((r) => ({
+      orderId: r.id,
+      orderNumber: r.number,
+      dealId: r.deal_id,
+      partyId: r.party_id,
+      issuerEntityId: r.issuer_entity_id ?? null,
+      ownerUserId: r.owner_user_id ?? null,
+      createdBy: r.created_by ?? null,
+      orderDate: day(r.order_date),
+      status: r.status as SalesOrderStatus,
+      subtotal: r.subtotal,
+      vatAmount: r.vat_amount,
+      total: r.total,
+      confirmedAt: iso(r.confirmed_at),
+      cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
+    }));
+
+    return { items, truncated };
+  },
+});
+
 export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
-export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff];
+export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff, salesOrderCommissionFacts];

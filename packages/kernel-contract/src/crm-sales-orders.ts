@@ -155,3 +155,57 @@ export const zSalesOrderHandoff = z.strictObject({
 });
 export type SalesOrderHandoff = z.infer<typeof zSalesOrderHandoff>;
 export type SalesOrderHandoffLine = z.infer<typeof zSalesOrderHandoffLine>;
+
+// Bounded read-only sales-order facts for HR Stage 39C commission attribution (#10856).
+// Zero buyer PII (no buyer name/tax code/address/email); capped at 500 rows per call.
+export const CRM_SALES_ORDER_COMMISSION_FACTS_MAX = 500;
+
+export const zSalesOrderCommissionFactsQuery = z
+  .strictObject({
+    periodMonth: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM')
+      .optional(),
+    issuerEntityId: z.uuid().optional(),
+    orderIds: z
+      .array(z.uuid())
+      .min(1)
+      .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
+      .optional(),
+    includeCancelled: z.boolean().default(true),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
+      .default(CRM_SALES_ORDER_COMMISSION_FACTS_MAX),
+  })
+  .refine(
+    (v) => v.periodMonth !== undefined || (v.orderIds !== undefined && v.orderIds.length > 0),
+    { message: 'periodMonth or orderIds is required' },
+  );
+export type SalesOrderCommissionFactsQuery = z.input<typeof zSalesOrderCommissionFactsQuery>;
+
+export const zSalesOrderCommissionFact = z.strictObject({
+  orderId: z.uuid(),
+  orderNumber: z.string(),
+  dealId: z.uuid(),
+  partyId: z.uuid(),
+  issuerEntityId: z.uuid().nullable(),
+  ownerUserId: z.uuid().nullable(),
+  createdBy: z.uuid().nullable(),
+  orderDate: z.string(),
+  status: z.enum(SALES_ORDER_STATUSES),
+  subtotal: z.string(),
+  vatAmount: z.string(),
+  total: z.string(),
+  confirmedAt: z.string(),
+  cancelledAt: z.string().nullable(),
+});
+export type SalesOrderCommissionFact = z.infer<typeof zSalesOrderCommissionFact>;
+
+export const zSalesOrderCommissionFactsResult = z.strictObject({
+  items: z.array(zSalesOrderCommissionFact),
+  truncated: z.boolean(),
+});
+export type SalesOrderCommissionFactsResult = z.infer<typeof zSalesOrderCommissionFactsResult>;

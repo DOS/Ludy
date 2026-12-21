@@ -12,7 +12,7 @@
 // could be confirmed by guessing after the person is erased. The fingerprint lives in the run's own approval record, which the org purge deletes.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { money, ruleInForce, sum, toMoney, calculatePayroll, calculatePerWorkedDayAllowance, calculateThirteenthMonthSalary, countCompletedCalendarMonths, listRulesUsed, PAYROLL_RULES, PayrollRefusedError, type LeaveEntry, type PayrollBreakdown, type PayrollCalculation, type PayrollEmployment, type PayrollMonthInputs, type RuleRef } from '@ludy/l10n-vn';
+import { money, ruleInForce, sum, toMoney, calculateNetPayrollCommission, calculatePayroll, calculatePerWorkedDayAllowance, calculateThirteenthMonthSalary, countCompletedCalendarMonths, listRulesUsed, PAYROLL_RULES, PayrollRefusedError, type LeaveEntry, type PayrollBreakdown, type PayrollCalculation, type PayrollEmployment, type PayrollMonthInputs, type RuleRef } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_DEFAULT_WORKING_DAYS,
@@ -36,6 +36,8 @@ import {
   zHrRunSyncStage8c,
   zHrRunThirteenthMonthPreview,
   type HrCheck,
+  type HrCommissionArt102FloorEmployee,
+  type HrCommissionSyncPayrollResult,
   type HrLineFlag,
   type HrLineView,
   type HrOvertimeDayKind,
@@ -925,6 +927,9 @@ async function unlinkStage6bRunForEmployees(
 export interface Stage8cApprovedKpiSummary {
   kpiCommission: string;
   entryIds: string[];
+  commissionLineIds?: string[];
+  commissionPayableVnd?: string;
+  commissionCarryoverClawbackVnd?: string;
 }
 
 export const normalizeStage8cInputMoney = (raw: string): string => {
@@ -1061,6 +1066,7 @@ export async function loadApprovedKpiByEmployee(
   employeeIds: readonly string[],
   legalEntityId: string,
   month: string,
+  options?: { commissionRunId?: string },
 ): Promise<Map<string, Stage8cApprovedKpiSummary>> {
   const result = new Map<string, Stage8cApprovedKpiSummary>();
   if (employeeIds.length === 0) return result;
@@ -1081,6 +1087,47 @@ export async function loadApprovedKpiByEmployee(
     current.entryIds.push(row.id);
     result.set(row.employee_id, current);
   }
+
+  // Stage 39C (#10856): fold explicitly synced approved sales commission lines (single-shot stamped
+  // with payroll_run_id by hr.commission.sync_payroll) into kpiCommission, floored at 0 VND per
+  // employee under VN Labor Code Art. 102 so excess clawback never reduces base salary or Stage 8C KPI.
+  let commissionQuery = ctx.trx
+    .selectFrom('ludy_hr.commission_statement_line')
+    .select(['id', 'employee_id', 'commission_amount_vnd'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('period_month', '=', month)
+    .where('status', '=', 'approved')
+    .where('employee_id', 'in', [...employeeIds]);
+  if (options?.commissionRunId) {
+    commissionQuery = commissionQuery.where('payroll_run_id', '=', options.commissionRunId);
+  } else {
+    commissionQuery = commissionQuery.where('payroll_run_id', 'is not', null);
+  }
+  const commissionRows = await commissionQuery
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const commissionByEmployee = new Map<string, Array<{ id: string; commissionAmountVnd: string }>>();
+  for (const row of commissionRows) {
+    const list = commissionByEmployee.get(row.employee_id) ?? [];
+    list.push({ id: row.id, commissionAmountVnd: row.commission_amount_vnd });
+    commissionByEmployee.set(row.employee_id, list);
+  }
+
+  for (const [empId, lines] of commissionByEmployee.entries()) {
+    const net = calculateNetPayrollCommission(lines);
+    const current = result.get(empId) ?? { kpiCommission: '0', entryIds: [] };
+    current.kpiCommission = normalizeStage8cInputMoney(
+      money(current.kpiCommission).plus(net.payableCommissionVnd).toFixed(),
+    );
+    current.commissionLineIds = lines.map((l) => l.id);
+    current.commissionPayableVnd = net.payableCommissionVnd;
+    current.commissionCarryoverClawbackVnd = net.carryoverClawbackVnd;
+    result.set(empId, current);
+  }
+
   return result;
 }
 
@@ -1132,7 +1179,10 @@ export function syncStage8cInputs(
     skippedManualOverride = true;
   }
 
-  const hasApprovedKpi = Boolean(approvedKpi && approvedKpi.entryIds.length > 0);
+  const hasApprovedKpi = Boolean(
+    approvedKpi &&
+      (approvedKpi.entryIds.length > 0 || (approvedKpi.commissionLineIds?.length ?? 0) > 0),
+  );
   const currentKpi = parsed.kpiCommission ?? '0';
   const targetKpi = approvedKpi?.kpiCommission ?? '0';
   const canSyncKpi =
@@ -1218,7 +1268,10 @@ export function initialInputsFor(
     (previousParsed === undefined || previousParsed.allowancesFromCatalog === true || base.allowances.length === 0);
   const clearStaleCatalog =
     (catalogAllowances === undefined || catalogAllowances.length === 0) && previousParsed?.allowancesFromCatalog === true;
-  const hasKpi = Boolean(approvedKpi && approvedKpi.entryIds.length > 0);
+  const hasKpi = Boolean(
+    approvedKpi &&
+      (approvedKpi.entryIds.length > 0 || (approvedKpi.commissionLineIds?.length ?? 0) > 0),
+  );
   const hasStage6bRetro = Boolean(stage6b && stage6b.retroIds.length > 0);
   const hasStage8aReimb = Boolean(
     stage6b && (stage6b.tripExpenseIds.length > 0 || stage6b.staffExpenseIds.length > 0),
@@ -2830,6 +2883,224 @@ export async function syncEmployeeDraftPayrollStage8c(
     syncedAllowances: s8c.syncedAllowances,
     syncedKpi: s8c.syncedKpi,
     skippedManualOverride: s8c.skippedManualOverride,
+  };
+}
+
+// Stage 39C S39C-2 (#10856): Single-shot idempotent sync of approved sales commission statements
+// into an open draft payroll run under PIT-taxable / outside-BHXH kpiCommission, respecting
+// VN Labor Code Art. 102 zero-VND floor and refusing approved/paid/closed runs.
+// Caller MUST hold lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, periodMonth) first.
+export async function syncDraftPayrollCommissionsForRun(
+  ctx: Ctx,
+  params: {
+    legalEntityId: string;
+    periodMonth: string;
+    runId?: string | undefined;
+  },
+): Promise<HrCommissionSyncPayrollResult> {
+  const { legalEntityId, periodMonth, runId } = params;
+
+  const targetRun = runId
+    ? await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', runId)
+        .forUpdate()
+        .executeTakeFirst()
+    : await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('month', '=', periodMonth)
+        .forUpdate()
+        .executeTakeFirst();
+
+  if (
+    !targetRun ||
+    targetRun.legal_entity_id !== legalEntityId ||
+    targetRun.month !== periodMonth
+  ) {
+    throw new DomainError(
+      'HR_RUN_NOT_FOUND',
+      404,
+      'Chưa mở kỳ lương nháp cho pháp nhân và tháng này để đồng bộ hoa hồng',
+    );
+  }
+  if (targetRun.status !== 'draft') {
+    throw new DomainError(
+      'HR_RUN_NOT_DRAFT',
+      409,
+      'Kỳ lương đã duyệt, đã trả hoặc đã khóa nên không thể đồng bộ hoa hồng',
+    );
+  }
+
+  const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, targetRun.id);
+
+  const approvedLines = await ctx.trx
+    .selectFrom('ludy_hr.commission_statement_line')
+    .select(['id', 'employee_id', 'commission_amount_vnd', 'payroll_run_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('period_month', '=', periodMonth)
+    .where('status', '=', 'approved')
+    .orderBy('employee_id', 'asc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
+
+  const payLineByEmployeeId = new Map<string, (typeof locked)[number]>();
+  for (const row of locked) {
+    if (people.has(row.employee_id)) {
+      payLineByEmployeeId.set(row.employee_id, row);
+    }
+  }
+
+  const unsyncedLines = approvedLines.filter((r) => r.payroll_run_id === null);
+  const alreadySyncedLines = approvedLines.filter((r) => r.payroll_run_id === payRun.id);
+
+  const eligibleUnsyncedIds: string[] = [];
+  const skippedEmployeeIds = new Set<string>();
+  for (const line of unsyncedLines) {
+    const draftLine = payLineByEmployeeId.get(line.employee_id);
+    if (!draftLine) {
+      skippedEmployeeIds.add(line.employee_id);
+      continue;
+    }
+    const existingInputs = parseInputs(draftLine.inputs);
+    const isManualKpiOverride =
+      existingInputs.kpiCommissionFromEntries === false ||
+      (existingInputs.kpiCommissionFromEntries == null &&
+        !money(existingInputs.kpiCommission ?? '0').isZero());
+    if (isManualKpiOverride) {
+      throw new DomainError(
+        'HR_COMMISSION_PAYROLL_NOT_SYNCED',
+        409,
+        'Dòng lương nháp đang có giá trị hoa hồng nhập thủ công; hãy đặt lại về tự động trước khi đồng bộ hoa hồng',
+      );
+    }
+    eligibleUnsyncedIds.push(line.id);
+  }
+
+  if (eligibleUnsyncedIds.length > 0) {
+    await ctx.trx
+      .updateTable('ludy_hr.commission_statement_line')
+      .set({
+        payroll_run_id: payRun.id,
+        synced_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('period_month', '=', periodMonth)
+      .where('status', '=', 'approved')
+      .where('payroll_run_id', 'is', null)
+      .where('id', 'in', eligibleUnsyncedIds)
+      .execute();
+  }
+
+  const syncedLinesByEmployee = new Map<string, Array<{ commissionAmountVnd: string }>>();
+  const eligibleSet = new Set(eligibleUnsyncedIds);
+  for (const line of approvedLines) {
+    if (line.payroll_run_id === payRun.id || eligibleSet.has(line.id)) {
+      const bucket = syncedLinesByEmployee.get(line.employee_id) ?? [];
+      bucket.push({ commissionAmountVnd: line.commission_amount_vnd });
+      syncedLinesByEmployee.set(line.employee_id, bucket);
+    }
+  }
+
+  const affectedEmployeeIds = [...syncedLinesByEmployee.keys()];
+  const kpiByEmployee = await loadApprovedKpiByEmployee(
+    ctx,
+    affectedEmployeeIds,
+    legalEntityId,
+    periodMonth,
+    { commissionRunId: payRun.id },
+  );
+
+  const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+  const linkedKpiIds: string[] = [];
+
+  for (const empId of affectedEmployeeIds) {
+    const draftLine = payLineByEmployeeId.get(empId);
+    if (!draftLine) continue;
+    const { line, person, existing } = resolveDraftLineTarget(byLineId, people, draftLine.id);
+    const isManualKpiOverride =
+      existing.kpiCommissionFromEntries === false ||
+      (existing.kpiCommissionFromEntries == null && !money(existing.kpiCommission ?? '0').isZero());
+    if (isManualKpiOverride) continue;
+
+    const approvedKpi = kpiByEmployee.get(empId);
+    const targetKpi = approvedKpi?.kpiCommission ?? '0';
+    const currentKpi = existing.kpiCommission ?? '0';
+    if (approvedKpi && approvedKpi.entryIds.length > 0) {
+      linkedKpiIds.push(...approvedKpi.entryIds);
+    }
+    if (!money(currentKpi).equals(targetKpi) || existing.kpiCommissionFromEntries !== true) {
+      const contractTermPatch =
+        person.terms.termMonths !== null && line.employment_id !== person.terms.id
+          ? { contractTermMonths: person.terms.termMonths }
+          : {};
+      const merged = zHrPayrollInputs.parse({
+        ...existing,
+        kpiCommission: targetKpi,
+        kpiCommissionFromEntries: true,
+        ...contractTermPatch,
+      });
+      updates.push({
+        lineId: line.id,
+        employmentId: person.terms.id,
+        inputs: merged,
+        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+      });
+    }
+  }
+
+  if (updates.length > 0) {
+    await applyBatchLineUpdates(ctx, payRun.id, updates);
+  }
+  if (linkedKpiIds.length > 0) {
+    await linkSyncedStage8cRun(ctx, payRun.id, linkedKpiIds);
+  }
+
+  let totalGross = money('0');
+  let totalClawback = money('0');
+  let totalPayable = money('0');
+  let totalCarryover = money('0');
+  const art102FlooredEmployees: HrCommissionArt102FloorEmployee[] = [];
+
+  for (const [empId, lines] of syncedLinesByEmployee.entries()) {
+    const net = calculateNetPayrollCommission(lines);
+    totalGross = totalGross.plus(money(net.grossCommissionVnd));
+    totalClawback = totalClawback.plus(money(net.totalClawbackVnd));
+    totalPayable = totalPayable.plus(money(net.payableCommissionVnd));
+    totalCarryover = totalCarryover.plus(money(net.carryoverClawbackVnd));
+    if (net.art102FloorApplied) {
+      art102FlooredEmployees.push({
+        employeeId: empId,
+        rawNetVnd: net.rawNetVnd,
+        payableCommissionVnd: net.payableCommissionVnd,
+        carryoverClawbackVnd: net.carryoverClawbackVnd,
+      });
+    }
+  }
+
+  const fmtInt = (d: Decimal): string => (d.isZero() ? '0' : d.toFixed(0));
+  return {
+    runId: payRun.id,
+    legalEntityId,
+    periodMonth,
+    syncedLineCount: eligibleUnsyncedIds.length,
+    alreadySyncedCount: alreadySyncedLines.length,
+    updatedEmployeeCount: updates.length,
+    skippedEmployeeCount: skippedEmployeeIds.size,
+    totalGrossCommissionVnd: fmtInt(totalGross),
+    totalClawbackVnd: fmtInt(totalClawback),
+    totalPayableCommissionVnd: fmtInt(totalPayable),
+    totalCarryoverClawbackVnd: fmtInt(totalCarryover),
+    art102FlooredEmployees,
   };
 }
 
