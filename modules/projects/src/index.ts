@@ -252,6 +252,18 @@ export {
   projectPortalNotificationQueries,
 };
 import {
+  projectPortalNotificationDraftQueries,
+  projectPortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSourceItem,
+} from './portal-notification-draft.ts';
+export {
+  projectPortalNotificationDraftQueries,
+  projectPortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSource,
+  type PortalNotificationVyDraftSourceItem,
+};
+import {
   projectPortalCashCsatDraftQueries,
   projectPortalCashCsatVySource,
   type ProjectPortalCashCsatPaymentSource,
@@ -1268,6 +1280,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectPortalNotificationQueries,
+  ...projectPortalNotificationDraftQueries,
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,

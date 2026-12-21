@@ -755,6 +755,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalNotificationDraft: async (draftInput) => ({
+      output: {
+        subject:
+          draftInput.channel === 'email'
+            ? 'Mời Quý khách duyệt hạng mục Giao diện trang chủ v2 (Dự án Triển khai Website Bán hàng)'
+            : null,
+        bodyText:
+          'Kính gửi Quý khách, hạng mục Giao diện trang chủ v2 (hạn 24/12/2026) đã sẵn sàng trên Cổng khách hàng Minh Anh. Mời Quý khách xem và xác nhận duyệt giúp đội ngũ.',
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [

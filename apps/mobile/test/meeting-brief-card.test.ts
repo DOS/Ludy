@@ -63,6 +63,7 @@ interface MockQueryState<T> {
   isFetching: boolean;
   isError: boolean;
   error: MockQueryError | null;
+  refetch: ReturnType<typeof vi.fn>;
 }
 
 function createDeferred<T>(): Deferred<T> {
@@ -94,6 +95,7 @@ function makeQueryState<T>(): MockQueryState<T> {
     isFetching: false,
     isError: false,
     error: null,
+    refetch: vi.fn(async () => undefined),
   };
 }
 
@@ -138,23 +140,33 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
-const queryHarness = vi.hoisted(() => ({
-  registered: new Map<string, RegisteredQuery>(),
-  facts: {
-    data: undefined as MeetingBriefFacts | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-  } as MockQueryState<MeetingBriefFacts>,
-  status: {
-    data: undefined as MeetingBriefStatus | undefined,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-  } as MockQueryState<MeetingBriefStatus>,
-}));
+const queryHarness = vi.hoisted(() => {
+  const removeQueries = vi.fn();
+  const cancelQueries = vi.fn(async () => undefined);
+  const qc = { removeQueries, cancelQueries };
+  return {
+    qc,
+    registered: new Map<string, RegisteredQuery>(),
+    removeQueries,
+    cancelQueries,
+    facts: {
+      data: undefined as MeetingBriefFacts | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+      refetch: vi.fn(async () => undefined),
+    } as MockQueryState<MeetingBriefFacts>,
+    status: {
+      data: undefined as MeetingBriefStatus | undefined,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+      refetch: vi.fn(async () => undefined),
+    } as MockQueryState<MeetingBriefStatus>,
+  };
+});
 
 const actionsMock = vi.hoisted(() => ({
   loadMeetingBriefFacts: vi.fn(),
@@ -237,6 +249,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
+    useQueryClient: () => queryHarness.qc,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -588,6 +601,8 @@ describe('MeetingBriefCard hardening (#10289)', () => {
     runtimeHarness.clientFor.mockClear();
 
     queryHarness.registered.clear();
+    queryHarness.removeQueries.mockReset();
+    queryHarness.cancelQueries.mockReset();
     queryHarness.facts = makeQueryState<MeetingBriefFacts>();
     queryHarness.status = makeQueryState<MeetingBriefStatus>();
 
