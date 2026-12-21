@@ -564,7 +564,7 @@ BEGIN
   v_input_sha256 := pg_catalog.encode(
     pg_catalog.sha256(
       pg_catalog.convert_to(
-        v_wo.id::text || ':' || v_sub.id::text || ':' || v_sub.round_no::text || ':' || p_ip_hash,
+        v_wo.id::text || ':' || v_sub.id::text || ':' || v_sub.round_no::text || ':' || v_sub.claimed_amount::text,
         'UTF8'
       )
     ),

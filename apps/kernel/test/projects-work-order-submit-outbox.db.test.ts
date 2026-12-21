@@ -429,7 +429,7 @@ suite('Public work-order submit outbox notification & audit trail (#11125)', () 
     expect(audit.outcome).toBe('ok');
     expect(audit.target_type).toBe('projects.project_work_order');
     expect(audit.target_id).toBe(woId);
-    expect(audit.input_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(audit.input_sha256).toBe(tokenSha256(`${woId}:${submissionId}:1:5000000.0000`));
     expect(audit.input_sha256).not.toBe(tokenHash);
     expect(audit.detail).toEqual({
       actor: 'projects.work_order_link',
@@ -646,7 +646,7 @@ suite('Public work-order submit outbox notification & audit trail (#11125)', () 
     });
     expect(recipients1).toEqual([projectOwnerMember.id]);
 
-    // 2. Fallback when both project owner and creator are disabled/demoted -> falls back to active owners/admins.
+    // 2. Fallback when primary manager/creator is removed from org -> falls back to org owners/admins.
     const wo2 = await rt.execute<ProjectWorkOrderCreateResult>(
       'projects.work_order.create',
       {
@@ -665,7 +665,10 @@ suite('Public work-order submit outbox notification & audit trail (#11125)', () 
     const sub2Id = ((await sub2Res.json()) as { submission: { id: string } }).submission.id;
 
     await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [tempProjectOwner.id]);
+      await c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [
+        orgId,
+        tempProjectOwner.id,
+      ]);
     });
 
     const outbox2 = await admin(async (c) => {
@@ -693,6 +696,49 @@ suite('Public work-order submit outbox notification & audit trail (#11125)', () 
       return r.rows.map((row) => row.user_id);
     });
     expect(recipients2.sort()).toEqual([owner.id, adminUser.id].sort());
+
+    // 3. Stale dispatch after manager already requested revision returns sent: 0 (no stale notification).
+    const wo3 = await rt.execute<ProjectWorkOrderCreateResult>(
+      'projects.work_order.create',
+      {
+        projectId,
+        vendorName: 'Vendor Stale Dispatch',
+        vendorKind: 'person',
+        title: 'Stale Dispatch Task',
+        agreedAmount: '1500000',
+        currency: 'VND',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const token3 = extractToken(wo3.magicUrl);
+    const sub3Res = await postWorkOrderSubmit(token3, { claimedAmount: '1500000' });
+    expect(sub3Res.status).toBe(201);
+    const sub3Id = ((await sub3Res.json()) as { submission: { id: string } }).submission.id;
+
+    await rt.execute<ProjectWorkOrderMutateResult>(
+      'projects.work_order.request_revision',
+      {
+        projectId,
+        workOrderId: wo3.workOrder.id,
+        decisionNote: 'Manager already reviewed before worker ran',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const outbox3 = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type = 'projects.work_order.submitted' AND payload->>'submissionId' = $2`,
+        [orgId, sub3Id],
+      );
+      return r.rows[0]!.id;
+    });
+    const sent3 = await workerRt.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: outbox3 },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(sent3.sent).toBe(0);
   });
 
   it('emits zero spurious outbox or audit events when public submission is rejected or fails', async () => {

@@ -570,39 +570,58 @@ export const notificationDispatch = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', e.data.workOrderId)
           .executeTakeFirst();
-        if (!wo || wo.project_id !== project.id || wo.status === 'cancelled') return { sent: 0 };
+        if (!wo || wo.project_id !== project.id || wo.status !== 'submitted') return { sent: 0 };
+
+        // Skip stale events whose submission round was already decided or superseded.
+        const pendingSub = await ctx.trx
+          .selectFrom('ludy_projects.project_work_order_submission')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('work_order_id', '=', wo.id)
+          .where('id', '=', e.data.submissionId)
+          .where('round_no', '=', e.data.roundNumber)
+          .where('decision', '=', 'pending')
+          .executeTakeFirst();
+        if (!pendingSub) return { sent: 0 };
 
         const primaryCandidates = [
           ...new Set([project.owner_user_id, wo.created_by].filter((id): id is string => typeof id === 'string')),
         ];
-        let recipients: string[] = [];
+        let recipientRows: Array<{ user_id: string; role: string }> = [];
         if (primaryCandidates.length > 0) {
-          const { rows } = await sql<{ user_id: string }>`
-            SELECT tm.user_id
+          const { rows } = await sql<{ user_id: string; role: string }>`
+            SELECT tm.user_id, tm.role
               FROM ludy_kernel.tenant_member tm
-              JOIN ludy_kernel.user_account u
-                ON u.id = tm.user_id
-               AND u.disabled_at IS NULL
              WHERE tm.org_id = ${ctx.orgId}::uuid
                AND tm.user_id = ANY(${primaryCandidates}::uuid[])
                AND (
                  tm.role IN ('owner', 'admin')
                  OR (tm.role <> 'viewer' AND tm.user_id = ${project.owner_user_id}::uuid)
                )`.execute(ctx.trx);
-          recipients = rows.map((r) => r.user_id);
+          recipientRows = rows;
         }
-        if (recipients.length === 0) {
-          const { rows } = await sql<{ user_id: string }>`
-            SELECT tm.user_id
+        if (recipientRows.length === 0) {
+          const { rows } = await sql<{ user_id: string; role: string }>`
+            SELECT tm.user_id, tm.role
               FROM ludy_kernel.tenant_member tm
-              JOIN ludy_kernel.user_account u
-                ON u.id = tm.user_id
-               AND u.disabled_at IS NULL
              WHERE tm.org_id = ${ctx.orgId}::uuid
-               AND tm.role IN ('owner', 'admin')`.execute(ctx.trx);
-          recipients = rows.map((r) => r.user_id);
+               AND tm.role IN ('owner', 'admin')
+             ORDER BY tm.user_id
+             LIMIT 200`.execute(ctx.trx);
+          recipientRows = rows;
         }
-        if (recipients.length === 0) return { sent: 0 };
+        if (recipientRows.length === 0) return { sent: 0 };
+
+        const adminUsers: string[] = [];
+        const memberOwners: string[] = [];
+        for (const r of recipientRows) {
+          if (r.role === 'owner' || r.role === 'admin') {
+            adminUsers.push(r.user_id);
+          } else {
+            memberOwners.push(r.user_id);
+          }
+        }
 
         const detail = {
           projectId: project.id,
@@ -611,7 +630,19 @@ export const notificationDispatch = defineCommand({
           roundNumber: String(e.data.roundNumber),
         };
         let sent = 0;
-        for (const userId of new Set(recipients)) {
+        if (adminUsers.length > 0) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_WORK_ORDER_SUBMITTED,
+            users: adminUsers,
+            key: `projects_work_order_submitted:${e.data.submissionId}`,
+            subject: { type: 'projects.project', id: project.id },
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        for (const userId of new Set(memberOwners)) {
           sent += await notifyMembers(ctx, {
             kind: PROJECTS_WORK_ORDER_SUBMITTED,
             users: [userId],
