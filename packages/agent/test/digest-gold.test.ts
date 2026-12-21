@@ -356,7 +356,7 @@ describe('the numbers of the report', () => {
   it('count a case where the model kept nothing in the share of both kinds cited (one case citing both and four empty ones read 20%, never 100%)', () => {
     const both = asked.filter((c) => c.facts.some((f) => f.kind === 'decision') && c.facts.some((f) => f.kind === 'item') && c.gold.length > 0);
     expect(both.length).toBeGreaterThanOrEqual(2);
-    const cited = (c: DigestGoldCase): DigestGoldResult => ({ caseId: c.id, state: 'answered', answer: { sentences: c.gold.map((g) => ({ text: g.text, cites: g.cites })), dropped: 0 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
+    const cited = (c: DigestGoldCase): DigestGoldResult => ({ caseId: c.id, state: 'answered', answer: { sentences: c.gold.map((g) => ({ text: g.text, cites: [...g.cites] })), dropped: 0 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
     const empty = (c: DigestGoldCase): DigestGoldResult => ({ caseId: c.id, state: 'none', answer: { sentences: [], dropped: 2 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
     const summary = summarizeDigestGold(both, [cited(both[0] as DigestGoldCase), ...both.slice(1).map(empty)]);
     expect(summary.bothKindsCases).toBe(both.length);
