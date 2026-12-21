@@ -32,7 +32,7 @@ const MAX_FEATURES = 128;
 const MAX_CONFIG_MODULES = 64;
 const MAX_LENGTH_SECONDS = 86_400;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -299,16 +299,18 @@ export function readUploadGrant(raw: unknown): UploadGrant {
   const validatedFields = Object.create(null) as Record<string, string>;
   for (let i = 0; i < entries.length; i += 1) {
     const [key, value] = entries[i]!;
+    const trimmedKey = key.trim();
     if (
       typeof value !== 'string' ||
-      key.trim() === '' ||
+      trimmedKey === '' ||
+      trimmedKey !== key ||
       CONTROL_CHAR_RE.test(key) ||
-      UNSAFE_OBJECT_KEYS.has(key) ||
-      key.trim().toLowerCase() === 'file'
+      UNSAFE_OBJECT_KEYS.has(trimmedKey) ||
+      trimmedKey.toLowerCase() === 'file'
     ) {
       throw badResponse();
     }
-    validatedFields[key] = value;
+    validatedFields[trimmedKey] = value;
   }
   return { uploadId, url, fields: validatedFields };
 }
