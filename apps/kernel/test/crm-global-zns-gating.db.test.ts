@@ -266,14 +266,36 @@ suite('CRM global mode Zalo ZNS gating (#11197)', () => {
 
       const row = (
         await admin((c) =>
-          c.query<{ zns_consent_at: Date | null; zns_consent_source: string | null }>(
-            'SELECT zns_consent_at, zns_consent_source FROM ludy_crm.booking WHERE org_id = $1 AND email = $2',
+          c.query<{ id: string; zns_consent_at: Date | null; zns_consent_source: string | null }>(
+            'SELECT id, zns_consent_at, zns_consent_source FROM ludy_crm.booking WHERE org_id = $1 AND email = $2',
             [o.orgId, `visitor-${pack}@zns.test`],
           ),
         )
       ).rows[0];
+      expect(row?.id).toBeTruthy();
       expect(row?.zns_consent_at).not.toBeNull();
       expect(row?.zns_consent_source).toBe('page_unverified');
+
+      // A global org with an active Zalo OA connection (even before setting a monthly VND cap) is not treated as ZNS-unavailable.
+      if (pack === 'global') {
+        const znsStatus = await app.query<{ configured: boolean; channelActive: boolean }>(
+          'crm.mcp.zns_status',
+          {},
+          { actor: o.dyActor, orgId: o.orgId },
+        );
+        expect(znsStatus).toMatchObject({ configured: false, channelActive: true });
+
+        const tools = toolsFor(app, o.dyActor, o.orgId, new DraftBudget(), new McpWriteBudget());
+        await expect(
+          tools.find((t) => t.name === 'ludy_order_zns_notify')?.read({ orderId: randomUUID(), noticeType: 'order_confirmed' }),
+        ).rejects.toMatchObject({
+          code: 'ORDER_ZNS_CAP_NOT_CONFIGURED',
+          status: 409,
+        });
+        await expect(
+          tools.find((t) => t.name === 'ludy_booking_zns_remind')?.read({ bookingId: row!.id }),
+        ).resolves.toMatchObject({ status: 'pending' });
+      }
     }
   });
 });

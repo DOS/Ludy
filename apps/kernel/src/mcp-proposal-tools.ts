@@ -369,14 +369,12 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
           typeof runtime.query === 'function'
         ) {
           const canRead = Boolean(actor.mcp?.scopes?.includes('ludy.read'));
-          let localizationPack: string | undefined;
-          if (canRead) {
-            const about = await runtime.query<{ localizationPack?: string }>('kernel.mcp.about', {}, { actor, orgId });
-            localizationPack = about.localizationPack;
-          }
+          const localizationPack = canRead
+            ? (await runtime.query<{ localizationPack?: string }>('kernel.mcp.about', {}, { actor, orgId })).localizationPack
+            : undefined;
           if (spec.command === 'crm.order.zns_notify_approved' || (canRead && localizationPack === 'global')) {
             const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
-            // Refuse ZNS proposals for global orgs without an active configured Zalo OA channel before surfacing VN-only setup prompts (#11197).
+            // Refuse ZNS proposals for global orgs without an active Zalo OA channel before surfacing VN-only setup prompts (#11197).
             if (localizationPack === 'global' && !znsStatus.channelActive) {
               throw new DomainError(
                 'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',

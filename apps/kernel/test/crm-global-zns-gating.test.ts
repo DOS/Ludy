@@ -106,6 +106,22 @@ describe('MCP ZNS proposal gating for global orgs (#11197)', () => {
       status: 409,
     });
 
+    const globalActiveUnconfigured = makeRuntime({
+      localizationPack: 'global',
+      znsStatus: { ...unconfiguredZns, channelActive: true },
+    });
+    const globalActiveTools = toolsFor(globalActiveUnconfigured.runtime, dyActor, 'org-global-active', new DraftBudget(), new McpWriteBudget());
+    await expect(
+      globalActiveTools.find((t) => t.name === 'ludy_order_zns_notify')?.read({ orderId: ORDER_ID, noticeType: 'order_confirmed' }),
+    ).rejects.toMatchObject({
+      code: 'ORDER_ZNS_CAP_NOT_CONFIGURED',
+      status: 409,
+    });
+    await expect(
+      globalActiveTools.find((t) => t.name === 'ludy_booking_zns_remind')?.read({ bookingId: BOOKING_ID }),
+    ).resolves.toMatchObject({ status: 'pending' });
+    expect(globalActiveUnconfigured.executed).toHaveLength(1);
+
     for (const pack of ['vn', 'global'] as const) {
       const { runtime, executed } = makeRuntime({ localizationPack: pack, znsStatus: activeZns });
       const tools = toolsFor(runtime, dyActor, `org-${pack}`, new DraftBudget(), new McpWriteBudget());

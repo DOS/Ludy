@@ -1178,9 +1178,21 @@ export const mcpZnsStatus = defineQuery({
       const t = templates.find((item) => item.noticeType === type);
       return t?.configured && t.enabled ? t.unitCostVnd : null;
     };
+    let channelActive = Boolean(config && config.channel_provider === 'zalo_oa' && config.channel_status === 'active');
+    if (!config) {
+      const activeZalo = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'zalo_oa')
+        .where('status', '=', 'active')
+        .limit(1)
+        .executeTakeFirst();
+      channelActive = Boolean(activeZalo);
+    }
     return {
       configured: Boolean(config),
-      channelActive: Boolean(config && config.channel_provider === 'zalo_oa' && config.channel_status === 'active'),
+      channelActive,
       bookingRemindersEnabled: Boolean(config?.enabled),
       enabledOrderNoticeTypes,
       monthKey,
