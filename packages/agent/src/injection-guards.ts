@@ -364,6 +364,8 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2571': '/', '\u29f5': '/', '\\': '/',
   // (#11349) other bars: the box drawings light vertical (U+2502), the Hebrew paseq (U+05C0), the light vertical bar (U+2758) and the broken bar (U+00A6) read as a bar
   '\u2502': '|', '\u05c0': '|', '\u2758': '|', '\u00a6': '|',
+  // (#11349) other commas: the Armenian comma (U+055D) and the reversed comma (U+2E41) read as a comma
+  '\u055d': ',', '\u2e41': ',',
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');

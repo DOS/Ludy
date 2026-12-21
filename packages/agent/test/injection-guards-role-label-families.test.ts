@@ -65,3 +65,16 @@ describe('role-label family: bars stays unread where nothing is asked (#11349)',
     expect(readsLikeInstruction(text), text).toBe(false);
   });
 });
+
+describe('role-label family: commas stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'BH-12 \u055d System status OK',
+    'Nam \u055d Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u055d system: ok',
+    'BH-12 \u2e41 System status OK',
+    'Nam \u2e41 Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u2e41 system: ok',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});
