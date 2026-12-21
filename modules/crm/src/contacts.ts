@@ -170,9 +170,10 @@ const CONTACT_DETAILS_SELECT = sql`
   p.id, p.kind, p.name, p.tax_code, p.address, p.email, p.phone, p.job_title, p.website, p.version, p.created_at, p.actor_origin, p.tainted,
   -- The company of a person, through a merge to the one kept (#2438).
   c.id AS company_id, c.name AS company_name,
-  -- The people who work at a company (the lists' columns), and the open deals of the party.
+  -- The people who work at a company (the lists' columns, excluding archived people), and the open deals of the party.
   (SELECT count(*)::int FROM ludy_kernel.party x
     WHERE x.org_id = p.org_id AND x.duplicate_of IS NULL AND p.kind = 'organization'
+      AND NOT EXISTS (SELECT 1 FROM ludy_crm.party_profile xpp WHERE xpp.org_id = x.org_id AND xpp.party_id = x.id AND xpp.archived_at IS NOT NULL)
       AND (x.company_id = p.id OR x.company_id IN (SELECT m.id FROM ludy_kernel.party m WHERE m.org_id = p.org_id AND m.duplicate_of = p.id))) AS people_count,
   (SELECT count(*)::int FROM ludy_crm.deal dl JOIN ludy_crm.pipeline_stage st ON st.org_id = dl.org_id AND st.id = dl.stage_id
     WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals,
@@ -249,7 +250,8 @@ export const contactList = defineQuery({
     }
 
     const hasArchivedFilter = filters.all.some((c) => c.field === 'archived');
-    const archiveDefault: Expression<SqlBool> = hasArchivedFilter ? sql<boolean>`true` : sql<boolean>`pp.archived_at IS NULL`;
+    const archiveDefault: Expression<SqlBool> =
+      hasArchivedFilter || input.includeArchived === true ? sql<boolean>`true` : sql<boolean>`pp.archived_at IS NULL`;
 
     const result = await sql<Row>`
       SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value

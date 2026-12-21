@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity, type McpParties } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   PARTY_BULK_MAX,
   PARTY_TAGS_MAX_PER_PARTY,
   type Contact,
   type Deal,
   type PartyBulkUpdateResult,
+  type PersonalDataErasure,
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
@@ -27,6 +28,18 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 
 type PoolHandle = ReturnType<typeof createPool>;
+
+interface McpPartyRow {
+  id: string;
+  tags: string[];
+  lifecycleStage: string;
+  ownerUserId: string | null;
+  archived: boolean;
+}
+
+interface McpPartiesResult {
+  parties: McpPartyRow[];
+}
 
 suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
   const dbName = `ludy_test_crm_contact_bulk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -146,7 +159,7 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
       filters: { v: 1, all: [{ field: 'tag', op: 'is', value: 'vIp' }] },
     });
     expect(byTag.items.map((c) => c.id).sort()).toEqual(sorted);
-    expect(byTag.items.find((c) => c.id === p1)?.profile?.tags).toEqual(['VIP', 'Q2-2026']);
+    expect(byTag.items.find((c) => c.id === p1)?.profile?.tags).toEqual(['Q2-2026', 'VIP']);
 
     // Remove one tag case-insensitively, preserving the other tag.
     const removeRes = await exec<PartyBulkUpdateResult>(o, 'crm.contact.bulk_update', {
@@ -161,7 +174,7 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
 
     // Exceeding PARTY_TAGS_MAX_PER_PARTY (50) on p1 rolls back atomically so p2 is also unchanged.
     const fortyNineTags = Array.from({ length: PARTY_TAGS_MAX_PER_PARTY - 1 }, (_, i) => `tag-${i + 1}`);
-    await exec(o, 'crm.party_profile.set', { partyId: p1, tags: ['VIP', ...fortyNineTags] });
+    await exec(o, 'crm.party_profile.set', { partyId: p1, lifecycleStage: 'lead', tags: ['VIP', ...fortyNineTags] });
     await expect(
       exec(o, 'crm.contact.bulk_update', {
         action: 'add_tags',
@@ -176,7 +189,7 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
 
     // Single zero-PII audit row per bulk command: no party names or tag strings in audit detail.
     const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
-      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.bulk_update' ORDER BY at ASC`,
+      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.bulk_update' ORDER BY occurred_at ASC`,
       [o.orgId],
     );
     expect(auditRows.length).toBeGreaterThanOrEqual(3);
@@ -186,9 +199,9 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
     expect(serialized).not.toContain('Q2-2026');
     expect(auditRows[0]?.detail).toMatchObject({
       action: 'add_tags',
-      requestedCount: 2,
-      updatedCount: 2,
-      skippedCount: 0,
+      partyIds: sorted,
+      skippedIds: [],
+      count: 2,
       tagCount: 2,
     });
   });
@@ -246,10 +259,16 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
     const o = await createTestOrg();
     const companyId = await makeParty(o, 'organization', 'Công ty Lưu Trữ An Toàn');
     const personId = await makeParty(o, 'person', 'Trần Thị Lưu Trữ');
+    await adminPool.query(`UPDATE ludy_kernel.party SET company_id = $3 WHERE org_id = $1 AND id = $2`, [
+      o.orgId,
+      personId,
+      companyId,
+    ]);
     const deal = await exec<Deal>(o, 'crm.deal.create', {
       partyId: companyId,
       title: 'Deal gắn công ty lưu trữ',
       amount: '50000000',
+      expectedClose: null,
     });
 
     const archiveRes = await exec<PartyBulkUpdateResult>(o, 'crm.contact.bulk_update', {
@@ -258,10 +277,17 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
     });
     expect(archiveRes.updatedIds.sort()).toEqual([companyId, personId].sort());
 
-    // Default crm.contact.list excludes archived parties.
+    // Default crm.contact.list excludes archived parties; includeArchived includes them for duplicate checks.
     const defaultList = await query<{ items: Contact[]; next: string | null }>(o, 'crm.contact.list', {});
     expect(defaultList.items.map((c) => c.id)).not.toContain(companyId);
     expect(defaultList.items.map((c) => c.id)).not.toContain(personId);
+
+    const withArchived = await query<{ items: Contact[]; next: string | null }>(o, 'crm.contact.list', {
+      includeArchived: true,
+    });
+    expect(withArchived.items.map((c) => c.id).sort()).toEqual([companyId, personId].sort());
+    // Company peopleCount excludes archived people.
+    expect(withArchived.items.find((c) => c.id === companyId)?.peopleCount).toBe(0);
 
     // Explicit archived=true filter returns archived parties with archivedAt timestamp.
     const archivedList = await query<{ items: Contact[]; next: string | null }>(o, 'crm.contact.list', {
@@ -412,24 +438,57 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
     });
 
     // Seed private target_notes to confirm kernel.mcp.parties never leaks target_notes.
-    await exec(o, 'crm.party_profile.set', { partyId: p1, targetNotes: 'SecretTargetNoteNeverExpose999' });
+    await exec(o, 'crm.party_profile.set', {
+      partyId: p1,
+      lifecycleStage: 'prospect',
+      targetNotes: 'SecretTargetNoteNeverExpose999',
+    });
 
     // Vy/Dy MCP read parity via kernel.mcp.parties.
-    const mcpResult = await query<McpParties>(o, 'kernel.mcp.parties', { limit: 10 }, mcpActor);
+    const mcpResult = await query<McpPartiesResult>(o, 'kernel.mcp.parties', { limit: 10 }, mcpActor);
     const mcpP1 = mcpResult.parties.find((p) => p.id === p1);
     const mcpP2 = mcpResult.parties.find((p) => p.id === p2);
     expect(mcpP1).toMatchObject({
-      tags: ['vip', 'nha-phan-phoi'],
+      tags: ['nha-phan-phoi', 'vip'],
       lifecycleStage: 'prospect',
       ownerUserId: o.admin,
       archived: false,
     });
     expect(mcpP2).toMatchObject({
-      tags: ['vip', 'nha-phan-phoi'],
+      tags: ['nha-phan-phoi', 'vip'],
       lifecycleStage: 'lead',
       ownerUserId: o.admin,
       archived: true,
     });
     expect(JSON.stringify(mcpResult)).not.toContain('SecretTargetNoteNeverExpose999');
+
+    // PDPL erasure clears tags on the erased person party and removes PII-matching tags on other parties.
+    const pdplEmail = `pdpl-tag-${randomUUID().slice(0, 8)}@example.test`;
+    const pdplPerson = (
+      await exec<{ partyId: string }>(o, 'kernel.party.create', {
+        kind: 'person',
+        name: 'Phạm Dữ Liệu Cá Nhân',
+        email: pdplEmail,
+      })
+    ).partyId;
+    const pdplCompany = await makeParty(o, 'organization', 'Công ty Liên Quan PDPL');
+    await exec(o, 'crm.contact.bulk_update', {
+      action: 'add_tags',
+      partyIds: [pdplPerson],
+      tags: ['vip-personal'],
+    });
+    await exec(o, 'crm.contact.bulk_update', {
+      action: 'add_tags',
+      partyIds: [pdplCompany],
+      tags: ['keep-me', pdplEmail],
+    });
+
+    const erased = await exec<PersonalDataErasure>(o, 'kernel.personal_data.erase', { value: pdplEmail });
+    expect(erased.erased).toContainEqual({ column: 'ludy_crm.party_profile.tags', rows: 2 });
+
+    const postEraseMcp = await query<McpPartiesResult>(o, 'kernel.mcp.parties', { limit: 20 }, mcpActor);
+    expect(postEraseMcp.parties.find((p) => p.id === pdplCompany)?.tags).toEqual(['keep-me']);
+    expect(JSON.stringify(postEraseMcp)).not.toContain(pdplEmail);
+    expect(JSON.stringify(postEraseMcp)).not.toContain('vip-personal');
   });
 });

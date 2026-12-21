@@ -33,8 +33,8 @@ export const crmManifest = defineModule({
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact' }),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
-      // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198): free-text target_notes is pii; stage/tier/owner/tags/archive timestamps are internal.
-      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at', 'tags', 'archived_at', 'archived_by'], { target_notes: 'pii' }),
+      // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198): free-text target_notes and tags are pii; stage/tier/owner/archive timestamps are internal.
+      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at', 'archived_at', 'archived_by'], { target_notes: 'pii', tags: 'pii' }),
       party_whatsapp_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'win_probability', 'created_at', 'updated_at']),

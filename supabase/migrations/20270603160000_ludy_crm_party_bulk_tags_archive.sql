@@ -7,12 +7,9 @@ SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_crm.party_profile
   ADD COLUMN IF NOT EXISTS tags text[] NOT NULL DEFAULT '{}'::text[]
-    CHECK (pg_catalog.coalesce(pg_catalog.array_length(tags, 1), 0) <= 50),
+    CHECK (COALESCE(pg_catalog.array_length(tags, 1), 0) <= 50),
   ADD COLUMN IF NOT EXISTS archived_at timestamptz,
   ADD COLUMN IF NOT EXISTS archived_by uuid;
-
-CREATE INDEX IF NOT EXISTS party_profile_tags_gin_idx
-  ON ludy_crm.party_profile USING gin (tags);
 
 CREATE INDEX IF NOT EXISTS party_profile_archived_idx
   ON ludy_crm.party_profile (org_id, party_id)

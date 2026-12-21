@@ -157,6 +157,8 @@ export const zContactList = z.strictObject({
   // Opaque: the sort, its direction and the last contact shown with its sort value (a name of 300 characters fits).
   cursor: z.string().max(2000).optional(),
   limit: z.number().int().min(1).max(CONTACT_PAGE_MAX).optional(),
+  // Include archived contacts when explicitly requested (e.g. duplicate checks on email or tax code).
+  includeArchived: z.boolean().optional(),
 });
 
 export const zPartyReferralCounts = z.strictObject({

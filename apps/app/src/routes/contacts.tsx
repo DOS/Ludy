@@ -11,6 +11,8 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CONTACT_PAGE_MAX,
+  FILTER_MAX_CONDITIONS,
   PARTY_BULK_MAX,
   PARTY_LIFECYCLE_STAGES,
   PARTY_TAG_MAX_LENGTH,
@@ -45,7 +47,7 @@ import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygie
 import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import {
   CONTACT_CSV_FILTERED_MAX,
   buildContactsCsv,
@@ -137,6 +139,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const kind = mode === 'companies' ? ('organization' as const) : ('person' as const);
   const screen: CrmViewScreen = mode === 'companies' ? 'companies' : 'contacts';
   const t = useTranslations('contacts');
+  const common = useTranslations('common');
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canManageConnectors = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -225,21 +228,42 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [exportingCsv, setExportingCsv] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const currentScopeRef = useRef(scopeKey);
-  currentScopeRef.current = scopeKey;
+  const exportRunIdRef = useRef(0);
+  const exportNoticeRef = useRef<HTMLDivElement>(null);
+  const shouldFocusExportNoticeRef = useRef(false);
+  useEffect(
+    () => () => {
+      exportRunIdRef.current += 1;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (shouldFocusExportNoticeRef.current && exportNotice !== null) {
+      shouldFocusExportNoticeRef.current = false;
+      exportNoticeRef.current?.focus();
+    }
+  }, [exportNotice]);
   const filters: FilterAst = contactFilterToAst(bar);
   // The search and tag inputs wait for a pause in typing; the rest of the bar applies at once.
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
   const tagTerm = useDebounced((bar.tag ?? '').trim(), SEARCH_PAUSE_MS);
   const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm, tag: tagTerm });
   // What is asked of the server: the bar's conditions and the screen's kind, which a picked view cannot change.
-  const asked: FilterAst = { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
+  const withKindFilter = (ast: FilterAst): FilterAst => ({
+    ...ast,
+    all: [...ast.all.slice(0, FILTER_MAX_CONDITIONS - 1), { field: 'kind', op: 'is', value: kind }],
+  });
+  const asked: FilterAst = withKindFilter(applied);
+  const liveAsked: FilterAst = withKindFilter(filters);
   const filterResetKey = JSON.stringify({ scopeKey, asked, sort });
   const prevFilterResetKeyRef = useRef(filterResetKey);
   useEffect(() => {
     if (prevFilterResetKeyRef.current === filterResetKey) return;
     prevFilterResetKeyRef.current = filterResetKey;
+    exportRunIdRef.current += 1;
+    shouldFocusExportNoticeRef.current = false;
     setSelectedIds(new Set());
+    setExportingCsv(false);
     setExportNotice(null);
     setExportError(null);
   }, [filterResetKey]);
@@ -259,6 +283,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const members = org.data?.members ?? [];
   const baseCurrency = org.data?.baseCurrency ?? 'VND';
   const showingArchived = bar.archived === true;
+  const filterPending = contacts.isPlaceholderData || bar.search.trim() !== searchTerm || (bar.tag ?? '').trim() !== tagTerm;
   const selectedContacts = useMemo(() => rows.filter((c) => selectedIds.has(c.id)).slice(0, PARTY_BULK_MAX), [rows, selectedIds]);
   const selectedIdSet = useMemo(() => new Set(selectedContacts.map((c) => c.id)), [selectedContacts]);
   const selectableIds = useMemo(() => rows.slice(0, PARTY_BULK_MAX).map((c) => c.id), [rows]);
@@ -266,9 +291,11 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const someSelected = selectedIdSet.size > 0 && !allSelectableChecked;
   const cappedAtMax = selectedIdSet.size >= PARTY_BULK_MAX && (rows.length > PARTY_BULK_MAX || Boolean(contacts.hasNextPage));
   const toggleSelectAll = (checked: boolean) => {
+    if (filterPending) return;
     setSelectedIds(checked ? new Set(selectableIds) : new Set());
   };
   const toggleSelectContact = (contactId: string, checked: boolean) => {
+    if (filterPending) return;
     setSelectedIds((prev) => {
       const next = new Set(rows.filter((r) => prev.has(r.id)).map((r) => r.id));
       if (!checked) next.delete(contactId);
@@ -278,7 +305,10 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   };
   const handleExportFilteredCsv = async () => {
     if (exportingCsv) return;
-    const startedScope = currentScopeRef.current;
+    const runId = exportRunIdRef.current + 1;
+    exportRunIdRef.current = runId;
+    const orgClient = clientForOrg(slug);
+    const exportFilters = liveAsked;
     setExportingCsv(true);
     setExportNotice(null);
     setExportError(null);
@@ -287,12 +317,13 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       let cursor: string | undefined;
       let truncated = false;
       for (;;) {
-        const page = await client.crm.contacts.list({
-          filters: asked,
+        const page = await orgClient.crm.contacts.list({
+          filters: exportFilters,
+          limit: CONTACT_PAGE_MAX,
           ...(sort ? { sort } : {}),
           ...(cursor ? { cursor } : {}),
         });
-        if (currentScopeRef.current !== startedScope) return;
+        if (exportRunIdRef.current !== runId) return;
         for (const item of page.items) {
           if (collected.length >= CONTACT_CSV_FILTERED_MAX) {
             truncated = true;
@@ -303,7 +334,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         if (truncated || !page.next) break;
         cursor = page.next;
       }
-      if (currentScopeRef.current !== startedScope) return;
+      if (exportRunIdRef.current !== runId) return;
       const csv = buildContactsCsv(
         collected,
         mode,
@@ -312,17 +343,18 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         baseCurrency,
       );
       downloadContactsCsv(contactsCsvFilename(mode, slug), csv);
+      shouldFocusExportNoticeRef.current = true;
       setExportNotice(
         truncated
           ? t('exportedFilteredCsvTruncated', { count: collected.length, limit: CONTACT_CSV_FILTERED_MAX })
           : t('exportedFilteredCsv', { count: collected.length }),
       );
     } catch (error) {
-      if (currentScopeRef.current === startedScope) {
+      if (exportRunIdRef.current === runId) {
         setExportError(errorMessage(error));
       }
     } finally {
-      if (currentScopeRef.current === startedScope) {
+      if (exportRunIdRef.current === runId) {
         setExportingCsv(false);
       }
     }
@@ -366,6 +398,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     <Checkbox
       checked={allSelectableChecked}
       indeterminate={someSelected}
+      disabled={filterPending || selectableIds.length === 0}
       aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
       data-testid="contacts-select-all-checkbox"
       onCheckedChange={(on) => toggleSelectAll(on === true)}
@@ -667,10 +700,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           </div>
           {exportNotice !== null && (
             <div
+              ref={exportNoticeRef}
+              tabIndex={-1}
               role="status"
               aria-live="polite"
               data-testid="contacts-export-filtered-notice"
-              className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground"
+              className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground outline-none"
             >
               <span>{exportNotice}</span>
               <Button
@@ -678,9 +713,10 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                 variant="ghost"
                 size="sm"
                 className={PHONE_TARGET}
+                aria-label={t('bulk.dismissNotice')}
                 onClick={() => setExportNotice(null)}
               >
-                {t('bulk.dismissNotice')}
+                {common('close')}
               </Button>
             </div>
           )}
@@ -695,6 +731,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             cappedAtMax={cappedAtMax}
             canEdit={canEdit}
             showingArchived={showingArchived}
+            disabled={filterPending}
             members={members}
             orgSlug={slug}
             baseCurrency={baseCurrency}
@@ -739,6 +776,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                   <Checkbox
                     checked={allSelectableChecked}
                     indeterminate={someSelected}
+                    disabled={filterPending || selectableIds.length === 0}
                     aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
                     onCheckedChange={(on) => toggleSelectAll(on === true)}
                   />
@@ -755,7 +793,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                       contact={c}
                       hygiene={hygieneByParty.get(c.id) ?? null}
                       selected={isSelected}
-                      selectDisabled={!isSelected && selectedIdSet.size >= PARTY_BULK_MAX}
+                      selectDisabled={filterPending || (!isSelected && selectedIdSet.size >= PARTY_BULK_MAX)}
                       onSelect={(checked) => toggleSelectContact(c.id, checked)}
                       onToggle={() => openPartyDetail(c.id)}
                     />

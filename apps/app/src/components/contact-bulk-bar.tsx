@@ -10,7 +10,7 @@ import {
   PARTY_BULK_TAGS_MAX,
   PARTY_LIFECYCLE_STAGES,
   PARTY_TAG_MAX_LENGTH,
-  normalizePartyTags,
+  normalizePartyTag,
   type Contact,
   type PartyBulkUpdate,
   type PartyBulkUpdateResult,
@@ -27,7 +27,7 @@ import {
   DialogTitle,
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
-import { NativeSelect } from '@ludy/ui/components/native-select';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildContactsCsv,
@@ -43,12 +43,33 @@ type BulkActionKind = PartyBulkUpdate['action'];
 
 const UNASSIGNED_SENTINEL = '__unassigned__';
 
-function parseTagInput(raw: string): string[] {
-  const parts = raw
+function splitTagInput(raw: string): string[] {
+  return raw
     .split(/[,;\n]+/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  return normalizePartyTags(parts);
+}
+
+function parseTagList(raws: readonly string[]): { tags: string[]; invalid: boolean } {
+  const seen = new Map<string, string>();
+  let invalid = false;
+  for (const raw of raws) {
+    const normalized = normalizePartyTag(raw);
+    if (normalized === null) {
+      invalid = true;
+      continue;
+    }
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) seen.set(key, normalized);
+  }
+  const tags = [...seen.values()].sort((a, b) => {
+    const la = a.toLowerCase();
+    const lb = b.toLowerCase();
+    if (la < lb) return -1;
+    if (la > lb) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  return { tags, invalid };
 }
 
 export function buildContactCsvLabels(
@@ -97,6 +118,7 @@ export interface ContactBulkBarProps {
   cappedAtMax: boolean;
   canEdit: boolean;
   showingArchived: boolean;
+  disabled?: boolean | undefined;
   members: readonly ContactCsvMember[];
   orgSlug?: string | undefined;
   baseCurrency?: string | undefined;
@@ -110,6 +132,7 @@ export function ContactBulkBar({
   cappedAtMax,
   canEdit,
   showingArchived,
+  disabled = false,
   members,
   orgSlug,
   baseCurrency,
@@ -208,18 +231,16 @@ export function ContactBulkBar({
   };
 
   const count = selectedContacts.length;
-  const parsedAddTags = useMemo(() => parseTagInput(tagInput), [tagInput]);
-  const parsedRemoveTags = useMemo(
-    () => normalizePartyTags([...selectedRemoveTags, ...parseTagInput(tagInput)]),
+  const parsedAdd = useMemo(() => parseTagList(splitTagInput(tagInput)), [tagInput]);
+  const parsedRemove = useMemo(
+    () => parseTagList([...selectedRemoveTags, ...splitTagInput(tagInput)]),
     [selectedRemoveTags, tagInput],
   );
+  const parsedAddTags = parsedAdd.tags;
+  const parsedRemoveTags = parsedRemove.tags;
   const tagOverflow =
-    (modalAction === 'add_tags' &&
-      (parsedAddTags.length > PARTY_BULK_TAGS_MAX ||
-        parsedAddTags.some((tag) => tag.length > PARTY_TAG_MAX_LENGTH))) ||
-    (modalAction === 'remove_tags' &&
-      (parsedRemoveTags.length > PARTY_BULK_TAGS_MAX ||
-        parsedRemoveTags.some((tag) => tag.length > PARTY_TAG_MAX_LENGTH)));
+    (modalAction === 'add_tags' && (parsedAdd.invalid || parsedAddTags.length > PARTY_BULK_TAGS_MAX)) ||
+    (modalAction === 'remove_tags' && (parsedRemove.invalid || parsedRemoveTags.length > PARTY_BULK_TAGS_MAX));
 
   const selectedMember =
     targetOwnerChoice && targetOwnerChoice !== UNASSIGNED_SENTINEL
@@ -230,10 +251,11 @@ export function ContactBulkBar({
     targetOwnerChoice === UNASSIGNED_SENTINEL
       ? t('bulk.unassignedOwner')
       : selectedMember
-        ? (selectedMember.displayName ?? selectedMember.email)
+        ? (selectedMember.displayName || selectedMember.email)
         : '';
 
   const canConfirm =
+    !disabled &&
     count > 0 &&
     !tagOverflow &&
     ((modalAction === 'add_tags' && parsedAddTags.length > 0) ||
@@ -363,7 +385,7 @@ export function ContactBulkBar({
                   variant="outline"
                   className={PHONE_TARGET}
                   data-testid="contact-bulk-add-tags-btn"
-                  disabled={bulkMutation.isPending}
+                  disabled={disabled || bulkMutation.isPending}
                   onClick={() => openModal('add_tags')}
                 >
                   {t('bulk.addTags')}
@@ -374,7 +396,7 @@ export function ContactBulkBar({
                   variant="outline"
                   className={PHONE_TARGET}
                   data-testid="contact-bulk-remove-tags-btn"
-                  disabled={bulkMutation.isPending}
+                  disabled={disabled || bulkMutation.isPending}
                   onClick={() => openModal('remove_tags')}
                 >
                   {t('bulk.removeTags')}
@@ -385,7 +407,7 @@ export function ContactBulkBar({
                   variant="outline"
                   className={PHONE_TARGET}
                   data-testid="contact-bulk-assign-owner-btn"
-                  disabled={bulkMutation.isPending}
+                  disabled={disabled || bulkMutation.isPending}
                   onClick={() => openModal('assign_owner')}
                 >
                   {t('bulk.assignOwner')}
@@ -397,7 +419,7 @@ export function ContactBulkBar({
                     variant="outline"
                     className={PHONE_TARGET}
                     data-testid="contact-bulk-lifecycle-btn"
-                    disabled={bulkMutation.isPending}
+                    disabled={disabled || bulkMutation.isPending}
                     onClick={() => openModal('set_lifecycle_stage')}
                   >
                     {t('bulk.setLifecycleStage')}
@@ -410,7 +432,7 @@ export function ContactBulkBar({
                     variant="outline"
                     className={PHONE_TARGET}
                     data-testid="contact-bulk-unarchive-btn"
-                    disabled={bulkMutation.isPending}
+                    disabled={disabled || bulkMutation.isPending}
                     onClick={() => openModal('unarchive')}
                   >
                     {t('bulk.unarchive')}
@@ -422,7 +444,7 @@ export function ContactBulkBar({
                     variant="outline"
                     className={PHONE_TARGET}
                     data-testid="contact-bulk-archive-btn"
-                    disabled={bulkMutation.isPending}
+                    disabled={disabled || bulkMutation.isPending}
                     onClick={() => openModal('archive')}
                   >
                     {t('bulk.archive')}
@@ -436,7 +458,7 @@ export function ContactBulkBar({
               variant="outline"
               className={PHONE_TARGET}
               data-testid="contact-bulk-export-csv-btn"
-              disabled={bulkMutation.isPending}
+              disabled={disabled || bulkMutation.isPending}
               onClick={handleExportSelectedCsv}
             >
               {t('bulk.exportCsv')}
@@ -549,12 +571,12 @@ export function ContactBulkBar({
                       data-testid="contact-bulk-owner-select"
                       onChange={(e) => setTargetOwnerChoice(e.target.value)}
                     >
-                      <option value="">{t('bulk.ownerPlaceholder')}</option>
-                      <option value={UNASSIGNED_SENTINEL}>{t('bulk.unassignedOwner')}</option>
+                      <NativeSelectOption value="">{t('bulk.ownerPlaceholder')}</NativeSelectOption>
+                      <NativeSelectOption value={UNASSIGNED_SENTINEL}>{t('bulk.unassignedOwner')}</NativeSelectOption>
                       {members.map((member) => (
-                        <option key={member.userId} value={member.userId}>
-                          {member.displayName ?? member.email}
-                        </option>
+                        <NativeSelectOption key={member.userId} value={member.userId}>
+                          {member.displayName || member.email}
+                        </NativeSelectOption>
                       ))}
                     </NativeSelect>
                   )}
@@ -571,11 +593,11 @@ export function ContactBulkBar({
                       data-testid="contact-bulk-lifecycle-select"
                       onChange={(e) => setTargetLifecycleStage(e.target.value as '' | PartyLifecycleStage)}
                     >
-                      <option value="">{t('bulk.lifecyclePlaceholder')}</option>
+                      <NativeSelectOption value="">{t('bulk.lifecyclePlaceholder')}</NativeSelectOption>
                       {PARTY_LIFECYCLE_STAGES.map((stage) => (
-                        <option key={stage} value={stage}>
+                        <NativeSelectOption key={stage} value={stage}>
                           {t(`lifecycle.stage.${stage}`)}
-                        </option>
+                        </NativeSelectOption>
                       ))}
                     </NativeSelect>
                   )}

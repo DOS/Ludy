@@ -55,7 +55,7 @@ export function buildContactsCsv(
   labels: ContactCsvExportLabels,
   baseCurrency = 'VND',
 ): string {
-  const memberLabelById = new Map(members.map((m) => [m.userId, m.displayName ?? m.email]));
+  const memberLabelById = new Map(members.map((m) => [m.userId, m.displayName || m.email]));
   const currency = baseCurrency.trim() || 'VND';
 
   const headerCells =
