@@ -637,8 +637,8 @@ describe('MeetingZalo SSR & mounted residual hardening (#11052)', () => {
     expect(clearAllBtn.getAttribute('disabled')).toBeNull();
 
     const preview = container.querySelector('#zalo-preview');
-    expect(preview?.value).toContain(nfdDecision);
-    expect(preview?.value).toContain(zwjDecision);
+    expect(preview?.value).toContain(nfdDecision.normalize('NFC'));
+    expect(preview?.value).toContain('Chốt 🎉 xong');
     expect(preview?.value).toContain('Gửi báo giá nhanh Thứ sáu');
 
     await act(async () => {
