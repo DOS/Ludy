@@ -450,4 +450,152 @@ suite('Projects Wave 35D Slice 3: Metered @Vy Month-End Retainer Brief on PG17 (
     expect(JSON.stringify(otherInputs)).not.toContain('Vận hành SME');
     expect(JSON.stringify(otherInputs)).not.toContain('USD Retainer Advisory');
   });
+
+  it('excludes non-retainer and null-cadence projects, inherits VAT default from prior proposals, and exposes full rolloverTargetByProject beyond top-8 bottlenecks (#10975)', async () => {
+    const db = createDb(appPool);
+    const tag = randomUUID().slice(0, 8);
+    const owner = await upsertIdentity(db, {
+      issuer: 'w36e',
+      subject: `owner-${tag}`,
+      email: `owner-${tag}@example.com`,
+      name: 'Owner Polish Test',
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), `W36E Polish Org ${tag}`);
+
+    const exec = <O>(cmd: string, input: unknown) =>
+      rt.execute<O>(cmd, input, {
+        actor: asUser(owner),
+        orgId,
+        idempotencyKey: randomUUID(),
+      });
+    const query = <O>(q: string, input: unknown = {}) =>
+      rt.query<O>(q, input, { actor: asUser(owner), orgId });
+
+    const { rows: clockRows } = await adminPool.query<{ today_vn: string; ym: string }>(
+      `SELECT
+         pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+         pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM') AS ym`,
+    );
+    const todayVn = clockRows[0]!.today_vn;
+    const billingMonth = clockRows[0]!.ym;
+
+    // 1) Non-retainer (fixed_fee) project with an accepted unbilled 30d milestone -> MUST be excluded from retainer bottlenecks.
+    const { projectId: fixedProjId } = await exec<{ projectId: string }>(
+      'projects.project.create',
+      {
+        name: 'Fixed Fee Website',
+        visibility: 'org',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+      },
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_projects.project_milestone
+         (org_id, project_id, name, status, sort_key, target_on, billing_due_on, billable_amount, billing_currency, billing_status)
+       VALUES
+         ($1, $2, 'Fixed Fee Phase 1', 'completed', 'a1', $3::date, $3::date, 50000000, 'VND', 'accepted')`,
+      [orgId, fixedProjId, todayVn],
+    );
+
+    // 2) Retainer project with retainer_cadence = NULL and an accepted unbilled 30d milestone -> MUST be excluded from retainer bottlenecks & rolloverTargetByProject.
+    const { projectId: nullCadenceProjId } = await exec<{ projectId: string }>(
+      'projects.project.create',
+      {
+        name: 'Unconfigured Retainer',
+        visibility: 'org',
+        billingMode: 'retainer',
+        budgetCurrency: 'VND',
+      },
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_projects.project_milestone
+         (org_id, project_id, name, status, sort_key, target_on, billing_due_on, billable_amount, billing_currency, billing_status)
+       VALUES
+         ($1, $2, 'Null Cadence Milestone', 'completed', 'a1', $3::date, $3::date, 40000000, 'VND', 'accepted')`,
+      [orgId, nullCadenceProjId, todayVn],
+    );
+
+    // 3) Configured retainer with prior approved billing proposal using VAT 0% -> inherits defaultVatRate: '0%'.
+    const { projectId: vatZeroProjId } = await exec<{ projectId: string }>(
+      'projects.project.create',
+      {
+        name: 'Export Software Retainer',
+        visibility: 'org',
+        billingMode: 'retainer',
+        budgetCurrency: 'USD',
+      },
+    );
+    await exec('projects.retainer.update_config', {
+      projectId: vatZeroProjId,
+      cadence: 'monthly',
+      hoursCap: '40',
+      feeAmount: '5000',
+      feeCurrency: 'USD',
+      autoRollover: false,
+    });
+    await exec('projects.retainer.batch_month_end_rollover', {
+      billingMonth,
+      target: 'current_month',
+      projectIds: [vatZeroProjId],
+    });
+    const { rows: vatProjMilestones } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_projects.project_milestone WHERE org_id = $1 AND project_id = $2 LIMIT 1`,
+      [orgId, vatZeroProjId],
+    );
+    const vatZeroMilestoneId = vatProjMilestones[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_projects.project_automation_proposal
+         (org_id, project_id, action_type, status, title, payload, created_by)
+       VALUES
+         ($1, $2, 'create_milestone_invoice_draft', 'approved', 'Prior 0% export VAT invoice', '{"vatRate":"0%"}'::jsonb, $3)`,
+      [orgId, vatZeroProjId, owner],
+    );
+
+    // 4) 9 additional unmaterialized monthly retainer projects (>8 bottleneck cap) to prove full rolloverTargetByProject map.
+    const unmaterializedIds: string[] = [];
+    for (let i = 1; i <= 9; i += 1) {
+      const { projectId } = await exec<{ projectId: string }>('projects.project.create', {
+        name: `Unmaterialized Retainer ${String(i).padStart(2, '0')}`,
+        visibility: 'org',
+        billingMode: 'retainer',
+        budgetCurrency: 'VND',
+      });
+      await exec('projects.retainer.update_config', {
+        projectId,
+        cadence: 'monthly',
+        hoursCap: '10',
+        feeAmount: String(10_000_000 + i * 1_000_000),
+        feeCurrency: 'VND',
+        autoRollover: false,
+      });
+      unmaterializedIds.push(projectId);
+    }
+
+    const inputs = await query<ProjectRetainerMonthEndBriefInputs>(
+      'projects.retainer.month_end_brief_inputs',
+      { billingMonth },
+    );
+
+    // Non-retainer and null-cadence projects are completely excluded from bottlenecks & rolloverTargetByProject.
+    expect(inputs.collectionBottlenecks.some((b) => b.projectId === fixedProjId)).toBe(false);
+    expect(inputs.collectionBottlenecks.some((b) => b.projectId === nullCadenceProjId)).toBe(false);
+    expect(inputs.rolloverTargetByProject[fixedProjId]).toBeUndefined();
+    expect(inputs.rolloverTargetByProject[nullCadenceProjId]).toBeUndefined();
+
+    // Prior 0% VAT proposal is inherited on the bottleneck and materialized project targets next_month.
+    const vatZeroBottleneck = inputs.collectionBottlenecks.find(
+      (b) => b.projectId === vatZeroProjId && b.milestoneId === vatZeroMilestoneId,
+    );
+    expect(vatZeroBottleneck?.defaultVatRate).toBe('0%');
+    expect(inputs.rolloverTargetByProject[vatZeroProjId]).toBe('next_month');
+
+    // Top-8 bottleneck cap holds while rolloverTargetByProject covers ALL 9 unmaterialized projects.
+    expect(inputs.collectionBottlenecks).toHaveLength(8);
+    const bottleneckProjIds = new Set(inputs.collectionBottlenecks.map((b) => b.projectId));
+    const droppedFromTop8 = unmaterializedIds.filter((id) => !bottleneckProjIds.has(id));
+    expect(droppedFromTop8.length).toBeGreaterThanOrEqual(1);
+    for (const id of unmaterializedIds) {
+      expect(inputs.rolloverTargetByProject[id]).toBe('current_month');
+    }
+  });
 });

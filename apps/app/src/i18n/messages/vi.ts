@@ -57972,10 +57972,15 @@ export const vi = {
         review_project: 'Rà soát dự án',
       },
       confirmTitle: 'Xác nhận: {action} cho {project}?',
+      vatRateLabel: 'Thuế suất GTGT áp dụng',
       confirmHintBilling:
         'Thao tác này chỉ tạo đề xuất hóa đơn nháp gửi sang Hàng chờ duyệt, không tự xuất hóa đơn.',
       confirmHintRollover:
         'Thao tác này sẽ khởi tạo mốc chu kỳ gói định kỳ cho kỳ {month} hoặc kỳ kế tiếp.',
+      confirmHintRolloverCurrent:
+        'Thao tác này sẽ khởi tạo mốc chu kỳ gói định kỳ còn thiếu cho kỳ {month}.',
+      confirmHintRolloverNext:
+        'Thao tác này sẽ khởi tạo mốc chu kỳ gói định kỳ cho kỳ kế tiếp sau {month}.',
       confirmHintSpawn:
         'Thao tác này sẽ tạo các công việc SOP và mẫu định kỳ còn thiếu cho tháng sau.',
       confirmActionBtn: 'Xác nhận thực hiện',

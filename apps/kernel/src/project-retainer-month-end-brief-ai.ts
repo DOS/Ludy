@@ -103,6 +103,10 @@ export interface PrepareProjectRetainerMonthEndBriefOptions {
 }
 
 export function computeRetainerBriefFactsHash(input: ProjectRetainerMonthEndBriefInput): string {
+  const rolloverTargets = input.rolloverTargetByProject ?? {};
+  const sortedRolloverTargets = Object.keys(rolloverTargets)
+    .sort()
+    .map((projectId) => [projectId, rolloverTargets[projectId]] as const);
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -113,6 +117,7 @@ export function computeRetainerBriefFactsHash(input: ProjectRetainerMonthEndBrie
         overServicedRetainers: input.overServicedRetainers,
         underUtilizedChurnRisks: input.underUtilizedChurnRisks,
         collectionBottlenecks: input.collectionBottlenecks,
+        rolloverTargetByProject: sortedRolloverTargets,
         truncated: input.truncated,
       }),
     )
@@ -137,6 +142,7 @@ export async function prepareProjectRetainerMonthEndBrief(
     overServicedRetainers: source.overServicedRetainers,
     underUtilizedChurnRisks: source.underUtilizedChurnRisks,
     collectionBottlenecks: source.collectionBottlenecks,
+    rolloverTargetByProject: source.rolloverTargetByProject,
     truncated: source.truncated,
   };
 
@@ -166,6 +172,7 @@ export async function prepareProjectRetainerMonthEndBrief(
     overServicedRetainers: source.overServicedRetainers,
     underUtilizedChurnRisks: source.underUtilizedChurnRisks,
     collectionBottlenecks: source.collectionBottlenecks,
+    rolloverTargetByProject: source.rolloverTargetByProject,
     includesPrivateProjects: source.includesPrivateProjects,
     truncated: source.truncated,
   });
