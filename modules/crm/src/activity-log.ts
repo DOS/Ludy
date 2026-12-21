@@ -702,13 +702,15 @@ export const dealTimeline = defineQuery({
     const onlyOpenItemAiMeetings = filter === 'tasks';
     const wantBookings = (filter === 'all' || filter === 'meetings' || filter === 'bookings') && ctx.role !== 'viewer';
     const conversationKindFilter: 'all' | 'email' | 'non_email' | null =
-      filter === 'all' || filter === 'quotes_chats'
-        ? 'all'
-        : filter === 'emails'
-          ? 'email'
-          : filter === 'conversations'
-            ? 'non_email'
-            : null;
+      deal.party_erased_at !== null
+        ? null
+        : filter === 'all' || filter === 'quotes_chats'
+          ? 'all'
+          : filter === 'emails'
+            ? 'email'
+            : filter === 'conversations'
+              ? 'non_email'
+              : null;
     const wantQuotes = filter === 'all' || filter === 'quotes_chats' || filter === 'events';
     const wantSalesOrders = filter === 'all' || filter === 'quotes_chats' || filter === 'events';
     const wantDealLifecycleEvents = filter === 'all' || filter === 'events';
@@ -890,6 +892,8 @@ export const dealTimeline = defineQuery({
             LEFT JOIN ludy_kernel.party kp ON kp.org_id = p.org_id AND kp.id = coalesce(p.duplicate_of, p.id)
             LEFT JOIN ludy_kernel.party co ON co.org_id = kp.org_id AND co.id = kp.company_id
             WHERE p.org_id = c.org_id AND p.id = c.party_id
+              AND p.erased_at IS NULL
+              AND kp.erased_at IS NULL
               AND (kp.id = ${keepId}::uuid OR coalesce(co.duplicate_of, co.id) = ${keepId}::uuid)
           )
           AND (c.opened_at >= ${deal.created_at_iso}::timestamptz OR c.last_message_at >= ${deal.created_at_iso}::timestamptz)

@@ -42,7 +42,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
-import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { AiWrittenBadge, isAiWritten } from './ai-written-badge.tsx';
 import { AmountInput } from './amount-input.tsx';
 import { CompanyAvatar } from './company-avatar.tsx';
 import { CompanyDossierPanel } from './company-dossier-panel.tsx';
@@ -87,6 +87,8 @@ export function computeWeightedDealValue(
 }
 
 export interface DealNextStepSummary {
+  activityId: string;
+  canEdit: boolean;
   text: string;
   dueOn: string | null;
   linkedTaskId: string | null;
@@ -97,6 +99,8 @@ export function latestActivityNextStep(timeline: CrmDealTimeline | undefined): D
   for (const item of timeline.items) {
     if (item.source === 'activity' && item.activity.nextStepText) {
       return {
+        activityId: item.activity.id,
+        canEdit: item.activity.canEdit,
         text: item.activity.nextStepText,
         dueOn: item.activity.nextStepDueOn,
         linkedTaskId: item.activity.linkedTaskId,
@@ -104,6 +108,20 @@ export function latestActivityNextStep(timeline: CrmDealTimeline | undefined): D
     }
   }
   return null;
+}
+
+export function safeMailtoHref(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim();
+  if (!trimmed || !trimmed.includes('@') || /[\s?#&<>]/.test(trimmed)) return null;
+  return `mailto:${trimmed}`;
+}
+
+export function safeTelHref(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const dialable = phone.replace(/[^\d+]/g, '');
+  if (!/^\+?\d{3,}$/.test(dialable)) return null;
+  return `tel:${dialable}`;
 }
 
 function ChevronDownIcon({ className }: { className?: string }) {
@@ -161,7 +179,7 @@ function RailSection({
       <button
         type="button"
         aria-expanded={open}
-        aria-controls={contentId}
+        aria-controls={open ? contentId : undefined}
         aria-label={open ? t('collapseSection', { section: title }) : t('expandSection', { section: title })}
         data-testid={toggleTestId}
         onClick={() => setOpen((prev) => !prev)}
@@ -224,6 +242,7 @@ export function DealPropertyRail({
   const [showAllFields, setShowAllFields] = useState(false);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [kickoffOpen, setKickoffOpen] = useState(false);
+  const extraFieldsId = useId();
 
   const currentStage = stages.find((s) => s.id === deal.stageId);
   const stageStyle = stageVisualStyleById(stages, deal.stageId);
@@ -234,9 +253,11 @@ export function DealPropertyRail({
   const ownerLabel = owner ? (owner.displayName ?? owner.email) : t('detail.unassigned');
   const weightedValue = computeWeightedDealValue(deal.amount, currentStage);
 
+  // Matches DealActivityTimeline's TIMELINE_LIMIT (25) so React Query shares the cached `tasks` query key
+  // while scanning up to 25 recent task-related items for the latest manual activity next step.
   const tasksTimelineQuery = useQuery({
     ...orpc.crm.deals.timeline.queryOptions({
-      input: { dealId: deal.id, filter: 'tasks', limit: 10 },
+      input: { dealId: deal.id, filter: 'tasks', limit: 25 },
     }),
     retry: false,
   });
@@ -298,9 +319,23 @@ export function DealPropertyRail({
     }),
   );
 
-  const createNextStepActivity = useMutation({
-    mutationFn: async (payload: { text: string; dueOn: string | null; createTask: boolean }) =>
-      client.crm.activities.create({
+  const saveNextStepActivity = useMutation({
+    mutationFn: async (payload: {
+      activityId: string | null;
+      existingLinkedTaskId: string | null;
+      text: string;
+      dueOn: string | null;
+      createTask: boolean;
+    }) => {
+      if (payload.activityId !== null) {
+        return client.crm.activities.update({
+          activityId: payload.activityId,
+          nextStepText: payload.text,
+          nextStepDueOn: payload.dueOn,
+          ...(payload.existingLinkedTaskId === null && payload.createTask ? { createNextStepTask: true } : {}),
+        });
+      }
+      return client.crm.activities.create({
         partyId: deal.partyId,
         dealId: deal.id,
         kind: 'note',
@@ -309,7 +344,8 @@ export function DealPropertyRail({
         nextStepText: payload.text,
         nextStepDueOn: payload.dueOn,
         createNextStepTask: payload.createTask,
-      }),
+      });
+    },
     onSuccess: () => {
       setActiveField(null);
       setNextStepDraft('');
@@ -440,7 +476,8 @@ export function DealPropertyRail({
     setNextStepError(null);
     setNextStepDraft(latestNextStep?.text ?? '');
     setNextStepDateDraft(latestNextStep?.dueOn ?? '');
-    setNextStepCreateTask(true);
+    // Avoid duplicating an already-open linked task when updating an existing next step.
+    setNextStepCreateTask(latestNextStep?.linkedTaskId == null);
     setActiveField('nextStep');
   };
 
@@ -456,7 +493,10 @@ export function DealPropertyRail({
       return;
     }
     setNextStepError(null);
-    createNextStepActivity.mutate({
+    const updatingExisting = latestNextStep !== null && latestNextStep.canEdit;
+    saveNextStepActivity.mutate({
+      activityId: updatingExisting ? latestNextStep.activityId : null,
+      existingLinkedTaskId: updatingExisting ? latestNextStep.linkedTaskId : null,
       text,
       dueOn: nextStepDateDraft || null,
       createTask: nextStepCreateTask,
@@ -498,8 +538,11 @@ export function DealPropertyRail({
   };
 
   const isOrgParty = partyContact?.kind === 'organization';
+  const partyMailtoHref = safeMailtoHref(partyContact?.email);
+  const partyTelHref = safeTelHref(partyContact?.phone);
   const followUpBusy = markFollowUpDone.isPending || snoozeFollowUp.isPending;
   const followUpError = markFollowUpDone.error ?? snoozeFollowUp.error;
+  const updatingExistingNextStepWithTask = latestNextStep !== null && latestNextStep.canEdit && latestNextStep.linkedTaskId !== null;
   const hasLinksSection =
     (projectsEnabled && isWonDeal && (linkedDealProject !== null || canEdit)) ||
     (canEdit && installedModules().includes('projects'));
@@ -551,66 +594,62 @@ export function DealPropertyRail({
 
         <dl className="divide-y divide-border/60 text-sm" data-testid="deal-detail-kv">
           {/* Amount (click-to-edit) */}
-          <div className="py-2 first:pt-0" data-testid="deal-inline-amount">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="shrink-0 text-muted-foreground">{t('form.amount')}</dt>
-              {activeField !== 'amount' && (
-                <dd className="min-w-0 text-right">
-                  {canEdit ? (
-                    <button
-                      type="button"
-                      onClick={openAmountEditor}
-                      aria-label={t('detail.editField', { field: t('form.amount') })}
-                      data-testid="deal-inline-amount-trigger"
-                      className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
-                    >
-                      <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
-                      <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
-                    </button>
-                  ) : (
-                    <span className="font-semibold text-foreground">
-                      <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
-                    </span>
-                  )}
-                </dd>
-              )}
-            </div>
-            {activeField === 'amount' && canEdit && (
-              <form onSubmit={submitAmount} noValidate className="mt-2 space-y-2" data-testid="deal-inline-amount-form">
-                <AmountInput
-                  aria-label={t('form.amount')}
-                  value={amountDraft}
-                  onChange={(v) => {
-                    setAmountDraft(v);
-                    if (amountError) setAmountError(null);
-                  }}
-                  autoFocus
-                  className={PHONE_TARGET}
-                  data-testid="deal-inline-amount-input"
-                />
-                {amountError && <ErrorText>{amountError}</ErrorText>}
-                {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
-                <div className="flex flex-wrap gap-1.5">
-                  <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-amount-save">
-                    {t('form.save')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    disabled={updateDeal.isPending}
-                    onClick={() => {
-                      resetUpdateDeal();
-                      setAmountError(null);
-                      setActiveField(null);
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0" data-testid="deal-inline-amount">
+            <dt className="shrink-0 text-muted-foreground">{t('form.amount')}</dt>
+            <dd className={cn('min-w-0', activeField === 'amount' && canEdit ? 'basis-full pt-1' : 'text-right')}>
+              {activeField === 'amount' && canEdit ? (
+                <form onSubmit={submitAmount} noValidate className="space-y-2" data-testid="deal-inline-amount-form">
+                  <AmountInput
+                    aria-label={t('form.amount')}
+                    value={amountDraft}
+                    onChange={(v) => {
+                      setAmountDraft(v);
+                      if (amountError) setAmountError(null);
                     }}
-                  >
-                    {t('form.cancel')}
-                  </Button>
-                </div>
-              </form>
-            )}
+                    autoFocus
+                    className={PHONE_TARGET}
+                    data-testid="deal-inline-amount-input"
+                  />
+                  {amountError && <ErrorText>{amountError}</ErrorText>}
+                  {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-amount-save">
+                      {t('form.save')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      disabled={updateDeal.isPending}
+                      onClick={() => {
+                        resetUpdateDeal();
+                        setAmountError(null);
+                        setActiveField(null);
+                      }}
+                    >
+                      {t('form.cancel')}
+                    </Button>
+                  </div>
+                </form>
+              ) : canEdit ? (
+                <button
+                  type="button"
+                  disabled={updateDeal.isPending}
+                  onClick={openAmountEditor}
+                  aria-label={t('detail.editField', { field: t('form.amount') })}
+                  data-testid="deal-inline-amount-trigger"
+                  className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
+                >
+                  <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
+                  <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
+                </button>
+              ) : (
+                <span className="font-semibold text-foreground">
+                  <MoneyText>{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
+                </span>
+              )}
+            </dd>
           </div>
 
           {/* Stage Win Probability & Weighted Value (decimal.js) */}
@@ -630,30 +669,67 @@ export function DealPropertyRail({
           )}
 
           {/* Expected Close (click-to-edit) */}
-          <div className="py-2" data-testid="deal-inline-close">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="shrink-0 text-muted-foreground">{t('form.expectedClose')}</dt>
-              {activeField !== 'expectedClose' && (
-                <dd className={cn('min-w-0 text-right tabular-nums', overdue ? 'font-medium text-destructive' : 'text-foreground')}>
-                  {canEdit ? (
-                    <button
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="deal-inline-close">
+            <dt className="shrink-0 text-muted-foreground">{t('form.expectedClose')}</dt>
+            <dd
+              className={cn(
+                'min-w-0 tabular-nums',
+                activeField === 'expectedClose' && canEdit ? 'basis-full pt-1' : 'text-right',
+                overdue ? 'font-medium text-destructive' : 'text-foreground',
+              )}
+            >
+              {activeField === 'expectedClose' && canEdit ? (
+                <form onSubmit={submitExpectedClose} noValidate className="space-y-2 text-left" data-testid="deal-inline-close-form">
+                  <DateInput
+                    aria-label={t('form.expectedClose')}
+                    value={closeDraft}
+                    onChange={setCloseDraft}
+                    autoFocus
+                    data-testid="deal-inline-close-input"
+                  />
+                  {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-close-save">
+                      {t('form.save')}
+                    </Button>
+                    {deal.expectedClose && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        disabled={updateDeal.isPending}
+                        onClick={() => updateDeal.mutate(buildUpdatePayload({ expectedClose: null }))}
+                        data-testid="deal-inline-close-clear"
+                      >
+                        {t('detail.clearDate')}
+                      </Button>
+                    )}
+                    <Button
                       type="button"
-                      onClick={openCloseEditor}
-                      aria-label={t('detail.editField', { field: t('form.expectedClose') })}
-                      data-testid="deal-inline-close-trigger"
-                      className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      disabled={updateDeal.isPending}
+                      onClick={() => {
+                        resetUpdateDeal();
+                        setActiveField(null);
+                      }}
                     >
-                      {deal.expectedClose ? (
-                        <span>
-                          {formatDate(deal.expectedClose, locale)}
-                          {overdue ? ` · ${t('overdue')}` : ''}
-                        </span>
-                      ) : (
-                        <span className="text-subtle-foreground">{t('detail.unset')}</span>
-                      )}
-                      <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
-                    </button>
-                  ) : deal.expectedClose ? (
+                      {t('form.cancel')}
+                    </Button>
+                  </div>
+                </form>
+              ) : canEdit ? (
+                <button
+                  type="button"
+                  disabled={updateDeal.isPending}
+                  onClick={openCloseEditor}
+                  aria-label={t('detail.editField', { field: t('form.expectedClose') })}
+                  data-testid="deal-inline-close-trigger"
+                  className={`group inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50 ${PHONE_TARGET}`}
+                >
+                  {deal.expectedClose ? (
                     <span>
                       {formatDate(deal.expectedClose, locale)}
                       {overdue ? ` · ${t('overdue')}` : ''}
@@ -661,101 +737,50 @@ export function DealPropertyRail({
                   ) : (
                     <span className="text-subtle-foreground">{t('detail.unset')}</span>
                   )}
-                </dd>
+                  <PencilIcon className="size-3 text-muted-foreground opacity-60 group-hover:opacity-100" />
+                </button>
+              ) : deal.expectedClose ? (
+                <span>
+                  {formatDate(deal.expectedClose, locale)}
+                  {overdue ? ` · ${t('overdue')}` : ''}
+                </span>
+              ) : (
+                <span className="text-subtle-foreground">{t('detail.unset')}</span>
               )}
-            </div>
-            {activeField === 'expectedClose' && canEdit && (
-              <form onSubmit={submitExpectedClose} noValidate className="mt-2 space-y-2" data-testid="deal-inline-close-form">
-                <DateInput
-                  aria-label={t('form.expectedClose')}
-                  value={closeDraft}
-                  onChange={setCloseDraft}
-                  autoFocus
-                  data-testid="deal-inline-close-input"
-                />
-                {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
-                <div className="flex flex-wrap gap-1.5">
-                  <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-close-save">
-                    {t('form.save')}
-                  </Button>
-                  {deal.expectedClose && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className={PHONE_TARGET}
-                      disabled={updateDeal.isPending}
-                      onClick={() => updateDeal.mutate(buildUpdatePayload({ expectedClose: null }))}
-                      data-testid="deal-inline-close-clear"
-                    >
-                      {t('detail.clearDate')}
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    disabled={updateDeal.isPending}
-                    onClick={() => {
-                      resetUpdateDeal();
-                      setActiveField(null);
-                    }}
-                  >
-                    {t('form.cancel')}
-                  </Button>
-                </div>
-              </form>
-            )}
+            </dd>
           </div>
 
           {/* Owner (1-click NativeSelect) */}
-          <div className="py-2" data-testid="deal-inline-owner">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="shrink-0 text-muted-foreground">{t('columns.owner')}</dt>
-              <dd className="min-w-0 flex-1 text-right">
-                {canEdit ? (
-                  <NativeSelect
-                    size="sm"
-                    className={`ml-auto w-full max-w-[200px] ${PHONE_TARGET}`}
-                    aria-label={t('form.owner')}
-                    data-testid="deal-inline-owner-select"
-                    value={deal.ownerUserId ?? ''}
-                    disabled={updateDeal.isPending}
-                    onChange={(e) => handleOwnerChange(e.target.value)}
-                  >
-                    <option value="">{t('form.ownerNone')}</option>
-                    {members.map((m) => (
-                      <option key={m.userId} value={m.userId}>
-                        {m.displayName ?? m.email}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                ) : (
-                  <span className="truncate text-foreground">{ownerLabel}</span>
-                )}
-              </dd>
-            </div>
-            {activeField === null && updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="deal-inline-owner">
+            <dt className="shrink-0 text-muted-foreground">{t('columns.owner')}</dt>
+            <dd className="min-w-0 flex-1 space-y-1 text-right">
+              {canEdit ? (
+                <NativeSelect
+                  size="sm"
+                  className={`ml-auto w-full max-w-[200px] ${PHONE_TARGET}`}
+                  aria-label={t('form.owner')}
+                  data-testid="deal-inline-owner-select"
+                  value={deal.ownerUserId ?? ''}
+                  disabled={updateDeal.isPending}
+                  onChange={(e) => handleOwnerChange(e.target.value)}
+                >
+                  <option value="">{t('form.ownerNone')}</option>
+                  {members.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {m.displayName ?? m.email}
+                    </option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <span className="truncate text-foreground">{ownerLabel}</span>
+              )}
+              {activeField === null && updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
+            </dd>
           </div>
 
           {/* Next Step & Next Step Date + active deal.followUp */}
           <div className="space-y-2 py-2 last:pb-0" data-testid="deal-inline-next-step">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="shrink-0 text-muted-foreground">{t('detail.nextStepLabel')}</dt>
-              {canEdit && activeField !== 'nextStep' && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className={PHONE_TARGET}
-                  onClick={openNextStepEditor}
-                  data-testid="deal-inline-next-step-trigger"
-                >
-                  {latestNextStep ? t('detail.editNextStep') : t('detail.setNextStep')}
-                </Button>
-              )}
-            </div>
+            <dt className="text-muted-foreground">{t('detail.nextStepLabel')}</dt>
             <dd className="space-y-2">
               {activeField === 'nextStep' && canEdit ? (
                 <form onSubmit={submitNextStep} noValidate className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5" data-testid="deal-inline-next-step-form">
@@ -778,21 +803,23 @@ export function DealPropertyRail({
                     onChange={setNextStepDateDraft}
                     data-testid="deal-inline-next-step-date"
                   />
-                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <Checkbox
-                      checked={nextStepCreateTask}
-                      onCheckedChange={(checked) => setNextStepCreateTask(checked === true)}
-                      data-testid="deal-inline-next-step-task-checkbox"
-                    />
-                    <span>{t('detail.nextStepCreateTask')}</span>
-                  </label>
+                  {!updatingExistingNextStepWithTask && (
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
+                      <Checkbox
+                        checked={nextStepCreateTask}
+                        onCheckedChange={(checked) => setNextStepCreateTask(checked === true)}
+                        data-testid="deal-inline-next-step-task-checkbox"
+                      />
+                      <span>{t('detail.nextStepCreateTask')}</span>
+                    </label>
+                  )}
                   {nextStepError && <ErrorText>{nextStepError}</ErrorText>}
                   <div className="flex flex-wrap gap-1.5">
                     <Button
                       type="submit"
                       size="sm"
                       className={PHONE_TARGET}
-                      loading={createNextStepActivity.isPending}
+                      loading={saveNextStepActivity.isPending}
                       data-testid="deal-inline-next-step-save"
                     >
                       {t('form.save')}
@@ -802,7 +829,7 @@ export function DealPropertyRail({
                       size="sm"
                       variant="ghost"
                       className={PHONE_TARGET}
-                      disabled={createNextStepActivity.isPending}
+                      disabled={saveNextStepActivity.isPending}
                       onClick={() => {
                         setNextStepError(null);
                         setActiveField(null);
@@ -812,26 +839,58 @@ export function DealPropertyRail({
                     </Button>
                   </div>
                 </form>
-              ) : latestNextStep ? (
-                <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2 text-xs" data-testid="deal-latest-next-step">
-                  <p className="font-medium text-foreground">{latestNextStep.text}</p>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                    {latestNextStep.dueOn && (
-                      <span className="tabular-nums">{tTimeline('dueOn', { date: formatDate(latestNextStep.dueOn, locale) })}</span>
-                    )}
-                    {latestNextStep.linkedTaskId && (
-                      <Link
-                        to="/$slug/tasks/$id"
-                        params={{ slug, id: latestNextStep.linkedTaskId }}
-                        className={`inline-flex items-center font-medium text-link underline underline-offset-4 ${PHONE_TARGET}`}
-                      >
-                        {tTimeline('linkedTaskLink')}
-                      </Link>
-                    )}
-                  </div>
-                </div>
               ) : (
-                <p className="text-xs text-subtle-foreground">{t('detail.nextStepEmpty')}</p>
+                <div className="space-y-1.5">
+                  {latestNextStep ? (
+                    <div className="space-y-1 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2 text-xs" data-testid="deal-latest-next-step">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-medium text-foreground">{latestNextStep.text}</p>
+                        {canEdit && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className={`shrink-0 ${PHONE_TARGET}`}
+                            onClick={openNextStepEditor}
+                            data-testid="deal-inline-next-step-trigger"
+                          >
+                            {t('detail.editNextStep')}
+                          </Button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                        {latestNextStep.dueOn && (
+                          <span className="tabular-nums">{tTimeline('dueOn', { date: formatDate(latestNextStep.dueOn, locale) })}</span>
+                        )}
+                        {latestNextStep.linkedTaskId && (
+                          <Link
+                            to="/$slug/tasks/$id"
+                            params={{ slug, id: latestNextStep.linkedTaskId }}
+                            className={`inline-flex items-center font-medium text-link underline underline-offset-4 ${PHONE_TARGET}`}
+                          >
+                            {tTimeline('linkedTaskLink')}
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-subtle-foreground">{t('detail.nextStepEmpty')}</p>
+                      {canEdit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          onClick={openNextStepEditor}
+                          data-testid="deal-inline-next-step-trigger"
+                        >
+                          {t('detail.setNextStep')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
 
               {deal.followUp && (
@@ -972,6 +1031,7 @@ export function DealPropertyRail({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    disabled={updateDeal.isPending}
                     className={PHONE_TARGET}
                     onClick={openPartyEditor}
                     data-testid="deal-inline-party-trigger"
@@ -983,28 +1043,40 @@ export function DealPropertyRail({
 
               {(partyContact?.email || partyContact?.phone) && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
-                  {partyContact.email && (
-                    <a
-                      href={`mailto:${partyContact.email}`}
-                      aria-label={t('detail.emailContact', { email: partyContact.email })}
-                      className={buttonVariants({ variant: 'outline', size: 'sm', className: `max-w-full gap-1.5 ${PHONE_TARGET}` })}
-                      data-testid="deal-party-email-link"
-                    >
-                      <MailIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">{partyContact.email}</span>
-                    </a>
-                  )}
-                  {partyContact.phone && (
-                    <a
-                      href={`tel:${partyContact.phone.replace(/[^\d+]/g, '')}`}
-                      aria-label={t('detail.callContact', { phone: partyContact.phone })}
-                      className={buttonVariants({ variant: 'outline', size: 'sm', className: `gap-1.5 ${PHONE_TARGET}` })}
-                      data-testid="deal-party-phone-link"
-                    >
-                      <PhoneIcon className="size-3.5 shrink-0" />
-                      <span className="tabular-nums">{partyContact.phone}</span>
-                    </a>
-                  )}
+                  {partyContact.email &&
+                    (partyMailtoHref ? (
+                      <a
+                        href={partyMailtoHref}
+                        aria-label={t('detail.emailContact', { email: partyContact.email })}
+                        className={buttonVariants({ variant: 'outline', size: 'sm', className: `max-w-full gap-1.5 ${PHONE_TARGET}` })}
+                        data-testid="deal-party-email-link"
+                      >
+                        <MailIcon className="size-3.5 shrink-0" />
+                        <span className="truncate">{partyContact.email}</span>
+                      </a>
+                    ) : (
+                      <span className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground">
+                        <MailIcon className="size-3.5 shrink-0" />
+                        <span className="truncate">{partyContact.email}</span>
+                      </span>
+                    ))}
+                  {partyContact.phone &&
+                    (partyTelHref ? (
+                      <a
+                        href={partyTelHref}
+                        aria-label={t('detail.callContact', { phone: partyContact.phone })}
+                        className={buttonVariants({ variant: 'outline', size: 'sm', className: `gap-1.5 ${PHONE_TARGET}` })}
+                        data-testid="deal-party-phone-link"
+                      >
+                        <PhoneIcon className="size-3.5 shrink-0" />
+                        <span className="tabular-nums">{partyContact.phone}</span>
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs tabular-nums text-muted-foreground">
+                        <PhoneIcon className="size-3.5 shrink-0" />
+                        <span>{partyContact.phone}</span>
+                      </span>
+                    ))}
                 </div>
               )}
 
@@ -1091,6 +1163,7 @@ export function DealPropertyRail({
         <button
           type="button"
           aria-expanded={showAllFields}
+          aria-controls={showAllFields ? extraFieldsId : undefined}
           onClick={() => setShowAllFields((prev) => !prev)}
           data-testid="deal-detail-see-all-fields"
           className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
@@ -1103,7 +1176,7 @@ export function DealPropertyRail({
         </button>
 
         {showAllFields && (
-          <div className="space-y-4 border-t border-border/60 px-4 py-3" data-testid="deal-detail-extra-fields">
+          <div id={extraFieldsId} className="space-y-4 border-t border-border/60 px-4 py-3" data-testid="deal-detail-extra-fields">
             <dl className="divide-y divide-border/60 text-sm">
               <div className="flex items-baseline justify-between gap-3 py-2 first:pt-0">
                 <dt className="shrink-0 text-muted-foreground">{t('detail.createdAt')}</dt>
@@ -1127,11 +1200,47 @@ export function DealPropertyRail({
                   )}
                 </dd>
               </div>
-              <div className="py-2" data-testid="deal-detail-referrer">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="shrink-0 text-muted-foreground">{t('form.referrer')}</dt>
-                  {activeField !== 'referrer' && (
-                    <dd className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-right text-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="deal-detail-referrer">
+                <dt className="shrink-0 text-muted-foreground">{t('form.referrer')}</dt>
+                <dd className={cn('min-w-0 text-foreground', activeField === 'referrer' && canEdit ? 'basis-full pt-1' : 'flex flex-wrap items-center justify-end gap-1.5 text-right')}>
+                  {activeField === 'referrer' && canEdit ? (
+                    <form onSubmit={submitReferrer} className="space-y-2 text-left" data-testid="deal-inline-referrer-form">
+                      <PartyPicker
+                        value={referrerDraft}
+                        locked={false}
+                        allowClear
+                        excludePartyId={deal.partyId}
+                        invalid={false}
+                        label={t('form.referrer')}
+                        searchPlaceholder={t('form.referrerSearch')}
+                        resultsLabel={t('form.referrerResults')}
+                        changeLabel={t('form.changeReferrer')}
+                        clearLabel={t('form.referrerClear')}
+                        testIdPrefix="deal-referrer"
+                        onPick={setReferrerDraft}
+                      />
+                      {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-referrer-save">
+                          {t('form.save')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          disabled={updateDeal.isPending}
+                          onClick={() => {
+                            resetUpdateDeal();
+                            setActiveField(null);
+                          }}
+                        >
+                          {t('form.cancel')}
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
                       {deal.referredByPartyName ? (
                         <>
                           <span className="truncate">{deal.referredByPartyName}</span>
@@ -1145,6 +1254,7 @@ export function DealPropertyRail({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          disabled={updateDeal.isPending}
                           className={PHONE_TARGET}
                           onClick={openReferrerEditor}
                           data-testid="deal-inline-referrer-trigger"
@@ -1152,46 +1262,9 @@ export function DealPropertyRail({
                           {t('edit')}
                         </Button>
                       )}
-                    </dd>
+                    </>
                   )}
-                </div>
-                {activeField === 'referrer' && canEdit && (
-                  <form onSubmit={submitReferrer} className="mt-2 space-y-2" data-testid="deal-inline-referrer-form">
-                    <PartyPicker
-                      value={referrerDraft}
-                      locked={false}
-                      allowClear
-                      excludePartyId={deal.partyId}
-                      invalid={false}
-                      label={t('form.referrer')}
-                      searchPlaceholder={t('form.referrerSearch')}
-                      resultsLabel={t('form.referrerResults')}
-                      changeLabel={t('form.changeReferrer')}
-                      clearLabel={t('form.referrerClear')}
-                      testIdPrefix="deal-referrer"
-                      onPick={setReferrerDraft}
-                    />
-                    {updateDeal.error && <ErrorText>{errorMessage(updateDeal.error)}</ErrorText>}
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button type="submit" size="sm" className={PHONE_TARGET} loading={updateDeal.isPending} data-testid="deal-inline-referrer-save">
-                        {t('form.save')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className={PHONE_TARGET}
-                        disabled={updateDeal.isPending}
-                        onClick={() => {
-                          resetUpdateDeal();
-                          setActiveField(null);
-                        }}
-                      >
-                        {t('form.cancel')}
-                      </Button>
-                    </div>
-                  </form>
-                )}
+                </dd>
               </div>
               <div className="space-y-1 py-2" data-testid="deal-detail-lost-reason">
                 <dt className="text-muted-foreground">{t('lostReasonLabel')}</dt>
@@ -1202,7 +1275,7 @@ export function DealPropertyRail({
               <div className="flex items-center justify-between gap-3 py-2 last:pb-0" data-testid="deal-detail-origin">
                 <dt className="shrink-0 text-muted-foreground">{t('detail.aiOrigin')}</dt>
                 <dd className="text-right text-foreground">
-                  {deal.actorOrigin === 'mcp' ? (
+                  {isAiWritten(deal.actorOrigin, deal.tainted) ? (
                     <AiWrittenBadge actorOrigin={deal.actorOrigin} tainted={deal.tainted} showHint />
                   ) : (
                     <span>{t('detail.originUi')}</span>

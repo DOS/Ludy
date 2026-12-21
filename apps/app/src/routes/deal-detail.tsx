@@ -33,7 +33,7 @@ import {
   type DealTimelineFilterRequest,
 } from '../components/deal-activity-timeline.tsx';
 import { DealConversations, refreshDeals, type Member } from '../components/deal-form.tsx';
-import { DealPropertyRail } from '../components/deal-property-rail.tsx';
+import { DealPropertyRail, safeMailtoHref } from '../components/deal-property-rail.tsx';
 import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
@@ -326,6 +326,7 @@ export function DealDetailPage() {
   }
 
   const overdue = isDealOverdue(deal);
+  const quickEmailHref = safeMailtoHref(partyContact?.email);
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-5 px-4 py-4 md:px-6" data-testid="deal-detail-page">
@@ -451,9 +452,9 @@ export function DealDetailPage() {
                 <span>{t('detail.quickLog')}</span>
               </Button>
             )}
-            {partyContact?.email ? (
+            {quickEmailHref ? (
               <a
-                href={`mailto:${partyContact.email}`}
+                href={quickEmailHref}
                 className={buttonVariants({ variant: 'outline', size: 'sm', className: `gap-1.5 ${PHONE_TARGET}` })}
                 data-testid="deal-quick-email"
               >
@@ -508,9 +509,7 @@ export function DealDetailPage() {
                     size="sm"
                     className={`text-destructive hover:text-destructive ${PHONE_TARGET}`}
                     data-testid="deal-detail-delete"
-                  >
-                    {t('detail.deleteDeal')}
-                  </Button>
+                  />
                 }
                 title={t('deleteTitle')}
                 description={t('deleteDescription', { title: deal.title })}
@@ -625,13 +624,13 @@ export function DealDetailPage() {
                   <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
                 </Card>
               )}
-              {hasMeetings && (
+              {canEdit && hasMeetings && (
                 <Card className="space-y-3 p-4">
                   <h2 className="text-sm font-semibold text-foreground">{t('meetings')}</h2>
                   <LinkedMeetings kind="deal" targetId={deal.id} partyId={deal.partyId} />
                 </Card>
               )}
-              {!canEdit && !hasMeetings && (
+              {!canEdit && (
                 <Card className="p-4">
                   <Empty compact title={t('detail.meetingsEmpty')} />
                 </Card>

@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
   timelineRequests: [] as Array<Record<string, unknown>>,
   createDealCalls: [] as Array<Record<string, unknown>>,
   createActivityCalls: [] as Array<Record<string, unknown>>,
+  updateActivityCalls: [] as Array<Record<string, unknown>>,
   createActivityShouldFail: false,
   updateDealCalls: [] as Array<Record<string, unknown>>,
   moveDealCalls: [] as Array<Record<string, unknown>>,
@@ -293,7 +294,10 @@ vi.mock('../src/lib/api.ts', async () => {
             if (state.createActivityShouldFail) throw new Error('activity failed');
             return { id: '01900000-0000-7000-8000-000000000099' };
           },
-          update: async () => ({ id: 'updated' }),
+          update: async (input: Record<string, unknown>) => {
+            state.updateActivityCalls.push(input);
+            return { id: 'updated' };
+          },
           delete: async () => ({ ok: true }),
           byParty: async () => ({ items: [], nextCursor: null }),
         },
@@ -313,7 +317,9 @@ await bootstrapDom.teardownScopedDom();
 
 const { CreateDealDialog } = await import('../src/components/deal-create-dialog.tsx');
 const { DealActivityTimeline, isTaskTimelineItem } = await import('../src/components/deal-activity-timeline.tsx');
-const { computeWeightedDealValue, latestActivityNextStep } = await import('../src/components/deal-property-rail.tsx');
+const { computeWeightedDealValue, latestActivityNextStep, safeMailtoHref, safeTelHref } = await import(
+  '../src/components/deal-property-rail.tsx'
+);
 const { DealDetailPage } = await import('../src/routes/deal-detail.tsx');
 const { DealsPage } = await import('../src/routes/deals.tsx');
 
@@ -490,6 +496,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     state.timelineRequests = [];
     state.createDealCalls = [];
     state.createActivityCalls = [];
+    state.updateActivityCalls = [];
     state.createActivityShouldFail = false;
     state.updateDealCalls = [];
     state.moveDealCalls = [];
@@ -526,10 +533,17 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(computeWeightedDealValue('15000000.00', stages[3])).toBe('0');
     expect(computeWeightedDealValue('3333333.00', { kind: 'open', winProbability: 33 })).toBe('1100000');
     expect(latestActivityNextStep(sampleTimeline)).toEqual({
+      activityId: 'act-task',
+      canEdit: true,
       text: 'Gửi báo giá bản cuối',
       dueOn: '2026-12-15',
       linkedTaskId: TASK_ID,
     });
+    expect(safeMailtoHref('sales@example.com')).toBe('mailto:sales@example.com');
+    expect(safeMailtoHref('bad?subject=x@example.com')).toBeNull();
+    expect(safeTelHref('0909 123 456')).toBe('tel:0909123456');
+    expect(safeTelHref('---')).toBeNull();
+    expect(safeTelHref('+')).toBeNull();
 
     expect(Object.keys(viMessages.deals.detail).sort()).toEqual(Object.keys(en.deals.detail).sort());
     expect(Object.keys(viMessages.deals.form).sort()).toEqual(Object.keys(en.deals.form).sort());
@@ -847,13 +861,78 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
       ownerUserId: null,
     });
 
-    // Inline Next Step setter logs a note activity with nextStepText & createNextStepTask.
+    // Updating an existing next step that already has a linked task edits in place via crm.activities.update
+    // and never creates a duplicate open task.
     await act(async () => {
       container.querySelector('[data-testid="deal-inline-next-step-trigger"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
+    expect(container.querySelector('[data-testid="deal-inline-next-step-task-checkbox"]')).toBeNull();
     await act(async () => {
       setControlValue(container.querySelector('[data-testid="deal-inline-next-step-input"]')!, 'Gọi chốt điều khoản thanh toán');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="deal-inline-next-step-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(state.createActivityCalls).toHaveLength(0);
+    expect(state.updateActivityCalls).toHaveLength(1);
+    expect(state.updateActivityCalls[0]).toEqual({
+      activityId: 'act-task',
+      nextStepText: 'Gọi chốt điều khoản thanh toán',
+      nextStepDueOn: '2026-12-15',
+    });
+
+    // Active follow-up Done button calls crm.nextSteps.done.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-follow-up-done"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(state.followUpDoneCalls).toEqual([{ nextStepIds: [followUpId] }]);
+
+    // Record details starts collapsed and expands on clicking See all fields with matching aria-controls/id.
+    const seeAllBtn = container.querySelector('[data-testid="deal-detail-see-all-fields"]')!;
+    expect(seeAllBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(seeAllBtn.getAttribute('aria-controls')).toBeNull();
+    expect(container.querySelector('[data-testid="deal-detail-extra-fields"]')).toBeNull();
+    await act(async () => {
+      seeAllBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    const extraFields = container.querySelector('[data-testid="deal-detail-extra-fields"]')!;
+    expect(extraFields).not.toBeNull();
+    expect(seeAllBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(seeAllBtn.getAttribute('aria-controls')).toBe(extraFields.getAttribute('id'));
+    expect(container.querySelector('[data-testid="stub-settlement"]')).not.toBeNull();
+  });
+
+  it('creates a new next step with linked task when none exists, and shows AI badge for tainted deals in Record details', async () => {
+    state.timeline = { items: [], nextCursor: null };
+    state.deal = { ...sampleDeal, actorOrigin: 'ui', tainted: true };
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    activeRoot = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <DealDetailPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // Setting a brand-new next step shows the linked-task checkbox checked by default and calls crm.activities.create.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-inline-next-step-trigger"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="deal-inline-next-step-task-checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+    await act(async () => {
+      setControlValue(container.querySelector('[data-testid="deal-inline-next-step-input"]')!, 'Gửi hợp đồng nháp');
     });
     await act(async () => {
       container.querySelector('[data-testid="deal-inline-next-step-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
@@ -864,25 +943,17 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
       dealId: DEAL_ID,
       partyId: PARTY_ID,
       kind: 'note',
-      nextStepText: 'Gọi chốt điều khoản thanh toán',
+      nextStepText: 'Gửi hợp đồng nháp',
       createNextStepTask: true,
     });
 
-    // Active follow-up Done button calls crm.nextSteps.done.
-    await act(async () => {
-      container.querySelector('[data-testid="deal-follow-up-done"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    await flush();
-    expect(state.followUpDoneCalls).toEqual([{ nextStepIds: [followUpId] }]);
-
-    // Record details starts collapsed and expands on clicking See all fields.
-    expect(container.querySelector('[data-testid="deal-detail-extra-fields"]')).toBeNull();
+    // Expanding Record details shows AiWrittenBadge (not plain manual origin text) when tainted === true.
     await act(async () => {
       container.querySelector('[data-testid="deal-detail-see-all-fields"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
-    expect(container.querySelector('[data-testid="deal-detail-extra-fields"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="stub-settlement"]')).not.toBeNull();
+    const originRow = container.querySelector('[data-testid="deal-detail-origin"]')!;
+    expect(originRow.textContent).not.toContain(viMessages.deals.detail.originUi);
   });
 
   it('hides mutating controls for viewers on DealDetailPage', () => {
