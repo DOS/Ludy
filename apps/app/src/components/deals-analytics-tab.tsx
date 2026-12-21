@@ -203,7 +203,7 @@ export function DealsAnalyticsTab({
               label={t('kpi.openPipeline')}
               value={<MoneyText>{fmtVnd(totals.openValue)}</MoneyText>}
               hint={t('kpi.openHint', { count: totals.openCount, avg: fmtVnd(totals.avgOpenDealSize) })}
-              onClick={onOpenStatus ? () => onOpenStatus('open', activeOwnerId) : undefined}
+              {...(onOpenStatus ? { onClick: () => onOpenStatus('open', activeOwnerId) } : {})}
             />
             <StatCard
               density="compact"
@@ -222,7 +222,7 @@ export function DealsAnalyticsTab({
                   ? t('kpi.wonHint', { won: totals.wonCount, rate: pct(totals.winRatePct) })
                   : t('kpi.wonHintNoRate', { won: totals.wonCount, lost: totals.lostCount })
               }
-              onClick={onOpenStatus ? () => onOpenStatus('won', activeOwnerId) : undefined}
+              {...(onOpenStatus ? { onClick: () => onOpenStatus('won', activeOwnerId) } : {})}
             />
             <StatCard
               density="compact"
@@ -234,7 +234,7 @@ export function DealsAnalyticsTab({
                   ? t('kpi.overdueHint', { amount: fmtVnd(totals.overdueValue) })
                   : t('kpi.overdueNoneHint', { lost: totals.lostCount })
               }
-              onClick={onOpenOverdue ? () => onOpenOverdue(activeOwnerId) : undefined}
+              {...(onOpenOverdue ? { onClick: () => onOpenOverdue(activeOwnerId) } : {})}
             />
           </StatStrip>
 
@@ -601,7 +601,7 @@ export function DealsAnalyticsTab({
         )}
       </Card>
 
-      <SalesWeekCard onOpenDeal={onOpenDeal} />
+      <SalesWeekCard {...(onOpenDeal ? { onOpenDeal } : {})} />
       <SalesTargetCard />
     </div>
   );

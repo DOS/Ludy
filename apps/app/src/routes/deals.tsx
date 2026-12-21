@@ -403,7 +403,8 @@ export function DealsPage() {
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
-    setView(wideScreen() ? 'board' : 'list');
+    // Board closed columns only cover the last 30 days, so won/lost KPI drill-downs open the full list view.
+    setView(status === 'open' && wideScreen() ? 'board' : 'list');
   };
   const openOverdueKpi = (ownerUserId?: string | null) => {
     setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue', owner: ownerUserId ?? '' });

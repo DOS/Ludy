@@ -113,8 +113,8 @@ vi.mock('../src/lib/api.ts', async () => {
                     return {
                       role: 'owner',
                       members: [
-                        { userId: OWNER_A, email: 'lan@acme.vn', displayName: 'Lan Nguyen' },
-                        { userId: OWNER_B, email: 'minh@acme.vn', displayName: 'Minh Tran' },
+                        { userId: OWNER_A, email: 'lan@example.com', displayName: 'Lan Nguyen' },
+                        { userId: OWNER_B, email: 'minh@example.com', displayName: 'Minh Tran' },
                       ],
                     };
                   }
@@ -305,8 +305,8 @@ const sampleBoard: Board = {
 };
 
 const sampleMembers = [
-  { userId: OWNER_A, email: 'lan@acme.vn', displayName: 'Lan Nguyen' },
-  { userId: OWNER_B, email: 'minh@acme.vn', displayName: 'Minh Tran' },
+  { userId: OWNER_A, email: 'lan@example.com', displayName: 'Lan Nguyen' },
+  { userId: OWNER_B, email: 'minh@example.com', displayName: 'Minh Tran' },
 ];
 
 function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
@@ -318,15 +318,6 @@ function findByTestId(node: FakeDomNode, testId: string): FakeDomNode | null {
     }
   }
   return null;
-}
-
-function collectText(node: FakeDomNode): string {
-  let out = '';
-  for (const child of node.childNodes) {
-    if (child instanceof FakeDomNode) out += collectText(child);
-    else out += child.nodeValue;
-  }
-  return out;
 }
 
 function reactProps(node: FakeDomNode): Record<string, unknown> {
@@ -534,8 +525,8 @@ describe('DealsAnalyticsTab & DealsPage Analytics tab (#11029)', () => {
     });
     const resNode = findByTestId(rootNode, 'deals-analytics-insights-result')!;
     expect(resNode.getAttribute('data-state')).toBe('ok');
-    expect(collectText(resNode)).toContain('Pipeline tập trung ở giai đoạn Báo giá.');
-    expect(collectText(resNode)).toContain('Xử lý 1 deal quá hạn trước cuối tuần.');
+    expect(resNode.textContent).toContain('Pipeline tập trung ở giai đoạn Báo giá.');
+    expect(resNode.textContent).toContain('Xử lý 1 deal quá hạn trước cuối tuần.');
   });
 
   it('switches between Overview and Analytics top-level tabs in DealsPage and syncs ?tab= URL', async () => {
