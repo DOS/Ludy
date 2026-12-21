@@ -309,4 +309,104 @@ describe('finance.inventory_health_commentary (#11094)', () => {
     expect(res.kind).toBe('summary');
     expect(seenTokens).toBe(165);
   });
+
+  it('closes alphanumeric prefix, spaced negative, and NFKC U+FE58/length bypasses and aligns fallback scopes (Audit R13-1 #8, #10, #11)', () => {
+    // Alphanumeric prefix bypasses on CURRENCY_NUMBER_RE and hasUngroundedNumber
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tồn kho x999.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát SKU99999 tồn kho 180.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Spaced negative sign before currency
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát chênh lệch - 8.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    // NFKC U+FE58 (small em dash -> U+2014) and NFKC length expansion
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát tồn kho \uFE58 180.000.000 VND kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+    expect(
+      checkInventoryHealthCommentaryOutput(SAMPLE_FACTS, {
+        summary: `Cần rà soát ${'\u337F'.repeat(140)}`,
+      }),
+    ).toEqual({ kind: 'none', code: 'TOO_LONG' });
+
+    // Fallback scope alignment: 90d+ stagnantAndDeadValueVnd paired with stagnantAndDeadSkuCount (3, NOT 4!)
+    const alignedFacts: InventoryHealthCommentaryFacts = {
+      ...SAMPLE_FACTS,
+      glSubledgerMismatch: false,
+      reconciliationGap156Vnd: '0',
+      waitingShortage1381Vnd: '0',
+      negativeStockSkuCount: 0,
+      estimatedUnderstatedCogsVnd: '0',
+      unpricedSkuCount: 0,
+      unclosedMonthCount: 0,
+      unpostedProvisionalCogsVnd: '0',
+      slowDeadTotalValueVnd: '62000000',
+      stagnantAndDeadSkuCount: 3,
+      slowDeadSkuCount: 4,
+      cogsHealthStatus: 'healthy',
+    };
+    const alignedVi = deterministicInventoryHealthCommentaryFallback(alignedFacts);
+    expect(alignedVi).toContain('45.000.000 VND trên 3 mặt hàng');
+    expect(alignedVi).not.toContain('45.000.000 VND trên 4 mặt hàng');
+    expect(checkInventoryHealthCommentaryOutput(alignedFacts, { summary: alignedVi }).kind).toBe('summary');
+
+    const alignedEn = deterministicInventoryHealthCommentaryFallback({ ...alignedFacts, language: 'en' });
+    expect(alignedEn).toContain('45.000.000 VND across 3 SKU(s)');
+    expect(alignedEn).not.toContain('45.000.000 VND across 4');
+    expect(
+      checkInventoryHealthCommentaryOutput({ ...alignedFacts, language: 'en' }, { summary: alignedEn }).kind,
+    ).toBe('summary');
+
+    // 60-89d-only slow-stock fallback branch
+    const slowOnlyFacts: InventoryHealthCommentaryFacts = {
+      ...alignedFacts,
+      slow60To89ValueVnd: '17000000',
+      stagnant90To179ValueVnd: '0',
+      dead180PlusValueVnd: '0',
+      slowDeadTotalValueVnd: '17000000',
+      stagnantAndDeadValueVnd: '0',
+      stagnant90To179SharePct: '0.00',
+      dead180PlusSharePct: '0.00',
+      slowDeadSkuCount: 2,
+      stagnantAndDeadSkuCount: 0,
+    };
+    const slowOnlyVi = deterministicInventoryHealthCommentaryFallback(slowOnlyFacts);
+    expect(slowOnlyVi).toContain('hàng chậm luân chuyển 17.000.000 VND trên 2 mặt hàng');
+    expect(checkInventoryHealthCommentaryOutput(slowOnlyFacts, { summary: slowOnlyVi }).kind).toBe('summary');
+
+    const slowOnlyEn = deterministicInventoryHealthCommentaryFallback({ ...slowOnlyFacts, language: 'en' });
+    expect(slowOnlyEn).toContain('slow-moving stock of 17.000.000 VND across 2 SKU(s)');
+    expect(
+      checkInventoryHealthCommentaryOutput({ ...slowOnlyFacts, language: 'en' }, { summary: slowOnlyEn }).kind,
+    ).toBe('summary');
+
+    // Negative unpostedProvisionalCogsVnd formatted with signed words ("âm" / "negative")
+    const negCogsFacts: InventoryHealthCommentaryFacts = {
+      ...alignedFacts,
+      unclosedMonthCount: 1,
+      unpostedProvisionalCogsVnd: '-5000000',
+    };
+    const negCogsVi = deterministicInventoryHealthCommentaryFallback(negCogsFacts);
+    expect(negCogsVi).toContain('âm 5.000.000 VND');
+    expect(checkInventoryHealthCommentaryOutput(negCogsFacts, { summary: negCogsVi }).kind).toBe('summary');
+
+    const negCogsEn = deterministicInventoryHealthCommentaryFallback({ ...negCogsFacts, language: 'en' });
+    expect(negCogsEn).toContain('negative 5.000.000 VND');
+    expect(
+      checkInventoryHealthCommentaryOutput({ ...negCogsFacts, language: 'en' }, { summary: negCogsEn }).kind,
+    ).toBe('summary');
+  });
 });

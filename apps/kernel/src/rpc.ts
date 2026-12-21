@@ -31,8 +31,10 @@ import {
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
   buildDeterministicStarterVariables,
+  getVnSmeStarterTemplate,
   neutralizeContractInputText,
   renderStarterContractPdf,
+  renderVnSmeStarterPdf,
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
@@ -560,7 +562,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -9104,70 +9106,150 @@ export function createRpcHandler(
           const verifiedFiles: DossierOriginalInvoiceFile[] = [];
           let skippedCount = 0;
           let usedBytes = 0;
-          for (const candidate of origMeta.candidates) {
-            if (
-              !store ||
-              !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
-              !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
-              candidate.sizeBytes <= 0 ||
-              candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES ||
-              usedBytes + candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
-            ) {
-              skippedCount += 1;
-              continue;
-            }
-            try {
-              // Defense-in-depth: enforce kernel.file.get + exact org/file/sha256/storage binding
-              // before reading verified bytes from BlobStore.
-              const file = await runtime.query<{
-                id: string;
-                sha256: string;
-                storage_key: string;
-                generation: string | null;
-                size_bytes: string;
-                source: string;
-                content_type: string;
-              }>('kernel.file.get', { id: candidate.fileId }, { actor, orgId });
+          if (!store || origMeta.candidates.length === 0) {
+            skippedCount = origMeta.candidates.length;
+          } else {
+            const prefiltered: TaxAuditDossierOriginalFilesMeta['candidates'][number][] = [];
+            for (const candidate of origMeta.candidates) {
               if (
-                file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
-                !isAllowedTaxDossierOriginalFileSource(file.source) ||
-                !isAllowedTaxDossierOriginalContentType(file.content_type) ||
-                file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
-                file.storage_key !== candidate.storageKey ||
-                file.generation !== candidate.generation ||
-                Number(file.size_bytes) !== candidate.sizeBytes
+                !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
+                !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
+                candidate.sizeBytes <= 0 ||
+                candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES
               ) {
                 skippedCount += 1;
                 continue;
               }
-              const bytes = await readVerified(
-                store,
-                {
-                  key: file.storage_key,
-                  generation: file.generation,
-                  sha256: file.sha256.toLowerCase(),
-                },
-                TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
-              );
-              if (usedBytes + bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
-                skippedCount += 1;
-                continue;
+              prefiltered.push(candidate);
+            }
+
+            if (prefiltered.length > 0) {
+              // Single batched RLS-scoped metadata verification query (chunked at max entry limit for safety)
+              // instead of up to 2,000 sequential per-file transactions.
+              const uniqueFileIds = [...new Set(prefiltered.map((c) => c.fileId))];
+              const verifiedMetaById = new Map<string, TaxAuditDossierVerifiedFileMeta>();
+              const VERIFY_BATCH_SIZE = 1_000;
+              for (let start = 0; start < uniqueFileIds.length; start += VERIFY_BATCH_SIZE) {
+                const chunk = uniqueFileIds.slice(start, start + VERIFY_BATCH_SIZE);
+                try {
+                  const verifiedBatch = await runtime.query<TaxAuditDossierOriginalFilesMeta>(
+                    'finance.tax_audit_dossier.original_files',
+                    {
+                      scope: input.scope,
+                      period: input.period,
+                      legalEntityId: origMeta.legalEntityId,
+                      verifyFileIds: chunk,
+                    },
+                    { actor, orgId },
+                  );
+                  for (const row of verifiedBatch.verifiedFiles ?? []) {
+                    verifiedMetaById.set(row.id.toLowerCase(), row);
+                  }
+                } catch {
+                  // Fail closed for this chunk: candidates missing from verifiedMetaById are skipped below.
+                }
               }
-              usedBytes += bytes.byteLength;
-              verifiedFiles.push({
-                documentId: candidate.documentId,
-                fileId: candidate.fileId,
-                periodYm: candidate.periodYm,
-                direction: candidate.direction,
-                invoiceSeries: candidate.invoiceSeries,
-                invoiceNumber: candidate.invoiceNumber,
-                filename: candidate.filename,
-                contentType: file.content_type,
-                sha256: file.sha256.toLowerCase(),
-                bytes,
-              });
-            } catch {
-              skippedCount += 1;
+
+              const eligible: Array<{
+                candidate: TaxAuditDossierOriginalFilesMeta['candidates'][number];
+                file: TaxAuditDossierVerifiedFileMeta;
+              }> = [];
+              for (const candidate of prefiltered) {
+                const file = verifiedMetaById.get(candidate.fileId.toLowerCase());
+                if (
+                  !file ||
+                  file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
+                  !isAllowedTaxDossierOriginalFileSource(file.source) ||
+                  !isAllowedTaxDossierOriginalContentType(file.content_type) ||
+                  file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
+                  file.storage_key !== candidate.storageKey ||
+                  file.generation !== candidate.generation ||
+                  Number(file.size_bytes) !== candidate.sizeBytes
+                ) {
+                  skippedCount += 1;
+                  continue;
+                }
+                eligible.push({ candidate, file });
+              }
+
+              // Read verified blobs with bounded concurrency (8), stopping immediately at entry/byte cap.
+              const ORIGINAL_READ_CONCURRENCY = 8;
+              let idx = 0;
+              while (idx < eligible.length) {
+                const remainingCount = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES - verifiedFiles.length;
+                if (remainingCount <= 0 || usedBytes >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                  skippedCount += eligible.length - idx;
+                  break;
+                }
+                const batch: typeof eligible = [];
+                let batchPlannedBytes = 0;
+                const remainingBytes = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES - usedBytes;
+                while (
+                  idx < eligible.length &&
+                  batch.length < ORIGINAL_READ_CONCURRENCY &&
+                  batch.length < remainingCount
+                ) {
+                  const item = eligible[idx]!;
+                  if (usedBytes + item.candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                    skippedCount += 1;
+                    idx += 1;
+                    continue;
+                  }
+                  if (batch.length > 0 && batchPlannedBytes + item.candidate.sizeBytes > remainingBytes) {
+                    break;
+                  }
+                  batch.push(item);
+                  batchPlannedBytes += item.candidate.sizeBytes;
+                  idx += 1;
+                }
+                if (batch.length === 0) break;
+
+                const results = await Promise.all(
+                  batch.map(async ({ candidate, file }) => {
+                    try {
+                      const bytes = await readVerified(
+                        store,
+                        {
+                          key: file.storage_key,
+                          generation: file.generation,
+                          sha256: file.sha256.toLowerCase(),
+                        },
+                        TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
+                      );
+                      return { ok: true as const, candidate, file, bytes };
+                    } catch {
+                      return { ok: false as const };
+                    }
+                  }),
+                );
+
+                for (const res of results) {
+                  if (!res.ok) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  if (
+                    verifiedFiles.length >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES ||
+                    usedBytes + res.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
+                  ) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  usedBytes += res.bytes.byteLength;
+                  verifiedFiles.push({
+                    documentId: res.candidate.documentId,
+                    fileId: res.candidate.fileId,
+                    periodYm: res.candidate.periodYm,
+                    direction: res.candidate.direction,
+                    invoiceSeries: res.candidate.invoiceSeries,
+                    invoiceNumber: res.candidate.invoiceNumber,
+                    filename: res.candidate.filename,
+                    contentType: res.file.content_type,
+                    sha256: res.file.sha256.toLowerCase(),
+                    bytes: res.bytes,
+                  });
+                }
+              }
             }
           }
           return withTaxAuditDossierOriginalFiles(
@@ -15107,6 +15189,29 @@ export function createRpcHandler(
           list: os.projects.portal.csat.list.handler(projectsQuery('projects.portal.csat.list')),
           resolve: os.projects.portal.csat.resolve.handler(projectsCommand('projects.portal.csat.resolve')),
         },
+        messagingSettings: {
+          get: os.projects.portal.messagingSettings.get.handler(projectsQuery('projects.portal.messaging_settings.get')),
+          set: os.projects.portal.messagingSettings.set.handler(projectsCommand('projects.portal.messaging_settings.set')),
+        },
+        znsConsent: {
+          confirm: os.projects.portal.znsConsent.confirm.handler(projectsCommand('projects.portal.zns_consent.confirm')),
+          revoke: os.projects.portal.znsConsent.revoke.handler(projectsCommand('projects.portal.zns_consent.revoke')),
+        },
+        notifications: {
+          recipients: os.projects.portal.notifications.recipients.handler(
+            projectsQuery('projects.portal.notification.recipients'),
+          ),
+          list: os.projects.portal.notifications.list.handler(projectsQuery('projects.portal.notification.list')),
+          createAndSend: os.projects.portal.notifications.createAndSend.handler(
+            projectsCommand('projects.portal.notification.create_and_send'),
+          ),
+          approveSend: os.projects.portal.notifications.approveSend.handler(
+            projectsCommand('projects.portal.notification.approve_send'),
+          ),
+          dismiss: os.projects.portal.notifications.dismiss.handler(
+            projectsCommand('projects.portal.notification.dismiss'),
+          ),
+        },
         vyCashCsatDraft: os.projects.portal.vyCashCsatDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectPortalCashCsatVySource>(
@@ -16217,6 +16322,90 @@ export function createRpcHandler(
               pageCount: rendered.pageCount,
               ...(envelopeId ? { envelopeId } : {}),
             };
+          }),
+        ),
+        list_starters: os.sign.template.list_starters.handler(signQuery('sign.template.list_starters')),
+        install_starter: os.sign.template.install_starter.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            const org = await runtime.query<{
+              name: string;
+              role: string;
+              taxCode: string | null;
+              address: string | null;
+              members?: Array<{ userId: string; displayName: string | null; role: string }>;
+            }>('kernel.org.get', {}, { actor, orgId });
+
+            if (org.role !== 'owner' && org.role !== 'admin' && org.role !== 'member') {
+              throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
+            }
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+            }
+
+            const callerMember = org.members?.find((m) => m.userId === actor.userId);
+            const ownerMember = org.members?.find((m) => m.role === 'owner');
+            const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
+            const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+
+            const starterDef = getVnSmeStarterTemplate(input.key);
+            const allowedKeys = new Set(starterDef.variables.map((v) => v.key));
+            const defaultCandidateVars: Record<string, string> = {
+              ...(org.name ? { ten_ben_a: org.name.slice(0, 1000) } : {}),
+              ...(org.taxCode ? { mst_ben_a: org.taxCode.slice(0, 1000) } : {}),
+              ...(org.address ? { dia_chi_ben_a: org.address.slice(0, 1000) } : {}),
+              ...(orgRepresentative ? { dai_dien_ben_a: orgRepresentative.slice(0, 1000) } : {}),
+              ngay_hieu_luc: todayIso,
+              ngay_nghiem_thu: todayIso,
+              ngay_thanh_ly: todayIso,
+              ...input.variableValues,
+            };
+            const mergedVariables: Record<string, string> = {};
+            for (const [k, v] of Object.entries(defaultCandidateVars)) {
+              if (allowedKeys.has(k)) {
+                mergedVariables[k] = v;
+              }
+            }
+
+            const rendered = renderVnSmeStarterPdf(input.key, mergedVariables, { title: input.title });
+            const storageKey = fileKey(orgId, rendered.sha256);
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
+            const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: rendered.filename,
+                contentType: 'application/pdf',
+                sizeBytes: rendered.bytes.byteLength,
+                sha256: rendered.sha256,
+                storageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            return runtime.execute(
+              'sign.template.install_starter',
+              {
+                key: input.key,
+                sourceFileId: ingested.fileId,
+                ...(input.title ? { title: input.title } : {}),
+                variableValues: mergedVariables,
+                ...(input.status ? { status: input.status } : {}),
+              },
+              {
+                actor,
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
           }),
         ),
         list: os.sign.template.list.handler(signQuery('sign.template.list')),

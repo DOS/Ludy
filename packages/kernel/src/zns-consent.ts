@@ -21,6 +21,7 @@ export interface PartyZnsConsentInput {
 }
 
 export interface ResolvedPartyZnsConsent extends ZnsNoticeConsent {
+  revoked: boolean;
   consentSource: 'manual' | 'zalo_share_info' | null;
   normalizedPhone: string | null;
   phoneHash: string | null;
@@ -45,6 +46,7 @@ export async function resolvePartyZnsConsents(
     if (party.erased_at !== null) {
       result.set(party.id, {
         proven: false,
+        revoked: false,
         validPhone: false,
         phoneLast3: null,
         consentSource: null,
@@ -57,6 +59,7 @@ export async function resolvePartyZnsConsents(
     if (!normalized) {
       result.set(party.id, {
         proven: false,
+        revoked: false,
         validPhone: false,
         phoneLast3: null,
         consentSource: null,
@@ -124,6 +127,7 @@ export async function resolvePartyZnsConsents(
     if (consent?.revoked_at !== null && consent?.revoked_at !== undefined) {
       result.set(item.id, {
         proven: false,
+        revoked: true,
         validPhone: true,
         phoneLast3,
         consentSource: null,
@@ -141,6 +145,7 @@ export async function resolvePartyZnsConsents(
     ) {
       result.set(item.id, {
         proven: true,
+        revoked: false,
         validPhone: true,
         phoneLast3,
         consentSource: consent.consent_source,
@@ -153,6 +158,7 @@ export async function resolvePartyZnsConsents(
     if (zaloPhonesByParty.get(item.id)?.has(item.normalized)) {
       result.set(item.id, {
         proven: true,
+        revoked: false,
         validPhone: true,
         phoneLast3,
         consentSource: 'zalo_share_info',
@@ -164,6 +170,7 @@ export async function resolvePartyZnsConsents(
 
     result.set(item.id, {
       proven: false,
+      revoked: false,
       validPhone: true,
       phoneLast3,
       consentSource: null,
