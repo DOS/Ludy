@@ -366,6 +366,8 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2502': '|', '\u05c0': '|', '\u2758': '|', '\u00a6': '|',
   // (#11349) other commas: the Armenian comma (U+055D) and the reversed comma (U+2E41) read as a comma
   '\u055d': ',', '\u2e41': ',',
+  // (#11349) colon lookalikes: the ratio (U+2236) and the modifier letter colon (U+A789) read as a colon, before the label and as the colon of the label itself
+  '\u2236': ':', '\ua789': ':',
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');
