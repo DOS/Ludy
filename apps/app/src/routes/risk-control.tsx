@@ -48,6 +48,7 @@ import {
 } from '../components/finance/supplier-risk-panel.tsx';
 import { Empty, LoadError, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
+import { useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
@@ -198,6 +199,7 @@ export function RiskControlView({ slug }: { slug: string }) {
   const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
   const months = useMemo(() => closeMonths(today), [today]);
   const entity = useChosenEntity();
+  const bookCurrency = useOrgCurrency();
   const ai = useAiAvailability('finance');
   const gmName = useCoworkerNames().gm;
   const baseId = useId();
@@ -262,7 +264,7 @@ export function RiskControlView({ slug }: { slug: string }) {
   const activeThresholdVnd =
     summary?.highValueThresholdVnd ??
     (isLegacyPeriod ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND);
-  const formattedThreshold = formatMoney(activeThresholdVnd, locale, 'VND');
+  const formattedThreshold = formatMoney(activeThresholdVnd, locale, bookCurrency);
 
   const combinedHighCount =
     !hasSummaryError && !hasAuditError && summary && audit
@@ -526,7 +528,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
                       <TableCell>{group.latestInvoiceDate}</TableCell>
                       <TableCell className="text-right">
-                        <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
+                        <MoneyText>{formatMoney(group.totalAmount, locale, bookCurrency)}</MoneyText>
                         {group.hasMissingExchangeRate ? (
                           <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
                         ) : null}
@@ -640,17 +642,17 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell className="text-right">
                         <MoneyText>
                           {formatMoney(
-                            item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
+                            item.currency.toUpperCase() !== bookCurrency ? (item.foreignTotal ?? item.total) : item.total,
                             locale,
                             item.currency,
                           )}
                         </MoneyText>
-                        {item.currency.toUpperCase() !== 'VND' ? (
+                        {item.currency.toUpperCase() !== bookCurrency ? (
                           item.missingExchangeRate || item.totalVnd === null ? (
                             <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
                           ) : (
                             <div className="text-xs text-muted-foreground">
-                              {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
+                              {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, bookCurrency) })}
                             </div>
                           )
                         ) : null}
@@ -838,7 +840,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                                   </Badge>
                                   {finding.amount !== null ? (
                                     <MoneyText className="font-medium text-destructive">
-                                      {formatMoney(finding.amount, locale, 'VND')}
+                                      {formatMoney(finding.amount, locale, bookCurrency)}
                                     </MoneyText>
                                   ) : null}
                                 </div>

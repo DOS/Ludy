@@ -3451,7 +3451,7 @@ export class InboxReader {
   /** The finance coworker's one line above the received invoices to pay (#3113 S4c), from four facts code read from the books and nothing else, or why there is none: the text is refused when it states a
    * number or date the facts do not hold, a link, advice, or says something was paid, approved or sent (supplier-payable-line.ts). onUsage gets the tokens the call used. */
   async supplierPayableLineSentence(facts: SupplierPayableLineFacts, onUsage?: (usage: AiUsage) => void): Promise<SupplierPayableLineResult> {
-    const { output, usage } = await this.generateSupplierPayableLine({ system: supplierPayableLineInstructions(facts.language), prompt: supplierPayableLinePrompt(facts) });
+    const { output, usage } = await this.generateSupplierPayableLine({ system: supplierPayableLineInstructions(facts.language, facts.currency), prompt: supplierPayableLinePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkSupplierPayableLineSentence(facts, output);
   }

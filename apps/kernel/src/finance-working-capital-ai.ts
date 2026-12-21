@@ -51,6 +51,7 @@ export function buildWorkingCapitalCommentaryFacts(
     | 'truncated'
   >,
   language: 'vi' | 'en',
+  currency: string = 'VND',
 ): WorkingCapitalCommentaryFacts {
   return {
     period: workbench.period,
@@ -89,6 +90,7 @@ export function buildWorkingCapitalCommentaryFacts(
     watchlistMarginPressureCount: workbench.watchlistSummary.marginPressureCount,
     watchlistOverdueVnd: workbench.watchlistSummary.totalOverdueVnd,
     truncated: workbench.truncated,
+    ...(currency !== 'VND' ? { currency } : {}),
     language,
   };
 }
@@ -115,8 +117,9 @@ export async function explainWorkingCapital(
   >,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  currency: string = 'VND',
 ): Promise<FinanceWorkingCapitalCommentaryOut> {
-  const facts = buildWorkingCapitalCommentaryFacts(workbench, language);
+  const facts = buildWorkingCapitalCommentaryFacts(workbench, language, currency);
   const fallbackSummary = deterministicWorkingCapitalCommentaryFallback(facts);
   const asFallback = (
     state: Exclude<FinanceWorkingCapitalCommentaryOut['ai'], 'used'>,

@@ -78,6 +78,7 @@ import {
   PageCanvas,
   PageHeader,
 } from '../components/ui.tsx';
+import { useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { syncTabToUrl } from '../lib/finance-nav-prefs.ts';
@@ -372,6 +373,7 @@ export function TaxRiskExplanationDrawerContent({
   const t = useTranslations('financeMonthEndHub.crossAudit');
   const te = useTranslations('financeMonthEndHub.crossAudit.explanation');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const isReopened = finding.explanationState === 'reopened';
   const prevSnap = finding.previousSnapshot ?? null;
   const currSnap = finding.currentSnapshot ?? {
@@ -395,7 +397,7 @@ export function TaxRiskExplanationDrawerContent({
           <TaxRiskExplanationBadge finding={finding} />
           {finding.amount !== null && (
             <MoneyText className="ml-auto text-sm font-semibold text-foreground">
-              {formatMoney(finding.amount, locale, 'VND')}
+              {formatMoney(finding.amount, locale, bookCurrency)}
             </MoneyText>
           )}
         </div>
@@ -418,13 +420,13 @@ export function TaxRiskExplanationDrawerContent({
                   {te('snapshotPrevious', { version: String(finding.latestVersion ?? 1) })}
                 </span>
                 <span className="mt-0.5 block font-mono font-medium tabular-nums">
-                  {prevSnap.amount !== null ? formatMoney(prevSnap.amount, locale, 'VND') : te('snapshotCount', { count: String(prevSnap.count) })}
+                  {prevSnap.amount !== null ? formatMoney(prevSnap.amount, locale, bookCurrency) : te('snapshotCount', { count: String(prevSnap.count) })}
                 </span>
               </div>
               <div className="rounded-md border border-warning/40 bg-background p-2">
                 <span className="block text-muted-foreground">{te('snapshotCurrent')}</span>
                 <span className="mt-0.5 block font-mono font-semibold text-warning tabular-nums">
-                  {currSnap.amount !== null ? formatMoney(currSnap.amount, locale, 'VND') : te('snapshotCount', { count: String(currSnap.count) })}
+                  {currSnap.amount !== null ? formatMoney(currSnap.amount, locale, bookCurrency) : te('snapshotCount', { count: String(currSnap.count) })}
                 </span>
               </div>
             </div>
@@ -610,7 +612,7 @@ export function TaxRiskExplanationDrawerContent({
                   {item.recordedByName && <span>{te('historyBy', { name: item.recordedByName })}</span>}
                   {item.evidenceSnapshot.amount !== null ? (
                     <span className="font-mono tabular-nums">
-                      {te('historySnapshotAmount', { amount: formatMoney(item.evidenceSnapshot.amount, locale, 'VND') })}
+                      {te('historySnapshotAmount', { amount: formatMoney(item.evidenceSnapshot.amount, locale, bookCurrency) })}
                     </span>
                   ) : (
                     <span className="font-mono tabular-nums">
@@ -828,6 +830,7 @@ function HardBlockerStrip({
 }) {
   const t = useTranslations('financeMonthEndHub.hardBlockers');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const blockers = audit.findings.filter((f) => f.hardBlocker);
   if (blockers.length === 0) return null;
 
@@ -857,7 +860,7 @@ function HardBlockerStrip({
                   </span>
                   {finding.amount !== null && (
                     <MoneyText className="text-xs font-medium text-destructive">
-                      {formatMoney(finding.amount, locale, 'VND')}
+                      {formatMoney(finding.amount, locale, bookCurrency)}
                     </MoneyText>
                   )}
                 </div>
@@ -993,6 +996,7 @@ export function CrossAuditPanel({
 }) {
   const t = useTranslations('financeMonthEndHub.crossAudit');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
   const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
 
@@ -1065,7 +1069,7 @@ export function CrossAuditPanel({
                       )}
                       data-testid={`pair-diff-${pair.key}`}
                     >
-                      {diff !== null ? formatMoney(diff, locale, 'VND') : t('noDiff')}
+                      {diff !== null ? formatMoney(diff, locale, bookCurrency) : t('noDiff')}
                     </MoneyText>
                   </div>
 
@@ -1119,7 +1123,7 @@ export function CrossAuditPanel({
                       <div className="flex flex-wrap items-center gap-2">
                         {finding.amount !== null && (
                           <MoneyText className="font-medium text-foreground">
-                            {formatMoney(finding.amount, locale, 'VND')}
+                            {formatMoney(finding.amount, locale, bookCurrency)}
                           </MoneyText>
                         )}
                         <Button
@@ -1157,6 +1161,7 @@ export function CrossAuditPanel({
 function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
   const t = useTranslations('financeMonthEndHub.managerialPnl');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const pnlBaseId = useId();
   const channelHeadingId = `${pnlBaseId}-channel-heading`;
   const skuHeadingId = `${pnlBaseId}-sku-heading`;
@@ -1219,7 +1224,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
               </dt>
               <dd>
                 <MoneyText className={cn(row.emphasis ? 'font-semibold text-foreground' : 'text-foreground')}>
-                  {formatMoney(row.amount, locale, 'VND')}
+                  {formatMoney(row.amount, locale, bookCurrency)}
                 </MoneyText>
               </dd>
             </div>
@@ -1324,14 +1329,14 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                       data-testid={`pnl-channel-row-${row.channel}`}
                     >
                       <TableCell className="font-medium text-foreground">{channelLabel(row.channel)}</TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, 'VND')}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, bookCurrency)}</MoneyText></TableCell>
                       <TableCell className="text-right font-mono tabular-nums">
                         {row.grossMarginPct !== null ? `${row.grossMarginPct}%` : '-'}
                       </TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.platformFees, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right font-medium"><MoneyText>{formatMoney(row.contributionAfterFees, locale, 'VND')}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.platformFees, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right font-medium"><MoneyText>{formatMoney(row.contributionAfterFees, locale, bookCurrency)}</MoneyText></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -1376,9 +1381,9 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                             : row.itemName
                           : t(`rowKinds.${row.kind}`)}
                       </TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, 'VND')}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, bookCurrency)}</MoneyText></TableCell>
                       <TableCell className="text-right font-mono tabular-nums">
                         {row.grossMarginPct !== null ? `${row.grossMarginPct}%` : '-'}
                       </TableCell>
@@ -1425,9 +1430,9 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                       <TableCell className="font-medium text-foreground">
                         {row.kind === 'customer' ? row.customerName : t(`rowKinds.${row.kind}`)}
                       </TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText></TableCell>
-                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, 'VND')}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.netRevenue, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText></TableCell>
+                      <TableCell className="text-right"><MoneyText>{formatMoney(row.grossProfit, locale, bookCurrency)}</MoneyText></TableCell>
                       <TableCell className="text-right font-mono tabular-nums">
                         {row.grossMarginPct !== null ? `${row.grossMarginPct}%` : '-'}
                       </TableCell>
@@ -1938,6 +1943,7 @@ export function MonthEndHubView({
   const t = useTranslations('financeMonthEndHub');
   const tChecklist = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const bookCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
@@ -2180,7 +2186,7 @@ export function MonthEndHubView({
             <p className="text-xs text-muted-foreground">
               {t('capitalizationGuard.summary', {
                 total: String(capGuardQuery.data.summary.totalCandidates),
-                amount: formatMoney(capGuardQuery.data.summary.totalAtRiskVnd, locale, 'VND'),
+                amount: formatMoney(capGuardQuery.data.summary.totalAtRiskVnd, locale, bookCurrency),
               })}
             </p>
           </div>
@@ -2247,7 +2253,7 @@ export function MonthEndHubView({
           hint={
             pnl ? (
               <MoneyText>
-                {t('stats.netRevenueLabel', { amount: formatMoney(pnl.summary.netRevenue, locale, 'VND') })}
+                {t('stats.netRevenueLabel', { amount: formatMoney(pnl.summary.netRevenue, locale, bookCurrency) })}
               </MoneyText>
             ) : undefined
           }
