@@ -18,6 +18,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { EmployeeAdvanceView, OpenForeignInvoice } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import {
   extractAndPropose,
   financeCommands,
@@ -406,21 +407,64 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     );
     expect(ledger.trialBalance.balanced).toBe(true);
 
-    // Carry year-end P&L (515/635/6422 -> 911 -> 4212) in USD so TT133 B01 balances with zero unmapped accounts
-    const { proposalId: carryPropId } = await rt.execute<{ proposalId: string }>(
+    // Close P&L accounts (5xx/6xx) through 911 to 4212 in USD so TT133 B01 balances with zero unmapped accounts
+    // while B02 continues to report period P&L (B02 ignores closing entries touching 911).
+    const pnlBalances = await withAdmin(
+      async (c) =>
+        (await c.query<{ account_code: string; net: string }>(
+          `SELECT account_code, (sum(debit) - sum(credit))::text AS net
+             FROM ludy_finance.journal_line
+            WHERE org_id = $1 AND legal_entity_id = $2 AND left(account_code, 1) IN ('5', '6', '7', '8')
+            GROUP BY account_code
+           HAVING sum(debit) <> sum(credit)
+            ORDER BY account_code`,
+          [orgId, entityId],
+        )).rows,
+    );
+    expect(pnlBalances.length).toBeGreaterThan(0);
+    let netPnl = money(0);
+    const closeLines: Array<{ account: string; debit: string; credit: string }> = [];
+    for (const row of pnlBalances) {
+      const n = money(row.net);
+      netPnl = netPnl.plus(n);
+      if (n.isPositive()) {
+        closeLines.push({ account: row.account_code, debit: '0', credit: n.toFixed(2) });
+      } else {
+        closeLines.push({ account: row.account_code, debit: n.abs().toFixed(2), credit: '0' });
+      }
+    }
+    if (netPnl.isPositive()) {
+      closeLines.push({ account: '911', debit: netPnl.toFixed(2), credit: '0' });
+      closeLines.push({ account: '911', debit: '0', credit: netPnl.toFixed(2) });
+      closeLines.push({ account: '4212', debit: netPnl.toFixed(2), credit: '0' });
+    } else if (netPnl.isNegative()) {
+      const absNet = netPnl.abs().toFixed(2);
+      closeLines.push({ account: '911', debit: '0', credit: absNet });
+      closeLines.push({ account: '911', debit: absNet, credit: '0' });
+      closeLines.push({ account: '4212', debit: '0', credit: absNet });
+    }
+    const { proposalId: closePropId } = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',
-      { command: 'finance.journal_voucher.record', input: { carryResult: { year: 2026, legalEntityId: entityId } } },
+      {
+        command: 'finance.journal_voucher.record',
+        input: {
+          date: '2026-10-31',
+          description: 'Close USD P&L to retained earnings via 911',
+          legalEntityId: entityId,
+          lines: closeLines,
+        },
+      },
       { actor: asMfa(memberId), orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'kernel.proposal.approve',
-      { id: carryPropId, revision: 1 },
+      { id: closePropId, revision: 1 },
       { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
     );
 
     const statements = await rt.query<FinancialStatements>(
       'finance.statements.period',
-      { period: '2026', legalEntityId: entityId },
+      { period: '2026-10', legalEntityId: entityId },
       { actor: asMfa(ownerId), orgId },
     );
     expect(statements.currency).toBe('USD');
