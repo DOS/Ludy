@@ -35,9 +35,11 @@ export function recurringSalesBriefAi(
 export function recurringSalesBriefFacts(
   summary: RecurringSalesInvoiceSummary,
   language: 'vi' | 'en',
+  currency: string = 'VND',
 ): RecurringSalesBriefFacts {
   return {
     language,
+    ...(currency !== 'VND' ? { currency } : {}),
     asOfDate: summary.asOfDate,
     horizonDays: summary.horizonDays,
     activeScheduleCount: summary.activeScheduleCount,
@@ -58,8 +60,9 @@ export async function explainRecurringSalesBrief(
   summary: RecurringSalesInvoiceSummary,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  currency: string = 'VND',
 ): Promise<RecurringSalesBriefExplanation> {
-  const facts = recurringSalesBriefFacts(summary, language);
+  const facts = recurringSalesBriefFacts(summary, language, currency);
   const fallbackText = recurringSalesBriefFallbackText(facts);
   const answer = (
     state: RecurringSalesBriefExplanation['ai'],
