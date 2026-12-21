@@ -370,7 +370,20 @@ export function mountOauthProvider(
     // and only the allowlist's, set above, stay, so an origin the deployment did not list never gets one.
     const setHeader = outgoing.setHeader.bind(outgoing);
     outgoing.setHeader = ((name: string, value: unknown) => (name.toLowerCase().startsWith('access-control-') ? outgoing : setHeader(name, value as never))) as typeof outgoing.setHeader;
-    if (rewriteTo) incoming.url = rewriteTo;
+    if (rewriteTo) {
+      incoming.url = rewriteTo;
+    } else if (path === '/oauth/authorize' && (method === 'GET' || method === 'HEAD') && incoming.url) {
+      // RFC 6749 section 3.3: `scope` is optional on authorization requests. When a client omits it
+      // (or sends a single blank/whitespace value), default to the least-privilege read scope (`ludy.read`)
+      // before delegating to oidc-provider. Never overwrite an explicit non-empty scope value or
+      // duplicate `scope` parameters (which oidc-provider rejects per RFC 6749 section 3.1).
+      const authUrl = new URL(incoming.url, 'http://localhost');
+      const scopeParams = authUrl.searchParams.getAll('scope');
+      if (scopeParams.length === 0 || (scopeParams.length === 1 && (scopeParams[0] ?? '').trim() === '')) {
+        authUrl.searchParams.set('scope', MCP_SCOPE);
+        incoming.url = `${authUrl.pathname}${authUrl.search}`;
+      }
+    }
     outgoing.once('finish', () => logRequest(method, path, outgoing.statusCode, started));
     await runWithLogContext({ requestId }, () => callback(incoming, outgoing));
     return RESPONSE_ALREADY_SENT;
