@@ -31,14 +31,20 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
   buildEmailApiContactsCurlSnippet,
+  buildEmailApiContactsPythonSnippet,
   buildEmailApiContactsTypeScriptSnippet,
   buildEmailApiCurlSnippet,
   buildEmailApiDiscoveryCurlSnippet,
+  buildEmailApiDiscoveryPythonSnippet,
   buildEmailApiDiscoveryTypeScriptSnippet,
   buildEmailApiMessageStatusCurlSnippet,
+  buildEmailApiMessageStatusPythonSnippet,
   buildEmailApiMessageStatusTypeScriptSnippet,
+  buildEmailApiOpenApiUrl,
+  buildEmailApiPythonSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
+  buildWebhookHmacPythonSnippet,
   buildWebhookHmacVerifySnippet,
   buildWebhookHmacWebCryptoSnippet,
   extractPlaygroundVariables,
@@ -49,6 +55,7 @@ import {
   type EmailApiSnippetWorkflow,
   type WebhookVerifySnippetRuntime,
 } from '../lib/email-api-snippets.ts';
+import { apiFetch } from '../lib/http-fetch.ts';
 import {
   buildSampleEmailWebhookPayload,
   computeEmailWebhookHmacHex,
@@ -241,6 +248,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const [snippetLanguage, setSnippetLanguage] = useState<EmailApiSnippetLanguage>('curl');
   const [hmacRuntime, setHmacRuntime] = useState<WebhookVerifySnippetRuntime>('node');
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [downloadingOpenApi, setDownloadingOpenApi] = useState(false);
 
   const [selectedWebhookId, setSelectedWebhookId] = useState<string>('');
   const [pingStepUpOpen, setPingStepUpOpen] = useState(false);
@@ -551,31 +559,64 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     ],
   );
 
+  const handleDownloadOpenApi = async () => {
+    setDownloadingOpenApi(true);
+    try {
+      const response = await apiFetch('/api/email/openapi.json', { orgSlug });
+      const spec = await response.json();
+      const jsonText = `${JSON.stringify(spec, null, 2)}\n`;
+      if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          const anchor = document.createElement('a');
+          anchor.href = objectUrl;
+          anchor.download = 'ludy-email-api-v1.openapi.json';
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+        toast(t('openApiDownloadedToast'));
+      } else {
+        await handleCopyText(jsonText, 'openapi');
+      }
+    } catch (err) {
+      toast(errorMessage(err) || t('openApiDownloadFailedToast'), 'error');
+    } finally {
+      setDownloadingOpenApi(false);
+    }
+  };
+
+  const openApiUrl = useMemo(() => buildEmailApiOpenApiUrl(resolvedOrigin), [resolvedOrigin]);
+
   const activeSnippet = useMemo(() => {
     if (snippetWorkflow === 'send') {
-      return snippetLanguage === 'curl'
-        ? buildEmailApiCurlSnippet({ origin: resolvedOrigin, payload: snippetPayload })
-        : buildEmailApiTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+      if (snippetLanguage === 'curl') return buildEmailApiCurlSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+      if (snippetLanguage === 'typescript') return buildEmailApiTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+      return buildEmailApiPythonSnippet({ origin: resolvedOrigin, payload: snippetPayload });
     }
     if (snippetWorkflow === 'status') {
-      return snippetLanguage === 'curl'
-        ? buildEmailApiMessageStatusCurlSnippet(resolvedOrigin)
-        : buildEmailApiMessageStatusTypeScriptSnippet(resolvedOrigin);
+      if (snippetLanguage === 'curl') return buildEmailApiMessageStatusCurlSnippet(resolvedOrigin);
+      if (snippetLanguage === 'typescript') return buildEmailApiMessageStatusTypeScriptSnippet(resolvedOrigin);
+      return buildEmailApiMessageStatusPythonSnippet(resolvedOrigin);
     }
     if (snippetWorkflow === 'discovery') {
-      return snippetLanguage === 'curl'
-        ? buildEmailApiDiscoveryCurlSnippet(resolvedOrigin)
-        : buildEmailApiDiscoveryTypeScriptSnippet(resolvedOrigin);
+      if (snippetLanguage === 'curl') return buildEmailApiDiscoveryCurlSnippet(resolvedOrigin);
+      if (snippetLanguage === 'typescript') return buildEmailApiDiscoveryTypeScriptSnippet(resolvedOrigin);
+      return buildEmailApiDiscoveryPythonSnippet(resolvedOrigin);
     }
-    return snippetLanguage === 'curl'
-      ? buildEmailApiContactsCurlSnippet(resolvedOrigin)
-      : buildEmailApiContactsTypeScriptSnippet(resolvedOrigin);
+    if (snippetLanguage === 'curl') return buildEmailApiContactsCurlSnippet(resolvedOrigin);
+    if (snippetLanguage === 'typescript') return buildEmailApiContactsTypeScriptSnippet(resolvedOrigin);
+    return buildEmailApiContactsPythonSnippet(resolvedOrigin);
   }, [snippetWorkflow, snippetLanguage, resolvedOrigin, snippetPayload]);
 
-  const webhookVerifySnippet = useMemo(
-    () => (hmacRuntime === 'node' ? buildWebhookHmacVerifySnippet() : buildWebhookHmacWebCryptoSnippet()),
-    [hmacRuntime],
-  );
+  const webhookVerifySnippet = useMemo(() => {
+    if (hmacRuntime === 'node') return buildWebhookHmacVerifySnippet(resolvedOrigin);
+    if (hmacRuntime === 'webcrypto') return buildWebhookHmacWebCryptoSnippet(resolvedOrigin);
+    return buildWebhookHmacPythonSnippet(resolvedOrigin);
+  }, [hmacRuntime, resolvedOrigin]);
 
   const handleVerifyWebhook = async () => {
     setVerifierBusy(true);
@@ -1148,6 +1189,37 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                 {t('targetBaseUrlHint')}
               </p>
             )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+              <p className="text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{t('openApiLabel')}</span>{' '}
+                <code className="rounded bg-background px-1.5 py-0.5 font-mono text-xs text-foreground" data-testid="email-api-playground-openapi-url">
+                  {openApiUrl}
+                </code>
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  data-testid="email-api-playground-copy-openapi-url"
+                  onClick={() => void handleCopyText(openApiUrl, 'openapi-url')}
+                >
+                  {t('openApiCopyUrlButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  data-testid="email-api-playground-download-openapi"
+                  disabled={downloadingOpenApi}
+                  onClick={() => void handleDownloadOpenApi()}
+                >
+                  {downloadingOpenApi ? t('openApiDownloadingButton') : t('openApiDownloadButton')}
+                </Button>
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1221,6 +1293,17 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                   onClick={() => setSnippetLanguage('typescript')}
                 >
                   {t('snippetTypeScriptTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={snippetLanguage === 'python' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={snippetLanguage === 'python'}
+                  data-testid="email-api-playground-snippet-python"
+                  onClick={() => setSnippetLanguage('python')}
+                >
+                  {t('snippetPythonTab')}
                 </Button>
               </div>
               <Button
@@ -1390,6 +1473,17 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                   onClick={() => setHmacRuntime('webcrypto')}
                 >
                   {t('webhookHmacWebCryptoTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={hmacRuntime === 'python' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={hmacRuntime === 'python'}
+                  data-testid="email-api-webhook-hmac-python"
+                  onClick={() => setHmacRuntime('python')}
+                >
+                  {t('webhookHmacPythonTab')}
                 </Button>
               </div>
               <Button

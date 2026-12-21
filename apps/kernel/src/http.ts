@@ -222,7 +222,8 @@ import {
 } from './email-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
-import { appUrl, isAllowedAppOrigin, publicAuthUrl, type Config } from './config.ts';
+import { apiOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
+import { buildEmailApiV1OpenApiSpec } from './email-api-v1-openapi.ts';
 import { corsMiddleware } from './cors.ts';
 import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
@@ -7941,6 +7942,25 @@ export function createHttpApp(deps: HttpDeps) {
     } catch (error) {
       return problem(c, error);
     }
+  });
+
+  // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind bearer check.
+  // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
+  app.get('/api/email/openapi.json', (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('referrer-policy', 'no-referrer');
+    c.header('x-content-type-options', 'nosniff');
+    c.header('vary', 'Host', { append: true });
+    if (!runtime.installed('email')) return c.notFound();
+    const activeOrigin = resolveAllowedApiOrigin(config, {
+      host: c.req.header('host'),
+      xForwardedHost: c.req.header('x-forwarded-host'),
+    });
+    const spec = buildEmailApiV1OpenApiSpec({
+      activeOrigin,
+      allowedOrigins: apiOrigins(config),
+    });
+    return c.json(spec, 200);
   });
 
   // The member approves the Ludy extension for the org of the request (issue #2582): the sign-in page of the app calls this

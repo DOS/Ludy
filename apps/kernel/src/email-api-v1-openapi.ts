@@ -1,0 +1,834 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runtime OpenAPI 3.1.0 specification builder for the External Email API v1.2 (#11196).
+// Self-contained under apps/kernel/src so Docker images (which exclude docs/) serve the spec
+// with validated host-aware `servers` derived strictly from config allowlists, never raw Host headers.
+import {
+  EMAIL_LINT_CODES,
+  EMAIL_TEMPLATE_LOCALES,
+  EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES,
+  type EmailWebhookDeliveryEventType,
+} from '@ludy/kernel-contract';
+
+export interface EmailApiOpenApiServer {
+  url: string;
+  description: string;
+}
+
+export interface EmailApiOpenApiOptions {
+  activeOrigin: string;
+  allowedOrigins?: readonly string[] | undefined;
+}
+
+export interface EmailApiOpenApiDocument {
+  openapi: '3.1.0';
+  info: {
+    title: string;
+    version: string;
+    summary: string;
+    description: string;
+    license: {
+      name: string;
+      identifier: string;
+    };
+  };
+  servers: EmailApiOpenApiServer[];
+  security: Array<{ bearerAuth: string[] }>;
+  tags: Array<{ name: string; description: string }>;
+  paths: Record<string, Record<string, unknown>>;
+  webhooks: Record<EmailWebhookDeliveryEventType, Record<string, unknown>>;
+  components: Record<string, unknown>;
+}
+
+function normalizeServerOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (URL.canParse(trimmed)) {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.username === '' && parsed.password === '') {
+      return parsed.origin;
+    }
+  }
+  return 'https://api.example.com';
+}
+
+function buildServers(activeOrigin: string, allowedOrigins?: readonly string[]): EmailApiOpenApiServer[] {
+  const primary = normalizeServerOrigin(activeOrigin);
+  const seen = new Set<string>([primary]);
+  const servers: EmailApiOpenApiServer[] = [
+    {
+      url: primary,
+      description: 'Active validated Ludy API server origin',
+    },
+  ];
+  for (const raw of allowedOrigins ?? []) {
+    const normalized = normalizeServerOrigin(raw);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    servers.push({
+      url: normalized,
+      description: 'Additional configured Ludy API server origin',
+    });
+  }
+  return servers;
+}
+
+const WEBHOOK_DESCRIPTIONS: Record<EmailWebhookDeliveryEventType, { operationId: string; summary: string; status: string }> = {
+  'email.delivered': {
+    operationId: 'onEmailDelivered',
+    summary: 'Transactional email delivered',
+    status: 'delivered',
+  },
+  'email.bounced': {
+    operationId: 'onEmailBounced',
+    summary: 'Transactional email bounced (hard or soft)',
+    status: 'bounced',
+  },
+  'email.complained': {
+    operationId: 'onEmailComplained',
+    summary: 'Recipient reported transactional email as spam',
+    status: 'complained',
+  },
+  'email.unsubscribed': {
+    operationId: 'onEmailUnsubscribed',
+    summary: 'API-managed contact opted out of marketing email',
+    status: 'unsubscribed',
+  },
+  ping: {
+    operationId: 'onEmailWebhookPing',
+    summary: 'Manual signed test ping from Email API Playground',
+    status: 'ok',
+  },
+};
+
+function buildWebhookOperations(): Record<EmailWebhookDeliveryEventType, Record<string, unknown>> {
+  const entries: Partial<Record<EmailWebhookDeliveryEventType, Record<string, unknown>>> = {};
+  for (const eventType of EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES) {
+    const meta = WEBHOOK_DESCRIPTIONS[eventType];
+    const extraProperties: Record<string, unknown> =
+      eventType === 'email.unsubscribed'
+        ? {
+            contactId: { type: 'string', format: 'uuid' },
+            topicId: { type: 'string', format: 'uuid' },
+          }
+        : eventType === 'ping'
+          ? {}
+          : {
+              messageId: { type: 'string', format: 'uuid' },
+              ...(eventType === 'email.bounced'
+                ? { bounceType: { type: 'string', enum: ['hard', 'soft'] } }
+                : {}),
+            };
+    entries[eventType] = {
+      post: {
+        tags: ['Webhooks'],
+        operationId: meta.operationId,
+        summary: meta.summary,
+        description:
+          'Outbound HTTP POST signed with HMAC-SHA256 over `${Ludy-Timestamp}.${rawBody}` in `Ludy-Signature` (`v1=<hex>`).',
+        security: [],
+        parameters: [
+          { $ref: '#/components/parameters/WebhookEventIdHeader' },
+          { $ref: '#/components/parameters/WebhookTimestampHeader' },
+          { $ref: '#/components/parameters/WebhookSignatureHeader' },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['eventId', 'eventType', 'occurredAt', 'orgId', 'status'],
+                properties: {
+                  eventId: { type: 'string', format: 'uuid' },
+                  eventType: { type: 'string', const: eventType },
+                  occurredAt: { type: 'string', format: 'date-time' },
+                  orgId: { type: 'string', format: 'uuid' },
+                  status: { type: 'string', const: meta.status },
+                  ...extraProperties,
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Webhook receiver acknowledged the event',
+          },
+        },
+      },
+    };
+  }
+  return entries as Record<EmailWebhookDeliveryEventType, Record<string, unknown>>;
+}
+
+export function buildEmailApiV1OpenApiSpec(options: EmailApiOpenApiOptions): EmailApiOpenApiDocument {
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'Ludy External Email API',
+      version: '1.2.0',
+      summary: 'Scoped transactional Email REST API and signed outbound delivery webhooks',
+      description:
+        'External Email API v1.2 for transactional email sending, delivery status lookup, published template and sender domain discovery, CRM contact upsert, consent subscriptions, static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.',
+      license: {
+        name: 'AGPL-3.0-only',
+        identifier: 'AGPL-3.0-only',
+      },
+    },
+    servers: buildServers(options.activeOrigin, options.allowedOrigins),
+    security: [{ bearerAuth: [] }],
+    tags: [
+      { name: 'Transactional', description: 'Send transactional emails and inspect delivery state' },
+      { name: 'Discovery', description: 'Read published API templates and verified sender domains' },
+      { name: 'Contacts', description: 'Upsert contacts, record consent subscriptions, manage list audiences, and enroll sequences' },
+      { name: 'Webhooks', description: 'Outbound HMAC-SHA256 signed delivery events' },
+    ],
+    paths: {
+      '/api/v1/email/send': {
+        post: {
+          tags: ['Transactional'],
+          operationId: 'sendTransactionalEmail',
+          summary: 'Queue a transactional email',
+          description:
+            'Requires scope `email:send` and a required `Idempotency-Key` header. Accepts either a published transactional template (`templateSlug` or `templateId`) or inline structured content (`subject` plus `text` or `blocks`). Raw HTML is forbidden.',
+          parameters: [{ $ref: '#/components/parameters/IdempotencyKeyRequired' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailSendRequest' },
+              },
+            },
+          },
+          responses: {
+            '202': {
+              description: 'Message accepted and queued (or suppressed if recipient is on the suppression list)',
+              headers: {
+                'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' },
+                'X-RateLimit-Limit': { $ref: '#/components/headers/RateLimitLimit' },
+                'X-RateLimit-Remaining': { $ref: '#/components/headers/RateLimitRemaining' },
+                'X-RateLimit-Reset': { $ref: '#/components/headers/RateLimitReset' },
+              },
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailSendResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/messages/{id}': {
+        get: {
+          tags: ['Transactional'],
+          operationId: 'getEmailMessage',
+          summary: 'Get transactional email message status',
+          description:
+            'Requires scope `email:read`. Returns delivery status, attempt count, error code, and ordered mail events for a message sent via `/api/v1/email/send`.',
+          parameters: [{ $ref: '#/components/parameters/MessageIdParam' }],
+          responses: {
+            '200': {
+              description: 'Message delivery details',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailMessageDetailResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/templates': {
+        get: {
+          tags: ['Discovery'],
+          operationId: 'listEmailTemplates',
+          summary: 'List published transactional API templates',
+          description: 'Requires scope `email:read`. Lists published, non-archived transactional templates with an `apiSlug`.',
+          parameters: [
+            {
+              name: 'slug',
+              in: 'query',
+              required: false,
+              description: 'Filter by exact template API slug',
+              schema: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{1,63}$' },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description: 'Filter by template locale',
+              schema: { $ref: '#/components/schemas/EmailTemplateLocale' },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Maximum templates to return (1 to 50, default 25)',
+              schema: { type: 'integer', minimum: 1, maximum: 50, default: 25 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              required: false,
+              description: 'Pagination offset (0 to 500, default 0)',
+              schema: { type: 'integer', minimum: 0, maximum: 500, default: 0 },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Paginated list of published API templates',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailTemplatesListResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/templates/{id}': {
+        get: {
+          tags: ['Discovery'],
+          operationId: 'getEmailTemplate',
+          summary: 'Get published transactional API template detail',
+          description: 'Requires scope `email:read`. Returns blocks, plain-text snapshot, extracted variables, and SHA-256 digest.',
+          parameters: [{ $ref: '#/components/parameters/TemplateIdParam' }],
+          responses: {
+            '200': {
+              description: 'Published API template detail',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailTemplateDetailResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/domains': {
+        get: {
+          tags: ['Discovery'],
+          operationId: 'listEmailDomains',
+          summary: 'List organization sender domains and verification readiness',
+          description: 'Requires scope `email:read`. Returns sender domains, verification status, DNS checks, and default sender policy.',
+          responses: {
+            '200': {
+              description: 'Organization sender domains',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailDomainsListResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/contacts/upsert': {
+        post: {
+          tags: ['Contacts'],
+          operationId: 'upsertEmailContact',
+          summary: 'Upsert CRM party and normalized email contact point',
+          description: 'Requires scope `email:contacts`. Optional `Idempotency-Key` header enables safe retries.',
+          parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailContactUpsertRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Existing CRM party matched or updated',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailContactUpsertResponse' } } },
+            },
+            '201': {
+              description: 'New CRM party and email contact point created',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailContactUpsertResponse' } } },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/subscriptions': {
+        post: {
+          tags: ['Contacts'],
+          operationId: 'recordEmailSubscription',
+          summary: 'Record topic opt-in or opt-out consent',
+          description:
+            'Requires scope `email:contacts`. Supports attested `api` opt-in, `double_opt_in` confirmation queueing, and immediate `opt_out`.',
+          parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailSubscriptionRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Subscription state recorded immediately',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailSubscriptionResponse' } } },
+            },
+            '202': {
+              description: 'Double opt-in confirmation email queued',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailSubscriptionResponse' } } },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/audiences/{id}/members': {
+        post: {
+          tags: ['Contacts'],
+          operationId: 'addEmailAudienceMembers',
+          summary: 'Add contact points to a static list audience',
+          description: 'Requires scope `email:contacts`. Adds 1 to 100 deduplicated email contact point UUIDs.',
+          parameters: [{ $ref: '#/components/parameters/AudienceIdParam' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailAudienceMembersRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Audience membership updated',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailAudienceMembersResponse' } } },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+        delete: {
+          tags: ['Contacts'],
+          operationId: 'removeEmailAudienceMembers',
+          summary: 'Remove contact points from a static list audience',
+          description: 'Requires scope `email:contacts`. Removes 1 to 100 deduplicated email contact point UUIDs.',
+          parameters: [{ $ref: '#/components/parameters/AudienceIdParam' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailAudienceMembersRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Audience membership updated',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailAudienceMembersResponse' } } },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/sequences/{id}/enroll': {
+        post: {
+          tags: ['Contacts'],
+          operationId: 'enrollEmailSequence',
+          summary: 'Enroll a subscribed contact into an approved active sequence',
+          description: 'Requires scope `email:contacts`. Enforces sequence approval, active status, topic consent, and suppression refusal.',
+          parameters: [
+            { $ref: '#/components/parameters/SequenceIdParam' },
+            { $ref: '#/components/parameters/IdempotencyKeyOptional' },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailSequenceEnrollRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Contact was already enrolled in this sequence',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailSequenceEnrollResponse' } } },
+            },
+            '201': {
+              description: 'Contact enrolled in sequence',
+              headers: { 'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' } },
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/EmailSequenceEnrollResponse' } } },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+    },
+    webhooks: buildWebhookOperations(),
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'ludy_ak_...',
+          description: 'Organization API key sent in `Authorization: Bearer ludy_ak_...`. Query parameters are rejected.',
+        },
+      },
+      parameters: {
+        IdempotencyKeyRequired: {
+          name: 'Idempotency-Key',
+          in: 'header',
+          required: true,
+          description: 'Caller-generated retry key (1 to 128 printable characters).',
+          schema: { type: 'string', minLength: 1, maxLength: 128 },
+        },
+        IdempotencyKeyOptional: {
+          name: 'Idempotency-Key',
+          in: 'header',
+          required: false,
+          description: 'Optional caller-generated retry key (1 to 128 printable characters).',
+          schema: { type: 'string', minLength: 1, maxLength: 128 },
+        },
+        MessageIdParam: {
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+        TemplateIdParam: {
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+        AudienceIdParam: {
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+        SequenceIdParam: {
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+        WebhookEventIdHeader: {
+          name: 'Ludy-Event-Id',
+          in: 'header',
+          required: true,
+          description: 'Stable delivery UUID across retries.',
+          schema: { type: 'string', format: 'uuid' },
+        },
+        WebhookTimestampHeader: {
+          name: 'Ludy-Timestamp',
+          in: 'header',
+          required: true,
+          description: 'Unix epoch seconds when this attempt was signed.',
+          schema: { type: 'string', pattern: '^\\d{1,12}$' },
+        },
+        WebhookSignatureHeader: {
+          name: 'Ludy-Signature',
+          in: 'header',
+          required: true,
+          description: 'Comma-separated `v1=<hex>` HMAC-SHA256 signatures over `${Ludy-Timestamp}.${rawBody}`.',
+          schema: { type: 'string' },
+        },
+      },
+      headers: {
+        IdempotencyReplayed: {
+          description: 'Set to `true` when the response is replayed from a previous request with the same Idempotency-Key.',
+          schema: { type: 'string', enum: ['true'] },
+        },
+        RateLimitLimit: {
+          description: 'Active rate-limit window ceiling.',
+          schema: { type: 'integer' },
+        },
+        RateLimitRemaining: {
+          description: 'Remaining requests in the active rate-limit window.',
+          schema: { type: 'integer' },
+        },
+        RateLimitReset: {
+          description: 'Unix epoch seconds when the active rate-limit window resets.',
+          schema: { type: 'integer' },
+        },
+        RetryAfter: {
+          description: 'Seconds to wait before retrying after a 429 response.',
+          schema: { type: 'integer' },
+        },
+      },
+      responses: {
+        BadRequest: {
+          description: 'Malformed request or forbidden query parameter token',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        Unauthorized: {
+          description: 'Missing, malformed, revoked, or expired Bearer API key',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        Forbidden: {
+          description: 'API key lacks the required scope',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        NotFound: {
+          description: 'Resource not found, or Email app/entitlement unavailable',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        Conflict: {
+          description: 'Idempotency conflict, suppression refusal, or invalid state',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        PayloadTooLarge: {
+          description: 'Request body exceeded 64 KiB',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        UnprocessableEntity: {
+          description: 'Validation error or blocking transactional content lint violation',
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+        },
+        TooManyRequests: {
+          description: 'Per-IP, per-key, daily cap, or double opt-in rate limit exceeded',
+          headers: { 'Retry-After': { $ref: '#/components/headers/RetryAfter' } },
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/RateLimitErrorResponse' } } },
+        },
+      },
+      schemas: {
+        EmailTemplateLocale: {
+          type: 'string',
+          enum: [...EMAIL_TEMPLATE_LOCALES],
+        },
+        EmailLintCode: {
+          type: 'string',
+          enum: [...EMAIL_LINT_CODES],
+        },
+        ErrorResponse: {
+          type: 'object',
+          required: ['code', 'message'],
+          properties: {
+            code: { type: 'string' },
+            message: { type: 'string' },
+          },
+        },
+        RateLimitErrorResponse: {
+          type: 'object',
+          required: ['code', 'message', 'retryAfterSeconds'],
+          properties: {
+            code: { type: 'string' },
+            message: { type: 'string' },
+            retryAfterSeconds: { type: 'integer' },
+          },
+        },
+        EmailSendRequest: {
+          type: 'object',
+          required: ['to'],
+          description:
+            'Either template mode (`templateSlug` or `templateId` + optional `variables`) or inline mode (`subject` + `text` or `blocks`). Raw `html` is forbidden.',
+          properties: {
+            to: { type: 'string', format: 'email' },
+            templateSlug: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{1,63}$' },
+            templateId: { type: 'string', format: 'uuid' },
+            variables: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] } },
+            subject: { type: 'string', minLength: 1, maxLength: 240 },
+            preheader: { type: 'string', maxLength: 240 },
+            locale: { $ref: '#/components/schemas/EmailTemplateLocale' },
+            text: { type: 'string', minLength: 1, maxLength: 20000 },
+            blocks: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object' } },
+            fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
+            fromName: { type: 'string', minLength: 1, maxLength: 120 },
+            replyTo: { type: 'string', format: 'email' },
+          },
+        },
+        EmailSendResponse: {
+          type: 'object',
+          required: ['messageId', 'status', 'suppressed', 'queuedAt'],
+          properties: {
+            messageId: { type: 'string', format: 'uuid' },
+            status: { type: 'string', enum: ['queued', 'suppressed'] },
+            suppressed: { type: 'boolean' },
+            queuedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        EmailMessageDetailResponse: {
+          type: 'object',
+          required: ['message'],
+          properties: {
+            message: { type: 'object' },
+          },
+        },
+        EmailTemplatesListResponse: {
+          type: 'object',
+          required: ['templates', 'total', 'limit', 'offset'],
+          properties: {
+            templates: { type: 'array', items: { type: 'object' } },
+            total: { type: 'integer' },
+            limit: { type: 'integer' },
+            offset: { type: 'integer' },
+          },
+        },
+        EmailTemplateDetailResponse: {
+          type: 'object',
+          required: ['template'],
+          properties: {
+            template: { type: 'object' },
+          },
+        },
+        EmailDomainsListResponse: {
+          type: 'object',
+          required: ['domains', 'verifiedCount', 'requireVerifiedDomain'],
+          properties: {
+            domains: { type: 'array', items: { type: 'object' } },
+            verifiedCount: { type: 'integer' },
+            requireVerifiedDomain: { type: 'boolean' },
+          },
+        },
+        EmailContactUpsertRequest: {
+          type: 'object',
+          required: ['email'],
+          properties: {
+            email: { type: 'string', format: 'email' },
+            name: { type: 'string', minLength: 1, maxLength: 200 },
+            partyKind: { type: 'string', enum: ['person', 'organization'] },
+            phone: { type: 'string', minLength: 6, maxLength: 40 },
+          },
+        },
+        EmailContactUpsertResponse: {
+          type: 'object',
+          required: ['partyId', 'contactPointId', 'email', 'created', 'contactPointCreated'],
+          properties: {
+            partyId: { type: 'string', format: 'uuid' },
+            contactPointId: { type: 'string', format: 'uuid' },
+            email: { type: 'string', format: 'email' },
+            name: { type: ['string', 'null'] },
+            partyKind: { type: 'string', enum: ['person', 'organization'] },
+            phone: { type: ['string', 'null'] },
+            created: { type: 'boolean' },
+            contactPointCreated: { type: 'boolean' },
+          },
+        },
+        EmailSubscriptionRequest: {
+          type: 'object',
+          required: ['action'],
+          properties: {
+            contactPointId: { type: 'string', format: 'uuid' },
+            email: { type: 'string', format: 'email' },
+            topicId: { type: 'string', format: 'uuid' },
+            action: { type: 'string', enum: ['opt_in', 'opt_out'] },
+            basis: { type: 'string', enum: ['api', 'double_opt_in'] },
+            consentTextVersion: { type: 'string', minLength: 1, maxLength: 64 },
+            evidence: { type: 'object' },
+          },
+        },
+        EmailSubscriptionResponse: {
+          type: 'object',
+          required: ['status'],
+          properties: {
+            status: { type: 'string' },
+            confirmationQueued: { type: 'boolean' },
+            confirmationMessageId: { type: ['string', 'null'], format: 'uuid' },
+          },
+        },
+        EmailAudienceMembersRequest: {
+          type: 'object',
+          required: ['contactPointIds'],
+          properties: {
+            contactPointIds: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 100,
+              items: { type: 'string', format: 'uuid' },
+            },
+          },
+        },
+        EmailAudienceMembersResponse: {
+          type: 'object',
+          required: ['audienceId', 'op', 'requested', 'changed', 'totalMembers'],
+          properties: {
+            audienceId: { type: 'string', format: 'uuid' },
+            op: { type: 'string', enum: ['add', 'remove'] },
+            requested: { type: 'integer' },
+            changed: { type: 'integer' },
+            totalMembers: { type: 'integer' },
+          },
+        },
+        EmailSequenceEnrollRequest: {
+          type: 'object',
+          properties: {
+            contactPointId: { type: 'string', format: 'uuid' },
+            email: { type: 'string', format: 'email' },
+          },
+        },
+        EmailSequenceEnrollResponse: {
+          type: 'object',
+          required: ['enrollmentId', 'alreadyEnrolled'],
+          properties: {
+            enrollmentId: { type: 'string', format: 'uuid' },
+            alreadyEnrolled: { type: 'boolean' },
+          },
+        },
+      },
+    },
+  };
+}

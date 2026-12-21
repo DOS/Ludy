@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Dynamic curl, TypeScript fetch, discovery, contacts/automation, and HMAC webhook verification
-// snippet helpers for the External Email API v1.2 Playground (#10764, #10874).
+// Dynamic curl, TypeScript fetch, Python, discovery, contacts/automation, and HMAC webhook verification
+// snippet helpers for the External Email API v1.2 Playground (#10764, #10874, #11196).
 // Never embeds raw secrets or hardcoded deployment domains.
 import type { EmailApiPlaygroundMode, EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
 import { serverOrigin } from './api-base.ts';
@@ -9,8 +9,8 @@ const TEMPLATE_VAR_RE = /\{\{([a-zA-Z0-9_]{1,40})\}\}/g;
 const FALLBACK_ORIGIN = 'https://api.example.com';
 
 export type EmailApiSnippetWorkflow = 'send' | 'status' | 'discovery' | 'contacts';
-export type EmailApiSnippetLanguage = 'curl' | 'typescript';
-export type WebhookVerifySnippetRuntime = 'node' | 'webcrypto';
+export type EmailApiSnippetLanguage = 'curl' | 'typescript' | 'python';
+export type WebhookVerifySnippetRuntime = 'node' | 'webcrypto' | 'python';
 
 export type BaseUrlValidationReason =
   | 'empty'
@@ -70,7 +70,7 @@ export function validateEmailApiBaseUrl(raw: string): BaseUrlValidationResult {
   return { ok: true, origin: parsed.origin };
 }
 
-/** Resolves the runtime API origin without hardcoding any deployment host (SSR-safe). */
+/** Resolves the active host-aware runtime API origin without hardcoding any deployment host (SSR-safe). */
 export function resolveEmailApiOrigin(overrideOrigin?: string | undefined): string {
   const override = overrideOrigin?.trim().replace(/\/+$/, '');
   if (override) {
@@ -78,13 +78,18 @@ export function resolveEmailApiOrigin(overrideOrigin?: string | undefined): stri
     if (validated.ok) return validated.origin;
   }
   if (typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin) {
-    const resolved = serverOrigin().trim().replace(/\/+$/, '');
+    const resolved = serverOrigin(true).trim().replace(/\/+$/, '');
     if (resolved) {
       const validated = validateEmailApiBaseUrl(resolved);
       if (validated.ok) return validated.origin;
     }
   }
   return FALLBACK_ORIGIN;
+}
+
+/** Returns the host-aware authenticated OpenAPI 3.1.0 endpoint URL for the resolved API origin. */
+export function buildEmailApiOpenApiUrl(origin?: string | undefined): string {
+  return `${resolveEmailApiOrigin(origin)}/api/email/openapi.json`;
 }
 
 /** Extracts deduplicated {{variable}} placeholders from a template subject, preheader, and blocks. */
@@ -247,6 +252,36 @@ export function buildEmailApiTypeScriptSnippet(opts: {
   ].join('\n');
 }
 
+/** Generates a dynamic Python stdlib snippet for POST /api/v1/email/send using os.environ["LUDY_API_KEY"]. */
+export function buildEmailApiPythonSnippet(opts: {
+  origin: string;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string | undefined;
+}): string {
+  const origin = resolveEmailApiOrigin(opts.origin);
+  const idemKey = cleanIdempotencyKey(opts.idempotencyKey);
+  const payloadJson = JSON.stringify(opts.payload, null, 2);
+  return [
+    'import json',
+    'import os',
+    'import urllib.request',
+    '',
+    `payload = json.loads(${JSON.stringify(payloadJson)})`,
+    'req = urllib.request.Request(',
+    `    ${JSON.stringify(`${origin}/api/v1/email/send`)},`,
+    '    data=json.dumps(payload).encode("utf-8"),',
+    '    method="POST",',
+    '    headers={',
+    '        "Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}",',
+    '        "Content-Type": "application/json",',
+    `        "Idempotency-Key": ${JSON.stringify(idemKey)},`,
+    '    },',
+    ')',
+    'with urllib.request.urlopen(req, timeout=15) as resp:',
+    '    result = json.loads(resp.read().decode("utf-8"))',
+  ].join('\n');
+}
+
 /** Generates a dynamic curl snippet for GET /api/v1/email/messages/:id (scope: email:read). */
 export function buildEmailApiMessageStatusCurlSnippet(origin: string): string {
   const base = resolveEmailApiOrigin(origin);
@@ -269,6 +304,26 @@ export function buildEmailApiMessageStatusTypeScriptSnippet(origin: string): str
     '});',
     '',
     'const { message } = await response.json();',
+  ].join('\n');
+}
+
+/** Generates a dynamic Python stdlib snippet for GET /api/v1/email/messages/:id (scope: email:read). */
+export function buildEmailApiMessageStatusPythonSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
+  return [
+    'import json',
+    'import os',
+    'import urllib.parse',
+    'import urllib.request',
+    '',
+    'message_id = "<message_id>"',
+    `url = ${JSON.stringify(`${base}/api/v1/email/messages/`)} + urllib.parse.quote(message_id, safe="")`,
+    'req = urllib.request.Request(',
+    '    url,',
+    '    headers={"Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}"},',
+    ')',
+    'with urllib.request.urlopen(req, timeout=15) as resp:',
+    '    message = json.loads(resp.read().decode("utf-8"))["message"]',
   ].join('\n');
 }
 
@@ -305,6 +360,29 @@ export function buildEmailApiDiscoveryTypeScriptSnippet(origin: string): string 
     '',
     `const domainsRes = await fetch(${JSON.stringify(`${base}/api/v1/email/domains`)}, { headers });`,
     'const domains = await domainsRes.json();',
+  ].join('\n');
+}
+
+/** Generates dynamic Python stdlib examples for v1.2 read-only discovery endpoints (scope: email:read). */
+export function buildEmailApiDiscoveryPythonSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
+  return [
+    'import json',
+    'import os',
+    'import urllib.parse',
+    'import urllib.request',
+    '',
+    'headers = {"Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}"}',
+    '',
+    'def api_get(url: str) -> dict:',
+    '    req = urllib.request.Request(url, headers=headers)',
+    '    with urllib.request.urlopen(req, timeout=15) as resp:',
+    '        return json.loads(resp.read().decode("utf-8"))',
+    '',
+    `templates = api_get(${JSON.stringify(`${base}/api/v1/email/templates?limit=25&offset=0`)})`,
+    'template_id = "<template_id>"',
+    `template_detail = api_get(${JSON.stringify(`${base}/api/v1/email/templates/`)} + urllib.parse.quote(template_id, safe=""))`,
+    `domains = api_get(${JSON.stringify(`${base}/api/v1/email/domains`)})`,
   ].join('\n');
 }
 
@@ -390,9 +468,51 @@ export function buildEmailApiContactsTypeScriptSnippet(origin: string): string {
   ].join('\n');
 }
 
-/** Generates a Node.js/TypeScript HMAC-SHA256 verification snippet supporting 24h dual-secret rotation. */
-export function buildWebhookHmacVerifySnippet(): string {
+/** Generates dynamic Python stdlib examples for Contacts, Subscriptions, Audiences, and Sequences (scope: email:contacts). */
+export function buildEmailApiContactsPythonSnippet(origin: string): string {
+  const base = resolveEmailApiOrigin(origin);
   return [
+    'import json',
+    'import os',
+    'import urllib.parse',
+    'import urllib.request',
+    '',
+    'def api_json(url: str, body: dict, method: str = "POST", idem_key: str | None = None) -> dict:',
+    '    headers = {',
+    '        "Authorization": f"Bearer {os.environ[\'LUDY_API_KEY\']}",',
+    '        "Content-Type": "application/json",',
+    '    }',
+    '    if idem_key:',
+    '        headers["Idempotency-Key"] = idem_key',
+    '    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method=method, headers=headers)',
+    '    with urllib.request.urlopen(req, timeout=15) as resp:',
+    '        return json.loads(resp.read().decode("utf-8"))',
+    '',
+    '# 1. Upsert contact',
+    `contact = api_json(${JSON.stringify(`${base}/api/v1/email/contacts/upsert`)}, {"email": "subscriber@example.com", "name": "Minh Anh", "partyKind": "person"}, idem_key="upsert-contact-001")`,
+    'contact_point_id = contact["contactPointId"]',
+    '',
+    '# 2. Record double opt-in subscription (leaves status=pending until the recipient confirms)',
+    `sub = api_json(${JSON.stringify(`${base}/api/v1/email/subscriptions`)}, {"contactPointId": contact_point_id, "action": "opt_in", "basis": "double_opt_in"}, idem_key="sub-doi-001")`,
+    '',
+    '# 3. Add members to a static list audience (method="DELETE" removes them)',
+    'audience_id = "<audience_id>"',
+    `api_json(${JSON.stringify(`${base}/api/v1/email/audiences/`)} + urllib.parse.quote(audience_id, safe="") + "/members", {"contactPointIds": [contact_point_id]})`,
+    '',
+    '# 4. Enroll only once the contact is subscribed for the topic (e.g. after confirming double opt-in)',
+    'if sub.get("status") == "subscribed":',
+    '    sequence_id = "<sequence_id>"',
+    `    api_json(${JSON.stringify(`${base}/api/v1/email/sequences/`)} + urllib.parse.quote(sequence_id, safe="") + "/enroll", {"contactPointId": contact_point_id}, idem_key="enroll-seq-001")`,
+  ].join('\n');
+}
+
+/** Generates a Node.js/TypeScript HMAC-SHA256 verification snippet supporting 24h dual-secret rotation. */
+export function buildWebhookHmacVerifySnippet(origin?: string | undefined): string {
+  const headerLines = origin
+    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    : [];
+  return [
+    ...headerLines,
     "import { createHmac, timingSafeEqual } from 'node:crypto';",
     '',
     'export function verifyEmailWebhookSignature(opts: {',
@@ -437,8 +557,12 @@ export function buildWebhookHmacVerifySnippet(): string {
 }
 
 /** Generates a Web Crypto (crypto.subtle) HMAC-SHA256 verifier for Edge runtimes, Deno, Bun, and browsers. */
-export function buildWebhookHmacWebCryptoSnippet(): string {
+export function buildWebhookHmacWebCryptoSnippet(origin?: string | undefined): string {
+  const headerLines = origin
+    ? [`// Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    : [];
   return [
+    ...headerLines,
     'export async function verifyEmailWebhookWebCrypto(opts: {',
     '  rawBody: string;',
     '  timestamp: string;',
@@ -477,5 +601,43 @@ export function buildWebhookHmacWebCryptoSnippet(): string {
     '  }',
     '  return false;',
     '}',
+  ].join('\n');
+}
+
+/** Generates a Python stdlib HMAC-SHA256 webhook signature verifier supporting 24h dual-secret rotation. */
+export function buildWebhookHmacPythonSnippet(origin?: string | undefined): string {
+  const headerLines = origin
+    ? [`# Verify Ludy Email API webhooks for ${resolveEmailApiOrigin(origin)} (Ludy-Timestamp + Ludy-Signature)`]
+    : [];
+  return [
+    ...headerLines,
+    'import hashlib',
+    'import hmac',
+    'import os',
+    'import time',
+    '',
+    'def verify_email_webhook_signature(',
+    '    raw_body: bytes,',
+    '    timestamp: str,',
+    '    signature_header: str,',
+    '    secret: str | None = None,',
+    '    tolerance_seconds: int = 300,',
+    ') -> bool:',
+    '    signing_secret = secret or os.environ.get("LUDY_EMAIL_WEBHOOK_SECRET", "")',
+    '    if not signing_secret or not timestamp.isdigit() or len(timestamp) > 12:',
+    '        return False',
+    '    if abs(int(time.time()) - int(timestamp)) > tolerance_seconds:',
+    '        return False',
+    '',
+    '    signed_payload = timestamp.encode("utf-8") + b"." + raw_body',
+    '    expected = hmac.new(signing_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()',
+    '',
+    '    for part in signature_header.split(","):',
+    '        trimmed = part.strip()',
+    '        if not trimmed.startswith("v1="):',
+    '            continue',
+    '        if hmac.compare_digest(trimmed[3:].strip().lower(), expected):',
+    '            return True',
+    '    return False',
   ].join('\n');
 }

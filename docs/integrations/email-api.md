@@ -2,14 +2,25 @@
 
 Integrate transactional email sending, delivery status tracking, template/domain discovery, contact consent management, audience membership, sequence enrollment, and HMAC-signed delivery webhooks against any Ludy deployment (cloud or self-hosted).
 
-Machine-readable contract: [email-api-v1.openapi.yaml](./email-api-v1.openapi.yaml) (OpenAPI 3.1.0).
+Machine-readable contract: [email-api-v1.openapi.yaml](./email-api-v1.openapi.yaml) (OpenAPI 3.1.0), or fetch the host-aware runtime spec from `GET /api/email/openapi.json` with a signed-in session (its `servers` list automatically reflects the validated active API origin).
 
 ## 1. Quickstart (under 5 minutes)
+
+Choose the base URL for your Ludy deployment:
+
+| Deployment | Web App Origin | API Base URL (`LUDY_BASE_URL`) |
+| --- | --- | --- |
+| Ludy Cloud (Global) | `https://app.ludy.so` | `https://api.ludy.so` |
+| Ludy Cloud (Vietnam) | `https://app.ludy.vn` | `https://api.ludy.vn` |
+| Self-hosted / Local | Your app origin | Your `PUBLIC_URL` (for example `https://api.example.com` or `http://localhost:8080`) |
+
+When you open **Email -> API** (`/<org-slug>/email?tab=api`), the in-app Playground, `curl` / TypeScript / Python snippets, Webhook HMAC verifier guide, and OpenAPI 3.1 URL automatically resolve to the matching active API origin (`https://api.ludy.so` on `app.ludy.so`, `https://api.ludy.vn` on `app.ludy.vn`, or your self-hosted origin).
 
 Set two environment variables for your target Ludy server origin and scoped organization API key:
 
 ```bash
-export LUDY_BASE_URL="https://api.example.com"
+# Global: https://api.ludy.so | Vietnam: https://api.ludy.vn | Self-hosted: your PUBLIC_URL
+export LUDY_BASE_URL="https://api.ludy.so"
 export LUDY_API_KEY="replace_with_org_api_key"
 ```
 
@@ -222,7 +233,7 @@ Configure up to 10 HTTPS webhook endpoints per organization under **Settings -> 
 
 ### Headers
 
-Every webhook delivery is an HTTP `POST` with `Content-Type: application/json` and `User-Agent: Ludy-Webhook/1`:
+Every webhook delivery is an HTTP `POST` with `Content-Type: application/json` and `User-Agent: Ludy-Webhook/1`. The HMAC-SHA256 signing format (`${Ludy-Timestamp}.${rawBody}` verified against `Ludy-Signature`) is identical whether your integration targets `https://api.ludy.so`, `https://api.ludy.vn`, or a self-hosted API origin:
 
 | Header | Description |
 | --- | --- |

@@ -412,12 +412,14 @@ Update the Production `.env` (or secret/env manager) for the kernel:
 
 ```env
 PUBLIC_URL=https://api.ludy.vn
+PUBLIC_URL_ALIASES=https://api.ludy.so
 APP_URL=https://app.ludy.vn
 APP_URL_ALIASES=https://app.ludy.so
 CORS_ALLOWED_ORIGINS=https://app.ludy.vn,https://app.ludy.so
 ```
 
 - Every origin in `APP_URL_ALIASES` must be `https://` and must also appear in `CORS_ALLOWED_ORIGINS`; the kernel refuses to boot otherwise.
+- `PUBLIC_URL_ALIASES` lists exact `https://` API alias origins allowed for host-aware developer metadata (such as `GET /api/email/openapi.json` `servers`); when `PUBLIC_URL` (`api.<domain>`) and `APP_URL` (`app.<domain>`) follow the standard split-domain naming convention, paired `api.<alias>` origins from `APP_URL_ALIASES` are also derived automatically, while arbitrary untrusted `Host` / `X-Forwarded-Host` headers are rejected and fall back to `PUBLIC_URL`.
 - Do **not** change `PUBLIC_URL`: it remains `https://api.ludy.vn` for OAuth/MCP issuer metadata, webhooks, and canonical links.
 - If `S3_PRESIGNED_URLS=true`, also add `https://app.ludy.so` to the object storage bucket's CORS `AllowedOrigins` list.
 - Restart or redeploy the kernel after updating the environment variables.
