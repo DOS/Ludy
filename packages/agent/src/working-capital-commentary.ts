@@ -430,7 +430,7 @@ export function workingCapitalCommentaryPrompt(facts: WorkingCapitalCommentaryFa
   const gap = parseGapDirection(facts.netWorkingCapitalGapDays);
   return [
     'Aggregate PII-free working capital metrics:',
-    `currency=${currency}`,
+    ...(currency !== 'VND' ? [`currency=${currency}`] : []),
     `period=${facts.period}`,
     `asOf=${facts.asOf}`,
     `periodDays=${facts.periodDays}`,

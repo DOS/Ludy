@@ -276,6 +276,15 @@ describe('Wave 68a Tier 1 deterministic Ly action draft parser', () => {
     expect(jpyWhole?.prefill.amount).toBe('5000');
     expect(jpyWhole?.prefill.currency).toBe('JPY');
 
+    // 3-decimal currency (KWD): leading zero is unambiguous decimal; "1.250 KWD" is ambiguous and fails closed.
+    const kwdSubUnit = parseLyActionDraftDeterministic('cash payment 0.125 KWD stamp fee', TODAY, 'KWD');
+    expect(kwdSubUnit?.prefill.amount).toBe('0.125');
+    expect(kwdSubUnit?.prefill.currency).toBe('KWD');
+
+    const kwdAmbiguous = parseLyActionDraftDeterministic('cash payment 1.250 KWD supplies', TODAY, 'KWD');
+    expect(kwdAmbiguous?.prefill.amount).toBeUndefined();
+    expect(kwdAmbiguous?.prefill.currency).toBeUndefined();
+
     // Guard: VND scaled-unit tokens must never be re-labeled as USD on a USD org.
     const vndInUsdOrg = parseLyActionDraftDeterministic('tạo phiếu chi 5 triệu trả tiền điện', TODAY, 'USD');
     expect(vndInUsdOrg?.intent).toBe('prefill_cash_voucher');

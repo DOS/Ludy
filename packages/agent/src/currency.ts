@@ -22,6 +22,7 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
 ]);
 
 const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
+const FOUR_DECIMAL_CURRENCIES = new Set(['CLF']);
 
 const SYMBOL_BY_CURRENCY: Readonly<Record<string, string>> = Object.freeze({
   USD: '$',
@@ -46,6 +47,7 @@ export function agentCurrencyMinorUnits(currency: string): number {
   const code = normalizeAgentCurrency(currency);
   if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
   if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  if (FOUR_DECIMAL_CURRENCIES.has(code)) return 4;
   return 2;
 }
 
@@ -67,7 +69,7 @@ export function normalizeAgentDecimalToken(raw: string): string {
     const cleanFrac = fracPart.replace(/0+$/, '');
     return cleanFrac.length > 0 ? `${cleanInt}.${cleanFrac}` : cleanInt;
   }
-  if (/^\d{1,3}(?:[.,]\d{3})+$/.test(trimmed)) {
+  if (/^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(trimmed)) {
     return trimmed.replace(/[.,]/g, '').replace(/^0+(?=\d)/, '') || '0';
   }
   const dot = trimmed.replace(',', '.');
@@ -112,7 +114,7 @@ export function hasDisallowedCurrency(text: string, allowedCurrency: string): bo
     const re = new RegExp(`(?<![\\p{L}])${otherCode.toLowerCase()}(?![\\p{L}])`, 'iu');
     if (re.test(text)) return true;
   }
-  if (code !== 'VND' && /(?<![\p{L}])vnđ(?![\p{L}])|(?<=\d\s*)đồng(?![\p{L}])/iu.test(text)) {
+  if (code !== 'VND' && /(?<![\p{L}])(?:vnđ|vnd)(?![\p{L}])|(?<=\d\s*)(?:đồng|dong|đ)(?![\p{L}])/iu.test(text)) {
     return true;
   }
   return false;

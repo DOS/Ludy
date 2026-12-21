@@ -543,7 +543,7 @@ export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentary
   const norm = currency === 'VND' ? normalizeWholeDigits : normalizeDecimalToken;
   return [
     'Aggregate PII-free inventory capital health metrics:',
-    `currency=${currency}`,
+    ...(currency !== 'VND' ? [`currency=${currency}`] : []),
     `period=${facts.period}`,
     `asOf=${facts.asOf}`,
     `periodDays=${facts.periodDays}`,

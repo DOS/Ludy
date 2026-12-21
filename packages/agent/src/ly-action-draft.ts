@@ -280,8 +280,8 @@ export function decodeLyActionDraftText(
     const amountRe =
       minor === 0
         ? /^[1-9]\d{0,14}$/
-        : new RegExp(`^(?:0\\.(?:0*[1-9]\\d{0,${minor - 1}})|[1-9]\\d{0,14}(?:\\.\\d{1,${minor}})?)$`);
-    if (!amountRe.test(trimmedAmt)) return { ok: false };
+        : new RegExp(`^(?:0\\.\\d{1,${minor}}|[1-9]\\d{0,14}(?:\\.\\d{1,${minor}})?)$`);
+    if (!amountRe.test(trimmedAmt) || /^0(?:\.0+)?$/.test(trimmedAmt)) return { ok: false };
     safeAmount = trimmedAmt;
   }
 

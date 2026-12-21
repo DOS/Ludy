@@ -3,7 +3,7 @@
 // and Finance UI book-currency formatting (#11184, Refs #11177).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render, screen } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   I18nProvider,
@@ -16,7 +16,6 @@ import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { formatMoney } from '../src/lib/format.ts';
 
 afterEach(() => {
-  cleanup();
   setActiveLocale('vi');
 });
 
@@ -30,6 +29,11 @@ function Probe({ value, explicitCurrency }: { value: string; explicitCurrency?: 
       <span data-testid="explicit-money">{f.money(value, explicitCurrency)}</span>
     </div>
   );
+}
+
+function readSpan(html: string, testId: string): string {
+  const match = new RegExp(`data-testid="${testId}">([^<]*)<`).exec(html);
+  return match?.[1] ?? '';
 }
 
 describe('OrgCurrencyContext (#11184)', () => {
@@ -46,43 +50,43 @@ describe('OrgCurrencyContext (#11184)', () => {
 
   it('defaults to VND outside OrgCurrencyProvider and preserves byte-identical Vietnam output', () => {
     setActiveLocale('vi');
-    render(
+    const html = renderToStaticMarkup(
       <I18nProvider>
         <Probe value="1250000" />
       </I18nProvider>,
     );
-    expect(screen.getByTestId('org-currency').textContent).toBe('VND');
-    expect(screen.getByTestId('default-money').textContent).toBe(formatMoney('1250000', 'vi', 'VND'));
+    expect(readSpan(html, 'org-currency')).toBe('VND');
+    expect(readSpan(html, 'default-money')).toBe(formatMoney('1250000', 'vi', 'VND'));
   });
 
   it('formats useFormat().money() with USD when OrgCurrencyProvider supplies USD', () => {
     setActiveLocale('en');
-    render(
+    const html = renderToStaticMarkup(
       <I18nProvider>
         <OrgCurrencyProvider currency="USD">
           <Probe value="1250.50" explicitCurrency="EUR" />
         </OrgCurrencyProvider>
       </I18nProvider>,
     );
-    expect(screen.getByTestId('org-currency').textContent).toBe('USD');
-    const rendered = screen.getByTestId('default-money').textContent ?? '';
+    expect(readSpan(html, 'org-currency')).toBe('USD');
+    const rendered = readSpan(html, 'default-money');
     expect(rendered).toBe(formatMoney('1250.50', 'en', 'USD'));
     expect(rendered).toContain('$1,250.50');
     // Explicit currency argument always wins over OrgCurrencyContext.
-    expect(screen.getByTestId('explicit-money').textContent).toBe(formatMoney('1250.50', 'en', 'EUR'));
+    expect(readSpan(html, 'explicit-money')).toBe(formatMoney('1250.50', 'en', 'EUR'));
   });
 
   it('falls back to VND when OrgCurrencyProvider receives a malformed code', () => {
     setActiveLocale('vi');
-    render(
+    const html = renderToStaticMarkup(
       <I18nProvider>
         <OrgCurrencyProvider currency="invalid">
           <Probe value="500000" />
         </OrgCurrencyProvider>
       </I18nProvider>,
     );
-    expect(screen.getByTestId('org-currency').textContent).toBe('VND');
-    expect(screen.getByTestId('default-money').textContent).toBe(formatMoney('500000', 'vi', 'VND'));
+    expect(readSpan(html, 'org-currency')).toBe('VND');
+    expect(readSpan(html, 'default-money')).toBe(formatMoney('500000', 'vi', 'VND'));
   });
 
   it('pins zero hardcoded VND display literals across all 12 Finance screens and proposal-detail', () => {

@@ -423,7 +423,7 @@ function PricingInvoiceDraftDialog({
                         {line.unit ? <span className="ml-1 text-muted-foreground">({line.unit})</span> : null}
                       </TableCell>
                       <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{line.quantity}</TableCell>
-                      <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(line.unitPrice)}</TableCell>
+                      <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(line.unitPrice, pricingTable.currency)}</TableCell>
                       <TableCell className="px-2 py-2 text-right font-sans tabular-nums whitespace-nowrap text-foreground">{line.vatRate}</TableCell>
                     </TableRow>
                   ))}
@@ -435,16 +435,16 @@ function PricingInvoiceDraftDialog({
           <dl className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('pricingSubtotalLabel')}</dt>
-              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.subtotal)}</dd>
+              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.subtotal, pricingTable.currency)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">{t('pricingVatLabel', { rate: pricingTable.vatRate })}</dt>
-              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.vatAmount)}</dd>
+              <dd className="font-sans tabular-nums whitespace-nowrap text-foreground">{f.money(pricingTable.vatAmount, pricingTable.currency)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2 border-t border-border/60 pt-1">
               <dt className="font-medium text-foreground">{t('pricingGrandTotalLabel')}</dt>
               <dd className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-pricing-grand-total">
-                {f.money(pricingTable.grandTotal)}
+                {f.money(pricingTable.grandTotal, pricingTable.currency)}
               </dd>
             </div>
             {deposit?.amount ? (
@@ -455,7 +455,7 @@ function PricingInvoiceDraftDialog({
                     {deposit.memoToken ? ` (${deposit.memoToken})` : ''}
                   </dt>
                   <dd className="font-sans tabular-nums whitespace-nowrap text-foreground" data-testid="post-seal-pricing-deposit-amount">
-                    {f.money(deposit.amount)}
+                    {f.money(deposit.amount, pricingTable.currency)}
                   </dd>
                 </div>
                 {remainingReceivable !== null ? (
@@ -465,7 +465,7 @@ function PricingInvoiceDraftDialog({
                       className="font-sans font-semibold tabular-nums whitespace-nowrap text-foreground"
                       data-testid="post-seal-pricing-remaining-receivable"
                     >
-                      {f.money(remainingReceivable)}
+                      {f.money(remainingReceivable, pricingTable.currency)}
                     </dd>
                   </div>
                 ) : null}
@@ -506,11 +506,11 @@ function PricingInvoiceDraftDialog({
               <p className="text-muted-foreground" data-testid="post-seal-pricing-payment-memo-text">
                 {deposit?.amount && remainingReceivable !== null
                   ? t('pricingDeterministicDepositMemo', {
-                      deposit: f.money(deposit.amount),
+                      deposit: f.money(deposit.amount, pricingTable.currency),
                       memo: deposit.memoToken ?? '',
-                      remaining: f.money(remainingReceivable),
+                      remaining: f.money(remainingReceivable, pricingTable.currency),
                     })
-                  : t('pricingDeterministicDefaultMemo', { total: f.money(pricingTable.grandTotal) })}
+                  : t('pricingDeterministicDefaultMemo', { total: f.money(pricingTable.grandTotal, pricingTable.currency) })}
               </p>
             )}
 

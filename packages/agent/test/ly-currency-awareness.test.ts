@@ -137,6 +137,11 @@ describe('Ly currency awareness (#11184)', () => {
     });
     expect(wrongCurrency).toEqual({ kind: 'none', code: 'CURRENCY' });
 
+    const dongInUsd = checkWorkingCapitalCommentaryOutput(WC_USD_FACTS, {
+      summary: 'For 2026-07, review open AR of 1,250.50 dong.',
+    });
+    expect(dongInUsd).toEqual({ kind: 'none', code: 'CURRENCY' });
+
     const ungroundedUsd = checkWorkingCapitalCommentaryOutput(WC_USD_FACTS, {
       summary: 'For 2026-07, review open AR of $9,999.99.',
     });
@@ -212,6 +217,13 @@ describe('Ly currency awareness (#11184)', () => {
 
     // Same decimal amount is rejected under VND (whole dong only).
     expect(decodeLyActionDraftText(usdRaw, '2026-07-31', undefined, 'VND')).toEqual({ ok: false });
+
+    // Sub-unit amounts exceeding currency minor units (e.g. 0.005 USD) are rejected.
+    const tooManyDecimalsUsd = JSON.stringify({
+      ...JSON.parse(usdRaw),
+      amount: '0.005',
+    });
+    expect(decodeLyActionDraftText(tooManyDecimalsUsd, '2026-07-31', undefined, 'USD')).toEqual({ ok: false });
   });
 
   it('advance-settle prompt and validator preserve USD cents and VND whole amounts', () => {

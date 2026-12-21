@@ -3,8 +3,7 @@
 // (Wave 68a, issue #8065). Pure, side-effect-free, works 100% with AI OFF.
 // All VND amount normalization uses decimal.js via @ludy/l10n-vn (zero JS float arithmetic).
 // ZERO write tools: only returns a validated LyActionDraft for human review on existing screens.
-import { agentCurrencyMinorUnits, normalizeAgentCurrency, normalizeAgentDecimalToken } from '@ludy/agent';
-import { vietnamToday } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, vietnamToday } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 
 export const LY_ACTION_INTENTS = [
@@ -72,6 +71,53 @@ const MAX_MEMO_CHARS = 200;
 const MAX_PARTY_QUERY_CHARS = 120;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_VND_DIGITS = 15;
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+function normalizeDraftCurrency(currency?: string): string {
+  const trimmed = currency?.trim().toUpperCase();
+  return trimmed && ISO_CURRENCY_RE.test(trimmed) ? trimmed : 'VND';
+}
+
+function currencyMinorUnitsForDraft(currency: string): number {
+  return CURRENCY_MINOR_UNITS[currency] ?? 2;
+}
+
+function parseNonVndNumericToken(raw: string, minor: number): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Unambiguous EN grouped decimal: "1,250.50", "1,250,000.125"
+  if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/.test(trimmed)) {
+    return trimmed.replace(/,/g, '');
+  }
+  // Unambiguous VI grouped decimal: "1.250,50", "1.250.000,125"
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/.test(trimmed)) {
+    return trimmed.replace(/\./g, '').replace(',', '.');
+  }
+  // Unambiguous multi-group thousands integer (2+ groups): "1,250,000", "1.250.000"
+  if (/^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(trimmed) || /^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(trimmed)) {
+    return trimmed.replace(/[.,]/g, '');
+  }
+  // Single separator "<whole><sep><frac>"
+  const single = /^(0|[1-9]\d*)([.,])(\d+)$/.exec(trimmed);
+  if (single?.[1] && single[3]) {
+    const whole = single[1];
+    const frac = single[3];
+    if (whole === '0') {
+      return `0.${frac}`;
+    }
+    if (frac.length === 3 && whole.length <= 3) {
+      // On 3- or 4-decimal currencies (KWD, BHD, CLF), "1.250" / "1,250" is 1000x ambiguous between
+      // thousands grouping and a 3-decimal fraction; fail closed rather than silently multiplying by 1000.
+      if (minor >= 3) return null;
+      return `${whole}${frac}`;
+    }
+    return `${whole}.${frac}`;
+  }
+  if (/^(?:0|[1-9]\d*)$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
 
 function formatDecimalAmount(value: DecimalValue, minorUnits: number): string | null {
   if (!value.isFinite() || value.lte(0) || value.gt(TEN_THOUSAND_BILLION)) {
@@ -85,7 +131,7 @@ function formatDecimalAmount(value: DecimalValue, minorUnits: number): string | 
 }
 
 function extractNonVndAmountFromPrompt(prompt: string, currency: string): ExtractedAmountResult {
-  const minor = agentCurrencyMinorUnits(currency);
+  const minor = currencyMinorUnitsForDraft(currency);
   const symbolPrefix =
     currency === 'USD' ? '\\$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'JPY' ? '¥' : '';
   const codeEsc = currency.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -108,8 +154,9 @@ function extractNonVndAmountFromPrompt(prompt: string, currency: string): Extrac
       const rawNum = match[2];
       if (!matchedText || !rawNum) continue;
       if (neg) return { kind: 'ambiguous_or_invalid', matchedText };
-      const normalized = normalizeAgentDecimalToken(rawNum);
-      const formatted = formatDecimalAmount(money(normalized), minor);
+      const parsedDecimal = parseNonVndNumericToken(rawNum, minor);
+      if (!parsedDecimal) return { kind: 'ambiguous_or_invalid', matchedText };
+      const formatted = formatDecimalAmount(money(parsedDecimal), minor);
       return formatted
         ? { kind: 'parsed', amount: formatted, matchedText }
         : { kind: 'ambiguous_or_invalid', matchedText };
@@ -576,7 +623,7 @@ export function parseLyActionDraftDeterministic(
   const prompt = cleanText(rawPrompt, MAX_PROMPT_CHARS);
   if (prompt.length < 3) return null;
 
-  const bookCurrency = normalizeAgentCurrency(currency);
+  const bookCurrency = normalizeDraftCurrency(currency);
   const folded = stripDiacritics(prompt).toLowerCase();
   if (isAnalyticalQuestion(prompt, folded)) return null;
   const ref = parseReferenceDate(todayIso);

@@ -551,7 +551,7 @@ export function statementVarianceCommentaryPrompt(facts: StatementVarianceCommen
   const movers = facts.movers.slice(0, STATEMENT_VARIANCE_MAX_MOVERS);
   const lines = [
     'Aggregate PII-free comparative financial statement variances:',
-    `currency=${currency}`,
+    ...(currency !== 'VND' ? [`currency=${currency}`] : []),
     `period=${facts.period}`,
     `regime=${facts.regime}`,
     `b01Balanced=${facts.b01Balanced ? 'yes' : 'no'}`,

@@ -8982,10 +8982,10 @@ export function createRpcHandler(
               },
               { actor, orgId },
             ),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
           ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeWorkingCapitalAi);
-          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org.baseCurrency ?? 'VND');
+          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9008,10 +9008,10 @@ export function createRpcHandler(
               },
               { actor, orgId },
             ),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
           ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeInventoryHealthAi);
-          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org.baseCurrency ?? 'VND');
+          return explainInventoryHealth(ai, orgId, actor.userId, workbench, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9669,10 +9669,10 @@ export function createRpcHandler(
               },
               { actor, orgId },
             ),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
           ]);
           const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
-          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org.baseCurrency ?? 'VND');
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org?.baseCurrency ?? 'VND');
         }),
       ),
     },
@@ -9765,8 +9765,8 @@ export function createRpcHandler(
       draftAction: os.financeLy.draftAction.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const todayIso = vietnamToday();
-          const org = await runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId });
-          const bookCurrency = org.baseCurrency ?? 'VND';
+          const org = await runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' }));
+          const bookCurrency = org?.baseCurrency ?? 'VND';
           const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso, bookCurrency);
           let draft: LyActionDraft | null = tier1;
           let aiStatus: 'not_needed' | 'ok' | 'off' | 'budget_exceeded' | 'failed' = 'not_needed';
@@ -9909,10 +9909,10 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const [list, org] = await Promise.all([
             runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId }),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
           ]);
           const payableAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi);
-          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi', Date.now, org.baseCurrency ?? 'VND');
+          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
         }),
       ),
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
@@ -10269,10 +10269,10 @@ export function createRpcHandler(
                 summaryInput,
                 { actor, orgId },
               ),
-              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
             ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org.baseCurrency ?? 'VND');
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
@@ -11170,7 +11170,7 @@ export function createRpcHandler(
               { period, ...(legalEntityId ? { legalEntityId } : {}) },
               { actor, orgId },
             ),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }),
+            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
           ]);
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeStatementVarianceAi);
           return explainStatementVariance(
@@ -11181,7 +11181,7 @@ export function createRpcHandler(
             statements,
             lang ?? 'vi',
             Date.now,
-            org.baseCurrency ?? 'VND',
+            org?.baseCurrency ?? 'VND',
           );
         }),
       ),
