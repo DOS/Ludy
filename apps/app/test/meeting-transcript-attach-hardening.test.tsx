@@ -59,7 +59,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { TranscriptAttach, resolveTranscriptAttachOrgScope, safeTranscriptFileBytes, sameTranscriptAttachScope } = await import(
+const { TranscriptAttach, resolveTranscriptAttachOrgScope, safeTranscriptFileBytes, sameTranscriptAttachScope, transcriptAttachOrgChanged } = await import(
   '../src/components/meeting-transcript-attach.tsx'
 );
 
@@ -167,6 +167,34 @@ describe('TranscriptAttach hardening (#10932)', () => {
     expect(sameTranscriptAttachScope('\u0000m1', 'org-a\u0000m2')).toBe(false);
     expect(sameTranscriptAttachScope('org-a\u0000m1', 'org-b\u0000m1')).toBe(false);
     expect(sameTranscriptAttachScope('org-a\u0000m1', '\u0000m1')).toBe(false);
+  });
+
+  it('only a switch between two known orgs counts as an org change', () => {
+    expect(transcriptAttachOrgChanged('org-a\u0000m1', 'org-b\u0000m1')).toBe(true);
+    expect(transcriptAttachOrgChanged('org-a\u0000m1', 'org-a\u0000m2')).toBe(false);
+    expect(transcriptAttachOrgChanged('\u0000m1', 'org-a\u0000m1')).toBe(false);
+    expect(transcriptAttachOrgChanged('org-a\u0000m1', '\u0000m1')).toBe(false);
+  });
+
+  it('an attach that settles after a switch to another meeting of the same org still refreshes the attached meeting', async () => {
+    const pending = deferred<unknown>();
+    apiMock.attachImpl = () => pending.promise;
+    const m1Key = ['meetings', 'transcript', 'get', { meetingId: 'm1' }];
+    const m2Key = ['meetings', 'transcript', 'get', { meetingId: 'm2' }];
+    apiMock.client.setQueryData(m1Key, { seeded: true });
+    apiMock.client.setQueryData(m2Key, { seeded: true });
+    const { container, root } = await mount('m1', 'acme');
+    await pickTxt(container);
+    await click(submitButton(container));
+    await act(async () => {
+      root.render(view('m2', 'acme'));
+    });
+    await act(async () => {
+      pending.resolve({ meetingId: 'm1', segmentCount: 2 });
+      await flush();
+    });
+    expect(apiMock.client.getQueryState(m1Key)?.isInvalidated).toBe(true);
+    expect(apiMock.client.getQueryState(m2Key)?.isInvalidated).toBe(false);
   });
 
   it('the org answer arriving late keeps the picked file and still refreshes after the attach', async () => {

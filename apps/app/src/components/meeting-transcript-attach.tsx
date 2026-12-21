@@ -33,7 +33,7 @@ type AttachTranscriptVars = { meetingId: string; scopeKey: string; file: PickedT
 type PickedState = { scopeKey: string; file: PickedTranscriptFile; rawBytes: number | null } | null;
 type ProblemState = { scopeKey: string; problem: TranscriptFileProblem } | null;
 
-// The org the screen is in: the caller's slug when given, else the cached org.get answer (no extra request is made for it).
+// The org the screen is in: the caller's slug when given, else the org.get answer the meeting screen already holds.
 export function resolveTranscriptAttachOrgScope(orgSlug: string | null | undefined, orgData: unknown): string {
   if (typeof orgSlug === 'string' && orgSlug.trim() !== '') return orgSlug.trim();
   if (orgData === null || typeof orgData !== 'object') return '';
@@ -57,6 +57,14 @@ export function sameTranscriptAttachScope(stored: string, current: string): bool
   return cut === 0 && stored.slice(1) === current.slice(current.indexOf('\u0000') + 1);
 }
 
+// The attached meeting's caches belong to the org the attach was sent in: refresh them unless the screen is now in a known, different
+// org (that org's cache must not be touched). A switch to another meeting of the same org, or leaving the screen, still refreshes them.
+export function transcriptAttachOrgChanged(sent: string, current: string): boolean {
+  const sentOrg = sent.slice(0, Math.max(0, sent.indexOf('\u0000')));
+  const currentOrg = current.slice(0, Math.max(0, current.indexOf('\u0000')));
+  return sentOrg !== '' && currentOrg !== '' && sentOrg !== currentOrg;
+}
+
 export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; orgSlug?: string | undefined }) {
   const t = useTranslations('meetings');
   const { locale } = useLocaleSetting();
@@ -67,7 +75,8 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
   const [readingScope, setReadingScope] = useState<string | null>(null);
   const [extractingScope, setExtractingScope] = useState<string | null>(null);
 
-  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
+  // Shares the org.get cache with the rest of the meeting screen, so it is normally already there; fetched once otherwise.
+  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
   const orgScope = resolveTranscriptAttachOrgScope(orgSlug, orgQuery.data);
   const scopeKey = `${orgScope}\u0000${meetingId}`;
 
@@ -99,15 +108,17 @@ export function TranscriptAttach({ meetingId, orgSlug }: { meetingId: string; or
         text: vars.file.text,
       }),
     onSuccess: (_data, vars) => {
-      // A late answer for a scope the screen has left must not refresh the new org's cache; that scope reloads on its own when opened.
-      if (!mountedRef.current || !sameTranscriptAttachScope(vars.scopeKey, latestScopeRef.current)) return;
+      // A late answer after a switch to another org must not refresh that org's cache; the left org reloads on its own when opened.
+      if (transcriptAttachOrgChanged(vars.scopeKey, latestScopeRef.current)) return;
       const input = { meetingId: vars.meetingId };
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
-      // The text is on the server now: drop the browser's File handle.
-      if (inputRef.current) inputRef.current.value = '';
+      // The text is on the server now: drop the browser's File handle (only while this screen still shows that scope).
+      if (mountedRef.current && sameTranscriptAttachScope(vars.scopeKey, latestScopeRef.current) && inputRef.current) {
+        inputRef.current.value = '';
+      }
     },
     onSettled: () => {
       submitLockRef.current = false;
