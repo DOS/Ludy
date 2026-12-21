@@ -100,6 +100,7 @@ const {
   commissionErrorKey,
   computeDeterministicCommissionFlags,
   extractCommissionErrorCode,
+  isClawbackScanValidForPeriod,
   normalizeCommissionDecimalInput,
   normalizeCommissionPctInput,
 } = await import('../src/components/hr-sales-commission-workbench.tsx');
@@ -752,6 +753,15 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
     expect(readsCommissionsSection('?tab=commissions')).toBe(true);
     expect(readsCommissionsSection('?tab=approvals')).toBe(false);
     expect(resolveHrMyTabParam('?tab=commissions')).toBe('pay');
+  });
+
+  it('guards clawback candidate submission against stale period-month mismatches', () => {
+    expect(isClawbackScanValidForPeriod('2026-12', '2026-12')).toBe(true);
+    expect(isClawbackScanValidForPeriod('2026-12', ' 2026-12 ')).toBe(true);
+    expect(isClawbackScanValidForPeriod('2026-11', '2026-12')).toBe(false);
+    expect(isClawbackScanValidForPeriod(null, '2026-12')).toBe(false);
+    expect(isClawbackScanValidForPeriod('2026-12', '2026-1')).toBe(false);
+    expect(isClawbackScanValidForPeriod('2026-12', '')).toBe(false);
   });
 
   it('maintains strict VI/EN i18n key & placeholder parity, zero em/en dashes, and #1210 Vy-only compliance', () => {

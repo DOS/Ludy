@@ -347,6 +347,19 @@ export function computeDeterministicCommissionFlags(
   };
 }
 
+/**
+ * Ensures scanned clawback candidates are only submitted into the exact payroll period
+ * for which the scan ran, preventing candidates from month A from being drafted into month B.
+ */
+export function isClawbackScanValidForPeriod(
+  scanMonth: string | null,
+  activeMonth: string,
+): boolean {
+  const trimmed = activeMonth.trim();
+  if (!MONTH_RE.test(trimmed)) return false;
+  return scanMonth !== null && scanMonth === trimmed;
+}
+
 function downloadBase64Xlsx(filename: string, mimeType: string, base64: string): void {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -601,6 +614,9 @@ export function HrSalesCommissionWorkbench({
   // Clawback scan & draft proposal selection
   const [clawbackScanResult, setClawbackScanResult] =
     useState<HrCommissionClawbackScanResult | null>(clawbackScanOverride);
+  const [clawbackScanMonth, setClawbackScanMonth] = useState<string | null>(
+    clawbackScanOverride ? defaultMonth : null,
+  );
   const [selectedClawbacks, setSelectedClawbacks] = useState<Record<string, boolean>>({});
   const [clawbackRatios, setClawbackRatios] = useState<Record<string, string>>({});
   const [clawbackNotes, setClawbackNotes] = useState<Record<string, string>>({});
@@ -642,6 +658,7 @@ export function HrSalesCommissionWorkbench({
     setPreviewResult(null);
     setGenerateResult(null);
     setClawbackScanResult(null);
+    setClawbackScanMonth(null);
     setSelectedClawbacks({});
     setClawbackRatios({});
     setClawbackNotes({});
@@ -664,6 +681,13 @@ export function HrSalesCommissionWorkbench({
     setSyncResult(null);
     setPreviewResult(null);
     setGenerateResult(null);
+    setClawbackScanResult(null);
+    setClawbackScanMonth(null);
+    setSelectedClawbacks({});
+    setClawbackRatios({});
+    setClawbackNotes({});
+    setClawbackCreateResult(null);
+    setExportNotice(null);
     setLyBrief(null);
   }, [periodMonth]);
 
@@ -749,6 +773,10 @@ export function HrSalesCommissionWorkbench({
     validMonth &&
     activeLegalEntityIdForLock !== '' &&
     lockedRunMonths.has(`${activeLegalEntityIdForLock}:${trimmedMonth}`);
+
+  const periodScopeKey = `${effectiveLegalEntityId}|${trimmedMonth}`;
+  const periodScopeKeyRef = useRef<string>(periodScopeKey);
+  periodScopeKeyRef.current = periodScopeKey;
 
   const briefScopeKey = `${activeLegalEntityIdForLock}|${validMonth ? trimmedMonth : ''}|${departmentFilter}|${locale}`;
   const briefScopeKeyRef = useRef<string>(briefScopeKey);
@@ -877,8 +905,9 @@ export function HrSalesCommissionWorkbench({
   });
 
   const previewMut = useMutation({
-    mutationFn: () =>
-      client.hr.commission.statement.preview({
+    mutationFn: async () => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.preview({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
         ...(attrPlanId ? { planId: attrPlanId } : {}),
@@ -886,26 +915,34 @@ export function HrSalesCommissionWorkbench({
           ? { recognitionBasisOverride: attrBasisOverride as HrCommissionRecognitionBasisValue }
           : {}),
         limit: 500,
-      }),
-    onSuccess: (res) => {
-      setPreviewResult(res);
+      });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: ({ result, scopeAtRequest }) => {
+      if (scopeAtRequest !== periodScopeKeyRef.current) return;
+      setPreviewResult(result);
       setGenerateResult(null);
     },
   });
 
   const generateMut = useMutation({
-    mutationFn: () =>
-      client.hr.commission.statement.generate({
+    mutationFn: async () => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.generate({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
         ...(attrPlanId ? { planId: attrPlanId } : {}),
         ...(attrBasisOverride
           ? { recognitionBasisOverride: attrBasisOverride as HrCommissionRecognitionBasisValue }
           : {}),
-      }),
-    onSuccess: async (res) => {
-      setGenerateResult(res);
-      setPreviewResult(null);
+      });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ result, scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setGenerateResult(result);
+        setPreviewResult(null);
+      }
       await invalidateHr();
     },
   });
@@ -963,19 +1000,25 @@ export function HrSalesCommissionWorkbench({
   });
 
   const scanClawbacksMut = useMutation({
-    mutationFn: () =>
-      client.hr.commission.clawback.scan({
+    mutationFn: async () => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const monthAtRequest = validMonth ? trimmedMonth : null;
+      const result = await client.hr.commission.clawback.scan({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
-        ...(validMonth ? { periodMonth: trimmedMonth } : {}),
+        ...(monthAtRequest ? { periodMonth: monthAtRequest } : {}),
         lookbackMonths: 6,
-      }),
-    onSuccess: (res) => {
-      setClawbackScanResult(res);
+      });
+      return { result, scopeAtRequest, monthAtRequest };
+    },
+    onSuccess: ({ result, scopeAtRequest, monthAtRequest }) => {
+      if (scopeAtRequest !== periodScopeKeyRef.current) return;
+      setClawbackScanResult(result);
+      setClawbackScanMonth(monthAtRequest);
       setClawbackPanelOpen(true);
       setClawbackCreateResult(null);
       const nextSelected: Record<string, boolean> = {};
       const nextRatios: Record<string, string> = {};
-      for (const c of res.candidates) {
+      for (const c of result.candidates) {
         if (!c.hasExistingClawback) {
           nextSelected[c.sourceLineId] = true;
         }
@@ -983,6 +1026,7 @@ export function HrSalesCommissionWorkbench({
       }
       setSelectedClawbacks(nextSelected);
       setClawbackRatios(nextRatios);
+      setClawbackNotes({});
     },
   });
 
@@ -1225,7 +1269,7 @@ export function HrSalesCommissionWorkbench({
   };
 
   const handleCreateSelectedClawbacks = () => {
-    if (!clawbackScanResult || !validMonth) return;
+    if (!clawbackScanResult || !isClawbackScanValidForPeriod(clawbackScanMonth, trimmedMonth)) return;
     const picked = clawbackScanResult.candidates
       .filter((c) => !c.hasExistingClawback && selectedClawbacks[c.sourceLineId])
       .map((c) => {
@@ -2671,7 +2715,7 @@ export function HrSalesCommissionWorkbench({
                       loading={createClawbacksMut.isPending}
                       disabled={
                         selectedClawbackCount === 0 ||
-                        !validMonth ||
+                        !isClawbackScanValidForPeriod(clawbackScanMonth, trimmedMonth) ||
                         activePeriodLocked ||
                         createClawbacksMut.isPending
                       }
