@@ -430,7 +430,7 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
       }
 
       const askBox = container.querySelector('[data-testid="meeting-ask"]');
-      const askInput = container.querySelector('#meeting-ask-input');
+      const askInput = container.querySelector('[data-testid="meeting-ask-input"]');
       expect(askBox !== null).toBe(true);
       expect(askInput !== null).toBe(true);
       expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
@@ -496,7 +496,7 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
 
       expect(container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected')).toBe('true');
       expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('true');
-      const askInput = container.querySelector('#meeting-ask-input');
+      const askInput = container.querySelector('[data-testid="meeting-ask-input"]');
       expect(askInput !== null).toBe(true);
       expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
       expect(container.querySelector('[data-testid="meeting-ask-blocked"]')).not.toBeNull();
@@ -609,7 +609,7 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
         });
       }
 
-      const askInput = container.querySelector('#meeting-ask-input');
+      const askInput = container.querySelector('[data-testid="meeting-ask-input"]');
       expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
     } finally {
       if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;

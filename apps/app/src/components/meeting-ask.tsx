@@ -4,9 +4,9 @@
 // here (a citation must be a line that was sent, a quote must be in its line, a figure must be written in it); this screen only shows what the server kept. The answer is the member's alone
 // and is never stored: it lives in this component's state until the member clears it or leaves. With Vy unavailable (no model, paused, budget spent, no right to work with Vy) the same box
 // searches the transcripts for the question's main words and shows the plain hit list, so the core works with AI off.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_WINDOWS, askKeywords, type AskAnswer, type AskStatus, type AskWindow, type MeetingSearchHit } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -19,10 +19,13 @@ import { SearchResults } from './meeting-search.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import {
   ASK_BUDGET_LOW_PERCENT,
+  ASK_CLOCK_MAX_SECONDS,
   ASK_COPY_FEEDBACK_MS,
   copyText,
+  defaultFormatDate,
   formatAskAnswerCopy,
   getAskCharCountState,
   getAskStarters,
@@ -34,6 +37,39 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
 const ASK_STARTERS = getAskStarters('all');
+// Control and format characters (zero-width, bidi, BOM) and lone surrogates; tab, line feed and carriage return stay (#10820).
+// ZWJ is a format character too, so an emoji sequence splits into its parts; harmless for a question.
+const INVISIBLE_CHARS = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+/** The question as it is checked and sent: invisible characters removed, Vietnamese NFD composed to NFC, outer spaces trimmed (#10820). */
+export function cleanAskQuestion(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(INVISIBLE_CHARS, '').normalize('NFC').trim();
+}
+
+/** A finite, non-negative count, else null (#10820): corrupt telemetry never reads "NaN" or a negative number. */
+function finiteCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** The share of the AI budget left, clamped to [0, 100] and rounded, or null when the meter has no finite percent (#10820). */
+export function budgetLeftPercent(percent: number | null | undefined): number | null {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return null;
+  return Math.round(Math.min(100, Math.max(0, 100 - percent)));
+}
+
+/** The valid, distinct places of a sentence's sources inside `count` sources (#10820): no duplicate chips, no negative or prototype lookups. */
+export function citedPlaces(places: readonly unknown[] | null | undefined, count: number): number[] {
+  if (!Array.isArray(places)) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const place of places) {
+    if (typeof place !== 'number' || !Number.isInteger(place) || place < 0 || place >= count || seen.has(place)) continue;
+    seen.add(place);
+    out.push(place);
+  }
+  return out;
+}
 
 // Why the question cannot go to Vy now, as a key under `meetings.ask.blocked`, or null when it can. The status is the server's (the switch, the member's right to work with Vy, a kill
 // switch, a spent budget of the org or the meetings module); the availability is the org's own meter (off: no model on this system; budgetStop: a budget that covers meetings is spent).
@@ -54,6 +90,17 @@ export function failureKey(code: string | null): (typeof KNOWN_FAILURES)[number]
 function Chip({ slug, source }: { slug: string; source: MeetingSearchHit }) {
   const t = useTranslations('meetings.ask');
   const f = useFormat();
+  const seconds = typeof source.startSeconds === 'number' && Number.isFinite(source.startSeconds) && source.startSeconds > 0 ? source.startSeconds : 0;
+  const time = clock(Math.min(ASK_CLOCK_MAX_SECONDS, seconds));
+  let date = '';
+  if (defaultFormatDate(source.heldAt) !== '') {
+    try {
+      date = f.date(source.heldAt);
+    } catch {
+      date = '';
+    }
+  }
+  const label = date !== '' ? t('chip', { title: source.meetingTitle, date, time }) : `${source.meetingTitle}, ${time}`;
   return (
     <Link
       to="/$slug/meetings/$id"
@@ -62,7 +109,7 @@ function Chip({ slug, source }: { slug: string; source: MeetingSearchHit }) {
       className={`inline-flex max-w-full items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 ${PHONE_TARGET}`}
       data-testid="meeting-ask-chip"
     >
-      <span className="min-w-0 break-words">{t('chip', { title: source.meetingTitle, date: f.date(source.heldAt), time: clock(source.startSeconds) })}</span>
+      <span className="min-w-0 break-words">{label}</span>
     </Link>
   );
 }
@@ -77,12 +124,16 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
   const f = useFormat();
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [prevAnswer, setPrevAnswer] = useState(answer);
+  const [prevSlug, setPrevSlug] = useState(slug);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A copy in flight: a second click before it settles does nothing (#10820).
+  const copyingRef = useRef(false);
 
-  if (answer !== prevAnswer) {
+  if (answer !== prevAnswer || slug !== prevSlug) {
     setPrevAnswer(answer);
+    setPrevSlug(slug);
     setCopyState('idle');
   }
 
@@ -91,6 +142,7 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
+      copyingRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -100,21 +152,24 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
 
   useEffect(() => {
     copySeqRef.current += 1;
+    copyingRef.current = false;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  }, [answer]);
+  }, [answer, slug]);
 
   const copyPayload = formatAskAnswerCopy(answer, { question, formatDate: f.date, formatTime: clock });
   const handleCopy = () => {
-    if (copyPayload === '') return;
+    if (copyPayload === '' || copyingRef.current) return;
+    copyingRef.current = true;
     const seq = ++copySeqRef.current;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
     const settle = (ok: boolean) => {
+      if (copySeqRef.current === seq) copyingRef.current = false;
       if (!mountedRef.current || copySeqRef.current !== seq) return;
       setCopyState(ok ? 'copied' : 'failed');
       copyTimerRef.current = setTimeout(() => {
@@ -128,6 +183,8 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
   };
 
   if (answer.state === 'answered') {
+    const droppedCount = finiteCount(answer.dropped);
+    const dropped = droppedCount === null ? null : Math.floor(droppedCount);
     return (
       <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="meeting-ask-answer">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -157,7 +214,7 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
             <li key={index} className="space-y-1" data-testid="meeting-ask-sentence">
               <p className="whitespace-pre-wrap text-sm">{sentence.text}</p>
               <div className="flex flex-wrap gap-1">
-                {sentence.sources.map((place) => {
+                {citedPlaces(sentence.sources, Array.isArray(answer.sources) ? answer.sources.length : 0).map((place) => {
                   const source = answer.sources[place];
                   return source ? <Chip key={`${index}-${place}`} slug={slug} source={source} /> : null;
                 })}
@@ -165,7 +222,7 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
             </li>
           ))}
         </ol>
-        {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
+        {dropped !== null && dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(dropped) })}</p>}
         <p className="text-xs text-muted-foreground">{t('private')}</p>
       </div>
     );
@@ -196,8 +253,16 @@ export function AskReachNote() {
 export function MeetingAsk({ slug }: { slug: string }) {
   const t = useTranslations('meetings.ask');
   const f = useFormat();
+  const queryClient = useQueryClient();
   const status = useQuery({ ...orpc.meetings.ask.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
+  const baseId = useId();
+  const labelId = `${baseId}-label`;
+  const inputId = `${baseId}-input`;
+  const counterId = `${baseId}-counter`;
+  const windowId = `${baseId}-window`;
+  const hintId = `${baseId}-hint`;
+  const shortcutHintId = `${baseId}-shortcut-hint`;
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   // What was asked, for the highlight of the plain hit list and the plain search when Vy cannot be asked.
@@ -209,21 +274,52 @@ export function MeetingAsk({ slug }: { slug: string }) {
   const [answerState, setAnswerState] = useState<AskAnswer | null>(null);
   const [askError, setAskError] = useState<unknown>(null);
   const [isPendingReq, setIsPendingReq] = useState(false);
+  const [prevSlug, setPrevSlug] = useState(slug);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
+  // Taken synchronously before a paid Vy call and released when it settles, is cleared, its window or org changes, or the box unmounts (#10820):
+  // a double click, a starter chip and Ctrl+Enter in the same tick send one call, not two.
+  const pendingLockRef = useRef(false);
+
+  // Another org: nothing of the last org's question, answer, search or window stays on screen (#10820).
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setText('');
+    setTooShort(false);
+    setAsked(null);
+    setPlain(null);
+    setAskWindow('all');
+    setAnswerState(null);
+    setAskError(null);
+    setIsPendingReq(false);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       reqSeqRef.current += 1;
+      pendingLockRef.current = false;
     };
   }, []);
 
   const ask = useMutation({
     mutationFn: ({ question, window }: { question: string; window: AskWindow }): Promise<AskAnswer> =>
       orpc.meetings.ask.ask.call({ question, ...(window === 'all' ? {} : { window }) }),
+    // A settled call may have spent budget: the meter and the ask status read again, so the "budget left" line is current (#10820).
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.ask.status.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.ai.meter.key() });
+    },
   });
+  const askReset = ask.reset;
+
+  // Late answers of the last org are dropped and its lock is released when the org changes.
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    pendingLockRef.current = false;
+    askReset();
+  }, [slug, askReset]);
   const search = useQuery({
     ...orpc.meetings.search.queryOptions({ input: { q: plain ?? '-', limit: 20, offset: 0 } }),
     enabled: plain !== null,
@@ -232,12 +328,15 @@ export function MeetingAsk({ slug }: { slug: string }) {
   });
   const blocked = askBlocked(status.data, ai.status);
   const cost = status.data?.estimate?.cost ?? null;
-  const tokens = status.data?.estimate ? status.data.estimate.inputTokens + status.data.estimate.outputTokens : null;
-  const left = ai.percent != null ? Math.max(0, 100 - ai.percent) : null;
+  const inputTokens = finiteCount(status.data?.estimate?.inputTokens);
+  const outputTokens = finiteCount(status.data?.estimate?.outputTokens);
+  const tokens = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
+  const left = budgetLeftPercent(ai.percent);
   const charCount = getAskCharCountState(text, ASK_QUESTION_MAX);
 
   const runQuestion = (rawQuestion: string) => {
-    const question = rawQuestion.trim();
+    if (pendingLockRef.current) return;
+    const question = cleanAskQuestion(rawQuestion);
     if (question.length < ASK_QUESTION_MIN) {
       setTooShort(true);
       return;
@@ -250,16 +349,19 @@ export function MeetingAsk({ slug }: { slug: string }) {
       setAnswerState(null);
       setAskError(null);
       setIsPendingReq(true);
+      pendingLockRef.current = true;
       ask.mutate(
         { question, window: askWindow },
         {
           onSuccess: (data) => {
             if (!mountedRef.current || reqSeqRef.current !== seq) return;
+            pendingLockRef.current = false;
             setIsPendingReq(false);
             setAnswerState(data);
           },
           onError: (err) => {
             if (!mountedRef.current || reqSeqRef.current !== seq) return;
+            pendingLockRef.current = false;
             setIsPendingReq(false);
             setAskError(err);
           },
@@ -278,12 +380,13 @@ export function MeetingAsk({ slug }: { slug: string }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (isPendingReq) return;
+    if (isPendingReq || pendingLockRef.current) return;
     runQuestion(text);
   };
 
   const clear = () => {
     reqSeqRef.current += 1;
+    pendingLockRef.current = false;
     ask.reset();
     setIsPendingReq(false);
     setAnswerState(null);
@@ -298,9 +401,11 @@ export function MeetingAsk({ slug }: { slug: string }) {
     text.length > 0 || asked !== null || plain !== null || tooShort || answerState !== null || askError !== null;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // A Vietnamese (Telex/VNI) or CJK composition owns Enter and Escape until it ends.
+    if (isImeComposing(e)) return;
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();
-      if (!isPendingReq) runQuestion(text);
+      if (!isPendingReq && !pendingLockRef.current) runQuestion(text);
       return;
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
@@ -312,21 +417,19 @@ export function MeetingAsk({ slug }: { slug: string }) {
 
   // Nothing to show before the server has answered (a deployment whose API does not know the box would show nothing, not a broken form).
   if (!status.data) return null;
-  const describedBy = charCount.visible
-    ? 'meeting-ask-hint meeting-ask-shortcut-hint meeting-ask-counter'
-    : 'meeting-ask-hint meeting-ask-shortcut-hint';
+  const describedBy = charCount.visible ? `${hintId} ${shortcutHintId} ${counterId}` : `${hintId} ${shortcutHintId}`;
 
   return (
-    <section className="space-y-3" aria-labelledby="meeting-ask-label" data-testid="meeting-ask">
+    <section className="space-y-3" aria-labelledby={labelId} data-testid="meeting-ask">
       <form className="space-y-2" onSubmit={submit}>
         <div className="space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Label id="meeting-ask-label" htmlFor="meeting-ask-input">
+            <Label id={labelId} htmlFor={inputId}>
               {t('label')}
             </Label>
             {charCount.visible && (
               <span
-                id="meeting-ask-counter"
+                id={counterId}
                 className={charCount.atLimit ? 'text-xs text-destructive' : charCount.nearLimit ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}
                 data-testid="meeting-ask-counter"
               >
@@ -335,7 +438,8 @@ export function MeetingAsk({ slug }: { slug: string }) {
             )}
           </div>
           <Textarea
-            id="meeting-ask-input"
+            id={inputId}
+            data-testid="meeting-ask-input"
             aria-describedby={describedBy}
             rows={2}
             maxLength={ASK_QUESTION_MAX}
@@ -359,6 +463,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
               className="max-md:min-h-11"
               disabled={isPendingReq}
               onClick={() => {
+                if (isPendingReq || pendingLockRef.current) return;
                 const starterQuestion = t(`workbench.${starter.questionKey}`);
                 setText(starterQuestion);
                 runQuestion(starterQuestion);
@@ -371,18 +476,21 @@ export function MeetingAsk({ slug }: { slug: string }) {
         </div>
         {blocked === null && (
           <div className="flex flex-wrap items-center gap-2">
-            <Label htmlFor="meeting-ask-window" className="text-xs">
+            <Label htmlFor={windowId} className="text-xs">
               {t('window')}
             </Label>
             <NativeSelect
-              id="meeting-ask-window"
+              id={windowId}
               className="max-md:min-h-11"
               value={askWindow}
               disabled={isPendingReq}
               onChange={(e) => {
                 // The answer on screen is for the window it was asked in: a new window clears it, and the question typed stays.
+                const next = e.target.value;
+                if (!(ASK_WINDOWS as readonly string[]).includes(next)) return;
                 reqSeqRef.current += 1;
-                setAskWindow(e.target.value as AskWindow);
+                pendingLockRef.current = false;
+                setAskWindow(next as AskWindow);
                 ask.reset();
                 setIsPendingReq(false);
                 setAnswerState(null);
@@ -424,10 +532,10 @@ export function MeetingAsk({ slug }: { slug: string }) {
         </div>
       </form>
       <div className="space-y-1">
-        <p id="meeting-ask-hint" className="text-xs text-muted-foreground">
+        <p id={hintId} className="text-xs text-muted-foreground">
           {t('hint')}
         </p>
-        <p id="meeting-ask-shortcut-hint" className="text-xs text-muted-foreground">
+        <p id={shortcutHintId} className="text-xs text-muted-foreground">
           {t('workbench.shortcutHint')}
         </p>
       </div>

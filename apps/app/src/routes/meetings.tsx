@@ -1003,7 +1003,7 @@ export function MeetingsPage() {
       scrolledAskRef.current = true;
       panel.scrollIntoView?.({ block: 'nearest' });
     }
-    const input = typeof panel.querySelector === 'function' ? panel.querySelector<HTMLElement>('#meeting-ask-input') : null;
+    const input = typeof panel.querySelector === 'function' ? panel.querySelector<HTMLElement>('[data-testid="meeting-ask-input"]') : null;
     if (!input) return;
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const body = typeof document !== 'undefined' ? document.body : null;

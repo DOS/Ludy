@@ -1025,7 +1025,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     const { container, render, root } = mountStrict(<MeetingAsk slug="acme" />, 'vi');
     await render();
 
-    const textarea = container.querySelector('#meeting-ask-input');
+    const textarea = container.querySelector('[data-testid="meeting-ask-input"]');
     const form = container.querySelector('[data-testid="meeting-ask"]')?.querySelector('form') ?? null;
 
     // Short question shows tooShort, editing clears tooShort immediately.
