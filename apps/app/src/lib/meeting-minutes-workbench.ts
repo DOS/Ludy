@@ -79,6 +79,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
+// What may close an emoji before a joiner: the emoji itself, an emoji presentation selector or a skin-tone modifier.
+const EMOJI_TAIL_RE = /^(?:\p{Extended_Pictographic}|\uFE0F|\p{Emoji_Modifier})$/u;
 
 /**
  * Invisible or blank-looking fillers that render as nothing (or as a space) but split a phone number or email into
@@ -135,7 +137,7 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       // Keep a zero-width joiner only inside an emoji sequence (family, profession), where it is visible glue, never between letters or digits.
       const keepEmojiJoiner =
         code === 0x200d &&
-        EXTENDED_PICTOGRAPHIC_RE.test(chars[i - 1] ?? '') &&
+        EMOJI_TAIL_RE.test(chars[i - 1] ?? '') &&
         EXTENDED_PICTOGRAPHIC_RE.test(chars[i + 1] ?? '');
       if (!keepEmojiJoiner) continue;
     }
