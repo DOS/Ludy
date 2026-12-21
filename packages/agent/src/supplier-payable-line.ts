@@ -5,7 +5,7 @@
 // amount with its unit, a number scaled or said in words), a number set against the wrong thing (the count beside the total, the changed accounts beside the count), a date that is not the oldest invoice date,
 // a link, a script other than Latin, advice, or one that says something was done (paid, approved, sent and the like), that is empty, too long or more than one sentence, is no line, and the screen shows the
 // facts alone. Nothing is cut or repaired. The line is a draft the person acts on: it never asks for a payment, and nothing here writes.
-import { formatNonVndAgentAmount, normalizeAgentCurrency } from './currency.ts';
+import { formatNonVndAgentAmount, hasDisallowedCurrency, normalizeAgentCurrency } from './currency.ts';
 import { statedFiguresProblem } from './overview.ts';
 import { payrollMatchAmountText } from './payroll-match.ts';
 
@@ -162,7 +162,8 @@ function bindingProblem(facts: SupplierPayableLineFacts, text: string): boolean 
     const prefixSymbol =
       (currency === 'USD' && read.slice(Math.max(0, at - 2), at).includes('$')) ||
       (currency === 'EUR' && read.slice(Math.max(0, at - 2), at).includes('€')) ||
-      (currency === 'GBP' && read.slice(Math.max(0, at - 2), at).includes('£'));
+      (currency === 'GBP' && read.slice(Math.max(0, at - 2), at).includes('£')) ||
+      (currency === 'JPY' && read.slice(Math.max(0, at - 2), at).includes('¥'));
     const unit = prefixSymbol || unitAfterRe.test(read.slice(at + match[0].length));
     const { before, after } = clause(read, at, at + match[0].length);
     const cue = unit ? 'total' : nearestCue(before, after);
@@ -186,6 +187,9 @@ export function checkSupplierPayableLineSentence(facts: SupplierPayableLineFacts
   if (Array.from(text).length > SUPPLIER_PAYABLE_LINE_SENTENCE_MAX || sentencesIn(text) > 1) return { kind: 'none', code: 'TOO_LONG' };
   const problem = statedFiguresProblem(text, [supplierPayableLineFactsText(facts)]);
   if (problem) return { kind: 'none', code: problem };
+  if (hasDisallowedCurrency(text.normalize('NFKC'), normalizeAgentCurrency(facts.currency))) {
+    return { kind: 'none', code: 'FIGURES' };
+  }
   if (COUNT_WORDS_VI.test(text.normalize('NFKC'))) return { kind: 'none', code: 'FIGURES' };
   // Only the Latin script (Vietnamese is Latin): a Cyrillic or Greek look-alike inside a word could hide one of the words above.
   if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(text)) return { kind: 'none', code: 'SCRIPT' };

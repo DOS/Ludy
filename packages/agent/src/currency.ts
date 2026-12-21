@@ -112,7 +112,7 @@ export function hasDisallowedCurrency(text: string, allowedCurrency: string): bo
     const re = new RegExp(`(?<![\\p{L}])${otherCode.toLowerCase()}(?![\\p{L}])`, 'iu');
     if (re.test(text)) return true;
   }
-  if (code !== 'VND' && /(?<![\p{L}])(?:vnđ|đồng)(?![\p{L}])/iu.test(text)) {
+  if (code !== 'VND' && /(?<![\p{L}])vnđ(?![\p{L}])|(?<=\d\s*)đồng(?![\p{L}])/iu.test(text)) {
     return true;
   }
   return false;

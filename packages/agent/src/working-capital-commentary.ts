@@ -240,12 +240,17 @@ function collectGroundedPartyCounts(facts: WorkingCapitalCommentaryFacts): Set<s
   ]);
 }
 
-function hasUngroundedCurrencyAmount(text: string, groundedAmounts: Set<string>, currency: string): boolean {
-  for (const { raw } of extractActiveCurrencyAmounts(text, currency)) {
+function checkCurrencyAmount(
+  text: string,
+  groundedAmounts: Set<string>,
+  currency: string,
+): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
+  for (const { isNeg, raw } of extractActiveCurrencyAmounts(text, currency)) {
+    if (isNeg) return 'NEGATIVE';
     const normalized = normalizeDecimalToken(raw);
-    if (!groundedAmounts.has(normalized)) return true;
+    if (!groundedAmounts.has(normalized)) return 'UNGROUNDED_NUMBER';
   }
-  return false;
+  return null;
 }
 
 function hasUngroundedUnit(text: string, re: RegExp, allowed: Set<string>): boolean {
@@ -500,8 +505,9 @@ export function checkWorkingCapitalCommentaryOutput(
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { kind: 'none', code: 'PROMISE' };
 
   const groundedVnd = collectGroundedVndAmounts(facts);
-  if (hasUngroundedCurrencyAmount(normalized, groundedVnd, currency)) {
-    return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
+  const currencyIssue = checkCurrencyAmount(normalized, groundedVnd, currency);
+  if (currencyIssue !== null) {
+    return { kind: 'none', code: currencyIssue };
   }
   const groundedPct = collectGroundedPercentages(facts);
   if (hasUngroundedUnit(normalized, PERCENT_NUMBER_RE, groundedPct)) {
