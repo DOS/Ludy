@@ -80,8 +80,10 @@ type FillCoworkers<S extends string> = S extends `${infer Head}{${infer Key}}${i
 type BrandedToken = 'brand' | 'brandSlug' | CoworkerKey;
 export type Branded<T> = {
   readonly [K in keyof T]: T[K] extends string
-    ? T[K] extends `${string}{${BrandedToken}}${string}`
-      ? FillCoworkers<FillSlug<FillBrand<T[K]>>>
+    ? T[K] extends `${string}{${string}`
+      ? T[K] extends `${string}{${BrandedToken}}${string}`
+        ? FillCoworkers<FillSlug<FillBrand<T[K]>>>
+        : T[K]
       : T[K]
     : Branded<T[K]>;
 };

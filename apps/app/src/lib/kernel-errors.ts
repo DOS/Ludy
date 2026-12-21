@@ -150,6 +150,11 @@ export const KERNEL_ERROR_CODES = [
   'TAX_LOOKUP_ORG_DISABLED',
   'TAX_LOOKUP_RATE_LIMIT',
   'INVALID_ADDRESS',
+  // Global Mode v1 org locale and currency rules (#11155).
+  'BASE_CURRENCY_IMMUTABLE',
+  'FINANCE_REQUIRES_VND',
+  'UNKNOWN_CURRENCY',
+  'VN_PACK_REQUIRES_VND',
   // The member's calendar (#1313).
   'WORKING_HOURS_EMPTY',
   'CALENDAR_EVENT_NOT_FOUND',
