@@ -3,7 +3,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type HrShiftSwapStatus } from '@ludy/kernel-contract';
+import { vietnamToday, type HrOtCapWarning, type HrShiftSwapStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -11,8 +11,10 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Empty, ErrorText } from './ui.tsx';
+import { HrOtCapWarningsBanner } from './hr-ot-cap-warnings-banner.tsx';
 import { addDaysLocal, formatMinuteClock, mondayOfWeekLocal } from './hr-shifts-panel.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
@@ -30,6 +32,7 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
   const [swapAssignmentId, setSwapAssignmentId] = useState<string | null>(null);
   const [targetEmployeeId, setTargetEmployeeId] = useState('');
   const [reason, setReason] = useState('');
+  const [claimOtWarnings, setClaimOtWarnings] = useState<readonly HrOtCapWarning[]>([]);
 
   const shiftsQ = useQuery({
     ...orpc.hr.self.shifts.list.queryOptions({ input: { weekStart } }),
@@ -65,7 +68,12 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
 
   const submitOpenClaimMut = useMutation({
     ...orpc.hr.self.shifts.openClaims.submit.mutationOptions(),
-    onSuccess: refreshSelfShifts,
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      setClaimOtWarnings(res?.otCapWarnings ?? []);
+      await refreshSelfShifts();
+    },
   });
 
   const cancelOpenClaimMut = useMutation({
@@ -106,7 +114,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart((w) => addDaysLocal(w, -7))}
+            onClick={() => {
+              setWeekStart((w) => addDaysLocal(w, -7));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-prev"
           >
             {t('prevWeekBtn')}
@@ -116,7 +127,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart(mondayOfWeekLocal(vietnamToday(new Date())))}
+            onClick={() => {
+              setWeekStart(mondayOfWeekLocal(vietnamToday(new Date())));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-today"
           >
             {t('thisWeekBtn')}
@@ -126,7 +140,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart((w) => addDaysLocal(w, 7))}
+            onClick={() => {
+              setWeekStart((w) => addDaysLocal(w, 7));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-next"
           >
             {t('nextWeekBtn')}
@@ -148,13 +165,33 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
               data-testid={`hr-my-shift-row-${a.workDate}`}
             >
               <div>
-                <div className="font-medium text-foreground">
-                  {a.workDate} · {a.shiftCode} ({a.shiftName})
+                <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                  <span>
+                    {a.workDate} · {a.shiftCode} ({a.shiftName})
+                  </span>
+                  {(a.workLocationCode || a.workLocationName) && (
+                    <Badge variant="outline" data-testid={`hr-my-shift-branch-${a.id}`}>
+                      {a.workLocationCode
+                        ? a.workLocationName
+                          ? `${a.workLocationCode} - ${a.workLocationName}`
+                          : a.workLocationCode
+                        : a.workLocationName}
+                    </Badge>
+                  )}
                 </div>
                 <div className="text-xs text-muted-foreground tabular-nums">
                   {formatMinuteClock(a.startMinute)} - {formatMinuteClock(a.endMinute)} · {t('breakLabel', { minutes: String(a.breakMinutes) })}
                   {a.note ? ` · ${a.note}` : ''}
                 </div>
+                {a.otCapWarnings && a.otCapWarnings.length > 0 && (
+                  <div className="mt-2">
+                    <HrOtCapWarningsBanner
+                      warnings={a.otCapWarnings}
+                      compact
+                      testId={`hr-my-shift-ot-warnings-${a.id}`}
+                    />
+                  </div>
+                )}
               </div>
               {peers.length > 0 && (
                 <Button
@@ -244,6 +281,13 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             {errorMessage(openSlotsQ.error ?? submitOpenClaimMut.error ?? cancelOpenClaimMut.error)}
           </ErrorText>
         )}
+        {claimOtWarnings.length > 0 && (
+          <HrOtCapWarningsBanner
+            warnings={claimOtWarnings}
+            compact
+            testId="hr-my-open-claim-ot-warnings"
+          />
+        )}
         {!openSlotsQ.isLoading && openSlots.length === 0 ? (
           <Empty title={t('openSlotsEmptyTitle')} hint={t('openSlotsEmptyBody')} />
         ) : (
@@ -254,9 +298,25 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
                 className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
                 data-testid={`hr-my-open-slot-row-${slot.id}`}
               >
-                <div>
-                  <div className="font-medium text-foreground">
-                    {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                    <span>
+                      {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                    </span>
+                    {(slot.workLocationCode || slot.workLocationName) && (
+                      <Badge variant="outline" data-testid={`hr-my-open-slot-branch-${slot.id}`}>
+                        {slot.workLocationCode
+                          ? slot.workLocationName
+                            ? `${slot.workLocationCode} - ${slot.workLocationName}`
+                            : slot.workLocationCode
+                          : slot.workLocationName}
+                      </Badge>
+                    )}
+                    {(slot.isCrossBranch || slot.crossBranchAllowed) && (
+                      <Badge variant="brand" data-testid={`hr-my-open-slot-cross-branch-${slot.id}`}>
+                        {slot.isCrossBranch ? t('crossBranchBadge') : t('crossBranchAllowedBadge')}
+                      </Badge>
+                    )}
                   </div>
                   <div className="text-xs text-muted-foreground tabular-nums">
                     {formatMinuteClock(slot.startMinute)} - {formatMinuteClock(slot.endMinute)} ·{' '}
@@ -267,6 +327,13 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
                     })}
                     {slot.note ? ` · ${slot.note}` : ''}
                   </div>
+                  {slot.otCapWarnings && slot.otCapWarnings.length > 0 && (
+                    <HrOtCapWarningsBanner
+                      warnings={slot.otCapWarnings}
+                      compact
+                      testId={`hr-my-open-slot-ot-warnings-${slot.id}`}
+                    />
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {slot.claimStatus && (

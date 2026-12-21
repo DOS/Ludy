@@ -223,12 +223,17 @@ suite('share check of published minutes (#9049)', () => {
     expect(await shareCheckStatusOf(deps(), orgId, asUser('recorder'), unpub.meetingId)).toMatchObject({ ready: false, notReadyReason: 'not_published', lines: 0, available: false });
     expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId: unpub.meetingId }))).toMatchObject({ code: 'SHARE_CHECK_NOT_PUBLISHED', status: 422 });
     expect(await shareCheckStatusOf(deps(), orgId, asUser('recorder'), onlyContact.meetingId)).toMatchObject({ ready: false, notReadyReason: 'empty', lines: 0, available: false });
+    expect(await runtime.query('meetings.share_check.facts', { meetingId: onlyContact.meetingId }, { actor: asUser('recorder'), orgId })).toMatchObject({
+      meetingId: onlyContact.meetingId,
+      lines: [],
+    });
     expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId: onlyContact.meetingId }))).toMatchObject({ code: 'SHARE_CHECK_EMPTY', status: 422 });
     expect(await refuses(exec('recorder', 'meetings.share_check.start', { meetingId: onlyContact.meetingId }))).toMatchObject({ code: 'SHARE_CHECK_EMPTY', status: 422 });
 
     // AI off (the switch, or no model): the recorder is not offered the check and asking for it is refused.
     setSummaryEnabled(false);
     expect(await shareCheckStatusOf(deps({ model: null }), orgId, asUser('recorder'), meetingId)).toMatchObject({ ready: true, available: false, reason: 'off', estimate: null });
+    expect(await refuses(runtime.query('meetings.share_check.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({ code: 'SHARE_CHECK_OFF', status: 422 });
     expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId }))).toMatchObject({ code: 'SHARE_CHECK_OFF', status: 422 });
     setSummaryEnabled(true);
     expect(await refuses(runMeetingShareCheck(deps({ model: null }), orgId, asUser('recorder'), { meetingId }))).toMatchObject({ code: 'SHARE_CHECK_OFF', status: 422 });
@@ -241,6 +246,7 @@ suite('share check of published minutes (#9049)', () => {
     await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
     try {
       expect(await shareCheckStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toMatchObject({ ready: true, available: false, reason: 'forbidden' });
+      expect(await refuses(runtime.query('meetings.share_check.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
       expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId }))).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
     } finally {
       await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
@@ -249,6 +255,7 @@ suite('share check of published minutes (#9049)', () => {
     const engaged = await runtime.execute<{ killSwitchId: string }>('kernel.agent.kill_switch.engage', { scope: 'module', target: 'meetings' }, { actor: asMfa('owner'), orgId });
     try {
       expect(await shareCheckStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toMatchObject({ ready: true, available: false, reason: 'paused' });
+      expect(await refuses(runtime.query('meetings.share_check.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
       expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId }))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
     } finally {
       await runtime.execute('kernel.agent.kill_switch.release', { id: engaged.killSwitchId }, { actor: asMfa('owner'), orgId });
@@ -260,6 +267,7 @@ suite('share check of published minutes (#9049)', () => {
     );
     try {
       expect(await shareCheckStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toMatchObject({ ready: true, available: false, reason: 'budget' });
+      expect(await refuses(runtime.query('meetings.share_check.facts', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
       expect(await refuses(runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId }))).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
     } finally {
       await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);

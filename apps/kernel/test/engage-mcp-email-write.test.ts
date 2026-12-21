@@ -134,7 +134,7 @@ describe('the Email template draft tool (#6441)', () => {
     const original = runtimeOut.execute;
     runtimeOut.execute = async (name: string, input: unknown) => {
       calls.push([name, input]);
-      return { id: 't1', kind: 'campaign', slot: null, locale: 'vi', name: 'a stored name never returned', subject: 'never returned', preheader: '', blocks: [{ type: 'text', text: 'never returned' }], publishedVersion: null, archivedAt: null, aiDrafted: true, createdAt: 'x', updatedAt: 'x', lintIssues: [{ code: 'MISSING_TEXT_PART', severity: 'warning', path: 'blocks', detail: 'a detail never returned' }] };
+      return { id: 't1', kind: 'campaign', slot: null, apiSlug: null, locale: 'vi', name: 'a stored name never returned', subject: 'never returned', preheader: '', blocks: [{ type: 'text', text: 'never returned' }], publishedVersion: null, archivedAt: null, aiDrafted: true, createdAt: 'x', updatedAt: 'x', lintIssues: [{ code: 'MISSING_TEXT_PART', severity: 'warning', path: 'blocks', detail: 'a detail never returned' }] };
     };
     try {
       const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === TEMPLATE)!;

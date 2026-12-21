@@ -57,6 +57,25 @@ export const notesManifest = defineModule({
         ['org_id', 'id', 'author_user_id', 'visibility', 'pinned', 'sort_key', 'revision', 'created_at', 'updated_at'],
         { name: 'pii', stack_name: 'pii' },
       ),
+      // Public read-only multi-page Wiki capability links for shared org notebooks (#10619, Wave 34D Slice 1): SHA-256 token_hash only.
+      notebook_share_link: columns(
+        ['org_id', 'id', 'notebook_id', 'token_hash', 'require_otp', 'expires_at', 'revoked_at', 'created_by', 'created_at', 'updated_at'],
+        { allowed_emails: 'contact' },
+      ),
+      // Definer-only short-lived hashed 6-digit email OTP challenges for OTP-gated shared Wiki links (#10619, Wave 34D Slice 1).
+      notebook_share_otp: columns(
+        ['org_id', 'id', 'share_link_id', 'email_hash', 'ip_hash', 'otp_sha256', 'expires_at', 'attempts', 'verified_at', 'invalidated_at', 'created_at'],
+        { email: 'contact' },
+      ),
+      // Onboarding SOP pack member assignments (#10619, Wave 34D Slice 1): internal IDs, due date, and timestamps only.
+      sop_onboarding_assignment: columns(['org_id', 'id', 'pack_id', 'assignee_user_id', 'assigned_by', 'due_on', 'created_at', 'updated_at']),
+      // Onboarding SOP pack headers (#10619, Wave 34D Slice 1): title, description, and role_label are free text, so pii.
+      sop_onboarding_pack: columns(
+        ['org_id', 'id', 'active', 'created_by', 'updated_by', 'created_at', 'updated_at'],
+        { title: 'pii', description: 'pii', role_label: 'pii' },
+      ),
+      // Onboarding SOP pack items (#10619, Wave 34D Slice 1): internal IDs, position, required flag, and timestamps only.
+      sop_onboarding_pack_item: columns(['org_id', 'id', 'pack_id', 'note_id', 'position', 'required', 'created_at', 'updated_at']),
       // A member's own to-do (#1673), always private: its title, details and checklist steps are free text, so pii.
       todo: columns(
         [
@@ -88,8 +107,11 @@ export const notesManifest = defineModule({
     { type: 'notes.comment', table: 'note_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.note', table: 'note', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.notebook', table: 'notebook', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.notebook_share_link', table: 'notebook_share_link', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.read_ack', table: 'note_read_ack', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.share_link', table: 'note_share_link', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.sop_onboarding_assignment', table: 'sop_onboarding_assignment', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.sop_onboarding_pack', table: 'sop_onboarding_pack', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.template', table: 'note_template', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo', table: 'todo', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo_filter', table: 'todo_filter', legalEntityScoped: false, audit: 'command' },

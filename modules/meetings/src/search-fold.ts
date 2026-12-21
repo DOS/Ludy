@@ -12,9 +12,8 @@ const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' })
 const SEARCH_MEANINGFUL_GRAPHEME = /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
 
 // Maximal runs of meaningful graphemes dropped or altered by search_fold (CJK, Hangul, Cyrillic, emoji,
-// regional-indicator flags, keycap sequences like `1️⃣`/`#️⃣`, non-Vietnamese diacritics) plus whitespace-delimited
-// tokens carrying literal `%` or `_`, so mixed and non-Latin queries enforce those parts consistently (#5052).
-export function unfoldedSearchTerms(search: string): string[] {
+// regional-indicator flags, keycap sequences like `1️⃣`/`#️⃣`, non-Vietnamese diacritics).
+export function unfoldedMeaningfulRuns(search: string): string[] {
   const nfc = search.normalize('NFC');
   const terms = new Set<string>();
   let run = '';
@@ -28,6 +27,14 @@ export function unfoldedSearchTerms(search: string): string[] {
     }
   }
   if (run !== '') terms.add(run);
+  return [...terms];
+}
+
+// Maximal runs of meaningful graphemes dropped or altered by search_fold plus whitespace-delimited
+// tokens carrying literal `%` or `_`, so mixed and non-Latin queries enforce those parts consistently (#5052).
+export function unfoldedSearchTerms(search: string): string[] {
+  const nfc = search.normalize('NFC');
+  const terms = new Set<string>(unfoldedMeaningfulRuns(nfc));
   for (const token of nfc.split(/\s+/u)) {
     if (token !== '' && (token.includes('%') || token.includes('_'))) {
       terms.add(token);

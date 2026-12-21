@@ -5,7 +5,7 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEAL_TITLE_MAX, zDealAmount, type Deal, type PartyChoice } from '@ludy/kernel-contract';
+import { DEAL_TITLE_MAX, zDealAmount, type Deal, type PartyChoice, type PipelineStage } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -16,8 +16,8 @@ import { NewPartyGroup } from './deal-party-new.tsx';
 import { ErrorText, Field, focusFirstInvalid, useFieldErrors } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { dealFormValues, type DealFormEdits } from '../lib/deal-form-values.ts';
-import { normalizeAmount } from '../lib/vouchers.ts';
 
 export const refreshDeals = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.list.key() });
@@ -30,6 +30,10 @@ export const refreshDeals = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
   // An edit or a move closes the deal's next step, and a done or a snooze changes the badge: the next steps read again with the deals.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.nextSteps.key() });
+  // Sales revenue target attainment and Deals Analytics/Forecast track won and open deals (#9551 Slice 2, #11029).
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.targets.progress.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.forecast.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.analytics.key() });
 };
 
 export interface Member {
@@ -40,9 +44,9 @@ export interface Member {
 
 type FormField = 'title' | 'party' | 'referredBy' | 'amount';
 
-// Picks a party by typing part of its name or tax code; when none matches, "Thêm liên hệ mới" adds one in place (#3292).
+// Picks a party by typing part of its name or tax code; always offers inline "+ Thêm \"<query>\"" when typing a non-empty query (#3292, #10329).
 // locked: the deal is for this party and the picker only shows it (a deal added from the party's own panel).
-function PartyPicker({
+export function PartyPicker({
   value,
   onPick,
   invalid,
@@ -78,7 +82,13 @@ function PartyPicker({
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const found = useQuery({ ...orpc.crm.parties.search.queryOptions({ input: { q: q.trim(), limit: 8 } }), enabled: open, placeholderData: keepPreviousData });
+  const trimmedQuery = q.trim();
   const visibleMatches = (found.data ?? []).filter((p) => p.id !== excludePartyId);
+  const startInlineCreate = () => {
+    // The deal is for the new contact: the customer chosen before is let go, so it cannot be saved with the old one meanwhile.
+    onPick(null);
+    setCreating(true);
+  };
   if (value && (locked || !open)) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm" data-testid={testIdPrefix ? `${testIdPrefix}-value` : undefined}>
@@ -144,13 +154,11 @@ function PartyPicker({
           {visibleMatches.length === 0 && !found.isPlaceholderData && (
             <li className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-muted-foreground">
               <span>{t('form.partyNone')}</span>
-              <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={() => {
-                  // The deal is for the new contact: the customer chosen before is let go, so it cannot be saved with the old one meanwhile.
-                  onPick(null);
-                  setCreating(true);
-                }}>
-                {t('form.newParty.open')}
-              </Button>
+              {trimmedQuery.length === 0 && (
+                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={startInlineCreate}>
+                  {t('form.newParty.open')}
+                </Button>
+              )}
             </li>
           )}
           {visibleMatches.map((p) => (
@@ -169,17 +177,56 @@ function PartyPicker({
               </button>
             </li>
           ))}
+          {trimmedQuery.length > 0 && (
+            <li className={visibleMatches.length > 0 ? 'border-t border-border' : undefined}>
+              <button
+                type="button"
+                data-testid={testIdPrefix ? `${testIdPrefix}-inline-add` : 'party-picker-inline-add'}
+                className="flex w-full items-center gap-1.5 px-3 py-2 text-left font-medium text-primary hover:bg-muted max-md:min-h-11"
+                onClick={startInlineCreate}
+              >
+                {t('form.newParty.inlineAdd', { name: trimmedQuery })}
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>
   );
 }
 
-// presetParty: a new deal for this party, chosen and not changeable (the contact panel's "Thêm cơ hội", #3292). plain: the form sits in a side sheet (#3648), which frames it: one column, no border of its own.
+// presetParty: a new deal for this party, chosen and not changeable (the contact panel's "Thêm deal", #3292). plain: the form sits in a side sheet (#3648), which frames it: one column, no border of its own.
 // The form is not keyed by the deal's version: a newer version keeps the typed edits (see dealFormValues) and the next save carries that version.
-export function DealForm({ deal, members, onDone, presetParty = null, plain = false }: { deal: Deal | null; members: readonly Member[]; onDone: () => void; presetParty?: PartyChoice | null; plain?: boolean }) {
+export function DealForm({
+  deal,
+  members,
+  onDone,
+  presetParty = null,
+  plain = false,
+  initialStageId = null,
+  stages,
+}: {
+  deal: Deal | null;
+  members: readonly Member[];
+  onDone: () => void;
+  presetParty?: PartyChoice | null;
+  plain?: boolean;
+  initialStageId?: string | null;
+  stages?: readonly PipelineStage[] | undefined;
+}) {
   const t = useTranslations('deals');
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: deal === null,
+  });
+  const amountCurrency = deal?.currency ?? orgQuery.data?.baseCurrency ?? 'VND';
   const [edits, setEdits] = useState<DealFormEdits>({});
+  const openStages = (stages ?? []).filter((s) => s.kind === 'open');
+  const [pickedStageId, setPickedStageId] = useState<string | null>(() => initialStageId);
+  const selectedStageId =
+    pickedStageId && (openStages.length === 0 || openStages.some((s) => s.id === pickedStageId))
+      ? pickedStageId
+      : (openStages[0]?.id ?? '');
   const { title, party, referredBy, amount, expectedClose, ownerUserId } = dealFormValues(deal, presetParty, edits);
   const setTitle = (v: string) => setEdits((e) => ({ ...e, title: v }));
   const setParty = (v: PartyChoice | null) =>
@@ -204,7 +251,7 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
     if (field === 'title') return title.trim() ? null : t('form.titleRequired');
     if (field === 'party') return party ? null : t('form.partyRequired');
     if (field === 'referredBy') return referredBy && party && referredBy.id === party.id ? t('form.referrerSameAsCustomer') : null;
-    return zDealAmount.safeParse(normalizeAmount(amount || '0')).success ? null : t('form.amountInvalid');
+    return zDealAmount.safeParse(parseDealAmountInput(amount)).success ? null : t('form.amountInvalid');
   });
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -219,12 +266,12 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
     const base = {
       partyId: party.id,
       title: title.trim(),
-      amount: normalizeAmount(amount || '0'),
+      amount: parseDealAmountInput(amount),
       expectedClose: expectedClose || null,
       referredByPartyId: referredBy?.id ?? null,
     };
     if (deal) update.mutate({ ...base, dealId: deal.id, version: deal.version, ownerUserId: ownerUserId || null });
-    else create.mutate({ ...base, ...(ownerUserId === 'me' ? {} : { ownerUserId: ownerUserId || null }) });
+    else create.mutate({ ...base, ...(selectedStageId ? { stageId: selectedStageId } : {}), ...(ownerUserId === 'me' ? {} : { ownerUserId: ownerUserId || null }) });
   };
   const error = create.error ?? update.error;
   const referrerAiBadge = deal && deal.referredByOrigin === 'mcp' && edits.referredBy === undefined && referredBy !== null ? t('form.referrerByAi') : null;
@@ -256,10 +303,23 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
           />
         )}
       </Field>
-      <Field label={t('form.amount')} hint={t('form.amountHint')} error={fields.of('amount')}>
-        {(c) => <AmountInput {...c} value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}
+      <Field label={t('form.amountWithCurrency', { currency: amountCurrency })} hint={t('form.amountHint')} error={fields.of('amount')}>
+        {(c) => <AmountInput {...c} inputMode="decimal" value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}
       </Field>
       <Field label={t('form.expectedClose')}>{(c) => <DateInput {...c} value={expectedClose} onChange={setExpectedClose} />}</Field>
+      {!deal && openStages.length > 0 && (
+        <Field label={t('form.stage')}>
+          {(c) => (
+            <NativeSelect {...c} data-testid="deal-form-stage" className="w-full" value={selectedStageId} onChange={(e) => setPickedStageId(e.target.value)}>
+              {openStages.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      )}
       <Field label={t('form.owner')}>
         {(c) => (
           <NativeSelect {...c} className="w-full" value={ownerUserId} onChange={(e) => setOwnerUserId(e.target.value)}>

@@ -13,7 +13,7 @@ const off = (...apps: string[]): StreamScope => ({ ...ALL_ENTITIES, appsOff: new
 describe('hint types and their apps', () => {
   it('names an app for every hint type, and filters only apps other than the kernel', () => {
     for (const type of STREAM_HINT_TYPES) expect(typeof HINT_APPS[type], type).toBe('string');
-    expect([...STREAM_FILTERED_APPS].sort()).toEqual(['crm', 'finance', 'notes', 'social']);
+    expect([...STREAM_FILTERED_APPS].sort()).toEqual(['crm', 'finance', 'messenger', 'notes', 'social']);
   });
 
   it('reads the crm hints as the id of the deal or the party alone: no entity, no recipient (#3293)', () => {

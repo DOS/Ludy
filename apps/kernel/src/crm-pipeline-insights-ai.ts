@@ -65,6 +65,7 @@ export async function summarizePipelineInsightsWithDy(
   try {
     const result = await ai.reader.summarizePipelineInsights({
       days,
+      currency: source.analytics.currency ?? 'VND',
       totalDeals: source.analytics.totalDeals,
       totalAmount: source.analytics.totalAmount,
       openCount: source.analytics.openCount,

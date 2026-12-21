@@ -12,7 +12,7 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { CustomerVoiceAnswer } from '@ludy/kernel-contract';
+import type { CustomerVoiceAnswer, CustomerVoiceFacts } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
@@ -84,6 +84,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     ...over,
   });
   const voice = (who: string, over: Partial<MeetingBriefDeps> = {}): Promise<CustomerVoiceAnswer> => runMeetingCustomerVoice(deps(over), orgId, asUser(who));
+  const rawFacts = (who: string): Promise<CustomerVoiceFacts> => runtime.query<CustomerVoiceFacts>('meetings.customer_voice.facts', {}, { actor: asUser(who), orgId });
   const resultRows = async () =>
     (await sqlAdmin<{ status: string; body: string | null; error_code: string | null }>(`SELECT status, body, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.customer_voice' ORDER BY created_at`, [orgId])).rows;
 
@@ -389,5 +390,259 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect(given).toHaveLength(11);
     expect(given.join('\n')).not.toContain('0912');
     expect(out).toMatchObject({ meetings: 1, cut: true });
+  });
+
+  it('includes NULL started_at customer meetings via coalesce(started_at, created_at) with m.id desc tie-breaking (#10274)', async () => {
+    const createLiveParty = async (name: string): Promise<string> =>
+      (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [orgId, name])).rows[0]?.id as string;
+    const insertRawMeeting = async (opts: { id: string; title: string; startedAt: string | null; createdAt: string; summary: string }): Promise<void> => {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+         VALUES ($1, $2, $3, 'vi', $4, NULL, NULL, $5, 'org', 'ready', 'told_at_start', $5, now(), '1.0', current_date + 20, current_date + 365, $6)`,
+        [orgId, opts.id, opts.title, opts.startedAt, users.rec, opts.createdAt],
+      );
+      const partyId = await createLiveParty(`Khách ${opts.title}`);
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)`, [orgId, opts.id, partyId, users.rec]);
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, '[]'::jsonb, 'manual', 'published')`, [orgId, opts.id, opts.summary]);
+    };
+
+    const recentCreatedAt = iso(-30);
+    const oldCreatedAt = iso(-40 * DAY);
+    const tiedAt = iso(-120);
+    const recentNullId = randomUUID();
+    const oldNullId = randomUUID();
+    const tieSmallId = '00000000-0000-4000-8000-000000000001';
+    const tieLargeId = 'ffffffff-ffff-4000-8000-ffffffffffff';
+
+    await insertRawMeeting({ id: recentNullId, title: 'Họp nhập tay không có giờ bắt đầu', startedAt: null, createdAt: recentCreatedAt, summary: 'Khách mới góp ý về tốc độ xử lý.' });
+    await insertRawMeeting({ id: oldNullId, title: 'Họp cũ không có giờ bắt đầu', startedAt: null, createdAt: oldCreatedAt, summary: 'Khách cũ quá hạn 30 ngày.' });
+    await insertRawMeeting({ id: tieSmallId, title: 'Họp trùng mốc nhỏ', startedAt: tiedAt, createdAt: tiedAt, summary: 'Khách mốc trùng UUID nhỏ.' });
+    await insertRawMeeting({ id: tieLargeId, title: 'Họp trùng mốc lớn', startedAt: null, createdAt: tiedAt, summary: 'Khách mốc trùng UUID lớn.' });
+
+    const facts = await rawFacts('nam');
+    expect(facts.empty).toBe(false);
+    expect(facts.cut).toBe(false);
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([recentNullId, tieLargeId, tieSmallId]);
+    expect(facts.meetings[0]?.startedAt).toBe(new Date(recentCreatedAt).toISOString());
+    expect(facts.meetings[0]?.startedAt.startsWith('1970-')).toBe(false);
+    expect(facts.meetings[1]?.startedAt).toBe(new Date(tiedAt).toISOString());
+    expect(facts.meetings[2]?.startedAt).toBe(new Date(tiedAt).toISOString());
+
+    const out = await voice('nam');
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 3, facts: 3, offered: 3, cut: false });
+    const given = (lastPrompt as unknown as { user: string }).user;
+    expect(given).not.toContain('quá hạn 30 ngày');
+    expect(given).not.toContain('1970-01-01');
+    expect(logged.join('\n')).not.toMatch(/tốc độ xử lý|mốc trùng|quá hạn/u);
+  });
+
+  it('excludes meetings linked only to directly or canonically PDPL-erased parties while keeping live and deal links (#10274)', async () => {
+    const createParty = async (name: string, opts: { duplicateOf?: string; erased?: boolean } = {}): Promise<string> => {
+      const id = (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, name, kind, duplicate_of, erased_at)
+           VALUES ($1, $2, 'organization', $3, CASE WHEN $4 THEN now() ELSE NULL END)
+           RETURNING id`,
+          [orgId, name, opts.duplicateOf ?? null, opts.erased ?? false],
+        )
+      ).rows[0]?.id as string;
+      return id;
+    };
+    const seedLinkedMeeting = async (offsetMinutes: number, title: string, summary: string, links: Array<{ partyId?: string; dealId?: string }>): Promise<string> => {
+      const id = await seedMeeting('rec', offsetMinutes, { title });
+      for (const link of links) {
+        if (link.partyId !== undefined) {
+          await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)`, [orgId, id, link.partyId, users.rec]);
+        } else if (link.dealId !== undefined) {
+          await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [orgId, id, link.dealId, users.rec]);
+        }
+      }
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, '[]'::jsonb, 'manual', 'published')`, [orgId, id, summary]);
+      return id;
+    };
+
+    const directErased = await createParty('Đã xóa trực tiếp', { erased: true });
+    const canonErased = await createParty('Đã xóa gốc', { erased: true });
+    const dupOfErased = await createParty('Bản trùng của khách đã xóa', { duplicateOf: canonErased, erased: false });
+    const canonLive = await createParty('Khách còn hoạt động', { erased: false });
+    const dupOfLive = await createParty('Bản trùng của khách sống', { duplicateOf: canonLive, erased: false });
+
+    const excludedDirect = await seedLinkedMeeting(-10, 'Họp khách xóa trực tiếp', 'Nội dung bí mật khách xóa trực tiếp.', [{ partyId: directErased }]);
+    const excludedMerged = await seedLinkedMeeting(-20, 'Họp khách xóa qua gộp', 'Nội dung bí mật khách xóa qua gộp.', [{ partyId: dupOfErased }]);
+    const includedDupLive = await seedLinkedMeeting(-30, 'Họp khách gộp còn sống', 'Khách gộp còn sống hỏi về bảo hành.', [{ partyId: dupOfLive }]);
+    const includedErasedPlusDeal = await seedLinkedMeeting(-40, 'Họp vừa xóa khách vừa gắn deal', 'Khách gắn deal cần báo giá nhanh.', [{ partyId: directErased }, { dealId: randomUUID() }]);
+    const includedBareDeal = await seedLinkedMeeting(-50, 'Họp chỉ gắn deal', 'Khách deal hỏi về tiến độ giao.', [{ dealId: randomUUID() }]);
+
+    const facts = await rawFacts('nam');
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([includedDupLive, includedErasedPlusDeal, includedBareDeal]);
+    expect(facts.meetings.map((m) => m.meetingId)).not.toContain(excludedDirect);
+    expect(facts.meetings.map((m) => m.meetingId)).not.toContain(excludedMerged);
+    expect(facts.cut).toBe(false);
+
+    const out = await voice('nam');
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 3, facts: 3, offered: 3, cut: false });
+    const given = (lastPrompt as unknown as { user: string }).user;
+    expect(given).not.toContain('xóa trực tiếp');
+    expect(given).not.toContain('xóa qua gộp');
+    expect(logged.join('\n')).not.toMatch(/xóa trực tiếp|xóa qua gộp|bảo hành/u);
+  });
+
+  it('prevents empty published meetings from starving the 40-meeting cap or falsely flipping cut (#10274)', async () => {
+    // 45 newer empty published customer meetings (exceeds the 40-meeting cap): blank whitespace, headings-only,
+    // contact_in_title-flagged action item only, and unflagged contact-detail action item only.
+    for (let i = 0; i < 45; i += 1) {
+      const kind = i % 4;
+      if (kind === 0) {
+        await customerMeeting(-10 - i, `Họp trống trắng ${i + 1}`, { summary: '   \n\t  ', decisions: [] }, { link: 'party' });
+      } else if (kind === 1) {
+        await customerMeeting(-10 - i, `Họp chỉ tiêu đề ${i + 1}`, { summary: '## Tóm tắt\n-   \n### Hành động\n> ', decisions: ['   '] }, { link: 'party' });
+      } else if (kind === 2) {
+        const mId = await customerMeeting(-10 - i, `Họp chỉ việc cờ liên lạc ${i + 1}`, { summary: '## Tóm tắt' }, { link: 'party' });
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
+           VALUES ($1, $2, $3, 'Việc có cờ liên lạc', '', NULL, '', NULL, 'published', 'suggested', NULL, false, 15, '["contact_in_title"]'::jsonb)`,
+          [orgId, randomUUID(), mId],
+        );
+      } else {
+        await customerMeeting(-10 - i, `Họp chỉ việc chứa SĐT ${i + 1}`, { summary: '## Tóm tắt', items: ['Gọi khách 0901234567'] }, { link: 'party' });
+      }
+    }
+
+    // 40 older real customer meetings should all fit within the 40-meeting cap with cut = false.
+    const realIds: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      realIds.push(await customerMeeting(-200 - i, `Họp thật ${i + 1}`, { summary: `Khách phản hồi thật số ${i + 1}.` }, { link: 'party' }));
+    }
+
+    const exactlyForty = await rawFacts('nam');
+    expect(exactlyForty.empty).toBe(false);
+    expect(exactlyForty.meetings).toHaveLength(40);
+    expect(exactlyForty.meetings.map((m) => m.meetingId)).toEqual(realIds);
+    expect(exactlyForty.cut).toBe(false);
+
+    // Trailing empty meetings older than the 40 real meetings must still keep cut = false.
+    for (let i = 0; i < 5; i += 1) {
+      await customerMeeting(-400 - i, `Họp trống đuôi ${i + 1}`, { summary: '## Kết luận\n-  ' }, { link: 'party' });
+    }
+    const withTrailingEmpty = await rawFacts('nam');
+    expect(withTrailingEmpty.meetings).toHaveLength(40);
+    expect(withTrailingEmpty.meetings.map((m) => m.meetingId)).toEqual(realIds);
+    expect(withTrailingEmpty.cut).toBe(false);
+
+    // Adding a 41st real meeting flips cut = true while keeping the 40 newest real meetings.
+    const fortyFirstId = await customerMeeting(-500, 'Họp thật 41', { summary: 'Khách phản hồi thật số 41.' }, { link: 'party' });
+    const overflowed = await rawFacts('nam');
+    expect(overflowed.meetings).toHaveLength(40);
+    expect(overflowed.meetings.map((m) => m.meetingId)).toEqual(realIds);
+    expect(overflowed.meetings.map((m) => m.meetingId)).not.toContain(fortyFirstId);
+    expect(overflowed.cut).toBe(true);
+  });
+
+  it('bounds action_item reads per meeting without UUID starvation and filters unflagged contact items while keeping summary/decisions for factsHeldBack (#10274)', async () => {
+    const oldSmallUuid = '00000000-0000-4000-8000-000000000010';
+    const newLargeUuid = 'ffffffff-ffff-4000-8000-fffffffffff0';
+    const seedFixedMeeting = async (id: string, offsetMinutes: number, title: string, summary: string, decisions: string[]): Promise<void> => {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES ($1, $2, $3, 'vi', $4, $5, 3600, $6, 'org', 'ready', 'told_at_start', $6, now(), '1.0', current_date + 20, current_date + 365)`,
+        [orgId, id, title, iso(offsetMinutes), iso(offsetMinutes + 60), users.rec],
+      );
+      const partyId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [orgId, `Khách ${title}`])).rows[0]?.id as string;
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)`, [orgId, id, partyId, users.rec]);
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`, [orgId, id, summary, JSON.stringify(decisions)]);
+    };
+
+    // Older meeting with smallest UUID has 2,050 published action items (exceeded old global LIMIT 2001).
+    await seedFixedMeeting(oldSmallUuid, -200, 'Họp cũ nhiều việc', '## Tóm tắt', []);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags, created_at)
+       SELECT $1, $2, 'Việc cũ số ' || g::text || ' cần theo dõi', '', NULL, '', NULL, 'published', 'suggested', NULL, false, 15, '[]'::jsonb, now() - ((2100 - g) * interval '1 second')
+       FROM pg_catalog.generate_series(1, 2050) AS g`,
+      [orgId, oldSmallUuid],
+    );
+
+    // Newer meeting with largest UUID has contact details in summary/decision (kept for downstream factsHeldBack)
+    // plus unflagged contact-detail action items (dropped at read time) and a clean action item (must not be starved).
+    await seedFixedMeeting(newLargeUuid, -100, 'Họp mới cần giữ việc', 'Gọi khách theo số 0901234567\nKhách cần giao sớm.', ['Gửi cho khach@example.com']);
+    await addItem(newLargeUuid, 'Gọi khách 0912 345 678 ngay');
+    await addItem(newLargeUuid, 'Xem https://example.test/bao-gia');
+    await addItem(newLargeUuid, 'Chuẩn bị hợp đồng mẫu cho khách');
+
+    const facts = await rawFacts('nam');
+    expect(facts.cut).toBe(true);
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([newLargeUuid, oldSmallUuid]);
+    const newer = facts.meetings[0];
+    expect(newer?.facts).toEqual([
+      'Gửi cho khach@example.com',
+      'Gọi khách theo số 0901234567',
+      'Khách cần giao sớm.',
+      'Chuẩn bị hợp đồng mẫu cho khách',
+    ]);
+    expect(newer?.facts.join('\n')).not.toContain('0912');
+    expect(newer?.facts.join('\n')).not.toContain('example.test');
+    expect(facts.meetings[1]?.facts).toHaveLength(12);
+
+    // Downstream factsHeldBack still strips the contact-detail summary/decision lines before calling Vy.
+    const out = await voice('nam');
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, cut: true });
+    const givenFacts = (sent[0] as SentFact[]).map((f) => f.text);
+    expect(givenFacts).toContain('Khách cần giao sớm.');
+    expect(givenFacts).toContain('Chuẩn bị hợp đồng mẫu cho khách');
+    const promptUser = (lastPrompt as unknown as { user: string }).user;
+    for (const secret of ['0901234567', '0912', 'khach@example.com', 'example.test']) expect(promptUser, secret).not.toContain(secret);
+    expect(logged.join('\n')).not.toMatch(/0901234567|0912|khach@example\.com|example\.test/u);
+  });
+
+  it('retains AI-off keyword tracker hits when trailing digit/@ popping leaves facts empty (#10274)', async () => {
+    await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3), ($1, $4, $3)', [orgId, 'giá', users.owner, 'giao hàng']);
+    const lines = [
+      ...Array.from({ length: 11 }, (_, i) => `Khách hỏi giá gói ${i + 1}`),
+      'Khách nhắc giao hàng @',
+      'Khách hỏi giá tiếp theo',
+    ];
+    const meetingId = await customerMeeting(-100, 'Họp khách toàn dòng số', { summary: lines.join('\n') }, { link: 'party' });
+
+    const facts = await rawFacts('nam');
+    expect(facts.empty).toBe(false);
+    expect(facts.cut).toBe(true);
+    expect(facts.meetings).toHaveLength(1);
+    expect(facts.meetings[0]).toMatchObject({
+      meetingId,
+      facts: [],
+    });
+    expect(facts.meetings[0]?.hits).toHaveLength(2);
+    expect(facts.meetings[0]?.hits).toEqual(
+      expect.arrayContaining([
+        { term: 'giá', count: 12 },
+        { term: 'giao hàng', count: 1 },
+      ]),
+    );
+
+    const runsBefore = (await resultRows()).length;
+    setSummaryEnabled(false);
+    const off = await voice('nam');
+    expect(off).toMatchObject({ by: 'rules', why: 'off', themes: [], meetings: 1, facts: 0, offered: 0, cut: true, dropped: 0 });
+    expect(off.terms).toEqual([
+      {
+        meetingId,
+        title: 'Họp khách toàn dòng số',
+        heldAt: facts.meetings[0]?.startedAt,
+        hits: [
+          { term: 'giá', count: 12 },
+          { term: 'giao hàng', count: 1 },
+        ],
+      },
+    ]);
+    expect(modelCalls).toBe(0);
+    expect((await resultRows()).length).toBe(runsBefore);
+
+    // Even with AI enabled, empty facts skip the model call cleanly while still returning the code-only tracker hits.
+    setSummaryEnabled(true);
+    const aiOnNoFacts = await voice('nam');
+    expect(aiOnNoFacts).toMatchObject({ by: 'rules', why: null, themes: [], meetings: 1, facts: 0, offered: 0, cut: true, dropped: 0 });
+    expect(aiOnNoFacts.terms).toEqual(off.terms);
+    expect(modelCalls).toBe(0);
+    expect((await resultRows()).length).toBe(runsBefore);
+    expect(logged.join('\n')).not.toMatch(/Họp khách toàn dòng số|Khách hỏi giá/u);
   });
 });

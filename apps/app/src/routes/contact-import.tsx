@@ -4,7 +4,7 @@
 // Nothing is written to the contacts before the last button. The file's rows that were not imported can be downloaded again.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useRouter } from '@tanstack/react-router';
-import { useRef, useState } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   IMPORT_MAX_ROWS,
@@ -25,10 +25,24 @@ import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { DataTable, ErrorText, Field, PageHeader, Spinner } from '../components/ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { IMPORT_FIELDS, IMPORT_MAX_BYTES, guessMapping, mappedRows, parseContactCsv, rejectsCsv, sheetToTable, type ImportField, type ParsedCsv } from '../lib/contact-csv.ts';
+import {
+  COMPANY_IMPORT_FIELDS,
+  COMPANY_SAMPLE_FILENAME,
+  IMPORT_FIELDS,
+  IMPORT_MAX_BYTES,
+  buildCompanySampleCsv,
+  guessMapping,
+  mappedRows,
+  parseContactCsv,
+  rejectsCsv,
+  sheetToTable,
+  type ImportField,
+  type ParsedCsv,
+} from '../lib/contact-csv.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { XlsxError, readFirstSheet, writeWorkbook } from '../lib/xlsx.ts';
 
@@ -56,38 +70,79 @@ function download(name: string, content: BlobPart, type = 'text/csv;charset=utf-
 }
 
 // A sample workbook: the columns the import knows and one made-up row, phone and tax code as text so they keep their zero.
-function templateBook(label: (field: ImportField) => string, sample: { sheet: string; example: string; email: string; phone: string; address: string }): Uint8Array {
-  const row: Record<ImportField, string> = { name: sample.example, kind: '', taxCode: '', email: sample.email, phone: sample.phone, address: sample.address, company: '' };
+const FIELD_WIDTHS: Record<ImportField, number> = {
+  name: 28,
+  kind: 22,
+  taxCode: 18,
+  email: 28,
+  phone: 18,
+  address: 36,
+  company: 28,
+};
+
+function templateBook(
+  label: (field: ImportField) => string,
+  sample: {
+    sheet: string;
+    example: string;
+    email: string;
+    phone: string;
+    address: string;
+    fields?: readonly ImportField[];
+    kind?: string;
+    taxCode?: string;
+  },
+): Uint8Array {
+  const fields = sample.fields ?? IMPORT_FIELDS;
+  const row: Record<ImportField, string> = {
+    name: sample.example,
+    kind: sample.kind ?? '',
+    taxCode: sample.taxCode ?? '',
+    email: sample.email,
+    phone: sample.phone,
+    address: sample.address,
+    company: '',
+  };
+  const textColumns = [fields.indexOf('taxCode'), fields.indexOf('phone')].filter((idx) => idx >= 0);
   return writeWorkbook([
     {
       name: sample.sheet,
-      widths: [28, 22, 18, 28, 18, 36, 28],
+      widths: fields.map((f) => FIELD_WIDTHS[f]),
       headerRows: 1,
-      textColumns: [IMPORT_FIELDS.indexOf('taxCode'), IMPORT_FIELDS.indexOf('phone')],
-      rows: [IMPORT_FIELDS.map(label), IMPORT_FIELDS.map((f) => row[f])],
+      textColumns,
+      rows: [fields.map(label), fields.map((f) => row[f])],
     },
   ]);
 }
 
-// Back to the screen the import was opened from, People or Companies (#3650); the People list when the page was opened with no screen behind it (a link, a new tab).
-function BackLink({ slug, label }: { slug: string; label: string }) {
+// Back to the screen the import was opened from, People or Companies (#3650, #10659); falls back to the route's own list when opened directly.
+function BackLink({
+  slug,
+  label,
+  fallbackTo = '/$slug/contacts',
+}: {
+  slug: string;
+  label: string;
+  fallbackTo?: '/$slug/contacts' | '/$slug/companies';
+}) {
   const router = useRouter();
-  const cameFromApp = typeof window !== 'undefined' && ((window.history.state as { __TSR_index?: number } | null)?.__TSR_index ?? 0) > 0;
+  const cameFromApp = typeof window !== 'undefined' && ((window.history?.state as { __TSR_index?: number } | null)?.__TSR_index ?? 0) > 0;
   if (!cameFromApp) {
     return (
-      <Link to="/$slug/contacts" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
+      <Link to={fallbackTo} params={{ slug }} className={`text-link underline ${PHONE_TARGET}`} data-testid="import-back-link">
         {label}
       </Link>
     );
   }
   return (
-    <Button type="button" variant="link" className="h-auto p-0 max-md:min-h-11" onClick={() => router.history.back()}>
+    <Button type="button" variant="link" className="h-auto p-0 max-md:min-h-11" data-testid="import-back-link" onClick={() => router.history.back()}>
       {label}
     </Button>
   );
 }
 
 export interface ContactImportPreviewProps {
+  mode?: 'people' | 'companies';
   staged: ImportPreview;
   rows: ImportPreview['rows'];
   outcome: ImportOutcome | 'all';
@@ -120,6 +175,7 @@ export interface ContactImportPreviewProps {
 }
 
 export function ContactImportPreview({
+  mode = 'people',
   staged,
   rows,
   outcome,
@@ -146,6 +202,7 @@ export function ContactImportPreview({
   onAcceptAll,
 }: ContactImportPreviewProps) {
   const t = useTranslations('contactImport');
+  const isCompanies = mode === 'companies';
   const counts = staged.batch;
   const reasonText = (reason: ImportReason | null) => (reason ? t(`reason.${reason}`) : '');
   // What the preview promises about a row's company: only a new row is imported by default, a duplicate takes a company only when the person chooses to
@@ -188,13 +245,21 @@ export function ContactImportPreview({
   const notLookedUpCount = lookupItems.filter((item) => item.status === 'not_looked_up').length;
   const stopReason = taxLookupState.data?.stopReason ?? null;
 
-  const head = showTaxLookupColumn
-    ? [t('preview.row'), t('field.name'), t('field.company'), t('field.taxCode'), t('field.address'), t('field.email'), t('field.phone'), t('preview.result'), t('preview.taxLookup.column')]
-    : [t('preview.row'), t('field.name'), t('field.company'), t('field.taxCode'), t('field.email'), t('field.phone'), t('preview.result')];
+  const head = [
+    t('preview.row'),
+    t('field.name'),
+    ...(isCompanies ? [] : [t('field.company')]),
+    t('field.taxCode'),
+    ...(showTaxLookupColumn ? [t('field.address')] : []),
+    t('field.email'),
+    t('field.phone'),
+    t('preview.result'),
+    ...(showTaxLookupColumn ? [t('preview.taxLookup.column')] : []),
+  ];
 
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">{t('preview.hint')}</p>
+      <p className="text-sm text-muted-foreground">{isCompanies ? t('companies.previewHint') : t('preview.hint')}</p>
       <ul className="flex flex-wrap gap-2 text-sm" aria-label={t('preview.counts')}>
         <li><Badge variant="success">{t('preview.new', { count: String(counts.newRows) })}</Badge></li>
         <li><Badge variant="outline">{t('preview.duplicate', { count: String(counts.duplicateRows) })}</Badge></li>
@@ -290,14 +355,16 @@ export function ContactImportPreview({
                 {r.name}
                 <p className="text-xs text-muted-foreground">{t(`preview.kindOf.${r.kind}`)}</p>
               </TableCell>
-              <TableCell data-label={t('field.company')} className="text-sm" data-testid="import-company">
-                {r.company && (
-                  <>
-                    {r.company.name}
-                    {companyText(r) && <p className="text-xs text-muted-foreground">{companyText(r)}</p>}
-                  </>
-                )}
-              </TableCell>
+              {!isCompanies && (
+                <TableCell data-label={t('field.company')} className="text-sm" data-testid="import-company">
+                  {r.company && (
+                    <>
+                      {r.company.name}
+                      {companyText(r) && <p className="text-xs text-muted-foreground">{companyText(r)}</p>}
+                    </>
+                  )}
+                </TableCell>
+              )}
               <TableCell data-label={t('field.taxCode')} className="text-sm">{r.taxCode}</TableCell>
               {showTaxLookupColumn && (
                 <TableCell data-label={t('field.address')} className="text-sm">{r.address}</TableCell>
@@ -373,16 +440,16 @@ export function ContactImportPreview({
       )}
       {counts.duplicateRows > 0 && (
         <fieldset className="space-y-1 text-sm">
-          <legend className="font-medium">{t('preview.duplicates')}</legend>
+          <legend className="font-medium">{isCompanies ? t('companies.duplicates') : t('preview.duplicates')}</legend>
           {(['skip', 'fill_empty'] as const).map((choice) => (
             <label key={choice} className="flex items-center gap-2 max-md:min-h-11">
               <input type="radio" name="on-duplicate" checked={onDuplicate === choice} onChange={() => onDuplicateChange(choice)} />
-              {t(`choice.${choice}`)}
+              {isCompanies ? t(choice === 'skip' ? 'companies.choiceSkip' : 'companies.choiceFillEmpty') : t(`choice.${choice}`)}
             </label>
           ))}
         </fieldset>
       )}
-      {counts.newCompanies > 0 && (
+      {!isCompanies && counts.newCompanies > 0 && (
         <label className="flex items-start gap-2 text-sm max-md:min-h-11">
           <Checkbox className="mt-1" checked={createCompanies} onCheckedChange={(checked) => onCreateCompaniesChange(checked === true)} />
           <span>
@@ -410,7 +477,7 @@ export function ContactImportPreview({
           loading={commitPending}
           onClick={onCommit}
         >
-          {t('preview.import', { count: String(counts.newRows) })}
+          {isCompanies ? t('companies.importButton', { count: String(counts.newRows) }) : t('preview.import', { count: String(counts.newRows) })}
         </Button>
         <Button type="button" variant="ghost" className="max-md:min-h-11" loading={cancelPending} onClick={onCancel}>
           {t('cancel')}
@@ -420,12 +487,16 @@ export function ContactImportPreview({
   );
 }
 
-export function ContactImportPage() {
+export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'companies' }) {
   const t = useTranslations('contactImport');
+  const isCompanies = mode === 'companies';
+  const backTo = isCompanies ? ('/$slug/companies' as const) : ('/$slug/contacts' as const);
+  const availableFields: readonly ImportField[] = isCompanies ? COMPANY_IMPORT_FIELDS : IMPORT_FIELDS;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const deploymentTaxLookup = getConfig().partyTaxLookup === true;
   const input = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<Step>('choose');
+  const [dragging, setDragging] = useState(false);
   const [filename, setFilename] = useState('');
   const [csv, setCsv] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<(ImportField | null)[]>([]);
@@ -616,7 +687,7 @@ export function ContactImportPage() {
     if (parsed.rows.length > IMPORT_MAX_ROWS) return setReadError(t('errors.tooMany', { max: String(IMPORT_MAX_ROWS) }));
     setFilename(file.name);
     setCsv(parsed);
-    setMapping(guessMapping(parsed.header));
+    setMapping(guessMapping(parsed.header, { mode }));
     setStep('map');
   };
   const nameMapped = mapping.includes('name');
@@ -627,11 +698,11 @@ export function ContactImportPage() {
   const newCompanyNames = [...new Set(rows.flatMap((r) => (r.outcome === 'new' && r.kind === 'person' && r.company?.state === 'new' ? [r.company.name] : [])))].slice(0, 5);
 
   return (
-    <>
+    <div data-testid={isCompanies ? 'company-import-page' : 'contact-import-page'}>
       <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        actions={<BackLink slug={slug} label={t('back')} />}
+        title={isCompanies ? t('companies.title') : t('title')}
+        subtitle={isCompanies ? t('companies.subtitle') : t('subtitle')}
+        actions={<BackLink slug={slug} fallbackTo={backTo} label={t('back')} />}
       />
       <ol className="mb-4 flex flex-wrap gap-2 text-sm" aria-label={t('steps.label')}>
         {(['choose', 'map', 'preview', 'done'] as const).map((s, i) => (
@@ -642,14 +713,84 @@ export function ContactImportPage() {
       </ol>
 
       {step === 'choose' && (
-        <div className="space-y-3 rounded-lg border border-border p-4">
-          <p className="text-sm text-muted-foreground">{t('choose.hint', { max: String(IMPORT_MAX_ROWS) })}</p>
+        <div
+          data-testid="contact-import-dropzone"
+          onDragOver={(e: DragEvent<HTMLDivElement>) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e: DragEvent<HTMLDivElement>) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={(e: DragEvent<HTMLDivElement>) => {
+            e.preventDefault();
+            setDragging(false);
+            void choose(e.dataTransfer.files?.[0]);
+          }}
+          className={cn(
+            'space-y-3 rounded-xl border-2 border-dashed p-5 transition-colors',
+            dragging ? 'border-primary bg-primary/5' : 'border-border bg-muted/20',
+          )}
+        >
+          <p className="text-sm font-medium text-foreground">{t('choose.dropPrompt')}</p>
+          <p className="text-sm text-muted-foreground">
+            {isCompanies ? t('companies.chooseHint', { max: String(IMPORT_MAX_ROWS) }) : t('choose.hint', { max: String(IMPORT_MAX_ROWS) })}
+          </p>
           <Field label={t('choose.file')}>
-            {(c) => <input {...c} ref={input} type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="block w-full text-sm text-muted-foreground file:mr-3 file:min-h-9 file:cursor-pointer file:rounded-lg file:border file:border-input file:bg-background file:px-3 file:text-sm file:font-medium file:text-foreground hover:file:bg-muted" onChange={(e) => void choose(e.target.files?.[0])} />}
+            {(c) => (
+              <input
+                {...c}
+                ref={input}
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                className="block w-full min-w-0 max-w-full text-sm text-muted-foreground file:mr-3 file:min-h-11 md:file:min-h-9 file:cursor-pointer file:rounded-lg file:border file:border-input file:bg-background file:px-3 file:text-sm file:font-medium file:text-foreground hover:file:bg-muted"
+                onChange={(e) => void choose(e.target.files?.[0])}
+              />
+            )}
           </Field>
-          <Button type="button" variant="outline" size="sm" onClick={() => download(t('templateFile'), templateBook((f) => t(`field.${f}`), { sheet: t('templateSheet'), example: t('choose.example'), email: t('templateEmail'), phone: t('templatePhone'), address: t('templateAddress') }).slice(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}>
-            {t('choose.template')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {isCompanies && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                data-testid="company-import-sample-csv"
+                onClick={() => download(COMPANY_SAMPLE_FILENAME, buildCompanySampleCsv())}
+              >
+                {t('companies.templateCsv')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              data-testid={isCompanies ? 'company-import-sample-xlsx' : 'contact-import-sample-xlsx'}
+              onClick={() =>
+                download(
+                  isCompanies ? t('companies.templateFile') : t('templateFile'),
+                  templateBook((f) => t(`field.${f}`), {
+                    sheet: isCompanies ? t('companies.templateSheet') : t('templateSheet'),
+                    example: isCompanies ? t('companies.example') : t('choose.example'),
+                    email: t('templateEmail'),
+                    phone: t('templatePhone'),
+                    address: t('templateAddress'),
+                    ...(isCompanies
+                      ? {
+                          fields: COMPANY_IMPORT_FIELDS,
+                          kind: t('companies.templateKind'),
+                          taxCode: t('companies.templateTaxCode'),
+                        }
+                      : {}),
+                  }).slice(),
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                )
+              }
+            >
+              {isCompanies ? t('companies.templateXlsx') : t('choose.template')}
+            </Button>
+          </div>
           {readError && <ErrorText>{readError}</ErrorText>}
         </div>
       )}
@@ -669,7 +810,7 @@ export function ContactImportPage() {
                     onChange={(e) => setMapping((m) => m.map((x, j) => (j === i ? ((e.target.value || null) as ImportField | null) : x === e.target.value ? null : x)))}
                   >
                     <option value="">{t('map.skip')}</option>
-                    {IMPORT_FIELDS.map((f) => (
+                    {availableFields.map((f) => (
                       <option key={f} value={f}>
                         {t(`field.${f}`)}
                       </option>
@@ -683,7 +824,18 @@ export function ContactImportPage() {
           {!nameMapped && <ErrorText>{t('map.nameRequired')}</ErrorText>}
           {stage.error && <ErrorText>{errorMessage(stage.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" className="max-md:min-h-11" disabled={!nameMapped} loading={stage.isPending} onClick={() => stage.mutate({ filename, rows: mappedRows(csv.rows, mapping, csv.numeric) })}>
+            <Button
+              type="button"
+              className="max-md:min-h-11"
+              disabled={!nameMapped}
+              loading={stage.isPending}
+              onClick={() =>
+                stage.mutate({
+                  filename,
+                  rows: mappedRows(csv.rows, mapping, csv.numeric, isCompanies ? { defaultKind: 'organization' } : undefined),
+                })
+              }
+            >
               {t('map.next')}
             </Button>
             <Button type="button" variant="ghost" className="max-md:min-h-11" disabled={stage.isPending} onClick={reset}>
@@ -695,6 +847,7 @@ export function ContactImportPage() {
 
       {step === 'preview' && staged && counts && (
         <ContactImportPreview
+          mode={mode}
           staged={staged}
           rows={rows}
           outcome={outcome}
@@ -736,15 +889,20 @@ export function ContactImportPage() {
           {done.batch.status === 'committed' ? (
             <>
               <p className="text-sm font-medium" role="status">
-                {t('done.result', { created: String(done.batch.createdRows), updated: String(done.batch.updatedRows), skipped: String(done.skipped.length) })}
-                {(done.batch.linkedRows > 0 || done.batch.createdCompanies > 0) && ` ${t('done.companies', { linked: String(done.batch.linkedRows), made: String(done.batch.createdCompanies) })}`}
+                {isCompanies
+                  ? t('companies.doneResult', { created: String(done.batch.createdRows), updated: String(done.batch.updatedRows), skipped: String(done.skipped.length) })
+                  : t('done.result', { created: String(done.batch.createdRows), updated: String(done.batch.updatedRows), skipped: String(done.skipped.length) })}
+                {!isCompanies &&
+                  (done.batch.linkedRows > 0 || done.batch.createdCompanies > 0) &&
+                  ` ${t('done.companies', { linked: String(done.batch.linkedRows), made: String(done.batch.createdCompanies) })}`}
               </p>
               {done.skipped.length > 0 && (
                 <Button
                   variant="outline"
+                  className={PHONE_TARGET}
                   onClick={() =>
                     download(
-                      `${filename.replace(/\.csv$/i, '')}-${t('rejectsFile')}.csv`,
+                      `${filename.replace(/\.(?:csv|xlsx|tsv|txt)$/i, '')}-${t('rejectsFile')}.csv`,
                       rejectsCsv(
                         csv.header,
                         done.skipped.map((s) => csv.rows[s.rowNo - 1] ?? []),
@@ -761,14 +919,25 @@ export function ContactImportPage() {
           ) : (
             <ErrorText>{t('done.expired')}</ErrorText>
           )}
-          <div className="flex gap-3 text-sm">
-            <BackLink slug={slug} label={t('done.toContacts')} />
-            <Button variant="ghost" size="sm" onClick={reset}>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            {isCompanies ? (
+              <Link to="/$slug/companies" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`} data-testid="import-done-back">
+                {t('companies.toCompanies')}
+              </Link>
+            ) : (
+              <BackLink slug={slug} fallbackTo={backTo} label={t('done.toContacts')} />
+            )}
+            <Button variant="ghost" size="sm" className={PHONE_TARGET} onClick={reset}>
               {t('done.again')}
             </Button>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
+}
+
+// Dedicated Companies CSV/XLSX import route (/$slug/companies/import, #10659).
+export function CompanyImportPage() {
+  return <ContactImportPage mode="companies" />;
 }

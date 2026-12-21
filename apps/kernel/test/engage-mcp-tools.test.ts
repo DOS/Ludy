@@ -34,6 +34,7 @@ const ENGAGE: Record<string, string> = {
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
   ludy_zns_status: 'crm.mcp.zns_status',
+  ludy_whatsapp_template_status: 'crm.mcp.whatsapp_template_status',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
   ludy_projects_roadmap_demand_summary: 'projects.mcp.roadmap_demand_summary',
   ludy_projects_triage_summary: 'projects.mcp.triage_summary',

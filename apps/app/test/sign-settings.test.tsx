@@ -170,6 +170,10 @@ describe('/sign/settings UI (#3554)', () => {
     expect(html).toContain('id="ca-misa_wesign-client-key"');
     expect(html).toContain('id="ca-misa_wesign-username"');
     expect(html).toContain('id="ca-misa_wesign-password"');
+    expect(html).toContain('placeholder="https://developer.misa.vn/apis"');
+    expect(html).toContain('id="ca-misa_wesign-endpoint-hint"');
+    expect(html).toContain('Client ID');
+    expect(html).toContain('Client Secret');
     assertPairedLabels(html);
 
     const baseForm: LiveProviderFormState = {
@@ -211,6 +215,18 @@ describe('/sign/settings UI (#3554)', () => {
       password: 'pw-01',
       taxCode: '0101234567',
       userId: 'uid-01',
+    });
+    expect(
+      buildLiveCredentials('misa_wesign', { ...baseForm, baseUrl: 'https://developer.misa.vn/apis' }),
+    ).toEqual({
+      provider: 'misa_wesign',
+      clientId: 'cid-01',
+      clientKey: 'ckey-01',
+      username: 'user-01',
+      password: 'pw-01',
+      taxCode: '0101234567',
+      userId: 'uid-01',
+      baseUrl: 'https://developer.misa.vn/apis',
     });
   });
 

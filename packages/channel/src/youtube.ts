@@ -45,6 +45,7 @@ import type {
   RetrySafety,
 } from './index.ts';
 import { coverImageType, videoCoverOf } from './cover.ts';
+import { closeMediaStream, collectBoundedStream, fixedMediaChunks, type MediaStream } from './media-stream.ts';
 import { commentResult, editResult, removeResult } from './comment.ts';
 import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { holdsLink } from './text.ts';
@@ -84,12 +85,17 @@ const PRIVACY = ['public', 'unlisted', 'private'] as const;
 // YouTube's own limits on a video's metadata.
 const TITLE_MAX = 100;
 const DESCRIPTION_MAX = 5000;
-// The PUT of a video of up to 100 MB; the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
+// Chunk size for streamed YouTube resumable uploads (#414): 8 MiB (a multiple of 256 KiB as required by Google's
+// Resumable Upload protocol), keeping worker RAM bounded while uploading videos up to 500 MB.
+const YOUTUBE_RESUMABLE_CHUNK = 8 * 1024 * 1024;
+
+// The PUT of a video (or resumable chunk); the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
 const UPLOAD_TIMEOUT_MS = 300_000;
 
 export interface GoogleAppConfig {
-  clientId: string;
-  clientSecret: string;
+  clientId?: string | undefined;
+  clientSecret?: string | undefined;
+  hubBacked?: boolean | undefined;
 }
 
 export class YouTubeError extends Error {
@@ -112,10 +118,12 @@ export interface YouTubeSecret {
   refreshToken: string;
 }
 
-export function youtubeSecretOf(secret: string): YouTubeSecret | null {
+export function youtubeSecretOf(secret: string, allowAccessToken = false): YouTubeSecret | null {
   try {
     const s = JSON.parse(secret) as Partial<YouTubeSecret>;
-    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken ? { accessToken: s.accessToken, refreshToken: s.refreshToken } : null;
+    if (typeof s.accessToken !== 'string' || !s.accessToken) return null;
+    if (typeof s.refreshToken === 'string' && s.refreshToken) return { accessToken: s.accessToken, refreshToken: s.refreshToken };
+    return allowAccessToken ? { accessToken: s.accessToken, refreshToken: '' } : null;
   } catch {
     return null;
   }
@@ -128,22 +136,30 @@ interface TokenAnswer {
   scope?: unknown;
 }
 
-class GoogleClient {
+export class GoogleClient {
   private readonly fetch: Fetch;
   private readonly app: GoogleAppConfig;
 
   constructor(app: GoogleAppConfig, fetchImpl?: Fetch) {
-    if (!/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(app.clientId)) throw new Error('invalid Google client id');
-    if (!app.clientSecret) throw new Error('missing Google client secret');
+    if (!app.hubBacked) {
+      if (!app.clientId || !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(app.clientId)) {
+        throw new Error('invalid Google client id');
+      }
+      if (!app.clientSecret) throw new Error('missing Google client secret');
+    }
     this.app = app;
     this.fetch = allowlistedFetch(YOUTUBE_HOSTS, fetchImpl);
   }
 
   get clientId(): string {
+    if (!this.app.clientId) throw new Error('missing Google client id');
     return this.app.clientId;
   }
 
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) {
+      throw new Error('missing Google OAuth client credentials');
+    }
     const response = await this.fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -170,6 +186,39 @@ class GoogleClient {
     if (!response.ok) throw new YouTubeError(response.status, json);
     return { body: json as T | null, location: response.headers.get('location') };
   }
+
+  // Uploads one chunk of a YouTube resumable upload session (#414). Intermediate chunks return HTTP 308 (Resume
+  // Incomplete); the final chunk returns 200/201 with the video resource JSON.
+  async putChunk<T>(
+    url: string,
+    token: string,
+    chunk: Uint8Array,
+    start: number,
+    total: number,
+    type: string,
+    timeoutMs: number,
+  ): Promise<{ complete: boolean; body: T | null }> {
+    const end = start + chunk.byteLength - 1;
+    const response = await this.fetch(url, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        'content-type': type,
+        'content-length': String(chunk.byteLength),
+        'content-range': `bytes ${start}-${end}/${total}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: new Blob([new Uint8Array(chunk)], { type }),
+    });
+    if (response.status === 308) {
+      await response.body?.cancel().catch(() => undefined);
+      return { complete: false, body: null };
+    }
+    const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!response.ok) throw new YouTubeError(response.status, json);
+    return { complete: true, body: json as T | null };
+  }
 }
 
 const expiryOf = (a: TokenAnswer, now = Date.now()) => {
@@ -191,13 +240,25 @@ interface ChannelList {
   items?: { id?: unknown; snippet?: { title?: unknown; customUrl?: unknown }; contentDetails?: { relatedPlaylists?: { uploads?: unknown } } }[];
 }
 
+/** Discovers the authenticated user's primary YouTube channel id and display title. */
+export async function discoverYouTubeChannel(client: GoogleClient, token: string): Promise<{ id: string; displayName: string }> {
+  const channels = await client.call<ChannelList>('GET', `${API}/channels?part=snippet&mine=true`, token).catch((error: unknown) => {
+    throw connectorError(error);
+  });
+  const channel = channels.body?.items?.[0];
+  const id = typeof channel?.id === 'string' ? channel.id : '';
+  if (!CHANNEL_ID.test(id)) throw new ConnectorError('denied', 'This Google account has no YouTube channel', 'NO_CHANNEL');
+  const title = typeof channel?.snippet?.title === 'string' && channel.snippet.title.trim() ? channel.snippet.title.trim() : `YouTube ${id}`;
+  return { id, displayName: title.slice(0, 200) };
+}
+
 export class YouTubeConnector implements OAuthConnector {
   readonly provider = 'youtube' as const;
   readonly pkce = true;
   private readonly client: GoogleClient;
 
   constructor(app: GoogleAppConfig, fetchImpl?: Fetch) {
-    this.client = new GoogleClient(app, fetchImpl);
+    this.client = new GoogleClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   authorizeUrl(input: AuthorizeInput): string {
@@ -229,15 +290,9 @@ export class YouTubeConnector implements OAuthConnector {
     const granted = typeof answer.scope === 'string' ? answer.scope.split(' ').filter(Boolean) : [];
     // Both: upload posts, readonly finds the channel and reconciles an unclear upload.
     if (!YOUTUBE_SCOPES.every((s) => granted.includes(s))) throw new ConnectorError('denied', 'Google did not grant the YouTube permissions Ludy needs', 'MISSING_PERMISSION');
-    const channels = await this.client.call<ChannelList>('GET', `${API}/channels?part=snippet&mine=true`, answer.access_token).catch((error: unknown) => {
-      throw connectorError(error);
-    });
-    const channel = channels.body?.items?.[0];
-    const id = typeof channel?.id === 'string' ? channel.id : '';
-    if (!CHANNEL_ID.test(id)) throw new ConnectorError('denied', 'This Google account has no YouTube channel', 'NO_CHANNEL');
-    const title = typeof channel?.snippet?.title === 'string' && channel.snippet.title.trim() ? channel.snippet.title.trim() : `YouTube ${id}`;
+    const { id, displayName } = await discoverYouTubeChannel(this.client, answer.access_token);
     const secret: YouTubeSecret = { accessToken: answer.access_token, refreshToken: answer.refresh_token };
-    return [{ provider: 'youtube', externalAccountId: id, displayName: title.slice(0, 200), scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
+    return [{ provider: 'youtube', externalAccountId: id, displayName, scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
   }
 }
 
@@ -248,7 +303,7 @@ export class YouTubeRefresher implements Refresher {
   private readonly client: GoogleClient;
 
   constructor(app: GoogleAppConfig, fetchImpl?: Fetch) {
-    this.client = new GoogleClient(app, fetchImpl);
+    this.client = new GoogleClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string }> {
@@ -371,8 +426,10 @@ export class YouTubePublisher implements Publisher {
   // The comments on the channel's own videos, in the conversation core (#3134).
   readonly conversations: YouTubeConversations;
   private readonly client: GoogleClient;
+  private readonly allowAccessToken: boolean;
 
   constructor(app: GoogleAppConfig, fetchImpl?: Fetch, now: () => Date = () => new Date()) {
+    this.allowAccessToken = app.hubBacked === true;
     this.client = new GoogleClient(app, fetchImpl);
     this.conversations = new YouTubeConversations({
       call: async (method, url, token, options) => {
@@ -380,14 +437,14 @@ export class YouTubePublisher implements Publisher {
         return { body: answer.body as never };
       },
       refusal: (error) => (error instanceof YouTubeError ? { status: error.status, reason: error.reason } : null),
-      token: (secret) => youtubeSecretOf(secret)?.accessToken ?? null,
+      token: (secret) => youtubeSecretOf(secret, this.allowAccessToken)?.accessToken ?? null,
       quotaResetAt: () => youtubeQuotaResetAt(now().getTime()),
       now,
     });
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     const video = input.content.media[0];
     if (!video || !video.mime.startsWith('video/') || input.content.media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
@@ -397,12 +454,23 @@ export class YouTubePublisher implements Publisher {
     // a frame. The image is read before anything is sent, like the video.
     const cover = videoCoverOf(input.settings);
     if (cover && !('fileId' in cover)) return { kind: 'rejected', error: 'bad_request', code: 'COVER_NOT_SUPPORTED' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     let thumbnail: Uint8Array | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        const opened = await input.openMedia(video.fileId);
+        if (opened.size <= YOUTUBE_RESUMABLE_CHUNK) {
+          bytes = await collectBoundedStream(opened.chunks, opened.size, YOUTUBE_RESUMABLE_CHUNK);
+        } else {
+          stream = opened;
+        }
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
       if (cover) thumbnail = await input.readMedia(cover.fileId);
     } catch {
+      await closeMediaStream(stream);
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
     const privacy = PRIVACY.find((p) => p === input.settings.privacy) ?? 'public';
@@ -422,19 +490,52 @@ export class YouTubePublisher implements Publisher {
     let session: string;
     try {
       const opened = await this.client.call('POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', s.accessToken, { json: metadata });
-      if (!opened.location) return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_SESSION' };
+      if (!opened.location) {
+        await closeMediaStream(stream);
+        return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_SESSION' };
+      }
       session = opened.location;
     } catch (error) {
+      await closeMediaStream(stream);
       return beforeUpload(publishResult(error));
     }
     try {
-      const uploaded = await this.client.call<{ id?: unknown }>('PUT', session, s.accessToken, { bytes: { data: bytes, type: video.mime }, timeoutMs: UPLOAD_TIMEOUT_MS });
-      const id = typeof uploaded.body?.id === 'string' ? uploaded.body.id : '';
+      let uploadedBody: { id?: unknown } | null = null;
+      if (stream) {
+        let offset = 0;
+        const chunkIter = fixedMediaChunks(stream.chunks, YOUTUBE_RESUMABLE_CHUNK);
+        try {
+          for (;;) {
+            const next = await chunkIter.next();
+            if (next.done) break;
+            const chunk = next.value;
+            const step = await this.client.putChunk<{ id?: unknown }>(session, s.accessToken, chunk, offset, stream.size, video.mime, UPLOAD_TIMEOUT_MS);
+            offset += chunk.byteLength;
+            if (step.complete) {
+              uploadedBody = step.body;
+              // Drain to EOF on exact chunk-size multiples so openVerified's trailing sha256 check completes.
+              const tail = await chunkIter.next();
+              if (!tail.done || offset !== stream.size) {
+                return { kind: 'unknown', code: 'UPLOAD_SIZE_MISMATCH' };
+              }
+              break;
+            }
+          }
+        } finally {
+          await chunkIter.return(undefined).catch(() => undefined);
+        }
+      } else {
+        const uploaded = await this.client.call<{ id?: unknown }>('PUT', session, s.accessToken, { bytes: { data: bytes as Uint8Array, type: video.mime }, timeoutMs: UPLOAD_TIMEOUT_MS });
+        uploadedBody = uploaded.body;
+      }
+      const id = typeof uploadedBody?.id === 'string' ? uploadedBody.id : '';
       if (!VIDEO_ID.test(id)) return { kind: 'unknown', code: 'NO_VIDEO_ID' };
       if (thumbnail) await this.setThumbnail(id, s.accessToken, thumbnail);
       return { kind: 'accepted', externalId: id, url: `https://www.youtube.com/watch?v=${id}` };
     } catch (error) {
       return publishResult(error);
+    } finally {
+      await closeMediaStream(stream);
     }
   }
 
@@ -443,7 +544,7 @@ export class YouTubePublisher implements Publisher {
   // A top-level comment on the channel's own video. A grant without the comment scope is told apart, so the post page
   // can say to reconnect; a video with comments turned off (made for kids, or by its settings) is refused as such.
   async comment(input: CommentInput): Promise<CommentResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!CHANNEL_ID.test(input.externalAccountId) || !VIDEO_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     const thread = { snippet: { channelId: input.externalAccountId, videoId: input.externalId, topLevelComment: { snippet: { textOriginal: input.text } } } };
@@ -465,7 +566,7 @@ export class YouTubePublisher implements Publisher {
   // scope is told apart (RECONNECT_FOR_PLAYLISTS), and a playlist that is gone (deleted since the post was written)
   // answers 404 playlistNotFound: PLAYLIST_NOT_FOUND, for the post page to say so. Nothing here touches the video.
   async playlist(input: PlaylistInput): Promise<CommentResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!VIDEO_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     if (!YOUTUBE_PLAYLIST_ID.test(input.playlistId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_PLAYLIST_ID' };
@@ -493,7 +594,7 @@ export class YouTubePublisher implements Publisher {
   // without the scope (a channel connected before #791, or one that unticked it) is told apart (RECONNECT_FOR_REMOVE),
   // so the post page says to reconnect; a quota refusal waits; any other 403 is YouTube refusing the delete.
   async remove(input: RemoveInput): Promise<RemoveResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!VIDEO_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     try {
@@ -519,7 +620,7 @@ export class YouTubePublisher implements Publisher {
   // YouTube's 403.
   // A video YouTube no longer has is POST_NOT_FOUND; a quota refusal waits for a person, as nothing asks again by itself.
   async edit(input: EditInput): Promise<EditResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!VIDEO_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     if (input.scopes && !input.scopes.includes(YOUTUBE_COMMENT_SCOPE)) return { kind: 'rejected', error: 'permission', code: RECONNECT_FOR_EDIT };
@@ -568,7 +669,7 @@ export class YouTubePublisher implements Publisher {
   // timeout, and none is asked once the worker's deadline (signal) has passed. not_found: the account has no channel any
   // more; null: Google did not answer in time, or the project's quota is spent (try again later).
   async playlists(input: { secret: string; signal?: AbortSignal | undefined }): Promise<{ playlists: { id: string; title: string }[] } | { refused: 'token_expired' | 'permission' | 'not_found' } | null> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     const list = new OptionList();
     const seen = new Set<string>();
@@ -602,7 +703,7 @@ export class YouTubePublisher implements Publisher {
   // The composer's list of the channel's playlists (#1030, #1131), read by the worker with the channel's token. The
   // video's insert into each chosen playlist still refuses one that is gone (PLAYLIST_NOT_FOUND).
   async options(input: ChannelOptionsInput): Promise<ChannelOptionsResult> {
-    if (!youtubeSecretOf(input.secret)) return { refused: 'token_expired' };
+    if (!youtubeSecretOf(input.secret, this.allowAccessToken)) return { refused: 'token_expired' };
     if (input.kind !== 'youtube_playlist' || !CHANNEL_ID.test(input.externalAccountId)) return { refused: 'not_found' };
     const listed = await this.playlists({ secret: input.secret, signal: input.signal });
     if (listed === null || 'refused' in listed) return listed;
@@ -622,7 +723,7 @@ export class YouTubePublisher implements Publisher {
   // like count when the owner turned it off, and leaves it out then; a video that is gone answers no item.
   // The channel's subscribers (#645); a channel that hides the count reports none.
   async accountMetrics(input: AccountMetricsInput): Promise<AccountMetricsResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     try {
       const answer = await this.client.call<{ items?: { id?: unknown; statistics?: { subscriberCount?: unknown; hiddenSubscriberCount?: unknown } }[] }>(
@@ -643,7 +744,7 @@ export class YouTubePublisher implements Publisher {
   }
 
   async metrics(input: MetricsInput): Promise<MetricsResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!VIDEO_ID.test(input.externalId)) return { refused: 'gone' };
     try {
@@ -677,7 +778,7 @@ export class YouTubePublisher implements Publisher {
   // from when it was published (videoPublishedAt), and a private one (not out yet, or taken back) is left out. A page
   // after the first that fails ends the listing with what came before it.
   async listRecentPosts(input: RecentPostsInput): Promise<RecentPostsResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!CHANNEL_ID.test(input.externalAccountId)) return null;
     const since = recentSince(input.since);
@@ -738,7 +839,7 @@ export class YouTubePublisher implements Publisher {
 
   // The channel's latest uploads with the same title in the window.
   async reconcile(input: ReconcileInput): Promise<ReconcileResult> {
-    const s = youtubeSecretOf(input.secret);
+    const s = youtubeSecretOf(input.secret, this.allowAccessToken);
     const title = titleOf(input.content);
     const description = descriptionOf(input.content);
     if (!s || !title || !CHANNEL_ID.test(input.externalAccountId)) return { found: 'unknown' };

@@ -7,11 +7,11 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType } from '@ludy/kernel-contract';
+import type { EmailSequenceStepInput, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
-import { emailEngageProposalCommands } from '@ludy/mod-email';
+import { assertEmailSequenceProposalStepsValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -167,6 +167,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.whatsapp.template_send_approved',
+    tool: 'ludy_whatsapp_template_send',
+    title: 'Propose sending a WhatsApp Business outbound template notice',
+    description:
+      'Proposes sending ONE pre-approved WhatsApp Business outbound template notice (noticeType: booking_confirmation or booking_reminder with bookingId; order_confirmation or payment_receipt with orderId; optional idempotencyKey) using the organization\'s fixed server-owned template (never AI text). Check ludy_whatsapp_template_status first. Only propose when WhatsApp templates and that noticeType are enabled within the monthly VND spend cap and the customer has explicit proven PDPL opt-in consent (not revoked, not erased). Monthly VND spend cap and notice enablement are checked at proposal creation, at human approval, and right before delivery; PDPL consent and erasure are verified at human approval and right before delivery.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.order.shipment_create_approved',
     tool: 'ludy_order_shipment_create',
     title: 'Propose creating a GHN shipment from a sales order',
@@ -234,6 +243,33 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose inviting a chat contact to double opt-in for Email',
     description:
       'Proposes sending ONE double opt-in confirmation email to a contact (partyId) for a marketing topic (topicId from ludy_email_topics), optionally citing their inbound chat message (messageId). Uses basis double_opt_in ONLY: it never subscribes a contact directly. Once a person approves in Ludy, Ludy queues the confirmation email and the subscription stays pending until the customer clicks the confirmation link (suppressed addresses are never emailed).' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.sequence.create_approved',
+    tool: 'ludy_email_sequence_draft_propose',
+    title: 'Propose creating a draft Email drip sequence',
+    description:
+      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind/stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.sequence.pause_approved',
+    tool: 'ludy_email_sequence_pause',
+    title: 'Propose pausing an active Email sequence',
+    description:
+      'Proposes pausing ONE active Email drip sequence (id from ludy_email_sequences where status is "active") as a safety stop to halt pending automated step sends. Only pauses an active sequence; it NEVER resumes, activates, edits, or sends emails. A person must approve this proposal in Ludy, and pausing a sequence that is no longer active is refused at approval.' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.campaign.pause_approved',
+    tool: 'ludy_email_campaign_pause',
+    title: 'Propose pausing a scheduled or sending Email campaign',
+    description:
+      'Proposes pausing ONE scheduled or sending Email campaign (id from ludy_email_campaigns where status is "scheduled" or "sending") as a safety stop to halt remaining outbound sends. Only pauses a scheduled or sending campaign; it NEVER resumes, schedules, edits, or sends emails. A person must approve this proposal in Ludy, and pausing a campaign that is not scheduled or sending is refused at approval.' +
       HOW,
     module: 'email',
   },
@@ -328,24 +364,65 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
       // Not read only; it changes nothing by itself (a proposal waits), so it is not destructive; a second call is a second proposal, so not idempotent.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       read: async (args) => {
-        if (spec.command === 'crm.order.zns_notify_approved') {
-          const noticeType = args.noticeType as OrderZnsNoticeType;
-          const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
-          if (!znsStatus.configured) {
-            throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+        if (
+          (spec.command === 'crm.booking.zns_remind_approved' || spec.command === 'crm.order.zns_notify_approved') &&
+          typeof runtime.query === 'function'
+        ) {
+          const canRead = Boolean(actor.mcp?.scopes?.includes('ludy.read'));
+          const localizationPack = canRead
+            ? (await runtime.query<{ localizationPack?: string }>('kernel.mcp.about', {}, { actor, orgId })).localizationPack
+            : undefined;
+          if (spec.command === 'crm.order.zns_notify_approved' || (canRead && localizationPack === 'global')) {
+            const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
+            // Refuse ZNS proposals for global orgs without an active Zalo OA channel before surfacing VN-only setup prompts (#11197).
+            if (localizationPack === 'global' && !znsStatus.channelActive) {
+              throw new DomainError(
+                'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
+                409,
+                'Zalo ZNS không khả dụng cho tổ chức toàn cầu khi chưa có kết nối Zalo OA đang hoạt động',
+              );
+            }
+            if (spec.command === 'crm.order.zns_notify_approved') {
+              const noticeType = args.noticeType as OrderZnsNoticeType;
+              if (!znsStatus.configured) {
+                throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+              }
+              if (!znsStatus.channelActive) {
+                throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
+              }
+              const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
+              if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
+                throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
+              }
+              if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
+                throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
+                  monthKey: znsStatus.monthKey,
+                  spentVnd: znsStatus.spentVnd,
+                  monthlyCapVnd: znsStatus.monthlyCapVnd,
+                  unitCostVnd: unitCost,
+                });
+              }
+            }
           }
-          if (!znsStatus.channelActive) {
-            throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
+        }
+        if (spec.command === 'crm.whatsapp.template_send_approved' && typeof runtime.query === 'function') {
+          const noticeType = args.noticeType as WhatsAppTemplateNoticeType;
+          const waStatus = await runtime.query<McpWhatsAppTemplateStatus>('crm.mcp.whatsapp_template_status', {}, { actor, orgId });
+          if (!waStatus.configured || !waStatus.enabled) {
+            throw new DomainError('WHATSAPP_TEMPLATES_DISABLED', 409, 'Gửi mẫu WhatsApp Business đang tắt cho tổ chức');
           }
-          const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
-          if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
-            throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
+          if (waStatus.transportMode === 'live' && !waStatus.channelActive) {
+            throw new DomainError('WHATSAPP_CHANNEL_INACTIVE', 409, 'Kết nối WhatsApp Business của tổ chức hiện không hoạt động');
           }
-          if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
-            throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
-              monthKey: znsStatus.monthKey,
-              spentVnd: znsStatus.spentVnd,
-              monthlyCapVnd: znsStatus.monthlyCapVnd,
+          const unitCost = waStatus.noticeCostsVnd[noticeType];
+          if (!waStatus.enabledNoticeTypes.includes(noticeType) || !unitCost) {
+            throw new DomainError('WHATSAPP_TEMPLATE_DISABLED', 409, 'Loại mẫu thông báo WhatsApp này chưa được bật cho tổ chức');
+          }
+          if (money(waStatus.spentVnd).plus(money(unitCost)).greaterThan(money(waStatus.monthlyCapVnd))) {
+            throw new DomainError('WHATSAPP_MONTHLY_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu mẫu WhatsApp trong tháng; việc gửi tạm dừng cho đến tháng sau hoặc khi quản trị viên tăng hạn mức', {
+              monthKey: waStatus.monthKey,
+              spentVnd: waStatus.spentVnd,
+              monthlyCapVnd: waStatus.monthlyCapVnd,
               unitCostVnd: unitCost,
             });
           }
@@ -392,6 +469,9 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
               }
             }
           }
+        }
+        if (spec.command === 'email.sequence.create_approved') {
+          assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

@@ -3,24 +3,31 @@
 // Allows project writers to manage capability links, email OTP allowlists, per-task allowlists,
 // client-facing status updates (with optional Vy AI draft, explicit human publish), and tainted client feedback replies.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  PROJECT_PORTAL_BRAND_NAME_MAX,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
   PROJECT_PORTAL_EXPIRY_DAYS_MAX,
   PROJECT_PORTAL_EXPIRY_DAYS_MIN,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
+  PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX,
   PROJECT_PORTAL_LABEL_MAX,
   PROJECT_PORTAL_TASK_SUMMARY_MAX,
   PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
   vietnamToday,
+  type NotebookSummary,
+  type ProjectBillingMode,
   type ProjectPortalAiState,
+  type ProjectPortalCsatListResult,
+  type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalLinkItem,
   type ProjectPortalLinkListResult,
+  type ProjectPortalPaymentBankOptionsResult,
   type ProjectPortalTaskItem,
   type ProjectStatus,
   type ProjectTaskCard,
@@ -43,16 +50,54 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { notesInstalled } from './notes-panel.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
+import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
+import { ProjectPortalCsatPanel } from './projects/project-portal-csat-panel.tsx';
+import { ProjectPortalDocumentRequestsPanel } from './projects/project-portal-document-requests-panel.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { copyText } from '../lib/minutes-link.ts';
-import { parsePortalAllowedEmailsText, portalShareUrl } from '../lib/project-portal.ts';
+import {
+  PORTAL_BRAND_DEFAULT_ACCENT,
+  PORTAL_BRAND_LOGO_ACCEPT_TYPES,
+  PORTAL_BRAND_MIN_CONTRAST,
+  isPortalBrandAccentLowContrast,
+  isSafePortalBrandLogo,
+  normalizePortalBrandAccent,
+  parsePortalAllowedEmailsText,
+  portalBrandAccentContrast,
+  portalBrandAccentStyle,
+  portalShareUrl,
+  readPortalLogoFileAsDataUrl,
+} from '../lib/project-portal.ts';
+import {
+  capturePortalOrgEpochContext,
+  invalidateProjectPortalQueries,
+  isSamePortalOrgEpochContext,
+  type PortalOrgEpochContext,
+} from '../lib/project-portal-admin.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import { toast } from '../lib/toast.ts';
+
+export type AdminPortalFeedbackFilter = 'all' | 'unreplied' | 'changes_requested' | 'resolved';
+
+const ADMIN_FEEDBACK_FILTERS: readonly AdminPortalFeedbackFilter[] = [
+  'all',
+  'unreplied',
+  'changes_requested',
+  'resolved',
+];
+
+export interface PortalFeedbackReplyAssistSlotArgs {
+  feedback: ProjectPortalFeedbackItem;
+  portalLinkId: string;
+  projectId: string;
+  onInsertDraft: (draft: string) => void;
+}
 
 function linkStateVariant(state: ProjectPortalLinkItem['state']): 'default' | 'secondary' | 'destructive' {
   if (state === 'live') return 'default';
@@ -76,9 +121,18 @@ export function ProjectPortalPanelView({
   tasks,
   onRefresh,
   onOpenTask,
+  renderFeedbackReplyAssist,
   initialCreateOpen = false,
   initialCreateEmailError = null,
   initialAllowedEmailsError = null,
+  initialFeedbackFilter = 'all',
+  initialResolvingFeedbackId = null,
+  sharedNotebooks,
+  notesAvailable = false,
+  isOrgAdmin = false,
+  projectBillingMode = null,
+  paymentBankOptions,
+  initialCsatData,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
@@ -89,9 +143,18 @@ export function ProjectPortalPanelView({
   tasks: readonly ProjectTaskCard[];
   onRefresh?: () => void;
   onOpenTask?: ((taskId: string) => void) | undefined;
+  renderFeedbackReplyAssist?: ((args: PortalFeedbackReplyAssistSlotArgs) => ReactNode) | undefined;
   initialCreateOpen?: boolean | undefined;
   initialCreateEmailError?: string | null | undefined;
   initialAllowedEmailsError?: string | null | undefined;
+  initialFeedbackFilter?: AdminPortalFeedbackFilter | undefined;
+  initialResolvingFeedbackId?: string | null | undefined;
+  sharedNotebooks?: readonly NotebookSummary[] | undefined;
+  notesAvailable?: boolean | undefined;
+  isOrgAdmin?: boolean | undefined;
+  projectBillingMode?: ProjectBillingMode | null | undefined;
+  paymentBankOptions?: ProjectPortalPaymentBankOptionsResult | undefined;
+  initialCsatData?: ProjectPortalCsatListResult | undefined;
 }) {
   const t = useTranslations('projects.portal.admin');
   const tPublic = useTranslations('projects.portal.public');
@@ -109,11 +172,33 @@ export function ProjectPortalPanelView({
   const [newExpiryDays, setNewExpiryDays] = useState(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
   const [newShowDueDate, setNewShowDueDate] = useState(true);
   const [newAllowFeedback, setNewAllowFeedback] = useState(false);
+  const [newShowPaymentStrip, setNewShowPaymentStrip] = useState(false);
+  const [newPaymentBankAccountId, setNewPaymentBankAccountId] = useState('');
+  const [newShowRetainerStatement, setNewShowRetainerStatement] = useState(false);
+  const [newAllowHandoverCsat, setNewAllowHandoverCsat] = useState(false);
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
+  const [newWikiNotebookId, setNewWikiNotebookId] = useState('');
   const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
+  const [wikiNotebookDraft, setWikiNotebookDraft] = useState(
+    () => data?.links[0]?.wikiNotebookId ?? '',
+  );
+  const [paymentStripDraft, setPaymentStripDraft] = useState(
+    () => Boolean(data?.links[0]?.showPaymentStrip),
+  );
+  const [paymentBankDraft, setPaymentBankDraft] = useState(
+    () => data?.links[0]?.paymentBankAccountId ?? '',
+  );
 
   const [allowedEmailsDraft, setAllowedEmailsDraft] = useState('');
   const [allowedEmailsError, setAllowedEmailsError] = useState<string | null>(initialAllowedEmailsError);
+
+  const [brandNameOverride, setBrandNameOverride] = useState<string | undefined>(undefined);
+  const [brandAccentOverride, setBrandAccentOverride] = useState<string | undefined>(undefined);
+  const [brandLogoOverride, setBrandLogoOverride] = useState<string | null | undefined>(undefined);
+  const [brandHideFooterOverride, setBrandHideFooterOverride] = useState<boolean | undefined>(undefined);
+  const [brandLogoError, setBrandLogoError] = useState<string | null>(null);
+  const [brandLogoReading, setBrandLogoReading] = useState(false);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [tokenDialog, setTokenDialog] = useState<{ label: string; url: string; rotated: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -127,10 +212,12 @@ export function ProjectPortalPanelView({
   const [addTaskId, setAddTaskId] = useState('');
   const [addClientTitle, setAddClientTitle] = useState('');
   const [addClientSummary, setAddClientSummary] = useState('');
+  const [addApprovalRequired, setAddApprovalRequired] = useState(false);
 
   const [editingPortalTask, setEditingPortalTask] = useState<ProjectPortalTaskItem | null>(null);
   const [editClientTitle, setEditClientTitle] = useState('');
   const [editClientSummary, setEditClientSummary] = useState('');
+  const [editApprovalRequired, setEditApprovalRequired] = useState(false);
 
   const [editingUpdateId, setEditingUpdateId] = useState<string | null>(null);
   const [updateTitle, setUpdateTitle] = useState('');
@@ -138,7 +225,16 @@ export function ProjectPortalPanelView({
   const [updateAiAssisted, setUpdateAiAssisted] = useState(false);
   const [vyNoticeState, setVyNoticeState] = useState<Exclude<ProjectPortalAiState, 'used'> | null>(null);
 
+  const [feedbackFilter, setFeedbackFilter] = useState<AdminPortalFeedbackFilter>(initialFeedbackFilter);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [pendingReplyOverwrite, setPendingReplyOverwrite] = useState<{
+    feedbackId: string;
+    draftReply: string;
+  } | null>(null);
+  const [resolvingFeedbackId, setResolvingFeedbackId] = useState<string | null>(initialResolvingFeedbackId);
+  const [resolutionNoteDrafts, setResolutionNoteDrafts] = useState<Record<string, string>>({});
+  const [resolvingIds, setResolvingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [reopeningIds, setReopeningIds] = useState<ReadonlySet<string>>(() => new Set());
   const [sharingFeedbackIds, setSharingFeedbackIds] = useState<ReadonlySet<string>>(() => new Set());
   const [convertingFeedbackIds, setConvertingFeedbackIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -150,8 +246,16 @@ export function ProjectPortalPanelView({
     [links, selectedLinkId],
   );
   const canWrite = Boolean(data?.canWrite) && projectStatus !== 'archived';
+  const canManageProject = Boolean(data?.canManage) && projectStatus !== 'archived';
 
   const allowedEmailsKey = (activeLink?.allowedEmails ?? []).join('\n');
+  const brandSyncKey = `${activeLink?.brand?.name ?? ''}|${activeLink?.brand?.accent ?? ''}|${activeLink?.brand?.logo ?? ''}|${String(activeLink?.brand?.hideCrove ?? false)}`;
+
+  const brandNameDraft = brandNameOverride ?? activeLink?.brand?.name ?? '';
+  const brandAccentDraft = brandAccentOverride ?? activeLink?.brand?.accent ?? '';
+  const brandLogoDraft =
+    brandLogoOverride === undefined ? (activeLink?.brand?.logo ?? null) : brandLogoOverride;
+  const brandHideFooterDraft = brandHideFooterOverride ?? Boolean(activeLink?.brand?.hideCrove);
 
   useEffect(() => {
     setAllowedEmailsDraft(allowedEmailsKey);
@@ -159,31 +263,61 @@ export function ProjectPortalPanelView({
   }, [activeLink?.id, allowedEmailsKey]);
 
   useEffect(() => {
+    setWikiNotebookDraft(activeLink?.wikiNotebookId ?? '');
+  }, [activeLink?.id, activeLink?.wikiNotebookId]);
+
+  useEffect(() => {
+    setPaymentStripDraft(Boolean(activeLink?.showPaymentStrip));
+    setPaymentBankDraft(activeLink?.paymentBankAccountId ?? '');
+  }, [activeLink?.id, activeLink?.showPaymentStrip, activeLink?.paymentBankAccountId]);
+
+  useEffect(() => {
+    setBrandNameOverride(undefined);
+    setBrandAccentOverride(undefined);
+    setBrandLogoOverride(undefined);
+    setBrandHideFooterOverride(undefined);
+    setBrandLogoError(null);
+  }, [activeLink?.id, brandSyncKey]);
+
+  useEffect(() => {
     setEditingUpdateId(null);
     setUpdateTitle('');
     setUpdateBody('');
     setUpdateAiAssisted(false);
     setVyNoticeState(null);
+    setResolvingFeedbackId(initialResolvingFeedbackId);
+    setPendingReplyOverwrite(null);
   }, [activeLink?.id]);
 
-  const invalidate = () => {
-    void queryClient.invalidateQueries({
-      queryKey: orpc.projects.portal.linkList.queryOptions({ input: { projectId } }).queryKey,
-    });
-    onRefresh?.();
+  const invalidate = (ctx?: PortalOrgEpochContext) => {
+    const didInvalidate = invalidateProjectPortalQueries(
+      queryClient,
+      [orpc.projects.portal.linkList.queryOptions({ input: { projectId } }).queryKey],
+      ctx,
+    );
+    if (didInvalidate) {
+      onRefresh?.();
+    }
   };
 
   const createLink = useMutation(
     orpc.projects.portal.linkCreate.mutationOptions({
-      onSuccess: (res) => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setSelectedLinkId(res.link.id);
         setCreateOpen(false);
         setNewLabel('');
         setNewExpiryDays(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
         setNewShowDueDate(true);
         setNewAllowFeedback(false);
+        setNewShowPaymentStrip(false);
+        setNewPaymentBankAccountId('');
+        setNewShowRetainerStatement(false);
+        setNewAllowHandoverCsat(false);
         setNewAllowedEmailsText('');
+        setNewWikiNotebookId('');
         setCreateEmailError(null);
         setCopied(false);
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -194,17 +328,37 @@ export function ProjectPortalPanelView({
 
   const updateLink = useMutation(
     orpc.projects.portal.linkUpdate.mutationOptions({
-      onSuccess: () => {
-        invalidate();
-        toast(t('updatedToast'), 'success');
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
+        const isBrandingUpdate =
+          'brandName' in vars ||
+          'brandAccent' in vars ||
+          'brandLogo' in vars ||
+          'hideBrandFooter' in vars;
+        const isWikiGuideUpdate = 'wikiNotebookId' in vars;
+        const isPaymentUpdate = 'showPaymentStrip' in vars || 'paymentBankAccountId' in vars;
+        toast(
+          isBrandingUpdate
+            ? t('brandingSavedToast')
+            : isWikiGuideUpdate
+              ? t('wikiGuideUpdatedToast')
+              : isPaymentUpdate
+                ? t('paymentBankSavedToast')
+                : t('updatedToast'),
+          'success',
+        );
       },
     }),
   );
 
   const rotateLink = useMutation(
     orpc.projects.portal.linkRotate.mutationOptions({
-      onSuccess: (res) => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setRotateTarget(null);
         setCopied(false);
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -215,8 +369,10 @@ export function ProjectPortalPanelView({
 
   const revokeLink = useMutation(
     orpc.projects.portal.linkRevoke.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setRevokeTarget(null);
         toast(t('revokedToast'), 'success');
       },
@@ -225,11 +381,14 @@ export function ProjectPortalPanelView({
 
   const addTask = useMutation(
     orpc.projects.portal.taskAdd.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setAddTaskId('');
         setAddClientTitle('');
         setAddClientSummary('');
+        setAddApprovalRequired(false);
         toast(t('taskAddedToast'), 'success');
       },
     }),
@@ -237,8 +396,10 @@ export function ProjectPortalPanelView({
 
   const updateTask = useMutation(
     orpc.projects.portal.taskUpdate.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setEditingPortalTask(null);
         toast(t('taskUpdatedToast'), 'success');
       },
@@ -247,8 +408,10 @@ export function ProjectPortalPanelView({
 
   const removeTask = useMutation(
     orpc.projects.portal.taskRemove.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         toast(t('taskRemovedToast'), 'success');
       },
     }),
@@ -256,15 +419,19 @@ export function ProjectPortalPanelView({
 
   const reorderTasks = useMutation(
     orpc.projects.portal.taskReorder.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
       },
     }),
   );
 
   const draftUpdateWithVy = useMutation(
     orpc.projects.portal.updateDraftWithVy.mutationOptions({
-      onSuccess: (res) => {
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
         if (res.ai === 'used' && res.title && res.bodyMd) {
           setVyNoticeState(null);
           setUpdateTitle(res.title);
@@ -279,8 +446,10 @@ export function ProjectPortalPanelView({
 
   const saveUpdateDraft = useMutation(
     orpc.projects.portal.updateSaveDraft.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setEditingUpdateId(null);
         setUpdateTitle('');
         setUpdateBody('');
@@ -293,28 +462,33 @@ export function ProjectPortalPanelView({
 
   const publishUpdate = useMutation(
     orpc.projects.portal.updatePublish.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         toast(t('updatePublishedToast'), 'success');
       },
       // A draft edited since the list was opened is refused (PORTAL_UPDATE_STALE): load the new text so the next look is at what would be public.
-      onError: (error) => {
-        invalidate();
-        toast(errorMessage(error), 'error');
+      onError: (err, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
+        toast(errorMessage(err), 'error');
       },
     }),
   );
 
   const deleteUpdate = useMutation(
     orpc.projects.portal.updateDelete.mutationOptions({
-      onSuccess: (_res, vars) => {
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
         if (editingUpdateId === vars.updateId) {
           setEditingUpdateId(null);
           setUpdateTitle('');
           setUpdateBody('');
           setUpdateAiAssisted(false);
         }
-        invalidate();
+        invalidate(ctx);
         toast(t('updateDeletedToast'), 'success');
       },
     }),
@@ -322,18 +496,63 @@ export function ProjectPortalPanelView({
 
   const replyFeedback = useMutation(
     orpc.projects.portal.feedbackReply.mutationOptions({
-      onSuccess: (res) => {
-        invalidate();
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
         setReplyDrafts((prev) => ({ ...prev, [res.feedback.id]: res.feedback.replyBody ?? '' }));
         toast(t('feedbackReplySentToast'), 'success');
       },
     }),
   );
 
+  const resolveFeedback = useMutation(
+    orpc.projects.portal.feedback.resolve.mutationOptions({
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
+        if (resolvingFeedbackId === vars.feedbackId) {
+          setResolvingFeedbackId(null);
+        }
+        toast(t('feedbackResolvedToast'), 'success');
+      },
+      onSettled: (_data, _err, vars) => {
+        setResolvingIds((prev) => {
+          if (!prev.has(vars.feedbackId)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.feedbackId);
+          return next;
+        });
+      },
+    }),
+  );
+
+  const reopenFeedback = useMutation(
+    orpc.projects.portal.feedback.reopen.mutationOptions({
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (_res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidate(ctx);
+        toast(t('feedbackReopenedToast'), 'success');
+      },
+      onSettled: (_data, _err, vars) => {
+        setReopeningIds((prev) => {
+          if (!prev.has(vars.feedbackId)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.feedbackId);
+          return next;
+        });
+      },
+    }),
+  );
+
   const shareFeedbackToComms = useMutation(
     orpc.projects.portal.feedback.shareToComms.mutationOptions({
-      onSuccess: (res) => {
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidateProjectPortalQueries(queryClient, [orpc.projects.comms.key()], ctx);
         toast(t('feedbackShareToCommsSuccessToast'), 'success', {
           action: {
             label: t('feedbackOpenCommsThreadAction'),
@@ -376,8 +595,17 @@ export function ProjectPortalPanelView({
 
   const convertFeedbackToTask = useMutation(
     orpc.projects.portal.feedback.convertToTask.mutationOptions({
-      onSuccess: (res) => {
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onSuccess: (res, _vars, ctx) => {
+        if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
+        invalidateProjectPortalQueries(
+          queryClient,
+          [
+            orpc.projects.board.key(),
+            orpc.projects.portal.linkList.queryOptions({ input: { projectId } }).queryKey,
+          ],
+          ctx,
+        );
         onRefresh?.();
         toast(
           res.taskKey
@@ -442,7 +670,19 @@ export function ProjectPortalPanelView({
       expiresInDays,
       showDueDate: newShowDueDate,
       allowClientFeedback: newAllowFeedback,
+      ...(isOrgAdmin
+        ? {
+            showPaymentStrip: newShowPaymentStrip,
+            paymentBankAccountId:
+              newShowPaymentStrip && newPaymentBankAccountId ? newPaymentBankAccountId : null,
+          }
+        : {}),
+      ...(canManageProject && projectBillingMode === 'retainer'
+        ? { showRetainerStatement: newShowRetainerStatement }
+        : {}),
+      ...(canManageProject ? { allowHandoverCsat: newAllowHandoverCsat } : {}),
       ...(parsedEmails.emails.length > 0 ? { allowedEmails: parsedEmails.emails } : {}),
+      ...(newWikiNotebookId ? { wikiNotebookId: newWikiNotebookId } : {}),
     });
   };
 
@@ -462,6 +702,51 @@ export function ProjectPortalPanelView({
     });
   };
 
+  const trimmedBrandAccent = brandAccentDraft.trim();
+  const normalizedBrandAccent = trimmedBrandAccent ? normalizePortalBrandAccent(trimmedBrandAccent) : null;
+  const brandAccentInvalid = trimmedBrandAccent.length > 0 && normalizedBrandAccent === null;
+  const brandAccentContrast = normalizedBrandAccent ? portalBrandAccentContrast(normalizedBrandAccent) : 0;
+  const brandAccentLowContrast =
+    normalizedBrandAccent !== null && isPortalBrandAccentLowContrast(normalizedBrandAccent);
+  const safeBrandLogoPreview = isSafePortalBrandLogo(brandLogoDraft) ? brandLogoDraft : null;
+
+  const handleLogoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBrandLogoError(null);
+    setBrandLogoReading(true);
+    try {
+      const res = await readPortalLogoFileAsDataUrl(file);
+      if (res.ok) {
+        setBrandLogoOverride(res.dataUrl);
+      } else if (res.reason === 'svg') {
+        setBrandLogoError(t('brandingLogoSvgError'));
+      } else if (res.reason === 'tooLarge') {
+        setBrandLogoError(t('brandingLogoTooLargeError'));
+      } else if (res.reason === 'type') {
+        setBrandLogoError(t('brandingLogoTypeError'));
+      } else {
+        setBrandLogoError(t('brandingLogoReadError'));
+      }
+    } finally {
+      setBrandLogoReading(false);
+    }
+  };
+
+  const handleSaveBranding = (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeLink || brandAccentInvalid) return;
+    updateLink.mutate({
+      portalLinkId: activeLink.id,
+      brandName: brandNameDraft.trim() ? brandNameDraft.trim() : null,
+      brandAccent: normalizedBrandAccent,
+      brandLogo: safeBrandLogoPreview,
+      hideBrandFooter: brandHideFooterDraft,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
   const handleAddTaskSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!activeLink || !addTaskId) return;
@@ -470,6 +755,7 @@ export function ProjectPortalPanelView({
       taskId: addTaskId,
       clientTitle: addClientTitle.trim() ? addClientTitle.trim() : null,
       clientSummary: addClientSummary.trim() ? addClientSummary.trim() : null,
+      approvalRequired: addApprovalRequired,
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -525,6 +811,7 @@ export function ProjectPortalPanelView({
     rotateLink.error ??
     revokeLink.error ??
     addTask.error ??
+    (!editingPortalTask ? updateTask.error : null) ??
     removeTask.error ??
     reorderTasks.error ??
     draftUpdateWithVy.error ??
@@ -532,8 +819,37 @@ export function ProjectPortalPanelView({
     publishUpdate.error ??
     deleteUpdate.error ??
     replyFeedback.error ??
+    resolveFeedback.error ??
+    reopenFeedback.error ??
     shareFeedbackToComms.error ??
     convertFeedbackToTask.error;
+
+  const feedbackFilterCounts = useMemo(() => {
+    const items = activeLink?.feedback ?? [];
+    return {
+      all: items.length,
+      unreplied: items.filter((fb) => !fb.replyBody && fb.resolutionStatus !== 'resolved').length,
+      changes_requested: items.filter((fb) => fb.verdict === 'changes_requested').length,
+      resolved: items.filter((fb) => fb.resolutionStatus === 'resolved').length,
+    };
+  }, [activeLink?.feedback]);
+
+  const filteredFeedback = useMemo(() => {
+    const items = activeLink?.feedback ?? [];
+    if (feedbackFilter === 'all') return items;
+    if (feedbackFilter === 'unreplied') {
+      return items.filter((fb) => !fb.replyBody && fb.resolutionStatus !== 'resolved');
+    }
+    if (feedbackFilter === 'changes_requested') {
+      return items.filter((fb) => fb.verdict === 'changes_requested');
+    }
+    return items.filter((fb) => fb.resolutionStatus === 'resolved');
+  }, [activeLink?.feedback, feedbackFilter]);
+
+  const approvalSummaryPct =
+    activeLink && activeLink.approvalSummary.total > 0
+      ? Math.round((activeLink.approvalSummary.approved / activeLink.approvalSummary.total) * 100)
+      : 0;
 
   const canMutateActive = canWrite && Boolean(activeLink?.canManage) && activeLink?.state !== 'revoked';
   const allowedEmailsField = fieldControl('portal-allowed-emails', {
@@ -579,12 +895,15 @@ export function ProjectPortalPanelView({
         </div>
       </div>
 
-      <ProjectIntakeFormsDialog
-        open={intakeDialogOpen}
-        onOpenChange={setIntakeDialogOpen}
-        projectId={projectId}
-        canWrite={canWrite}
-      />
+      {intakeDialogOpen && (
+        <ProjectIntakeFormsDialog
+          open={intakeDialogOpen}
+          onOpenChange={setIntakeDialogOpen}
+          projectId={projectId}
+          canWrite={canWrite}
+          orgSlug={slug}
+        />
+      )}
 
       {Boolean(error) && <ErrorText>{errorMessage(error)}</ErrorText>}
       {Boolean(mutationError) && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
@@ -614,6 +933,7 @@ export function ProjectPortalPanelView({
                       setAddTaskId('');
                       setAddClientTitle('');
                       setAddClientSummary('');
+                      setAddApprovalRequired(false);
                     }}
                     className={`flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors ${
                       selected
@@ -633,6 +953,15 @@ export function ProjectPortalPanelView({
                       )}
                       {link.allowClientFeedback && (
                         <Badge variant="outline">{t('feedbackEnabledBadge')}</Badge>
+                      )}
+                      {link.showPaymentStrip && (
+                        <Badge variant="outline">{t('paymentStripEnabledBadge')}</Badge>
+                      )}
+                      {link.showRetainerStatement && (
+                        <Badge variant="outline">{t('retainerStatementEnabledBadge')}</Badge>
+                      )}
+                      {link.allowHandoverCsat && (
+                        <Badge variant="outline">{t('csatEnabledBadge')}</Badge>
                       )}
                     </div>
                   </button>
@@ -723,6 +1052,157 @@ export function ProjectPortalPanelView({
                       />
                       <span>{t('allowClientFeedbackLabel')}</span>
                     </label>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                      <Checkbox
+                        data-testid="portal-allow-handover-csat-toggle"
+                        checked={Boolean(activeLink.allowHandoverCsat)}
+                        disabled={!canMutateActive || !canManageProject || updateLink.isPending}
+                        onCheckedChange={(checked) => {
+                          updateLink.mutate({
+                            portalLinkId: activeLink.id,
+                            allowHandoverCsat: checked === true,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      />
+                      <span>{t('allowHandoverCsatLabel')}</span>
+                    </label>
+                    {(projectBillingMode === 'retainer' || Boolean(activeLink.showRetainerStatement)) && (
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                        <Checkbox
+                          data-testid="portal-show-retainer-statement-toggle"
+                          checked={Boolean(activeLink.showRetainerStatement)}
+                          disabled={!canMutateActive || !canManageProject || updateLink.isPending}
+                          onCheckedChange={(checked) => {
+                            updateLink.mutate({
+                              portalLinkId: activeLink.id,
+                              showRetainerStatement: checked === true,
+                              idempotencyKey: crypto.randomUUID(),
+                            });
+                          }}
+                        />
+                        <span>{t('showRetainerStatementLabel')}</span>
+                      </label>
+                    )}
+                  </div>
+
+                  <div
+                    className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3"
+                    data-testid="portal-payment-settings-section"
+                  >
+                    {isOrgAdmin ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!activeLink || !canMutateActive) return;
+                          updateLink.mutate({
+                            portalLinkId: activeLink.id,
+                            showPaymentStrip: paymentStripDraft,
+                            paymentBankAccountId: paymentBankDraft ? paymentBankDraft : null,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                        className="space-y-2.5"
+                        data-testid="portal-payment-settings-form"
+                      >
+                        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                          <Checkbox
+                            data-testid="portal-show-payment-strip-toggle"
+                            checked={paymentStripDraft}
+                            disabled={!canMutateActive || updateLink.isPending}
+                            onCheckedChange={(checked) => setPaymentStripDraft(checked === true)}
+                          />
+                          <span>{t('showPaymentStripLabel')}</span>
+                        </label>
+                        {paymentBankOptions && !paymentBankOptions.financeAvailable && (
+                          <p
+                            className="text-xs text-muted-foreground"
+                            data-testid="portal-payment-finance-off-hint"
+                          >
+                            {t('paymentBankFinanceOffHint')}
+                          </p>
+                        )}
+                        {paymentBankOptions &&
+                          paymentBankOptions.financeAvailable &&
+                          !paymentBankOptions.banks.some((bank) => bank.vietQrSupported) && (
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="portal-payment-bank-empty-hint"
+                            >
+                              {t('paymentBankEmptyHint')}
+                            </p>
+                          )}
+                        <div className="space-y-1.5">
+                          <Label htmlFor="portal-payment-bank-select">{t('paymentBankLabel')}</Label>
+                          <NativeSelect
+                            id="portal-payment-bank-select"
+                            data-testid="portal-payment-bank-select"
+                            value={paymentBankDraft}
+                            disabled={
+                              !canMutateActive ||
+                              updateLink.isPending ||
+                              paymentBankOptions?.financeAvailable === false
+                            }
+                            onChange={(e) => setPaymentBankDraft(e.target.value)}
+                            className="w-full [&>select]:min-h-11"
+                          >
+                            <NativeSelectOption value="">{t('paymentBankNoneOption')}</NativeSelectOption>
+                            {(paymentBankOptions?.banks ?? []).map((bank) => {
+                              const bankLabel = [
+                                bank.bankName || bank.bankCode || bank.bankAccount,
+                                bank.accountNumber,
+                                !bank.vietQrSupported ? t('paymentBankNoVietQrTag') : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' - ');
+                              return (
+                                <NativeSelectOption key={bank.id} value={bank.id}>
+                                  {bankLabel}
+                                </NativeSelectOption>
+                              );
+                            })}
+                            {paymentBankDraft &&
+                              !(paymentBankOptions?.banks ?? []).some((bank) => bank.id === paymentBankDraft) && (
+                                <NativeSelectOption value={paymentBankDraft}>
+                                  {paymentBankDraft}
+                                </NativeSelectOption>
+                              )}
+                          </NativeSelect>
+                        </div>
+                        {canMutateActive && (
+                          <Button
+                            type="submit"
+                            variant="outline"
+                            className="min-h-11"
+                            data-testid="portal-payment-settings-save-btn"
+                            disabled={
+                              updateLink.isPending ||
+                              (paymentStripDraft === Boolean(activeLink.showPaymentStrip) &&
+                                (paymentBankDraft || null) === (activeLink.paymentBankAccountId ?? null))
+                            }
+                          >
+                            {t('paymentBankSaveBtn')}
+                          </Button>
+                        )}
+                      </form>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <label className="inline-flex min-h-11 items-center gap-2.5 text-sm text-muted-foreground">
+                          <Checkbox
+                            data-testid="portal-show-payment-strip-toggle"
+                            checked={Boolean(activeLink.showPaymentStrip)}
+                            disabled
+                          />
+                          <span>{t('showPaymentStripLabel')}</span>
+                        </label>
+                        <p
+                          className="text-xs text-muted-foreground"
+                          data-testid="portal-payment-admin-only-hint"
+                        >
+                          {t('showPaymentStripAdminOnlyHint')}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <form
@@ -765,6 +1245,263 @@ export function ProjectPortalPanelView({
                       </Button>
                     )}
                   </form>
+
+                  {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0) || Boolean(activeLink?.wikiNotebookId)) && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!activeLink) return;
+                        updateLink.mutate({
+                          portalLinkId: activeLink.id,
+                          wikiNotebookId: wikiNotebookDraft || null,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                      className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3"
+                      data-testid="portal-wiki-guide-form"
+                    >
+                      <div className="space-y-0.5">
+                        <Label htmlFor="portal-wiki-guide-select">{t('wikiGuideLabel')}</Label>
+                        <p className="text-xs text-muted-foreground">{t('wikiGuideHint')}</p>
+                      </div>
+                      <NativeSelect
+                        id="portal-wiki-guide-select"
+                        data-testid="portal-wiki-guide-select"
+                        value={wikiNotebookDraft}
+                        disabled={!canMutateActive || updateLink.isPending}
+                        onChange={(e) => setWikiNotebookDraft(e.target.value)}
+                        className="min-h-11 md:min-h-9"
+                      >
+                        <NativeSelectOption value="">{t('wikiGuideNoneOption')}</NativeSelectOption>
+                        {wikiNotebookDraft &&
+                          !(sharedNotebooks ?? []).some((nb) => nb.id === wikiNotebookDraft) && (
+                            <NativeSelectOption value={wikiNotebookDraft}>
+                              {t('wikiGuideUnavailableOption')}
+                            </NativeSelectOption>
+                          )}
+                        {(sharedNotebooks ?? []).map((nb) => (
+                          <NativeSelectOption key={nb.id} value={nb.id}>
+                            {nb.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      {(sharedNotebooks?.length ?? 0) === 0 && (
+                        <p className="text-xs text-muted-foreground">{t('wikiGuideNoSharedNotebooks')}</p>
+                      )}
+                      {canMutateActive && (
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          className="min-h-11"
+                          data-testid="portal-save-wiki-guide-btn"
+                          disabled={updateLink.isPending}
+                        >
+                          {t('wikiGuideSaveBtn')}
+                        </Button>
+                      )}
+                    </form>
+                  )}
+
+                  <form
+                    onSubmit={handleSaveBranding}
+                    className="space-y-3 rounded-lg border border-border bg-muted/25 p-3"
+                    style={portalBrandAccentStyle(normalizedBrandAccent)}
+                    data-testid="portal-branding-form"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">{t('brandingCardTitle')}</p>
+                      <p className="text-xs text-muted-foreground">{t('brandingCardHint')}</p>
+                    </div>
+
+                    {normalizedBrandAccent && (
+                      <div
+                        aria-hidden="true"
+                        className="h-1.5 w-full rounded-full bg-[var(--portal-brand-accent)]"
+                        data-testid="portal-brand-accent-preview-stripe"
+                      />
+                    )}
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="portal-brand-name-input">{t('brandingNameLabel')}</Label>
+                        <Input
+                          id="portal-brand-name-input"
+                          data-testid="portal-brand-name-input"
+                          maxLength={PROJECT_PORTAL_BRAND_NAME_MAX}
+                          disabled={!canMutateActive || updateLink.isPending}
+                          value={brandNameDraft}
+                          placeholder={t('brandingNamePlaceholder')}
+                          onChange={(e) => setBrandNameOverride(e.target.value)}
+                          className="min-h-11"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="portal-brand-accent-input">{t('brandingAccentLabel')}</Label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            aria-label={t('brandingAccentPickerAria')}
+                            data-testid="portal-brand-accent-picker"
+                            disabled={!canMutateActive || updateLink.isPending}
+                            value={normalizedBrandAccent ?? PORTAL_BRAND_DEFAULT_ACCENT}
+                            onChange={(e) => setBrandAccentOverride(e.target.value.toLowerCase())}
+                            className="h-11 w-12 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-1 disabled:cursor-not-allowed disabled:opacity-60"
+                          />
+                          <Input
+                            id="portal-brand-accent-input"
+                            data-testid="portal-brand-accent-input"
+                            maxLength={7}
+                            disabled={!canMutateActive || updateLink.isPending}
+                            value={brandAccentDraft}
+                            placeholder="#rrggbb"
+                            aria-invalid={brandAccentInvalid ? 'true' : undefined}
+                            aria-describedby={
+                              brandAccentInvalid
+                                ? 'portal-brand-accent-error'
+                                : brandAccentLowContrast
+                                  ? 'portal-brand-contrast-warning'
+                                  : normalizedBrandAccent
+                                    ? 'portal-brand-contrast-ok'
+                                    : undefined
+                            }
+                            onChange={(e) => setBrandAccentOverride(e.target.value)}
+                            className="min-h-11 font-mono"
+                          />
+                          {canMutateActive && brandAccentDraft && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-11 shrink-0"
+                              data-testid="portal-brand-accent-clear-btn"
+                              onClick={() => setBrandAccentOverride('')}
+                            >
+                              {t('brandingAccentClearBtn')}
+                            </Button>
+                          )}
+                        </div>
+                        {brandAccentInvalid && (
+                          <p
+                            id="portal-brand-accent-error"
+                            className="text-xs text-destructive"
+                            role="alert"
+                            data-testid="portal-brand-accent-error"
+                          >
+                            {t('brandingAccentInvalid')}
+                          </p>
+                        )}
+                        {brandAccentLowContrast && (
+                          <p
+                            id="portal-brand-contrast-warning"
+                            className="text-xs text-warning"
+                            role="status"
+                            data-testid="portal-brand-contrast-warning"
+                          >
+                            {t('brandingAccentLowContrast', {
+                              ratio: brandAccentContrast.toFixed(1),
+                              min: String(PORTAL_BRAND_MIN_CONTRAST),
+                            })}
+                          </p>
+                        )}
+                        {normalizedBrandAccent && !brandAccentLowContrast && (
+                          <p
+                            id="portal-brand-contrast-ok"
+                            className="text-xs text-muted-foreground"
+                            data-testid="portal-brand-contrast-ok"
+                          >
+                            {t('brandingAccentOkContrast', {
+                              ratio: brandAccentContrast.toFixed(1),
+                            })}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-foreground">{t('brandingLogoLabel')}</p>
+                      <input
+                        ref={logoFileInputRef}
+                        type="file"
+                        accept={PORTAL_BRAND_LOGO_ACCEPT_TYPES.join(',')}
+                        className="hidden"
+                        data-testid="portal-brand-logo-file-input"
+                        onChange={(e) => void handleLogoFileChange(e)}
+                      />
+                      <div className="flex flex-wrap items-center gap-3">
+                        {safeBrandLogoPreview && (
+                          <img
+                            src={safeBrandLogoPreview}
+                            alt={brandNameDraft.trim() || activeLink.label}
+                            className="h-10 w-auto max-w-36 rounded border border-border bg-card p-1 object-contain"
+                            data-testid="portal-brand-logo-preview"
+                          />
+                        )}
+                        {canMutateActive && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              loading={brandLogoReading}
+                              disabled={brandLogoReading || updateLink.isPending}
+                              data-testid="portal-brand-logo-upload-btn"
+                              onClick={() => logoFileInputRef.current?.click()}
+                            >
+                              <ProjectIcon name="upload" className="mr-1.5 size-4" />
+                              {t('brandingLogoUploadBtn')}
+                            </Button>
+                            {safeBrandLogoPreview && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11 text-destructive"
+                                disabled={updateLink.isPending}
+                                data-testid="portal-brand-logo-remove-btn"
+                                onClick={() => {
+                                  setBrandLogoOverride(null);
+                                  setBrandLogoError(null);
+                                }}
+                              >
+                                {t('brandingLogoRemoveBtn')}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {brandLogoError && (
+                        <p className="text-xs text-destructive" role="alert" data-testid="portal-brand-logo-error">
+                          {brandLogoError}
+                        </p>
+                      )}
+                    </div>
+
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                      <Checkbox
+                        data-testid="portal-brand-hide-footer-toggle"
+                        checked={brandHideFooterDraft}
+                        disabled={!canMutateActive || updateLink.isPending}
+                        onCheckedChange={(checked) => setBrandHideFooterOverride(checked === true)}
+                      />
+                      <span>{t('brandingHideFooterLabel')}</span>
+                    </label>
+
+                    {canMutateActive && (
+                      <div>
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          className="min-h-11"
+                          data-testid="portal-brand-save-btn"
+                          disabled={updateLink.isPending || brandAccentInvalid || brandLogoReading}
+                        >
+                          {t('brandingSaveBtn')}
+                        </Button>
+                      </div>
+                    )}
+                  </form>
                 </CardHeader>
               </Card>
 
@@ -774,6 +1511,47 @@ export function ProjectPortalPanelView({
                   <CardDescription className="text-xs">{t('allowlistHint')}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                  {activeLink.approvalSummary.total > 0 && (
+                    <div
+                      className="space-y-2 rounded-lg border border-border bg-muted/25 p-3"
+                      data-testid="portal-admin-approval-progress"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground">{t('approvalProgressHeading')}</span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {t('approvalProgressCounts', {
+                            approved: activeLink.approvalSummary.approved,
+                            total: activeLink.approvalSummary.total,
+                          })}
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label={t('approvalProgressAria', { pct: approvalSummaryPct })}
+                        aria-valuenow={approvalSummaryPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                      >
+                        <div
+                          className={`h-full rounded-full transition-all ${approvalSummaryPct >= 100 ? 'bg-success' : 'bg-primary'}`}
+                          style={{ width: `${approvalSummaryPct}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="success" className="tabular-nums">
+                          {t('approvalStatApproved', { count: activeLink.approvalSummary.approved })}
+                        </Badge>
+                        <Badge variant="warning" className="tabular-nums">
+                          {t('approvalStatChanges', { count: activeLink.approvalSummary.changesRequested })}
+                        </Badge>
+                        <Badge variant="outline" className="tabular-nums">
+                          {t('approvalStatPending', { count: activeLink.approvalSummary.pending })}
+                        </Badge>
+                      </div>
+                    </div>
+                  )}
+
                   {canMutateActive && (
                     <form onSubmit={handleAddTaskSubmit} className="space-y-3 rounded-lg border border-border bg-muted/25 p-3">
                       <div className="space-y-1.5">
@@ -820,6 +1598,14 @@ export function ProjectPortalPanelView({
                           />
                         </div>
                       </div>
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                        <Checkbox
+                          data-testid="portal-add-approval-required-toggle"
+                          checked={addApprovalRequired}
+                          onCheckedChange={(checked) => setAddApprovalRequired(checked === true)}
+                        />
+                        <span>{t('approvalRequiredLabel')}</span>
+                      </label>
                       {/* What the client will read, word for word: the title typed for the client, else the task's own (a title copied from elsewhere cannot be told by its provenance, so the person sees it, #6123). */}
                       <p id="portal-add-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-add-client-sees">
                         {addClientTitle.trim()
@@ -860,6 +1646,11 @@ export function ProjectPortalPanelView({
                                 {pt.clientTitle ?? pt.taskTitle ?? t('hiddenTaskLabel')}
                               </span>
                               {pt.taskStatus && <Badge variant="outline">{tStatus(pt.taskStatus)}</Badge>}
+                              {pt.approvalRequired && (
+                                <Badge variant="brand" data-testid={`portal-task-approval-badge-${pt.id}`}>
+                                  {t('approvalRequiredBadge')}
+                                </Badge>
+                              )}
                               {pt.hiddenByLegalEntity && (
                                 <Badge variant="secondary">{t('hiddenTaskBadge')}</Badge>
                               )}
@@ -878,6 +1669,23 @@ export function ProjectPortalPanelView({
                               <p className="text-xs text-muted-foreground">
                                 {t('dueLabel', { date: formatDay(pt.taskDue) })}
                               </p>
+                            )}
+                            {canMutateActive && (
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 pt-1 text-xs text-foreground">
+                                <Checkbox
+                                  data-testid={`portal-task-approval-toggle-${pt.id}`}
+                                  checked={pt.approvalRequired}
+                                  disabled={updateTask.isPending}
+                                  onCheckedChange={(checked) => {
+                                    updateTask.mutate({
+                                      portalTaskId: pt.id,
+                                      approvalRequired: checked === true,
+                                      idempotencyKey: crypto.randomUUID(),
+                                    });
+                                  }}
+                                />
+                                <span>{t('approvalRequiredLabel')}</span>
+                              </label>
                             )}
                           </div>
 
@@ -918,6 +1726,7 @@ export function ProjectPortalPanelView({
                                   setEditingPortalTask(pt);
                                   setEditClientTitle(pt.clientTitle ?? '');
                                   setEditClientSummary(pt.clientSummary ?? '');
+                                  setEditApprovalRequired(pt.approvalRequired);
                                 }}
                               >
                                 <ProjectIcon name="edit" className="mr-1 size-4" />
@@ -948,6 +1757,27 @@ export function ProjectPortalPanelView({
                   )}
                 </CardContent>
               </Card>
+
+              <ProjectPortalDocumentRequestsPanel
+                key={`${projectId}:${activeLink.id}`}
+                projectId={projectId}
+                portalLinkId={activeLink.id}
+                linkState={activeLink.state}
+                portalTasks={activeLink.tasks}
+                slug={slug}
+                canManageLink={canWrite && Boolean(activeLink.canManage)}
+                isArchived={projectStatus === 'archived'}
+              />
+
+              <ProjectPortalCsatPanel
+                key={`csat:${projectId}:${activeLink.id}`}
+                projectId={projectId}
+                portalLinkId={activeLink.id}
+                slug={slug}
+                canManageLink={canManageProject}
+                isArchived={projectStatus === 'archived'}
+                initialData={initialCsatData}
+              />
 
               <Card data-testid="portal-updates-card">
                 <CardHeader className="pb-3">
@@ -1147,6 +1977,7 @@ export function ProjectPortalPanelView({
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <ProjectPortalFeedbackDigestCard
+                    key={`${projectId}:${activeLink.id}`}
                     projectId={projectId}
                     portalLinkId={activeLink.id}
                     slug={slug}
@@ -1156,21 +1987,69 @@ export function ProjectPortalPanelView({
                     hasFeedback={activeLink.feedback.length > 0}
                     tasks={tasks}
                     onUseDraftReply={(feedbackId, draftReply) => {
+                      const fb = activeLink.feedback?.find((item) => item.id === feedbackId);
+                      const existingReply = (replyDrafts[feedbackId] ?? fb?.replyBody ?? '').trim();
+                      if (existingReply.length > 0 && existingReply !== draftReply.trim()) {
+                        setPendingReplyOverwrite({ feedbackId, draftReply });
+                        return false;
+                      }
                       setReplyDrafts((prev) => ({ ...prev, [feedbackId]: draftReply }));
                       const inputEl = document.getElementById(`portal-feedback-reply-${feedbackId}`);
                       if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) inputEl.focus();
+                      return true;
                     }}
                     onOpenTask={onOpenTask}
                   />
+                  {activeLink.feedback.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label={t('feedbackFilterLabel')}
+                      className="flex flex-wrap items-center gap-2"
+                      data-testid="portal-admin-feedback-filters"
+                    >
+                      {ADMIN_FEEDBACK_FILTERS.map((filterKey) => {
+                        const active = feedbackFilter === filterKey;
+                        const count = feedbackFilterCounts[filterKey];
+                        return (
+                          <Button
+                            key={filterKey}
+                            type="button"
+                            size="sm"
+                            variant={active ? 'default' : 'outline'}
+                            aria-pressed={active}
+                            className="min-h-11 gap-1.5"
+                            data-testid={`portal-feedback-filter-${filterKey}`}
+                            onClick={() => setFeedbackFilter(filterKey)}
+                          >
+                            <span>{t(`feedbackFilters.${filterKey}`)}</span>
+                            <Badge variant={active ? 'secondary' : 'outline'} className="tabular-nums">
+                              {count}
+                            </Badge>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {activeLink.feedback.length === 0 ? (
                     <p className="py-4 text-center text-sm text-muted-foreground" data-testid="portal-feedback-empty">
                       {t('feedbackEmpty')}
                     </p>
+                  ) : filteredFeedback.length === 0 ? (
+                    <p
+                      className="py-4 text-center text-sm text-muted-foreground"
+                      data-testid="portal-feedback-filter-empty"
+                    >
+                      {t('feedbackFilterEmpty')}
+                    </p>
                   ) : (
                     <div className="space-y-3" data-testid="portal-feedback-list">
-                      {activeLink.feedback.map((fb) => {
+                      {filteredFeedback.map((fb) => {
                         const targetTitle = fb.portalTaskId ? portalTaskTitleById.get(fb.portalTaskId) : undefined;
                         const replyValue = replyDrafts[fb.id] ?? fb.replyBody ?? '';
+                        const resolutionNoteValue = resolutionNoteDrafts[fb.id] ?? '';
+                        const isResolved = fb.resolutionStatus === 'resolved';
+                        const isResolvingOpen = resolvingFeedbackId === fb.id;
                         return (
                           <div
                             key={fb.id}
@@ -1186,6 +2065,34 @@ export function ProjectPortalPanelView({
                                 <Badge variant="warning" data-testid={`portal-feedback-tainted-${fb.id}`}>
                                   {t('feedbackTaintedBadge')}
                                 </Badge>
+                                {isResolved && (
+                                  <Badge variant="success" data-testid={`portal-feedback-resolved-badge-${fb.id}`}>
+                                    {t('feedbackResolvedBadge')}
+                                  </Badge>
+                                )}
+                                {(fb.linkedTaskKey || fb.linkedTaskId) && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="min-h-11 gap-1 px-2.5 text-xs md:min-h-7"
+                                    data-testid={`portal-feedback-linked-task-${fb.id}`}
+                                    onClick={() => {
+                                      if (fb.linkedTaskId && onOpenTask) {
+                                        onOpenTask(fb.linkedTaskId);
+                                      } else {
+                                        notifyProjectViewSelect(projectId, 'board');
+                                      }
+                                    }}
+                                  >
+                                    <ProjectIcon name="link" className="size-3.5" />
+                                    <span>
+                                      {fb.linkedTaskKey
+                                        ? t('feedbackLinkedTaskBadge', { taskKey: fb.linkedTaskKey })
+                                        : t('feedbackLinkedTaskFallback')}
+                                    </span>
+                                  </Button>
+                                )}
                               </div>
                               <span className="text-xs text-muted-foreground">{formatDay(fb.createdAt)}</span>
                             </div>
@@ -1204,6 +2111,29 @@ export function ProjectPortalPanelView({
                                   date: formatDay(fb.repliedAt),
                                 })}
                               </p>
+                            )}
+                            {isResolved && (fb.resolvedAt || fb.resolutionNote) && (
+                              <div
+                                className="space-y-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                                data-testid={`portal-feedback-resolution-info-${fb.id}`}
+                              >
+                                {fb.resolvedAt && (
+                                  <p>
+                                    {t('feedbackResolvedMeta', {
+                                      author: fb.resolvedByName ?? t('unknownCreator'),
+                                      date: formatDay(fb.resolvedAt),
+                                    })}
+                                  </p>
+                                )}
+                                {fb.resolutionNote && (
+                                  <p
+                                    className="break-words whitespace-pre-line text-foreground"
+                                    data-testid={`portal-feedback-resolution-note-${fb.id}`}
+                                  >
+                                    {fb.resolutionNote}
+                                  </p>
+                                )}
+                              </div>
                             )}
                             {canWrite && (
                               <div
@@ -1248,46 +2178,145 @@ export function ProjectPortalPanelView({
                                   <ProjectIcon name="checklist" className="mr-1.5 size-4" />
                                   {t('feedbackConvertToTaskBtn')}
                                 </Button>
+                                {!isResolved ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11 md:min-h-8"
+                                    data-testid={`portal-feedback-resolve-open-${fb.id}`}
+                                    disabled={resolvingIds.has(fb.id)}
+                                    onClick={() =>
+                                      setResolvingFeedbackId((prev) => (prev === fb.id ? null : fb.id))
+                                    }
+                                  >
+                                    <ProjectIcon name="check" className="mr-1.5 size-4" />
+                                    {t('feedbackResolveBtn')}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11 md:min-h-8"
+                                    data-testid={`portal-feedback-reopen-btn-${fb.id}`}
+                                    disabled={reopeningIds.has(fb.id)}
+                                    onClick={() => {
+                                      setReopeningIds((prev) => new Set(prev).add(fb.id));
+                                      reopenFeedback.mutate({
+                                        feedbackId: fb.id,
+                                        idempotencyKey: crypto.randomUUID(),
+                                      });
+                                    }}
+                                  >
+                                    <ProjectIcon name="repeat" className="mr-1.5 size-4" />
+                                    {t('feedbackReopenBtn')}
+                                  </Button>
+                                )}
                               </div>
                             )}
-                            {canMutateActive && (
+
+                            {canWrite && !isResolved && isResolvingOpen && (
                               <form
                                 onSubmit={(e) => {
                                   e.preventDefault();
-                                  const trimmedReply = replyValue.trim();
-                                  if (!trimmedReply) return;
-                                  replyFeedback.mutate({
+                                  setResolvingIds((prev) => new Set(prev).add(fb.id));
+                                  resolveFeedback.mutate({
                                     feedbackId: fb.id,
-                                    replyBody: trimmedReply,
+                                    resolutionNote: resolutionNoteValue.trim() ? resolutionNoteValue.trim() : null,
                                     idempotencyKey: crypto.randomUUID(),
                                   });
                                 }}
-                                className="flex flex-col gap-2 sm:flex-row sm:items-end"
+                                className="space-y-2 rounded-md border border-border bg-muted/25 p-3"
+                                data-testid={`portal-feedback-resolve-form-${fb.id}`}
                               >
-                                <div className="flex-1 space-y-1">
-                                  <Label htmlFor={`portal-feedback-reply-${fb.id}`}>{t('feedbackReplyLabel')}</Label>
+                                <div className="space-y-1">
+                                  <Label htmlFor={`portal-feedback-resolution-note-${fb.id}`}>
+                                    {t('feedbackResolutionNoteLabel')}
+                                  </Label>
                                   <Input
-                                    id={`portal-feedback-reply-${fb.id}`}
-                                    data-testid={`portal-feedback-reply-input-${fb.id}`}
-                                    value={replyValue}
-                                    maxLength={PROJECT_PORTAL_FEEDBACK_BODY_MAX}
-                                    placeholder={t('feedbackReplyPlaceholder')}
+                                    id={`portal-feedback-resolution-note-${fb.id}`}
+                                    data-testid={`portal-feedback-resolution-note-input-${fb.id}`}
+                                    value={resolutionNoteValue}
+                                    maxLength={PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX}
+                                    placeholder={t('feedbackResolutionNotePlaceholder')}
                                     onChange={(e) =>
-                                      setReplyDrafts((prev) => ({ ...prev, [fb.id]: e.target.value }))
+                                      setResolutionNoteDrafts((prev) => ({ ...prev, [fb.id]: e.target.value }))
                                     }
                                     className="min-h-11"
                                   />
                                 </div>
-                                <Button
-                                  type="submit"
-                                  variant="outline"
-                                  className="min-h-11 shrink-0"
-                                  data-testid={`portal-feedback-reply-btn-${fb.id}`}
-                                  disabled={!replyValue.trim() || replyFeedback.isPending}
-                                >
-                                  {t('feedbackReplyBtn')}
-                                </Button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    className="min-h-11"
+                                    data-testid={`portal-feedback-resolve-confirm-${fb.id}`}
+                                    disabled={resolvingIds.has(fb.id)}
+                                  >
+                                    {t('feedbackResolveConfirmBtn')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="min-h-11"
+                                    onClick={() => setResolvingFeedbackId(null)}
+                                  >
+                                    {tc('cancel')}
+                                  </Button>
+                                </div>
                               </form>
+                            )}
+
+                            {canMutateActive && (
+                              <div className="space-y-2" data-testid={`portal-feedback-reply-slot-${fb.id}`}>
+                                {renderFeedbackReplyAssist?.({
+                                  feedback: fb,
+                                  portalLinkId: activeLink.id,
+                                  projectId,
+                                  onInsertDraft: (draft) => {
+                                    setReplyDrafts((prev) => ({ ...prev, [fb.id]: draft }));
+                                  },
+                                })}
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const trimmedReply = replyValue.trim();
+                                    if (!trimmedReply) return;
+                                    replyFeedback.mutate({
+                                      feedbackId: fb.id,
+                                      replyBody: trimmedReply,
+                                      idempotencyKey: crypto.randomUUID(),
+                                    });
+                                  }}
+                                  className="flex flex-col gap-2 sm:flex-row sm:items-end"
+                                >
+                                  <div className="flex-1 space-y-1">
+                                    <Label htmlFor={`portal-feedback-reply-${fb.id}`}>{t('feedbackReplyLabel')}</Label>
+                                    <Input
+                                      id={`portal-feedback-reply-${fb.id}`}
+                                      data-testid={`portal-feedback-reply-input-${fb.id}`}
+                                      value={replyValue}
+                                      maxLength={PROJECT_PORTAL_FEEDBACK_BODY_MAX}
+                                      placeholder={t('feedbackReplyPlaceholder')}
+                                      onChange={(e) =>
+                                        setReplyDrafts((prev) => ({ ...prev, [fb.id]: e.target.value }))
+                                      }
+                                      className="min-h-11"
+                                    />
+                                  </div>
+                                  <Button
+                                    type="submit"
+                                    variant="outline"
+                                    className="min-h-11 shrink-0"
+                                    data-testid={`portal-feedback-reply-btn-${fb.id}`}
+                                    disabled={!replyValue.trim() || replyFeedback.isPending}
+                                  >
+                                    {t('feedbackReplyBtn')}
+                                  </Button>
+                                </form>
+                              </div>
                             )}
                           </div>
                         );
@@ -1301,6 +2330,7 @@ export function ProjectPortalPanelView({
         </div>
       )}
 
+      {createOpen && (
       <Dialog
         open={createOpen}
         onOpenChange={(open) => {
@@ -1308,6 +2338,7 @@ export function ProjectPortalPanelView({
           if (!open) {
             createLink.reset();
             setCreateEmailError(null);
+            setNewWikiNotebookId('');
           }
         }}
       >
@@ -1378,7 +2409,102 @@ export function ProjectPortalPanelView({
                 />
                 <span>{t('allowClientFeedbackLabel')}</span>
               </label>
+              {canManageProject && (
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                  <Checkbox
+                    data-testid="portal-create-csat-toggle"
+                    checked={newAllowHandoverCsat}
+                    onCheckedChange={(checked) => setNewAllowHandoverCsat(checked === true)}
+                  />
+                  <span>{t('allowHandoverCsatLabel')}</span>
+                </label>
+              )}
+              {canManageProject && projectBillingMode === 'retainer' && (
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                  <Checkbox
+                    data-testid="portal-create-retainer-toggle"
+                    checked={newShowRetainerStatement}
+                    onCheckedChange={(checked) => setNewShowRetainerStatement(checked === true)}
+                  />
+                  <span>{t('showRetainerStatementLabel')}</span>
+                </label>
+              )}
+              {isOrgAdmin && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                    <Checkbox
+                      data-testid="portal-create-payment-strip-toggle"
+                      checked={newShowPaymentStrip}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        setNewShowPaymentStrip(next);
+                        if (!next) {
+                          setNewPaymentBankAccountId('');
+                        }
+                      }}
+                    />
+                    <span>{t('showPaymentStripLabel')}</span>
+                  </label>
+                  {newShowPaymentStrip && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="portal-create-payment-bank">{t('paymentBankLabel')}</Label>
+                      <NativeSelect
+                        id="portal-create-payment-bank"
+                        data-testid="portal-create-payment-bank"
+                        value={newPaymentBankAccountId}
+                        disabled={paymentBankOptions?.financeAvailable === false}
+                        onChange={(e) => setNewPaymentBankAccountId(e.target.value)}
+                        className="w-full [&>select]:min-h-11"
+                      >
+                        <NativeSelectOption value="">{t('paymentBankNoneOption')}</NativeSelectOption>
+                        {(paymentBankOptions?.banks ?? []).map((bank) => {
+                          const bankLabel = [
+                            bank.bankName || bank.bankCode || bank.bankAccount,
+                            bank.accountNumber,
+                            !bank.vietQrSupported ? t('paymentBankNoVietQrTag') : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' - ');
+                          return (
+                            <NativeSelectOption key={bank.id} value={bank.id}>
+                              {bankLabel}
+                            </NativeSelectOption>
+                          );
+                        })}
+                      </NativeSelect>
+                      {paymentBankOptions && !paymentBankOptions.financeAvailable && (
+                        <p className="text-xs text-muted-foreground">{t('paymentBankFinanceOffHint')}</p>
+                      )}
+                      {paymentBankOptions &&
+                        paymentBankOptions.financeAvailable &&
+                        !paymentBankOptions.banks.some((bank) => bank.vietQrSupported) && (
+                          <p className="text-xs text-muted-foreground">{t('paymentBankEmptyHint')}</p>
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
+            {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0)) && (
+              <div className="space-y-1.5">
+                <Label htmlFor="portal-create-wiki-guide">{t('wikiGuideLabel')}</Label>
+                <NativeSelect
+                  id="portal-create-wiki-guide"
+                  data-testid="portal-create-wiki-guide"
+                  value={newWikiNotebookId}
+                  onChange={(e) => setNewWikiNotebookId(e.target.value)}
+                  className="min-h-11"
+                >
+                  <NativeSelectOption value="">{t('wikiGuideNoneOption')}</NativeSelectOption>
+                  {(sharedNotebooks ?? []).map((nb) => (
+                    <NativeSelectOption key={nb.id} value={nb.id}>
+                      {nb.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <p className="text-xs text-muted-foreground">{t('wikiGuideHint')}</p>
+              </div>
+            )}
             {Boolean(createLink.error) && (
               <div data-testid="portal-create-link-error">
                 <ErrorText>{errorMessage(createLink.error)}</ErrorText>
@@ -1392,6 +2518,11 @@ export function ProjectPortalPanelView({
                 onClick={() => {
                   createLink.reset();
                   setCreateEmailError(null);
+                  setNewShowPaymentStrip(false);
+                  setNewPaymentBankAccountId('');
+                  setNewShowRetainerStatement(false);
+                  setNewAllowHandoverCsat(false);
+                  setNewWikiNotebookId('');
                   setCreateOpen(false);
                 }}
               >
@@ -1404,38 +2535,38 @@ export function ProjectPortalPanelView({
           </form>
         </DialogContent>
       </Dialog>
+      )}
 
+      {tokenDialog !== null && (
       <Dialog open={tokenDialog !== null} onOpenChange={(open) => !open && setTokenDialog(null)}>
         <DialogContent closeLabel={tc('close')} data-testid="portal-one-time-token-dialog">
           <DialogHeader>
             <DialogTitle>
-              {tokenDialog?.rotated ? t('tokenDialogRotatedTitle') : t('tokenDialogCreatedTitle')}
+              {tokenDialog.rotated ? t('tokenDialogRotatedTitle') : t('tokenDialogCreatedTitle')}
             </DialogTitle>
             <DialogDescription>{t('tokenDialogWarning')}</DialogDescription>
           </DialogHeader>
-          {tokenDialog && (
-            <div className="space-y-3">
-              <p className="text-xs font-medium text-muted-foreground">{tokenDialog.label}</p>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  ref={tokenFieldRef}
-                  readOnly
-                  value={tokenDialog.url}
-                  data-testid="portal-one-time-url"
-                  className="min-h-11 font-mono text-xs"
-                />
-                <Button
-                  type="button"
-                  className="min-h-11 shrink-0"
-                  data-testid="portal-copy-url-btn"
-                  onClick={() => void handleCopyToken()}
-                >
-                  <ProjectIcon name={copied ? 'check' : 'template'} className="mr-1.5 size-4" />
-                  {copied ? t('copiedBtn') : t('copyBtn')}
-                </Button>
-              </div>
+          <div className="space-y-3">
+            <p className="text-xs font-medium text-muted-foreground">{tokenDialog.label}</p>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                ref={tokenFieldRef}
+                readOnly
+                value={tokenDialog.url}
+                data-testid="portal-one-time-url"
+                className="min-h-11 font-mono text-xs"
+              />
+              <Button
+                type="button"
+                className="min-h-11 shrink-0"
+                data-testid="portal-copy-url-btn"
+                onClick={() => void handleCopyToken()}
+              >
+                <ProjectIcon name={copied ? 'check' : 'template'} className="mr-1.5 size-4" />
+                {copied ? t('copiedBtn') : t('copyBtn')}
+              </Button>
             </div>
-          )}
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" className="min-h-11" onClick={() => setTokenDialog(null)}>
               {tc('close')}
@@ -1443,7 +2574,9 @@ export function ProjectPortalPanelView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      )}
 
+      {editingPortalTask !== null && (
       <Dialog
         open={editingPortalTask !== null}
         onOpenChange={(open) => {
@@ -1461,11 +2594,11 @@ export function ProjectPortalPanelView({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!editingPortalTask) return;
               updateTask.mutate({
                 portalTaskId: editingPortalTask.id,
                 clientTitle: editClientTitle.trim() ? editClientTitle.trim() : null,
                 clientSummary: editClientSummary.trim() ? editClientSummary.trim() : null,
+                approvalRequired: editApprovalRequired,
                 idempotencyKey: crypto.randomUUID(),
               });
             }}
@@ -1477,7 +2610,7 @@ export function ProjectPortalPanelView({
                 id="portal-edit-client-title"
                 value={editClientTitle}
                 maxLength={PROJECT_PORTAL_TASK_TITLE_MAX}
-                placeholder={editingPortalTask?.taskTitle ?? t('clientTitlePlaceholder')}
+                placeholder={editingPortalTask.taskTitle ?? t('clientTitlePlaceholder')}
                 aria-describedby="portal-edit-client-sees"
                 onChange={(e) => setEditClientTitle(e.target.value)}
                 className="min-h-11"
@@ -1485,9 +2618,9 @@ export function ProjectPortalPanelView({
               <p id="portal-edit-client-sees" className="text-xs text-foreground/80 empty:hidden" data-testid="portal-edit-client-sees">
                 {editClientTitle.trim()
                   ? t('clientSeesTitle', { title: editClientTitle.trim() })
-                  : editingPortalTask && clientTitleRequired.has(editingPortalTask.taskId)
+                  : clientTitleRequired.has(editingPortalTask.taskId)
                     ? t('clientTitleRequiredNote')
-                    : editingPortalTask?.taskTitle
+                    : editingPortalTask.taskTitle
                       ? t('clientSeesTitle', { title: editingPortalTask.taskTitle })
                       : ''}
               </p>
@@ -1503,6 +2636,14 @@ export function ProjectPortalPanelView({
                 onChange={(e) => setEditClientSummary(e.target.value)}
               />
             </div>
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+              <Checkbox
+                data-testid="portal-edit-approval-required-toggle"
+                checked={editApprovalRequired}
+                onCheckedChange={(checked) => setEditApprovalRequired(checked === true)}
+              />
+              <span>{t('approvalRequiredLabel')}</span>
+            </label>
             {Boolean(updateTask.error) && (
               <div data-testid="portal-edit-task-error">
                 <ErrorText>{errorMessage(updateTask.error)}</ErrorText>
@@ -1527,7 +2668,9 @@ export function ProjectPortalPanelView({
           </form>
         </DialogContent>
       </Dialog>
+      )}
 
+      {publishTarget !== null && (
       <Dialog open={publishTarget !== null} onOpenChange={(open) => !open && setPublishTarget(null)}>
         <DialogContent closeLabel={tc('close')}>
           <DialogHeader>
@@ -1535,14 +2678,14 @@ export function ProjectPortalPanelView({
             <DialogDescription>{t('publishConfirmBody')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="portal-update-publish-preview">
-            <p className="break-words text-sm font-medium text-foreground">{publishTarget?.title}</p>
+            <p className="break-words text-sm font-medium text-foreground">{publishTarget.title}</p>
             <p
               className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground"
               role="region"
               aria-label={t('publishConfirmBodyLabel')}
               tabIndex={0}
             >
-              {publishTarget?.bodyMd}
+              {publishTarget.bodyMd}
             </p>
           </div>
           <DialogFooter>
@@ -1555,7 +2698,6 @@ export function ProjectPortalPanelView({
               data-testid="portal-update-publish-confirm"
               disabled={publishUpdate.isPending}
               onClick={() => {
-                if (!publishTarget) return;
                 publishUpdate.mutate({ updateId: publishTarget.id, expectedUpdatedAt: publishTarget.updatedAt, idempotencyKey: crypto.randomUUID() });
                 setPublishTarget(null);
               }}
@@ -1565,36 +2707,80 @@ export function ProjectPortalPanelView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      )}
 
+      {rotateTarget !== null && (
       <ConfirmDialog
         open={rotateTarget !== null}
         onOpenChange={(open) => !open && setRotateTarget(null)}
         title={t('rotateConfirmTitle')}
-        description={t('rotateConfirmBody', { label: rotateTarget?.label ?? '' })}
+        description={t('rotateConfirmBody', { label: rotateTarget.label })}
         confirm={t('rotateBtn')}
         onConfirm={() => {
-          if (!rotateTarget) return;
           rotateLink.mutate({
             portalLinkId: rotateTarget.id,
           });
         }}
       />
+      )}
 
+      {revokeTarget !== null && (
       <ConfirmDialog
         open={revokeTarget !== null}
         onOpenChange={(open) => !open && setRevokeTarget(null)}
         title={t('revokeConfirmTitle')}
-        description={t('revokeConfirmBody', { label: revokeTarget?.label ?? '' })}
+        description={t('revokeConfirmBody', { label: revokeTarget.label })}
         confirm={t('revokeBtn')}
         destructive
         onConfirm={() => {
-          if (!revokeTarget) return;
           revokeLink.mutate({
             portalLinkId: revokeTarget.id,
             idempotencyKey: crypto.randomUUID(),
           });
         }}
       />
+      )}
+
+      {pendingReplyOverwrite !== null && (
+      <Dialog
+        open={pendingReplyOverwrite !== null}
+        onOpenChange={(open) => !open && setPendingReplyOverwrite(null)}
+      >
+        <DialogContent closeLabel={tc('close')} data-testid="portal-feedback-reply-overwrite-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('feedbackDigestReplaceReplyTitle')}</DialogTitle>
+            <DialogDescription>{t('feedbackDigestReplaceReplyBody')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              data-testid="portal-feedback-reply-overwrite-cancel"
+              onClick={() => setPendingReplyOverwrite(null)}
+            >
+              {tc('cancel')}
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              data-testid="portal-feedback-reply-overwrite-confirm"
+              onClick={() => {
+                const target = pendingReplyOverwrite;
+                setPendingReplyOverwrite(null);
+                if (!target) return;
+                setReplyDrafts((prev) => ({ ...prev, [target.feedbackId]: target.draftReply }));
+                const inputEl = document.getElementById(`portal-feedback-reply-${target.feedbackId}`);
+                if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) inputEl.focus();
+                toast(t('feedbackDigestReplyPrefilledToast'), 'success');
+              }}
+            >
+              {t('feedbackDigestReplaceReplyConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      )}
     </div>
   );
 }
@@ -1605,14 +2791,31 @@ export function ProjectPortalPanel({
   slug,
   tasks,
   onOpenTask,
+  isOrgAdmin = false,
+  projectBillingMode = null,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   tasks: readonly ProjectTaskCard[];
   onOpenTask?: ((taskId: string) => void) | undefined;
+  isOrgAdmin?: boolean | undefined;
+  projectBillingMode?: ProjectBillingMode | null | undefined;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
+  const hasNotes = notesInstalled();
+  const notebooksQuery = useQuery({
+    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
+    enabled: hasNotes,
+  });
+  const bankOptionsQuery = useQuery({
+    ...orpc.projects.portal.paymentBankOptions.queryOptions({ input: { projectId } }),
+    enabled: Boolean(isOrgAdmin) && Boolean(projectId),
+  });
+  const sharedNotebooks = useMemo(
+    () => (notebooksQuery.data?.notebooks ?? []).filter((nb) => nb.visibility === 'org'),
+    [notebooksQuery.data?.notebooks],
+  );
   return (
     <ProjectPortalPanelView
       projectId={projectId}
@@ -1622,8 +2825,22 @@ export function ProjectPortalPanel({
       isPending={query.isPending}
       error={query.error}
       tasks={tasks}
+      sharedNotebooks={sharedNotebooks}
+      notesAvailable={hasNotes}
+      isOrgAdmin={isOrgAdmin}
+      projectBillingMode={projectBillingMode}
+      paymentBankOptions={isOrgAdmin ? bankOptionsQuery.data : undefined}
       onRefresh={() => void query.refetch()}
       onOpenTask={onOpenTask}
+      renderFeedbackReplyAssist={({ feedback, onInsertDraft }) => (
+        <PortalFeedbackVyReplyBar
+          projectId={projectId}
+          feedbackId={feedback.id}
+          slug={slug}
+          disabled={projectStatus === 'archived'}
+          onPrefillReply={onInsertDraft}
+        />
+      )}
     />
   );
 }

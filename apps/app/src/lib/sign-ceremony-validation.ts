@@ -3,6 +3,7 @@
 // Works 100% offline with AI off and zero network calls.
 import {
   SIGN_NUMERIC_VALUE_PATTERN,
+  validateSignTextFieldValue,
   type EvaluateSignFieldLogicResult,
 } from '@ludy/kernel-contract';
 import type { PublicSignField, PublicSignFieldAttachment } from './sign-api.ts';
@@ -36,7 +37,12 @@ export function isFieldFilled(
     const trimmed = answer?.valueText?.trim() ?? '';
     return trimmed.length > 0 && SIGN_NUMERIC_VALUE_PATTERN.test(trimmed);
   }
-  if (field.fieldType === 'signature' || field.fieldType === 'initials' || field.fieldType === 'stamp') {
+  if (
+    field.fieldType === 'signature' ||
+    field.fieldType === 'initials' ||
+    field.fieldType === 'stamp' ||
+    field.fieldType === 'image'
+  ) {
     return Boolean(answer?.signaturePngDataUrl);
   }
   if (field.fieldType === 'checkbox') {
@@ -50,7 +56,12 @@ export function isFieldFilled(
     const choiceOptions = Array.isArray(field.options) ? field.options : [];
     return Boolean(selected && choiceOptions.includes(selected));
   }
-  return Boolean(answer?.valueText?.trim());
+  const trimmed = answer?.valueText?.trim() ?? '';
+  if (trimmed.length === 0) return false;
+  if (field.fieldType === 'text' && field.validation) {
+    return validateSignTextFieldValue(trimmed, field.validation).ok;
+  }
+  return true;
 }
 
 export function isFieldComplete(
@@ -64,6 +75,12 @@ export function isFieldComplete(
   if (field.fieldType === 'formula') {
     return !logicEval?.formulaErrors[field.id];
   }
+  if (field.fieldType === 'text' && field.validation) {
+    const trimmed = answer?.valueText?.trim() ?? '';
+    if (trimmed.length > 0 && !validateSignTextFieldValue(trimmed, field.validation).ok) {
+      return false;
+    }
+  }
   return !field.required || isFieldFilled(field, answer, logicEval);
 }
 
@@ -71,7 +88,9 @@ export type MissingFieldReasonCode =
   | 'missing_signature'
   | 'missing_initials'
   | 'missing_stamp'
+  | 'missing_image'
   | 'missing_text'
+  | 'invalid_text'
   | 'invalid_number'
   | 'missing_checkbox'
   | 'missing_choice'
@@ -115,6 +134,7 @@ function resolveMissingFieldReasonCode(
   if (field.fieldType === 'signature') return 'missing_signature';
   if (field.fieldType === 'initials') return 'missing_initials';
   if (field.fieldType === 'stamp') return 'missing_stamp';
+  if (field.fieldType === 'image') return 'missing_image';
   if (field.fieldType === 'checkbox') return 'missing_checkbox';
   if (isChoiceFieldType(field.fieldType)) return 'missing_choice';
   if (field.fieldType === 'attachment') return 'missing_attachment';
@@ -123,6 +143,12 @@ function resolveMissingFieldReasonCode(
   if (field.fieldType === 'number') {
     const trimmed = answer?.valueText?.trim() ?? '';
     return trimmed.length > 0 ? 'invalid_number' : 'missing_text';
+  }
+  if (field.fieldType === 'text' && field.validation) {
+    const trimmed = answer?.valueText?.trim() ?? '';
+    if (trimmed.length > 0 && !validateSignTextFieldValue(trimmed, field.validation).ok) {
+      return 'invalid_text';
+    }
   }
   return 'missing_text';
 }

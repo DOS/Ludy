@@ -479,15 +479,22 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     );
 
     const radios = container.querySelectorAll('[role="radio"]');
-    expect(radios).toHaveLength(2);
-    expect(radios.find((r) => r.textContent.includes('Tháng'))?.getAttribute('aria-checked')).toBe('true');
+    expect(radios).toHaveLength(3);
+    expect(radios.find((r) => r.textContent.trim() === 'Tháng')?.getAttribute('aria-checked')).toBe('true');
 
-    const weekRadio = radios.find((r) => r.textContent.includes('Tuần'))!;
+    const weekRadio = radios.find((r) => r.textContent.trim() === 'Tuần')!;
     await act(async () => {
       clickNode(weekRadio);
       await Promise.resolve();
     });
     expect(onPeriod).toHaveBeenCalledWith({ view: 'week', date: undefined });
+
+    const condensedRadio = radios.find((r) => r.textContent.trim() === 'Tuần gọn')!;
+    await act(async () => {
+      clickNode(condensedRadio);
+      await Promise.resolve();
+    });
+    expect(onPeriod).toHaveBeenCalledWith({ view: 'week-condensed', date: undefined });
 
     const infoTrigger = container.querySelector('[data-slot="info-popover-trigger"]')!;
     expect(infoTrigger).not.toBeNull();
@@ -604,6 +611,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -620,6 +628,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         effectiveDailyCap: 200,
         sentThisMonth: 200,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     };
@@ -661,6 +670,8 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         openCount: 110,
         ab: null,
         links: [],
+        replyCount: 0,
+        replies: [],
       },
     };
     harness.queryClient.setQueryData(['email', 'campaign', { id: campaign.id }], campaignDetail);
@@ -669,7 +680,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     harness.onClientCall = () => toggleDeferred.promise;
 
     const container = await mount(<EmailCampaignsPanel topics={[]} role="owner" />, 'vi');
-    // Open campaign detail sheet to assert all 6 StatCard analytics tiles.
+    // Open campaign detail sheet to assert all 7 StatCard analytics tiles (including Replies from #9834).
     const viewBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.email.campaigns.inspectButton)!;
     expect(viewBtn).toBeDefined();
     await act(async () => {
@@ -678,7 +689,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     });
     const analyticsSection = container.querySelector('[data-testid="email-campaign-analytics"]');
     expect(analyticsSection).not.toBeNull();
-    expect(analyticsSection?.querySelectorAll('[data-slot="stat-card"]')).toHaveLength(6);
+    expect(analyticsSection?.querySelectorAll('[data-slot="stat-card"]')).toHaveLength(7);
 
     // Toggle qcLabelEnabled optimistically, then reject and verify clean rollback.
     const guardCard = container.querySelector('[data-testid="email-marketing-guard-card"]')!;
@@ -884,6 +895,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -900,6 +912,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         effectiveDailyCap: 200,
         sentThisMonth: 0,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     });

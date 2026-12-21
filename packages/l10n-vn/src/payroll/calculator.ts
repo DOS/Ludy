@@ -41,6 +41,12 @@ export interface PayrollAllowance {
   code?: AllowanceExemptionCode;
   /** Optional PIT-exempt portion (`#5424` Stage 8C); prorated alongside `amount` on monthly pay basis and clamped to statutory/reference cap. */
   exemptAmount?: Money;
+  /**
+   * Whether monthly unpaid/BHXH daily proration applies to this allowance (`#10359` Stage 39A).
+   * Defaults to `true` (preserving existing `flat_monthly` behavior). Set `false` for pre-computed
+   * `per_worked_day` allowances so they are never double-prorated on monthly contracts.
+   */
+  prorateWithBase?: boolean;
 }
 
 /** The employment row in force on the month (the plan's 6.1): what the contract says, not what the month changed. */
@@ -205,6 +211,7 @@ export interface PayrollBreakdown {
     bonus: Money;
     retroPay?: Money;
     kpiCommission?: Money;
+    attendanceBonus?: Money;
     offboardingLeavePayout?: Money;
     offboardingSeverance?: Money;
     expenseReimbursement?: Money;
@@ -376,8 +383,11 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
 
   if (payBasis === 'monthly') {
     basePaid = prorate(baseWage);
-    allowancesPaid = allowances.map((a) => prorate(a.value));
+    allowancesPaid = allowances.map((a) => (a.prorateWithBase === false ? a.value : prorate(a.value)));
     otherPaid = prorate(otherRegular);
+    const proratableFull = baseWage
+      .plus(allowances.reduce((s, a) => (a.prorateWithBase === false ? s : s.plus(a.value)), zero))
+      .plus(otherRegular);
     const regularFull = baseWage.plus(allowances.reduce((s, a) => s.plus(a.value), zero)).plus(otherRegular);
     regularPaid = basePaid.plus(allowancesPaid.reduce((s, v) => s.plus(v), zero)).plus(otherPaid);
     const totalReduction = regularFull.minus(regularPaid);
@@ -390,7 +400,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
         remainingReduction = zero;
         return taken;
       }
-      const share = regularFull.times(days).div(standardDays).toDecimalPlaces(0);
+      const share = proratableFull.times(days).div(standardDays).toDecimalPlaces(0);
       const taken = share.greaterThan(remainingReduction) ? remainingReduction : share;
       remainingReduction = remainingReduction.minus(taken);
       return taken;
@@ -542,7 +552,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
       if (a.type !== 'meal_cash') return s;
       const paid = allowancesPaid[i] ?? zero;
       if (a.exemptValue === null) return s.plus(paid);
-      const proratedExempt = payBasis === 'monthly' ? prorate(a.exemptValue) : a.exemptValue;
+      const proratedExempt = payBasis === 'monthly' && a.prorateWithBase !== false ? prorate(a.exemptValue) : a.exemptValue;
       return s.plus(proratedExempt.lessThan(paid) ? proratedExempt : paid);
     }, zero);
     const mealCandidate = requestedMealExempt.lessThan(mealPaid) ? requestedMealExempt : mealPaid;
@@ -556,7 +566,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
       throw invalid(`allowance ${a.label} of code ${a.code ?? 'other'} does not support PIT exemption`);
     }
     const paid = allowancesPaid[i] ?? zero;
-    const proratedExempt = payBasis === 'monthly' ? prorate(a.exemptValue) : a.exemptValue;
+    const proratedExempt = payBasis === 'monthly' && a.prorateWithBase !== false ? prorate(a.exemptValue) : a.exemptValue;
     const clampedPaid = proratedExempt.lessThan(paid) ? proratedExempt : paid;
     otherExemptByCode.set(a.code, (otherExemptByCode.get(a.code) ?? zero).plus(clampedPaid));
   }

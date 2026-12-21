@@ -9,6 +9,9 @@ import type { DailyPerformance } from './performance.ts';
 import { SandboxConversations, type ConversationAdapter } from './conversation.ts';
 
 export * from './oauth.ts';
+export * from './oauth-hub.ts';
+export * from './oauth-hub-connector.ts';
+export * from './oauth-hub-adapters.ts';
 export * from './calendar-google.ts';
 export * from './calendar-microsoft.ts';
 export * from './calendar-caldav.ts';
@@ -18,6 +21,7 @@ export * from './meeting-platform-zoom-rtms.ts';
 export * from './meeting-platform-zoom-webhook.ts';
 export * from './meeting-platform-teams.ts';
 export * from './meeting-google.ts';
+export * from './google-drive-document.ts';
 export * from './minutes-webhook.ts';
 export * from './text.ts';
 export * from './meta.ts';
@@ -89,6 +93,10 @@ export function isChannelProvider(value: string): value is ChannelProviderId {
 // (ADR-0040), whose ids end in `_ads` and whose connections the Social screens leave out.
 export type ConnectorProviderId = ChannelProviderId | `${string}_ads`;
 
+// Structured billing/account-status warning codes surfaced during ad account OAuth selection (#9890).
+export const CONNECTED_ACCOUNT_BILLING_WARNINGS = ['missing_payment_method', 'payment_unsettled', 'account_disabled'] as const;
+export type ConnectedAccountBillingWarning = (typeof CONNECTED_ACCOUNT_BILLING_WARNINGS)[number];
+
 // An account a provider connected, with the tokens the kernel seals. `secret` never leaves the server: the
 // caller seals it with the credential broker and drops it.
 export interface ConnectedAccount {
@@ -106,6 +114,11 @@ export interface ConnectedAccount {
   placeId?: string;
   // Optional profile picture CDN URL returned during OAuth exchange (#9013), fetched via SSRF guard by kernel.
   avatarUrl?: string;
+  // Whether an ad account has an active payment source configured at the platform (#9890).
+  // Absent for non-ad providers or when the platform/hub did not report billing metadata.
+  hasPaymentMethod?: boolean;
+  // Structured billing warning code for ad account selection (#9890); never raw payment details.
+  billingWarning?: ConnectedAccountBillingWarning;
 }
 
 // The offline sandbox (Social plan §3.5): no network, so the whole flow runs on a laptop and in tests. Its token is
@@ -170,6 +183,10 @@ export interface PublishInput {
   // The bytes of one of content.media; throws when the file cannot be read. An adapter reads every image before its
   // first visible call, so a read failure is a rejection with nothing posted.
   readMedia(fileId: string): Promise<Uint8Array>;
+  // A verified streaming reader for one of content.media (#414), so video adapters can upload files over 100 MB in
+  // fixed-size chunks or streams without buffering the entire video in memory. Optional for unit tests that only stub
+  // readMedia; adapters fall back to readMedia when omitted.
+  openMedia?(fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array>; close?: () => Promise<void> }>;
   // A short-lived public URL for one of content.media, for platforms that fetch images themselves (Instagram); null
   // when the deployment's storage cannot hand one out (local disk) or when pinnedOnly is set on an unpinned store.
   mediaUrl(fileId: string, options?: MediaUrlOptions): Promise<string | null>;
@@ -569,3 +586,12 @@ export class SandboxPublisher implements Publisher {
     return this.accounts.get(externalAccountId) ?? [];
   }
 }
+
+export {
+  closeMediaStream,
+  collectBoundedStream,
+  fixedMediaChunks,
+  mediaChunksToReadableStream,
+  rangedMediaChunks,
+  type MediaStream,
+} from './media-stream.ts';

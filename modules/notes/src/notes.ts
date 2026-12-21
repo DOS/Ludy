@@ -10,10 +10,13 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  addCalendarDaysIso,
   auditValue,
+  BUILTIN_NOTE_SOP_TEMPLATE_KEYS,
   DEFAULT_TIME_ZONE,
   formatClippedNoteBody,
   isSopReviewOverdue,
+  normalizeSopTitle,
   NOTE_BODY_MAX,
   NOTE_MAX_DEPTH,
   NOTE_TITLE_MAX,
@@ -21,6 +24,7 @@ import {
   zId,
   zNoteClip,
   zNoteCreate,
+  zNoteInstallSopPack,
   zNoteLinkAdd,
   zNoteLinkRemove,
   zNoteList,
@@ -37,9 +41,11 @@ import {
   zNoteUpdate,
   zSopReviewDate,
   zonedDate,
+  type BuiltinNoteSopTemplateKey,
   type MeetingDetail,
   type Note,
   type NoteDocKind,
+  type NoteInstallSopPackResult,
   type NoteLinkTarget,
   type NotePrivateCount,
   type NoteRecordPanel,
@@ -52,12 +58,13 @@ import {
   type NoteVersion,
   type NoteVisibility,
   type NoteWritten,
+  type NotebookWritten,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadNoteAttachments } from './attachments.ts';
 import { canOpen, insertRecordLink, loadEnrichedLinks, NOTE_TARGET_QUERIES } from './links.ts';
-import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesHierarchy, lockNotesInOrder } from './locks.ts';
+import { lockNote, lockNotebook, lockNotebookReorder, lockNotesEraseShared, lockNotesHierarchy, lockNotesInOrder } from './locks.ts';
 import { notesManifest } from './manifest.ts';
 import { starterSopNoteTemplates } from './starter-templates.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
@@ -104,19 +111,14 @@ interface SummaryRow {
 
 const iso = (d: Date | string | null): string | null => (d === null ? null : new Date(d).toISOString());
 
-export async function loadLastEditedByNames(
+async function loadMemberDisplayNames(
   trx: QueryContext['trx'],
-  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'> & { verified_by?: string | null }>,
+  userIds: Iterable<string>,
 ): Promise<Map<string, string | null>> {
-  const idSet = new Set<string>();
-  for (const r of rows) {
-    if (r.last_edited_by !== null) idSet.add(r.last_edited_by);
-    if (r.verified_by !== undefined && r.verified_by !== null) idSet.add(r.verified_by);
-  }
-  const ids = [...idSet];
+  const ids = [...new Set(userIds)];
   const map = new Map<string, string | null>();
   if (ids.length === 0) return map;
-  const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`
+  const { rows: profiles } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
     SELECT user_id, email, display_name
       FROM ludy_kernel.member_profiles(${ids}::uuid[])`.execute(trx);
   for (const p of profiles) {
@@ -124,6 +126,18 @@ export async function loadLastEditedByNames(
     map.set(p.user_id, name);
   }
   return map;
+}
+
+export async function loadLastEditedByNames(
+  trx: QueryContext['trx'],
+  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'> & { verified_by?: string | null }>,
+): Promise<Map<string, string | null>> {
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (r.last_edited_by !== null) ids.push(r.last_edited_by);
+    if (r.verified_by !== undefined && r.verified_by !== null) ids.push(r.verified_by);
+  }
+  return loadMemberDisplayNames(trx, ids);
 }
 
 function parseDocKind(raw: string): NoteDocKind {
@@ -1669,10 +1683,15 @@ export const noteVersions = defineQuery({
       .orderBy('id', 'desc')
       .limit(NOTE_VERSION_RETENTION)
       .execute();
+    const authorNames = await loadMemberDisplayNames(
+      ctx.trx,
+      rows.map((r) => r.author_user_id),
+    );
     return rows.map((r) => ({
       id: r.id,
       noteId: r.note_id,
       authorUserId: r.author_user_id,
+      authorName: authorNames.get(r.author_user_id) ?? null,
       revision: r.revision,
       title: r.title,
       body: r.body,
@@ -1692,7 +1711,26 @@ export const noteRestoreVersion = defineCommand({
   target,
   handler: async (ctx, input): Promise<NoteWritten> => {
     const userId = userOf(ctx.actor);
-    const before = await loadForChange(ctx, input.noteId, (row) => assertAuthor(row, userId));
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
+    const assertRestoreAllowed = (row: SummaryRow): void => {
+      if (row.author_user_id === userId) return;
+      if (
+        row.visibility === 'org' &&
+        row.editable_by_org &&
+        wholeOrg &&
+        ctx.role !== null &&
+        MANAGERS.includes(ctx.role)
+      ) {
+        return;
+      }
+      throw new DomainError(
+        'NOTE_AUTHOR_ONLY',
+        403,
+        'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú Wiki dùng chung, mới khôi phục được phiên bản trước',
+      );
+    };
+    const before = await loadForChange(ctx, input.noteId, (row) => assertRestoreAllowed(row));
+    assertRestoreAllowed(before);
     assertNotInTrash(before);
     if (before.revision !== input.revision) {
       throw new DomainError('NOTE_REVISION_CONFLICT', 409, 'Ghi chú vừa được sửa ở nơi khác; hãy tải lại trước khi khôi phục', {
@@ -1709,16 +1747,24 @@ export const noteRestoreVersion = defineCommand({
     if (!version) {
       throw new DomainError('NOTE_VERSION_NOT_FOUND', 404, 'Không tìm thấy phiên bản ghi chú này');
     }
+    // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
+    // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
+    const nextTainted = before.tainted || version.tainted;
+    // The DB trigger `note_taint_guard` strictly restricts any change to `tainted` to `author_user_id`.
+    if (nextTainted !== before.tainted && before.author_user_id !== userId) {
+      throw new DomainError(
+        'NOTE_AUTHOR_ONLY',
+        403,
+        'Chỉ người viết ghi chú mới khôi phục được phiên bản có nội dung do AI tạo về bản đã kiểm duyệt',
+      );
+    }
     const contentDiffers =
       before.title !== version.title ||
       before.body !== version.body ||
       before.tags.join('\u0000') !== version.tags.join('\u0000');
     if (contentDiffers) {
-      await recordNoteVersionSnapshot(ctx, before);
+      await recordNoteVersionSnapshot(ctx, before, userId);
     }
-    // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
-    // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
-    const nextTainted = before.tainted || version.tainted;
     const clearsVerification = clearsSopVerification(before, before.title !== version.title || before.body !== version.body);
     const changed = [
       ...(before.title !== version.title ? ['title'] : []),
@@ -1738,7 +1784,7 @@ export const noteRestoreVersion = defineCommand({
         body: version.body,
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
-        tainted: nextTainted,
+        ...(nextTainted !== before.tainted ? { tainted: nextTainted } : {}),
         ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         last_edited_by: userId,
         revision: before.revision + 1,
@@ -1958,8 +2004,186 @@ export const noteTemplateDelete = defineCommand({
   },
 });
 
+const DEFAULT_SOP_HUB_NAMES = {
+  vi: 'Kho SOP công ty',
+  en: 'Company SOP Hub',
+} as const;
+
+// Idempotent 1-click starter SME SOP Hub pack installer (Wave 26 Slice 1, #9587, Refs #9586):
+// Creates or reuses the org's SOP Hub notebook (falling back cleanly to a private notebook for branch-scoped callers;
+// viewers are rejected by WRITERS access) and batch-creates selected built-in SOP templates as draft SOPs with
+// review_due_on pre-populated from defaultReviewCycleDays, skipping any non-trashed SOP with a matching normalized title.
+export const noteInstallSopPack = defineCommand({
+  name: 'notes.note.install_sop_pack',
+  input: zNoteInstallSopPack,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<NoteInstallSopPackResult> => {
+    const userId = userOf(ctx.actor);
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
+    const targetVisibility: NoteVisibility = wholeOrg ? 'org' : 'private';
+    const allowEditableByOrg = wholeOrg;
+
+    // Canonical lock order: notes.erase (shared) -> notes.notebook.reorder (exclusive) -> notes.notebook (shared).
+    await lockNotebookReorder(ctx);
+
+    const requestedHubName = input.notebookName?.trim() || DEFAULT_SOP_HUB_NAMES[input.language];
+    const normalizedRequested = normalizeSopTitle(requestedHubName);
+    const defaultHubNormalized = new Set([
+      normalizeSopTitle(DEFAULT_SOP_HUB_NAMES.vi),
+      normalizeSopTitle(DEFAULT_SOP_HUB_NAMES.en),
+    ]);
+    const fallbackNormalized =
+      input.notebookName === undefined || defaultHubNormalized.has(normalizedRequested)
+        ? defaultHubNormalized
+        : new Set([normalizedRequested]);
+
+    let notebookQuery = ctx.trx
+      .selectFrom('ludy_notes.notebook')
+      .select(['id', 'name', 'visibility', 'author_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('visibility', '=', targetVisibility)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc');
+    if (targetVisibility === 'private') {
+      notebookQuery = notebookQuery.where('author_user_id', '=', userId);
+    }
+    const existingNotebooks = await notebookQuery.execute();
+
+    const matchedNotebook =
+      existingNotebooks.find((nb) => normalizeSopTitle(nb.name) === normalizedRequested) ??
+      existingNotebooks.find((nb) => fallbackNormalized.has(normalizeSopTitle(nb.name))) ??
+      null;
+
+    let notebookId: string | null = null;
+    let notebookCreated = false;
+
+    if (matchedNotebook) {
+      await lockNotebook(ctx, matchedNotebook.id, true);
+      const verified = await ctx.trx
+        .selectFrom('ludy_notes.notebook')
+        .select(['id', 'visibility', 'author_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', matchedNotebook.id)
+        .executeTakeFirst();
+      if (
+        verified &&
+        verified.visibility === targetVisibility &&
+        (targetVisibility === 'org' || verified.author_user_id === userId)
+      ) {
+        notebookId = verified.id;
+      }
+    }
+
+    if (notebookId === null) {
+      const createdNotebook = await ctx.run<NotebookWritten>('notes.notebook.create', {
+        name: requestedHubName,
+        stackName: null,
+        visibility: targetVisibility,
+        pinned: false,
+      });
+      notebookId = createdNotebook.notebookId;
+      notebookCreated = true;
+      await lockNotebook(ctx, notebookId, true);
+    }
+
+    const existingSopRows = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['title'])
+      .where('org_id', '=', ctx.orgId)
+      .where('notebook_id', '=', notebookId)
+      .where('visibility', '=', targetVisibility)
+      .where('doc_kind', '=', 'sop')
+      .where('deleted_at', 'is', null)
+      .execute();
+    const existingTitles = new Set(existingSopRows.map((row) => normalizeSopTitle(row.title)));
+
+    const selectedKeys: readonly BuiltinNoteSopTemplateKey[] = input.keys ?? BUILTIN_NOTE_SOP_TEMPLATE_KEYS;
+    const starterByKey = new Map(starterSopNoteTemplates(input.language).map((tpl) => [tpl.key, tpl] as const));
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, ctx.now.getTime());
+
+    const skippedKeys: BuiltinNoteSopTemplateKey[] = [];
+    const rowsToInsert: Array<{
+      org_id: string;
+      author_user_id: string;
+      notebook_id: string;
+      visibility: NoteVisibility;
+      editable_by_org: boolean;
+      parent_note_id: null;
+      doc_kind: 'sop';
+      sop_status: 'draft';
+      review_due_on: string;
+      verified_by: null;
+      verified_at: null;
+      linked_note_ids: string[];
+      title: string;
+      body: string;
+      tags: string[];
+      tainted: false;
+      created_at: Date;
+      updated_at: Date;
+    }> = [];
+
+    for (const key of selectedKeys) {
+      const tpl = starterByKey.get(key);
+      if (!tpl) continue;
+      const normalizedTitle = normalizeSopTitle(tpl.title);
+      if (existingTitles.has(normalizedTitle)) {
+        skippedKeys.push(key);
+        continue;
+      }
+      existingTitles.add(normalizedTitle);
+      rowsToInsert.push({
+        org_id: ctx.orgId,
+        author_user_id: userId,
+        notebook_id: notebookId,
+        visibility: targetVisibility,
+        editable_by_org: allowEditableByOrg && tpl.editableByOrg,
+        parent_note_id: null,
+        doc_kind: 'sop',
+        sop_status: 'draft',
+        review_due_on: addCalendarDaysIso(todayIso, tpl.defaultReviewCycleDays),
+        verified_by: null,
+        verified_at: null,
+        linked_note_ids: [],
+        title: tpl.title,
+        body: tpl.body,
+        tags: [...tpl.tags],
+        tainted: false,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      });
+    }
+
+    let createdIds: string[] = [];
+    if (rowsToInsert.length > 0) {
+      try {
+        const inserted = await ctx.trx.insertInto('ludy_notes.note').values(rowsToInsert).returning(['id']).execute();
+        createdIds = inserted.map((row) => row.id);
+      } catch (err) {
+        rethrowNotebookConstraintError(err);
+      }
+    }
+
+    ctx.audit({
+      ...notebookAuditFact(targetVisibility, notebookId),
+      notebookCreated,
+      visibility: targetVisibility,
+      language: input.language,
+      createdCount: createdIds.length,
+      skippedCount: skippedKeys.length,
+      createdIds,
+      skippedKeys,
+    });
+
+    return { notebookId, createdIds, skippedKeys };
+  },
+});
+
 export const noteCommands = [
   noteCreate,
+  noteInstallSopPack,
   noteClip,
   notesExtensionExchanged,
   noteFromMeetingSummary,

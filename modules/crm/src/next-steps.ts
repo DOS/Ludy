@@ -278,7 +278,7 @@ export async function loadNextSteps(ctx: QueryContext, scope: 'mine' | 'all', cu
     .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'n.org_id').onRef('d.id', '=', 'n.deal_id'))
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
     .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-    .select(['n.id', 'n.deal_id', 'n.reason', 'n.since_on', 'n.raised_at', 'n.assignee_user_id', 'd.title', 'd.party_id', 'd.amount', 'd.expected_close', 'p.name as party_name', 's.name as stage_name'])
+    .select(['n.id', 'n.deal_id', 'n.reason', 'n.since_on', 'n.raised_at', 'n.assignee_user_id', 'd.title', 'd.party_id', 'd.amount', 'd.currency', 'd.expected_close', 'p.name as party_name', 's.name as stage_name'])
     .where('n.org_id', '=', ctx.orgId)
     .where(shownSql);
   if (scope === 'mine') q = q.where(mineSql(ctx));
@@ -292,7 +292,7 @@ export async function loadNextSteps(ctx: QueryContext, scope: 'mine' | 'all', cu
     partyId: r.party_id,
     partyName: r.party_name,
     amount: r.amount,
-    currency: 'VND',
+    currency: r.currency,
     stageName: r.stage_name,
     expectedClose: r.expected_close === null ? null : dayOf(r.expected_close),
     assigneeUserId: r.assignee_user_id,

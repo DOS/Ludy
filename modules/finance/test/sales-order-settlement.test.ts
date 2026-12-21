@@ -34,4 +34,27 @@ describe('settlementOf', () => {
       ]),
     ).toEqual({ openAmount: '1300', state: 'overdue', dueDate: '2026-11-16' });
   });
+
+  it('exposes estimated and undatedAmount only when documents exist and undatedAmount is positive (#9257)', () => {
+    expect(settlementOf(0, new Decimal(0), [], new Decimal('500'))).toEqual({ openAmount: '0', state: 'not_invoiced', dueDate: null });
+    expect(settlementOf(1, new Decimal('500'), [{ amountDue: '500', dueDate: '2026-12-26', daysOverdue: -10 }], new Decimal('0'))).toEqual({
+      openAmount: '500',
+      state: 'unpaid',
+      dueDate: '2026-12-26',
+    });
+    expect(settlementOf(1, new Decimal('500'), [{ amountDue: '500', dueDate: '2026-12-26', daysOverdue: -10 }], new Decimal('250.50'))).toEqual({
+      openAmount: '500',
+      state: 'unpaid',
+      dueDate: '2026-12-26',
+      estimated: true,
+      undatedAmount: '250.5',
+    });
+    expect(settlementOf(1, new Decimal('500'), [], new Decimal('250'))).toEqual({
+      openAmount: '0',
+      state: 'paid',
+      dueDate: null,
+      estimated: true,
+      undatedAmount: '250',
+    });
+  });
 });

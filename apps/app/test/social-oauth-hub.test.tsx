@@ -86,4 +86,25 @@ describe('readCallback for OAuth hub and direct providers (#8077)', () => {
     rememberOAuthAttempt('st-cancel-1', 'acme');
     expect(readCallback('meta_ads')).toEqual({ kind: 'cancelled', slug: 'acme' });
   });
+
+  it('accepts connection_id callbacks across all 9 Social providers (#9255)', () => {
+    const socialProviders = [
+      'facebook_page',
+      'instagram',
+      'zalo_oa',
+      'threads',
+      'linkedin',
+      'linkedin_page',
+      'youtube',
+      'tiktok',
+      'x',
+    ];
+    for (const provider of socialProviders) {
+      const state = `st-social-${provider}`;
+      const { url } = stubBrowser(`https://app.example.test/channels/oauth/${provider}/callback?connection_id=${connId}&state=${state}`);
+      rememberOAuthAttempt(state, 'acme');
+      expect(readCallback(provider)).toEqual({ kind: 'finish', slug: 'acme', state, code: connId });
+      expect(url.search).toBe('');
+    }
+  });
 });

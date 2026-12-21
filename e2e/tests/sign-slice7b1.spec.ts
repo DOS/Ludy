@@ -266,7 +266,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await signInNewUser(page, ownerEmail);
     slug = await createOrg(page, 'E2E eSign S7b1');
 
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));

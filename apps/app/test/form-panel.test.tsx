@@ -19,6 +19,7 @@ describe('isSaveShortcut', () => {
     expect(isSaveShortcut(press())).toBe(false);
     expect(isSaveShortcut(press({ key: 's', ctrlKey: true }))).toBe(false);
     expect(isSaveShortcut(press({ ctrlKey: true, isComposing: true }))).toBe(false);
+    expect(isSaveShortcut(press({ ctrlKey: true, keyCode: 229 }))).toBe(false);
   });
 });
 

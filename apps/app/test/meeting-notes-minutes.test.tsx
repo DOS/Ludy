@@ -252,4 +252,23 @@ describe('MeetingNotesMinutes (#5129)', () => {
     expect(html).not.toContain(escaped(viMessages.meetings.notesMinutes.replaceWarning));
     expect(html).toContain(escaped(viMessages.meetings.notesMinutes.replaceButton));
   });
+
+  it('labels the card by its title and links the replace and run buttons to their warning and estimate (#10467)', () => {
+    const readyStatus: NotesMinutesStatus = { meetingId: MEETING_ID, available: true, reason: null, estimate: { inputTokens: 100, outputTokens: 50, cost: null } };
+    const drafted: NotesMinutesAnswer = { state: 'drafted', runId: RUN_ID, errorCode: null, summary: 'Chot ngan sach.', decisions: [], items: [], dropped: 0 };
+    const html = renderBody({ status: readyStatus, answer: drafted, applyError: { code: 'DRAFT_EXISTS', data: { draftVersion: 'v1' } } });
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(html)?.[1];
+    expect(labelledBy).toBeTruthy();
+    expect(html).toContain(`id="${labelledBy}"`);
+    const warningId = /id="([^"]+)"[^>]*data-testid="notes-minutes-replace-warning"/.exec(html)?.[1];
+    expect(warningId).toBeTruthy();
+    expect(html).toContain(`aria-describedby="${warningId}"`);
+    const estimateId = /id="([^"]+)"[^>]*data-testid="notes-minutes-estimate"/.exec(html)?.[1];
+    expect(estimateId).toBeTruthy();
+    expect(html).toContain(`aria-describedby="${estimateId}"`);
+    // A busy panel (a cleared write still settling) keeps the run and apply buttons disabled.
+    const busyHtml = renderBody({ status: readyStatus, answer: drafted, busy: true });
+    expect(/<button[^>]*data-testid="notes-minutes-run"[^>]*>/.exec(busyHtml)?.[0]).toContain('disabled');
+    expect(/<button[^>]*data-testid="notes-minutes-apply"[^>]*>/.exec(busyHtml)?.[0]).toContain('disabled');
+  });
 });

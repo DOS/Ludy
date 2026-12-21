@@ -431,6 +431,44 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     // The state is read now: once a person submits it, the card says so.
     await exec('email.campaign.submit', { id: campaign.id });
     expect((await cardOf('email.campaign.schedule_approved', { id: campaign.id })).about?.find((a) => a.label === 'campaignState')?.value).toBe('in_review');
+    // Pausing a campaign reuses the same live campaign context.
+    expect((await cardOf('email.campaign.pause_approved', { id: campaign.id })).about).toEqual([
+      { label: 'campaign', value: 'Khuyến mãi cuối năm' },
+      { label: 'campaignSubject', value: expect.stringContaining('Ưu đãi cuối năm cho bạn') },
+      { label: 'campaignState', value: 'in_review' },
+      { label: 'campaignRevision', value: '1' },
+      { label: 'campaignAudience', value: 'Tệp khách quen' },
+      { label: 'campaignTopic', value: 'Bản tin tháng' },
+    ]);
+
+    // Proposing a new draft drip sequence resolves the live topic name and step count (#10763).
+    const seqDraftCard = await cardOf('email.sequence.create_approved', {
+      name: 'Chào mừng khách mới',
+      topicId: topic.id,
+      steps: [
+        { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1', blocks: [{ type: 'text', text: 'Xin chào' }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2', blocks: [{ type: 'text', text: 'Theo dõi' }] },
+      ],
+    });
+    expect(seqDraftCard.about).toEqual([
+      { label: 'campaignTopic', value: 'Bản tin tháng' },
+      { label: 'sequenceStepCount', value: '2' },
+    ]);
+
+    // Pausing an existing sequence resolves live name, status, topic, step count, and AI-drafted flag (#10763).
+    const seq = await exec<{ id: string }>('email.sequence.create', {
+      name: 'Chuỗi chăm sóc sau mua',
+      topicId: topic.id,
+      aiDrafted: true,
+      steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Cảm ơn', blocks: [{ type: 'text', text: 'Cảm ơn bạn' }] }],
+    });
+    expect((await cardOf('email.sequence.pause_approved', { id: seq.id })).about).toEqual([
+      { label: 'sequenceName', value: 'Chuỗi chăm sóc sau mua' },
+      { label: 'sequenceState', value: 'draft' },
+      { label: 'campaignTopic', value: 'Bản tin tháng' },
+      { label: 'sequenceStepCount', value: '1' },
+      { label: 'campaignAi', value: 'yes' },
+    ]);
   });
 
   it('an id the database does not know gives no lines and no error, for every kind', async () => {
@@ -450,6 +488,8 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       ['ads.manage.cancel_approved', { changeId: ghost }],
       ['kernel.conversation.follow_up_approved', { conversationId: ghost, title: 'x', assigneePositionId: ghost }],
       ['email.campaign.schedule_approved', { id: ghost }],
+      ['email.campaign.pause_approved', { id: ghost }],
+      ['email.sequence.pause_approved', { id: ghost }],
     ];
     for (const [command, payload] of cases) {
       const card = await cardOf(command, payload);

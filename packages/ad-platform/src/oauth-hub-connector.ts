@@ -3,18 +3,17 @@
 // Delegates OAuth authorization and token lifecycle to a configured external OAuth hub while
 // enforcing Ludy's read/write scope separation and storing only sealed OAuthHubRef pointers
 // (zero raw provider access or refresh tokens in Ludy's database).
-import type { AuthorizeInput, ConnectedAccount, ExchangeInput, OAuthConnector, Refresher } from '@ludy/channel';
-import { ConnectorError } from '@ludy/channel';
+import type { AuthorizeInput, ConnectedAccount, ConnectedAccountBillingWarning, ExchangeInput, OAuthConnector } from '@ludy/channel';
+import { CONNECTED_ACCOUNT_BILLING_WARNINGS, ConnectorError } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
 import { LINKEDIN_ADS_FORBIDDEN_SCOPES } from './linkedin-ads.ts';
-import { META_FORBIDDEN_SCOPES } from './meta.ts';
+import { META_FORBIDDEN_SCOPES, inspectMetaAdAccountBilling } from './meta.ts';
 import { META_WRITE_SCOPES } from './meta-write-connector.ts';
 import {
   OAUTH_HUB_UUID_PATTERN,
   isOAuthHubProvider,
   isOAuthHubWriteProvider,
   oauthHubSlugOf,
-  parseOAuthHubRef,
   serializeOAuthHubRef,
   type OAuthHubClient,
   type OAuthHubCredential,
@@ -120,6 +119,50 @@ interface ExtractedAccount {
   displayName: string;
   grantedByHash?: string;
   metadata?: Readonly<Record<string, string>>;
+  hasPaymentMethod?: boolean;
+  billingWarning?: ConnectedAccountBillingWarning;
+}
+
+function isBillingWarning(value: unknown): value is ConnectedAccountBillingWarning {
+  return typeof value === 'string' && (CONNECTED_ACCOUNT_BILLING_WARNINGS as readonly string[]).includes(value);
+}
+
+function extractMetaBilling(
+  provider: OAuthHubProviderId,
+  source: Record<string, unknown>,
+): { hasPaymentMethod?: boolean; billingWarning?: ConnectedAccountBillingWarning } {
+  if (provider !== 'meta_ads' && provider !== 'metawrite_ads') return {};
+  const explicit =
+    typeof source.hasPaymentMethod === 'boolean'
+      ? source.hasPaymentMethod
+      : typeof source.has_payment_method === 'boolean'
+        ? source.has_payment_method
+        : undefined;
+  const rawWarning = source.billingWarning ?? source.billing_warning;
+  const explicitWarning = isBillingWarning(rawWarning) ? rawWarning : undefined;
+  if (explicit !== undefined) {
+    const billingWarning = explicitWarning ?? (!explicit ? 'missing_payment_method' : undefined);
+    return {
+      hasPaymentMethod: explicit,
+      ...(billingWarning ? { billingWarning } : {}),
+    };
+  }
+  const hasRawMetaBillingKeys =
+    'funding_source' in source ||
+    'funding_source_details' in source ||
+    'account_status' in source ||
+    'disable_reason' in source;
+  if (!hasRawMetaBillingKeys) return {};
+  const inspected = inspectMetaAdAccountBilling({
+    funding_source: source.funding_source,
+    funding_source_details: source.funding_source_details,
+    account_status: source.account_status,
+    disable_reason: source.disable_reason,
+  });
+  return {
+    hasPaymentMethod: inspected.hasPaymentMethod,
+    ...(inspected.billingWarning ? { billingWarning: inspected.billingWarning } : {}),
+  };
 }
 
 function buildRefMetadata(source: Record<string, unknown>, fallback: Record<string, unknown>): Readonly<Record<string, string>> | undefined {
@@ -147,11 +190,14 @@ function extractAccounts(provider: OAuthHubProviderId, cred: OAuthHubCredential)
       const name = firstNonEmptyString(item.displayName, item.display_name, item.name) ?? `${provider} ${id}`;
       const grantedByHash = firstNonEmptyString(item.grantedByHash, item.granted_by_hash, rootGrantedByHash);
       const refMeta = buildRefMetadata(item, rootMeta);
+      const billing = extractMetaBilling(provider, item);
       out.push({
         externalAccountId: id,
         displayName: name.slice(0, 200),
         ...(grantedByHash ? { grantedByHash: grantedByHash.slice(0, 128) } : {}),
         ...(refMeta ? { metadata: refMeta } : {}),
+        ...(billing.hasPaymentMethod !== undefined ? { hasPaymentMethod: billing.hasPaymentMethod } : {}),
+        ...(billing.billingWarning ? { billingWarning: billing.billingWarning } : {}),
       });
       if (out.length >= MAX_ACCOUNTS) break;
     }
@@ -162,12 +208,15 @@ function extractAccounts(provider: OAuthHubProviderId, cred: OAuthHubCredential)
   if (!singleId || singleId.length > 200) return [];
   const name = firstNonEmptyString(rootMeta.displayName, rootMeta.display_name, rootMeta.name) ?? `${provider} ${singleId}`;
   const refMeta = buildRefMetadata(rootMeta, rootMeta);
+  const billing = extractMetaBilling(provider, rootMeta);
   return [
     {
       externalAccountId: singleId,
       displayName: name.slice(0, 200),
       ...(rootGrantedByHash ? { grantedByHash: rootGrantedByHash.slice(0, 128) } : {}),
       ...(refMeta ? { metadata: refMeta } : {}),
+      ...(billing.hasPaymentMethod !== undefined ? { hasPaymentMethod: billing.hasPaymentMethod } : {}),
+      ...(billing.billingWarning ? { billingWarning: billing.billingWarning } : {}),
     },
   ];
 }
@@ -226,61 +275,10 @@ export class OAuthHubConnector implements OAuthConnector {
         ...(account.metadata ? { metadata: account.metadata } : {}),
       }),
       ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
+      ...(account.hasPaymentMethod !== undefined ? { hasPaymentMethod: account.hasPaymentMethod } : {}),
+      ...(account.billingWarning ? { billingWarning: account.billingWarning } : {}),
     }));
   }
 }
 
-export type TokenRefresher = Refresher;
-
-export interface OAuthHubRefresherOptions {
-  directRefresher?: Refresher;
-  horizonSeconds?: number;
-}
-
-export class OAuthHubRefresher implements Refresher {
-  readonly provider: OAuthHubProviderId;
-  readonly horizonSeconds: number;
-  private readonly hubSlug: OAuthHubSlug;
-  private readonly client: OAuthHubClient;
-  private readonly directRefresher: Refresher | undefined;
-
-  constructor(provider: OAuthHubProviderId, client: OAuthHubClient, options: OAuthHubRefresherOptions = {}) {
-    if (!isOAuthHubProvider(provider)) throw new Error(`unsupported OAuth hub provider: ${String(provider)}`);
-    this.provider = provider;
-    this.hubSlug = oauthHubSlugOf(provider);
-    this.client = client;
-    this.directRefresher = options.directRefresher;
-    this.horizonSeconds = options.horizonSeconds ?? options.directRefresher?.horizonSeconds ?? 6 * 3600;
-  }
-
-  async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string } | { skipped: 'recent' }> {
-    let ref: ReturnType<typeof parseOAuthHubRef>;
-    try {
-      ref = parseOAuthHubRef(secret);
-    } catch {
-      return { refused: 'BAD_SECRET' };
-    }
-    if (ref === null) {
-      if (this.directRefresher) return this.directRefresher.refresh(secret);
-      return { skipped: 'recent' };
-    }
-    if (ref.hubSlug !== this.hubSlug) {
-      return { refused: 'PROVIDER_MISMATCH' };
-    }
-    try {
-      const cred = await this.client.resolveCredential(ref.hubSlug, ref.hubConnectionId);
-      const expiresAt = cred.expires_at ? new Date(cred.expires_at) : null;
-      const validExpiresAt = expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : null;
-      // Keep ONLY the sealed OAuthHubRef pointer in Ludy; never persist raw provider tokens.
-      return { secret, expiresAt: validExpiresAt };
-    } catch (error) {
-      if (error instanceof AdPlatformError) {
-        if (error.kind === 'token_expired' || error.kind === 'permission') {
-          return { refused: error.code ?? 'token_expired' };
-        }
-        return { failed: error.code ?? error.kind };
-      }
-      return { failed: 'HUB_ERROR' };
-    }
-  }
-}
+export { OAuthHubRefresher, type OAuthHubRefresherOptions, type TokenRefresher } from '@ludy/channel';

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -15,12 +15,14 @@ import {
   type SidebarSignData,
 } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
+import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
+import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
@@ -33,7 +35,13 @@ import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-m
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
 import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
-import { buildQuickActionEntries, buildRecentPaletteEntries } from '../lib/palette-entries.ts';
+import {
+  buildEmployeePaletteEntries,
+  buildQuickActionEntries,
+  buildRecentPaletteEntries,
+  formatEmployeeRecentDetail,
+  type HrQuickActionRole,
+} from '../lib/palette-entries.ts';
 import {
   detailSectionKeyForPath,
   isRecentItemVisible,
@@ -49,15 +57,22 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
+import { totalMessengerUnread } from '../lib/messenger.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
-import { canUseVy as hasVyPermission } from '../lib/vy.ts';
+import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
+import {
+  getVyDockSuggestions,
+  isVyDockHiddenPath,
+  useIsVyDockSuppressed,
+  type VyBackgroundRunStatus,
+} from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
@@ -123,16 +138,19 @@ export function OrgLayout() {
   // And what needs a person there (#771): channels to reconnect, posts that did not go out.
   const attention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: socialOn, refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
   // And background work that failed (#1720), which only owners and admins see.
-  const roleHere = me.data?.orgs.find((o) => o.slug === slug)?.role;
+  const org = me.data?.orgs.find((o) => o.slug === slug);
+  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
+  const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
+  const roleHere = org?.role;
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
   const hrMemberHere = managerHere || roleHere === 'member';
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
-  const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections };
+  const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg };
   // Items left out of the menu and the palette for a member/viewer who cannot use them (#3225): the AI budgets are for owners and admins, and the AI connections
   // exist only where this system runs MCP. Their screens still answer anyone who types the address.
-  const NAV = useMemo(() => allNav.filter((n) => !isShellItemHidden(n, visibility)), [allNav, managerHere, hrMemberHere, showAiConnections]); // oxlint-disable-line react-hooks/exhaustive-deps
-  const apps = useMemo(() => visibleApps(allApps, visibility), [allApps, managerHere, hrMemberHere, showAiConnections]); // oxlint-disable-line react-hooks/exhaustive-deps
+  const NAV = useMemo(() => allNav.filter((n) => !isShellItemHidden(n, visibility)), [allNav, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]); // oxlint-disable-line react-hooks/exhaustive-deps
+  const apps = useMemo(() => visibleApps(allApps, visibility), [allApps, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]); // oxlint-disable-line react-hooks/exhaustive-deps
   const failedJobs = useQuery({
     ...orpc.inbox.raised.queryOptions({ input: {} }),
     enabled: roleHere === 'owner' || roleHere === 'admin',
@@ -151,7 +169,6 @@ export function OrgLayout() {
   const work = useWorkNotifications();
   // The bell counts what Home counts (#3591): a notice that a proposal waits is that proposal, already on the Inbox badge and in Home's list.
   const workUnread = unreadLabel(unreadNotices(work.data) ?? 0);
-  const org = me.data?.orgs.find((o) => o.slug === slug);
   const tp = useTranslations('palette');
   const tmw = useTranslations('myWork');
   const f = useFormat();
@@ -161,18 +178,32 @@ export function OrgLayout() {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
+  const [vyBgStatus, setVyBgStatus] = useState<VyBackgroundRunStatus>({ running: false, label: null });
+  const vyDockSuppressed = useIsVyDockSuppressed();
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const desktopSidebarRef = useRef<HTMLElement>(null);
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
-  const sidebarCollapsed = userCollapsed;
+  const isVyWorkspace = isVyWorkspacePath(pathname);
+  const isVyWorkspaceRef = useRef(isVyWorkspace);
+  isVyWorkspaceRef.current = isVyWorkspace;
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
+  const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
+    setVyBgStatus({ running: false, label: null });
   }, [slug]);
   useEffect(() => {
+    if (isVyWorkspace) {
+      setVyDrawerOpen(false);
+      setVyPrompt(null);
+    }
+  }, [isVyWorkspace]);
+  useEffect(() => {
     const onOpenVy = (event: Event) => {
+      if (isVyWorkspaceRef.current) return;
       const detail = (event as CustomEvent<OpenVyDrawerDetail>).detail;
       setVyPrompt(detail?.prompt?.trim() ? detail.prompt.trim() : null);
       setVyDrawerOpen(true);
@@ -181,10 +212,27 @@ export function OrgLayout() {
     return () => window.removeEventListener(OPEN_VY_DRAWER_EVENT, onOpenVy);
   }, []);
   // The org's search (#673): parties, documents and journal entries for what is typed in the palette, where finance runs;
-  // and the notes the member may read, where notes runs (#1675).
+  // notes where notes runs (#1675); comms where projects runs (#8340); and salary-safe HR employee directory for managers (#9515).
   const financeOn = NAV.some((n) => n.module === 'finance');
   const notesOn = installedModules().includes('notes');
   const projectsOn = installedModules().includes('projects');
+  const messengerOn = installedModules().includes('messenger');
+  const messengerChannelsQuery = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }),
+    enabled: messengerOn && Boolean(org),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const messengerUnread = unreadLabel(totalMessengerUnread(messengerChannelsQuery.data ?? []));
+  const hrOn = installedModules().includes('hr');
+  const hrEmployeeSearchOn = hrOn && managerHere;
+  const hrQuickActionRole: HrQuickActionRole = !hrOn
+    ? 'none'
+    : managerHere
+      ? 'manager'
+      : roleHere === 'member'
+        ? 'member'
+        : 'none';
   const sidebarProjectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active'] } }),
     enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
@@ -317,20 +365,43 @@ export function OrgLayout() {
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
-  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
   const aiMeter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(org),
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
     staleTime: 15_000,
   });
-  const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && Boolean(org) });
+  const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && !isVyWorkspace && Boolean(org) });
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
   const canViewAiBudgets = agentPermissions(roleHere).budgets;
   const gmName = vyToday.data?.coworkers.gm ?? COWORKER_ROSTER.gm;
+  const vyDockHiddenByChrome =
+    vyDrawerOpen ||
+    paletteOpen ||
+    quickCaptureOpen ||
+    menuOpen ||
+    vyDockSuppressed ||
+    isVyDockHiddenPath(pathname);
+  const vyDockAiAvailable =
+    orgDetail.isSuccess &&
+    canUseVy &&
+    aiMeter.data !== undefined &&
+    aiMeter.data.aiOn &&
+    aiMeter.data.state !== 'stop';
+  const showVyDock = !vyDockHiddenByChrome && (vyBgStatus.running || vyDockAiAvailable);
+  const vyDockSuggestions = useMemo(
+    () =>
+      getVyDockSuggestions({
+        pathname,
+        appId: screenApp ?? null,
+        modules: installedModules(),
+        role: roleHere,
+      }),
+    [pathname, screenApp, modulesVersion, roleHere], // oxlint-disable-line react-hooks/exhaustive-deps
+  );
   const quickCreateItems = useMemo(
-    () => buildQuickCreateItems({ modules: installedModules(), role: roleHere, canCreateTeamTask, canQuickCapture }),
-    [modulesVersion, roleHere, canCreateTeamTask, canQuickCapture], // oxlint-disable-line react-hooks/exhaustive-deps
+    () => buildQuickCreateItems({ modules: installedModules(), role: roleHere, canCreateTeamTask, canQuickCapture, isGlobalPack: isGlobalOrg }),
+    [modulesVersion, roleHere, canCreateTeamTask, canQuickCapture, isGlobalOrg], // oxlint-disable-line react-hooks/exhaustive-deps
   );
   const orgIdHere = org?.orgId;
   const userIdHere = me.data?.userId;
@@ -347,7 +418,7 @@ export function OrgLayout() {
     if (!me.isSuccess || !orgIdHere) return;
     const relativePath = normalizeOrgRelativePath(resolvedPathname, slug);
     if (!relativePath) return;
-    if (!isRecentItemVisible({ path: relativePath }, { modules: installedModules(), visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections } })) {
+    if (!isRecentItemVisible({ path: relativePath }, { modules: installedModules(), visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg } })) {
       return;
     }
     if (suppressed === relativePath.toLowerCase()) return;
@@ -370,10 +441,10 @@ export function OrgLayout() {
     };
     tryRecord();
     return subscribeScreenName(tryRecord);
-  }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections]);
+  }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn || projectsOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -395,15 +466,25 @@ export function OrgLayout() {
     enabled: projectsOn && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Salary-safe HR directory quick search (#9515): strictly managers (owner/admin), never members/viewers, and never hr.payroll.employees.list.
+  const employeesFound = useQuery({
+    ...orpc.hr.team.directory.queryOptions({ input: { search: term ?? '' } }),
+    enabled: hrOn && managerHere && entity.ready && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   const searchState =
     typed === null
       ? 'idle'
-      : (financeOn && found.isError) || (notesOn && notesFound.isError) || (projectsOn && commsFound.isError)
+      : (financeOn && found.isError) ||
+          (notesOn && notesFound.isError) ||
+          (projectsOn && commsFound.isError) ||
+          (hrEmployeeSearchOn && employeesFound.isError)
         ? 'failed'
         : term !== typed ||
             (financeOn && (!entity.ready || found.isFetching)) ||
             (notesOn && notesFound.isFetching) ||
-            (projectsOn && commsFound.isFetching)
+            (projectsOn && commsFound.isFetching) ||
+            (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching))
           ? 'searching'
           : 'idle';
   const paletteKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K';
@@ -436,7 +517,7 @@ export function OrgLayout() {
       const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
       if (
         isSidebarToggleShortcut(event, {
-          hasSecondary: true,
+          hasSecondary,
           modalOpen:
             paletteOpen ||
             quickCaptureOpen ||
@@ -460,14 +541,14 @@ export function OrgLayout() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
 
   const recentEntries = useMemo<PaletteEntry[]>(
     () =>
       buildRecentPaletteEntries({
         items: recentItems,
         modules: installedModules(),
-        visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections },
+        visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg },
         tNav: t,
         onVisit: (item) => {
           const targetPathname = stripSearchAndHash(item.path).toLowerCase();
@@ -489,7 +570,7 @@ export function OrgLayout() {
           void navigate({ href: `/${encodeURIComponent(slug)}${item.path}` });
         },
       }),
-    [recentItems, modulesVersion, managerHere, hrMemberHere, showAiConnections, t, resolvedPathname, slug, orgIdHere, userIdHere, navigate], // oxlint-disable-line react-hooks/exhaustive-deps
+    [recentItems, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg, t, resolvedPathname, slug, orgIdHere, userIdHere, navigate], // oxlint-disable-line react-hooks/exhaustive-deps
   );
 
   const paletteEntries = useMemo<PaletteEntry[]>(
@@ -525,18 +606,38 @@ export function OrgLayout() {
         canQuickCapture,
         canCreateTeamTask,
         canAskNotesVy: notesOn,
+        hrRole: hrQuickActionRole,
         strings: {
           newTask: tp('newTask'),
           quickCapturePalette: tmw('quickCapturePalette'),
           tasksLabel: t('tasks'),
           askNotesVy: tp('askNotesVy'),
           askNotesVyDetail: tp('askNotesVyDetail'),
+          hr: {
+            newEmployee: tp('hr.newEmployee'),
+            newEmployeeDetail: tp('hr.newEmployeeDetail'),
+            payroll: tp('hr.payroll'),
+            payrollDetail: tp('hr.payrollDetail'),
+            attendance: tp('hr.attendance'),
+            attendanceDetail: tp('hr.attendanceDetail'),
+            declarations: tp('hr.declarations'),
+            declarationsDetail: tp('hr.declarationsDetail'),
+            bankTemplates: tp('hr.bankTemplates'),
+            bankTemplatesDetail: tp('hr.bankTemplatesDetail'),
+            recruiting: tp('hr.recruiting'),
+            recruitingDetail: tp('hr.recruitingDetail'),
+            myHr: tp('hr.myHr'),
+            myHrDetail: tp('hr.myHrDetail'),
+            myAttendance: tp('hr.myAttendance'),
+            myAttendanceDetail: tp('hr.myAttendanceDetail'),
+            myPay: tp('hr.myPay'),
+            myPayDetail: tp('hr.myPayDetail'),
+          },
           switchThemeAction: tp('switchThemeAction'),
           switchOrgAction: tp('switchOrgAction'),
           currentChoice: tp('currentChoice'),
           switchOrg: (name) => tp('switchOrg', { name }),
           switchLocale: (name) => tp('switchLocale', { name }),
-          allClients: t('allClients'),
           addOrg: t('addOrg'),
           themeName: (th) => tc(`themes.${th}`),
           signOut: tc('signOut'),
@@ -544,15 +645,25 @@ export function OrgLayout() {
         onQuickCapture: () => setQuickCaptureOpen(true),
         onNewTeamTask: () => void navigate({ to: '/$slug/tasks', params: { slug }, search: { new: '1' } }),
         onAskNotesVy: () => void navigate({ to: '/$slug/notes', params: { slug }, search: { askVy: '1' } }),
-        onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/overview', params: { slug: orgSlug } }),
-        onOpenClients: () => void navigate({ to: '/clients' }),
+        hrHandlers: {
+          onNewEmployee: () => void navigate({ to: '/$slug/hr/employees', params: { slug }, search: { action: 'new' } }),
+          onPayroll: () => void navigate({ to: '/$slug/hr/payroll', params: { slug } }),
+          onAttendance: () => void navigate({ to: '/$slug/hr/attendance', params: { slug } }),
+          onDeclarations: () => void navigate({ to: '/$slug/hr/declarations', params: { slug } }),
+          onBankTemplates: () => void navigate({ to: '/$slug/hr/bank-templates', params: { slug } }),
+          onRecruiting: () => void navigate({ to: '/$slug/hr/recruiting', params: { slug } }),
+          onMyHr: () => void navigate({ to: '/$slug/hr/my', params: { slug } }),
+          onMyAttendance: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'attendance' } }),
+          onMyPay: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'pay' } }),
+        },
+        onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/vy', params: { slug: orgSlug } }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
         onSetLocale: setLocale,
         onSetTheme: setTheme,
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
@@ -612,8 +723,23 @@ export function OrgLayout() {
         },
       };
     });
+    const employeeEntries =
+      settled && hrEmployeeSearchOn && employeesFound.data
+        ? buildEmployeePaletteEntries(employeesFound.data.items, (emp) => {
+            rememberSearchRecord(
+              `/hr/employees?employeeId=${encodeURIComponent(emp.id)}`,
+              emp.displayName,
+              formatEmployeeRecentDetail(emp),
+            );
+            void navigate({
+              to: '/$slug/hr/employees',
+              params: { slug },
+              search: { employeeId: emp.id },
+            });
+          })
+        : [];
     const data = settled && financeOn ? found.data : undefined;
-    if (!data) return [...noteEntries, ...commsEntries];
+    if (!data) return [...noteEntries, ...commsEntries, ...employeeEntries];
     return [
       ...data.parties.map((p) => {
         const detail = p.taxCode ? tp('taxCode', { code: p.taxCode }) : undefined;
@@ -679,8 +805,9 @@ export function OrgLayout() {
       }),
       ...noteEntries,
       ...commsEntries,
+      ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, financeOn, notesOn, projectsOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
   const shellNav = ({
     mode,
@@ -700,7 +827,7 @@ export function OrgLayout() {
       // The unread post updates are the badge of Bài đăng's notification submenu item: Marketing's switcher still shows the dot.
       appDots={{ marketing: unread !== null }}
       // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread, messenger: messengerUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
@@ -710,6 +837,7 @@ export function OrgLayout() {
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
+      isGlobalPack={isGlobalOrg}
       {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
       onOpenPalette={() => {
         onNavigate?.();
@@ -731,7 +859,7 @@ export function OrgLayout() {
 
   return (
     <TooltipProvider>
-    <div className="flex min-h-full flex-col bg-background">
+    <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
       <a
         href="#main-content"
@@ -751,7 +879,7 @@ export function OrgLayout() {
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
-          hasSecondary
+          hasSecondary={hasSecondary}
           secondaryCollapsed={sidebarCollapsed}
           onToggleSecondary={() => setUserCollapsed((prev) => !prev)}
           toggleRef={sidebarToggleRef}
@@ -759,9 +887,10 @@ export function OrgLayout() {
           paletteKeys={paletteKeys}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
-          vyOpen={vyDrawerOpen}
+          vyOpen={vyDrawerOpen && !isVyWorkspace}
           canViewAiBudgets={canViewAiBudgets}
           onOpenVy={() => {
+            if (isVyWorkspace) return;
             setVyPrompt(null);
             setVyDrawerOpen((prev) => !prev);
           }}
@@ -778,36 +907,66 @@ export function OrgLayout() {
           attention={menuBadges.inbox !== null}
           onOpenMenu={() => setMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
-          onOpenVy={() => {
-            setVyPrompt(null);
-            setVyDrawerOpen(true);
-          }}
-          vyOpen={vyDrawerOpen}
-                    gmName={gmName}
+          onOpenVy={
+            isVyWorkspace
+              ? undefined
+              : () => {
+                  setVyPrompt(null);
+                  setVyDrawerOpen(true);
+                }
+          }
+          vyOpen={vyDrawerOpen && !isVyWorkspace}
+          hideVyTrigger={isVyWorkspace}
+          gmName={gmName}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <aside
-          ref={desktopSidebarRef}
-          data-testid="desktop-sidebar"
-          data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-          inert={sidebarCollapsed ? true : undefined}
-          className={cn(
-            'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
-            sidebarCollapsed
-              ? 'pointer-events-none w-0 border-r-0 opacity-0'
-              : 'w-60 border-r border-sidebar-border opacity-100',
-          )}
-        >
-          <div className="flex min-h-0 w-60 flex-1 flex-col">
-            {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
-          </div>
-        </aside>
-        <div className="min-w-0 flex-1 overflow-x-clip">
+      <div className="flex min-h-0 w-full min-w-0 flex-1">
+        <AppRail
+          variant="desktop"
+          slug={slug}
+          apps={apps}
+          currentAppId={screenApp ?? null}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+          appDots={{ marketing: unread !== null }}
+          canUseVy={canUseVy}
+          gmName={gmName}
+        />
+        {hasSecondary && (
+          <aside
+            ref={desktopSidebarRef}
+            data-testid="desktop-sidebar"
+            data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+            inert={sidebarCollapsed ? true : undefined}
+            className={cn(
+              'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+              sidebarCollapsed
+                ? 'pointer-events-none w-0 border-r-0 opacity-0'
+                : 'w-48 border-r border-sidebar-border opacity-100',
+            )}
+          >
+            <div className="flex min-h-0 w-48 flex-1 flex-col">
+              {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
+            </div>
+          </aside>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
-            {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            <div className="flex min-h-0 flex-1">
+              <AppRail
+                variant="drawer"
+                slug={slug}
+                apps={apps}
+                currentAppId={screenApp ?? null}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+                appDots={{ marketing: unread !== null }}
+                onNavigate={() => setMenuOpen(false)}
+                canUseVy={canUseVy}
+                gmName={gmName}
+              />
+              {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            </div>
           </NavDrawer>
           {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
           <main
@@ -816,13 +975,29 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full outline-none print:max-w-none print:p-0',
+              'mx-auto w-full flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
+              showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
             <OrgLeftNotice />
-            {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
+            {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>
+          <VyFloatingDock
+            hidden={!showVyDock}
+            gmName={gmName}
+            suggestions={vyDockSuggestions}
+            running={vyBgStatus.running}
+            runningLabel={vyBgStatus.label}
+            onSubmitPrompt={(text) => {
+              setVyPrompt(text);
+              setVyDrawerOpen(true);
+            }}
+            onOpenVy={() => {
+              setVyPrompt(null);
+              setVyDrawerOpen(true);
+            }}
+          />
           <CommandPalette
             entries={paletteEntries}
             found={foundEntries}
@@ -834,10 +1009,12 @@ export function OrgLayout() {
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
         </div>
         <VyDrawer
+          key={org?.orgId}
           orgId={org?.orgId}
           slug={slug}
-          open={vyDrawerOpen}
+          open={vyDrawerOpen && !isVyWorkspace}
           onOpenChange={(open) => {
+            if (isVyWorkspace) return;
             setVyDrawerOpen(open);
             if (!open) setVyPrompt(null);
           }}
@@ -852,6 +1029,7 @@ export function OrgLayout() {
           canApproveFinance={
             roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
           }
+          onBackgroundStatusChange={setVyBgStatus}
         />
       </div>
     </div>

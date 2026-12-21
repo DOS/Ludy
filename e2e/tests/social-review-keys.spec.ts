@@ -19,7 +19,7 @@ const postIdOf = (page: Page) => new URL(page.url()).pathname.split('/').pop() ?
 // From the org's first screen: connects a sandbox channel and stays on the channels screen.
 async function connectSandbox(page: Page, name: string): Promise<void> {
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, name);
 }

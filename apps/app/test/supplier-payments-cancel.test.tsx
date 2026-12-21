@@ -23,7 +23,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: cache.current, errorMessage: (e: unknown) => String(e), apiFetch: () => Promise.reject(new Error('not called')), isStepUpRequired: () => false };
+  return { orpc: node([]), client: {}, queryClient: cache.current, errorMessage: (e: unknown) => String(e), apiFetch: () => Promise.reject(new Error('not called')), isStepUpRequired: () => false };
 });
 
 const { PaymentCancel, SupplierPaymentsPanel } = await import('../src/components/supplier-payments-panel.tsx');

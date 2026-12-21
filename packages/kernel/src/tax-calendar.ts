@@ -15,10 +15,12 @@ import { z } from 'zod';
 import {
   TAX_OBLIGATIONS,
   TAX_RULES,
+  isGlobalPack,
   rulesOf,
   taxDues,
   zTaxObligationMark,
   zTaxProfile,
+  type LocalizationPack,
   type TaxDueView,
   type TaxObligation,
   type TaxProfile,
@@ -105,7 +107,22 @@ async function markRule(
  * The org's obligations still to do as of `today`: due within the window, or overdue since the profile was first saved
  * (at most a year back), without a done mark; by due date. Without a saved profile, only the VAT return from today.
  */
-export async function taxDuesOf(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role' | 'installed'>, vatFilingPeriod: VatFilingPeriod | null, today: string): Promise<TaxDueView[]> {
+export async function taxDuesOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role' | 'installed'>,
+  vatFilingPeriod: VatFilingPeriod | null,
+  today: string,
+  localizationPack?: LocalizationPack | null,
+): Promise<TaxDueView[]> {
+  if (localizationPack !== undefined) {
+    if (isGlobalPack(localizationPack)) return [];
+  } else {
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('localization_pack')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    if (isGlobalPack(tenant)) return [];
+  }
   const profile = await readTaxProfile(ctx);
   const settings: TaxProfileSettings = { ...profile, vatFilingPeriod };
   if (rulesOf(settings).length === 0) return [];

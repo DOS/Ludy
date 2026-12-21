@@ -2,29 +2,38 @@ import { describe, expect, it } from 'vitest';
 import {
   calendarGroups,
   calendarItems,
+  calendarThumbnailsShown,
+  condensedDayEntries,
   DAY_MS,
   dayId,
   DROP_HOURS,
+  effectiveThumbnailDensity,
   followsPlan,
   groupDrop,
+  groupLeadMedia,
   groupMovable,
   groupsByDay,
   groupStatuses,
+  isWeekView,
   localMoment,
   notesByDay,
   onDay,
   planDrop,
   plannedAt,
   runGroupMove,
+  setCalendarThumbnailsShown,
   SLOT_RANGE_DAYS,
   slotDrop,
   slotRange,
   slotsByDay,
   slotVariant,
   startOfWeek,
+  THUMBNAIL_COMPACT_THRESHOLD,
   viewDays,
+  viewerTimezoneBadge,
   type CalendarGroup,
   type CalendarItem,
+  type CalendarMedia,
 } from '../src/lib/social-calendar.ts';
 
 type Post = Parameters<typeof calendarItems>[0][number];
@@ -325,5 +334,172 @@ describe('one calendar chip per post (#1220)', () => {
     const alone = groupDrop(scheduled as CalendarGroup, new Date(2026, 9, 24), now, owner);
     if (alone === null || alone === 'past') throw new Error('expected a move');
     expect([alone.reschedules.map((r) => r.request.variantId), alone.plan]).toEqual([['c'], null]);
+  });
+});
+
+describe('condensed week view helpers (#9891)', () => {
+  const ch = (id: string, status: string, connectionId: string, effectiveAt: string) =>
+    ({ id, status, connectionId, provider: 'facebook_page', effectiveAt, queueSlotAt: null, queuePaused: false, error: null }) as unknown as Post['variants'][number];
+  const full = (id: string, variants: Post['variants']) =>
+    ({ id, revision: 1, scheduledAt: null, labelIds: [], variants }) as unknown as Post;
+
+  it('treats week-condensed as a 7-day week view for days and open slot ranges', () => {
+    const wednesday = new Date(2026, 9, 21, 15, 30);
+    expect(isWeekView('month')).toBe(false);
+    expect(isWeekView('week')).toBe(true);
+    expect(isWeekView('week-condensed')).toBe(true);
+    expect(viewDays('week-condensed', wednesday).map(dayId)).toEqual(viewDays('week', wednesday).map(dayId));
+    const days = viewDays('week-condensed', wednesday);
+    expect(slotRange('week-condensed', days, wednesday, wednesday)).toEqual(slotRange('week', days, wednesday, wednesday));
+  });
+
+  it('formats the viewer timezone badge as GMT+/-HH:MM for explicit IANA zones and falls back cleanly', () => {
+    const ref = new Date('2026-10-21T03:00:00.000Z');
+    expect(viewerTimezoneBadge(ref, 'Asia/Ho_Chi_Minh')).toBe('GMT+07:00');
+    expect(viewerTimezoneBadge(ref, 'UTC')).toBe('GMT+00:00');
+    expect(viewerTimezoneBadge(ref, 'America/New_York')).toBe('GMT-04:00');
+    expect(viewerTimezoneBadge(ref, 'Not/A_Zone')).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+    expect(viewerTimezoneBadge(new Date(Number.NaN))).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+    expect(viewerTimezoneBadge(ref)).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+  });
+
+  it('interleaves posts, open queue slots, and recommended times in chronological order with deterministic ties', () => {
+    const t09 = new Date(2026, 9, 22, 9, 0);
+    const t10 = new Date(2026, 9, 22, 10, 0);
+    const t14 = new Date(2026, 9, 22, 14, 30);
+    const groups = calendarGroups(
+      calendarItems([
+        full('late', [ch('v2', 'scheduled', 'A', t14.toISOString())]),
+        full('same', [ch('v1', 'scheduled', 'A', t10.toISOString())]),
+      ]),
+    );
+    const slots = [
+      { at: t10.toISOString(), labelId: null, label: null },
+      { at: t09.toISOString(), labelId: null, label: null },
+    ];
+    const best = [
+      { at: t10.getTime(), engagement: 42, posts: 5 },
+      { at: new Date(2026, 9, 22, 18, 0).getTime(), engagement: 60, posts: 6 },
+    ];
+    const entries = condensedDayEntries(groups, slots, best);
+    expect(
+      entries.map((e) => (e.kind === 'post' ? `post:${e.group.post.id}` : e.kind === 'slot' ? `slot:${new Date(e.slot.at).getHours()}` : `best:${new Date(e.best.at).getHours()}`)),
+    ).toEqual(['slot:9', 'post:same', 'slot:10', 'best:10', 'post:late', 'best:18']);
+  });
+});
+
+describe('post thumbnail density, lead media, and persisted preference (#9951)', () => {
+  const media = (fileId: string, mime = 'image/jpeg', altText: string | null = null): CalendarMedia => ({
+    fileId,
+    altText,
+    mime,
+    sizeBytes: 12_000,
+    durationMs: mime.startsWith('video/') ? 45_000 : null,
+    width: 1200,
+    height: 675,
+    filename: `${fileId}.${mime === 'application/pdf' ? 'pdf' : mime.startsWith('video/') ? 'mp4' : 'jpg'}`,
+  });
+
+  const makeGroup = (
+    postMedia: CalendarMedia[] | undefined,
+    variants: Array<{ media?: CalendarMedia[]; ownMedia?: boolean }> = [{}],
+  ) => {
+    const built = variants.map((spec, idx) => ({
+      id: `v${idx + 1}`,
+      status: 'scheduled',
+      connectionId: `c${idx + 1}`,
+      provider: 'facebook_page',
+      effectiveAt: '2026-10-22T02:00:00.000Z',
+      queueSlotAt: null,
+      queuePaused: false,
+      error: null,
+      ...(spec.ownMedia !== undefined ? { ownMedia: spec.ownMedia } : {}),
+      ...(spec.media !== undefined ? { media: spec.media } : {}),
+    })) as unknown as Post['variants'];
+    const p = {
+      id: 'p1',
+      revision: 1,
+      scheduledAt: null,
+      labelIds: [],
+      ...(postMedia !== undefined ? { media: postMedia } : {}),
+      variants: built,
+    } as unknown as Post;
+    return calendarGroups(calendarItems([p]))[0] as CalendarGroup;
+  };
+
+  it('selects wide for <= 3 posts, compact for >= 4 posts in week views, and none in month or when toggled off', () => {
+    expect(THUMBNAIL_COMPACT_THRESHOLD).toBe(4);
+    expect(effectiveThumbnailDensity('month', true, 1)).toBe('none');
+    expect(effectiveThumbnailDensity('month', true, 5)).toBe('none');
+    expect(effectiveThumbnailDensity('month', false, 1)).toBe('none');
+    expect(effectiveThumbnailDensity('week', false, 1)).toBe('none');
+    expect(effectiveThumbnailDensity('week-condensed', false, 2)).toBe('none');
+    for (const view of ['week', 'week-condensed'] as const) {
+      expect(effectiveThumbnailDensity(view, true, 0)).toBe('wide');
+      expect(effectiveThumbnailDensity(view, true, 1)).toBe('wide');
+      expect(effectiveThumbnailDensity(view, true, 3)).toBe('wide');
+      expect(effectiveThumbnailDensity(view, true, 4)).toBe('compact');
+      expect(effectiveThumbnailDensity(view, true, 10)).toBe('compact');
+    }
+  });
+
+  it('extracts lead media preferring non-empty variant media, respecting explicit empty ownMedia overrides, and falling back to post media', () => {
+    const postImg1 = media('post-1', 'image/jpeg', 'Ảnh bài');
+    const postImg2 = media('post-2', 'image/png', 'Ảnh bài 2');
+    const varVid = media('var-1', 'video/mp4', 'Video riêng');
+    const varImg = media('var-2', 'image/jpeg', 'Ảnh riêng');
+
+    expect(groupLeadMedia(makeGroup([postImg1, postImg2], [{ media: [] }]))).toEqual({ lead: postImg1, count: 2 });
+    expect(groupLeadMedia(makeGroup([postImg1, postImg2], [{}]))).toEqual({ lead: postImg1, count: 2 });
+    expect(groupLeadMedia(makeGroup([postImg1, postImg2], [{ ownMedia: true, media: [varVid, varImg] }]))).toEqual({
+      lead: varVid,
+      count: 2,
+    });
+    expect(groupLeadMedia(makeGroup([], [{ ownMedia: true, media: [varVid] }]))).toEqual({ lead: varVid, count: 1 });
+    // Channel explicitly opted out of shared media (`ownMedia: true` + empty `media`): stay text-only.
+    expect(groupLeadMedia(makeGroup([postImg1], [{ ownMedia: true, media: [] }]))).toBeNull();
+    // Multi-channel chip where first channel opted out but second channel has custom media: pick second channel's media.
+    expect(
+      groupLeadMedia(makeGroup([], [{ ownMedia: true, media: [] }, { ownMedia: true, media: [varImg] }])),
+    ).toEqual({ lead: varImg, count: 1 });
+    expect(groupLeadMedia(makeGroup([], [{ media: [] }]))).toBeNull();
+    expect(groupLeadMedia(makeGroup(undefined, [{}]))).toBeNull();
+  });
+
+  it('persists thumbnail preference per org with default true, legacy key migration, and private-mode fallback', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+
+    expect(calendarThumbnailsShown('hoa-mai', storage)).toBe(true);
+    setCalendarThumbnailsShown('hoa-mai', false, storage);
+    expect(calendarThumbnailsShown('hoa-mai', storage)).toBe(false);
+    expect(calendarThumbnailsShown('other-org', storage)).toBe(true);
+    expect(store.get('ludy.social.calendar.thumbnails.hoa-mai')).toBe('off');
+
+    setCalendarThumbnailsShown('hoa-mai', true, storage);
+    expect(calendarThumbnailsShown('hoa-mai', storage)).toBe(true);
+    expect(store.get('ludy.social.calendar.thumbnails.hoa-mai')).toBe('on');
+
+    // Legacy crove.* key promotes on read and deletes legacy entry.
+    store.set('crove.social.calendar.thumbnails.legacy-org', 'off');
+    expect(calendarThumbnailsShown('legacy-org', storage)).toBe(false);
+    expect(store.get('ludy.social.calendar.thumbnails.legacy-org')).toBe('off');
+    expect(store.has('crove.social.calendar.thumbnails.legacy-org')).toBe(false);
+
+    // Throwing storage falls back safely to default true without throwing.
+    const broken = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('denied');
+      },
+    };
+    expect(calendarThumbnailsShown('hoa-mai', broken)).toBe(true);
+    expect(() => setCalendarThumbnailsShown('hoa-mai', false, broken)).not.toThrow();
   });
 });

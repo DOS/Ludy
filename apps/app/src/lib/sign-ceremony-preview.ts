@@ -250,7 +250,8 @@ export function buildCeremonyDraftPreviewModel(
     if (
       field.fieldType === 'signature' ||
       field.fieldType === 'initials' ||
-      field.fieldType === 'stamp'
+      field.fieldType === 'stamp' ||
+      field.fieldType === 'image'
     ) {
       signaturePngDataUrl = sanitizeSignaturePngDataUrl(
         answer?.signaturePngDataUrl,
@@ -449,6 +450,7 @@ export function defaultDraftPreviewHtmlLabels(
         radio: 'Choice',
         attachment: 'Attachment',
         pricing_table: 'Pricing table',
+        image: 'Image',
       },
     };
   }
@@ -487,6 +489,7 @@ export function defaultDraftPreviewHtmlLabels(
       radio: 'Lựa chọn',
       attachment: 'Tệp đính kèm',
       pricing_table: 'Bảng giá',
+      image: 'Ảnh chèn',
     },
   };
 }

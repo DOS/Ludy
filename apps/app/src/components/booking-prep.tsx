@@ -12,6 +12,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // The bookings that ask for a brief: the server prepares within 18 hours of the start, so a screen with many rows reads only the near ones.
 const ASK_WITHIN_MS = 24 * 3_600_000;
@@ -70,19 +71,37 @@ export function BookingPrepBody({ prep, slug }: { prep: BookingPrep; slug: strin
         </ul>
         <p className="mt-1 text-muted-foreground">{t('scopeNote')}</p>
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap gap-1.5">
         {firstDeal && (
-          <Link to="/$slug/deals" params={{ slug }} search={{ deal: firstDeal.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-deal">
+          <Link
+            to="/$slug/deals/$dealId"
+            params={{ slug, dealId: firstDeal.id }}
+            search={{}}
+            className={buttonVariants({ size: 'sm', variant: 'outline', className: PHONE_TARGET })}
+            data-testid="booking-prep-open-deal"
+          >
             {t('openDeal')}
           </Link>
         )}
         {quote && (
-          <Link to="/$slug/deals" params={{ slug }} search={{ deal: quote.dealId, quote: quote.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-quote">
+          <Link
+            to="/$slug/deals/$dealId"
+            params={{ slug, dealId: quote.dealId }}
+            search={{ quote: quote.id, tab: 'quotes' }}
+            className={buttonVariants({ size: 'sm', variant: 'outline', className: PHONE_TARGET })}
+            data-testid="booking-prep-open-quote"
+          >
             {t('openQuote')}
           </Link>
         )}
         {conversations.count > 0 && (
-          <Link to="/$slug/inbox" params={{ slug }} search={{}} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-inbox">
+          <Link
+            to="/$slug/inbox"
+            params={{ slug }}
+            search={{}}
+            className={buttonVariants({ size: 'sm', variant: 'outline', className: PHONE_TARGET })}
+            data-testid="booking-prep-open-inbox"
+          >
             {t('openInbox')}
           </Link>
         )}

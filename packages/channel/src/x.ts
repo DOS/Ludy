@@ -10,6 +10,7 @@
 import type { AccountMetricsInput, AccountMetricsResult, CommentInput, CommentResult, RepostInput, ConnectedAccount, MetricsInput, MetricsResult, Publisher, PublishInput, PublishResult, ReconcileInput, ReconcileResult, Refresher, RemoveInput, RemoveResult, RetrySafety } from './index.ts';
 import { commentResult, removeResult } from './comment.ts';
 import { DUPLICATE_CONTENT, holdsLink } from './text.ts';
+import { closeMediaStream, fixedMediaChunks, type MediaStream } from './media-stream.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 
 export const X_HOSTS = ['api.x.com'] as const;
@@ -27,8 +28,9 @@ export const X_ALT_TEXT_MAX = 1000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 export interface XAppConfig {
-  clientId: string;
-  clientSecret: string;
+  clientId?: string | undefined;
+  clientSecret?: string | undefined;
+  hubBacked?: boolean | undefined;
 }
 
 export class XError extends Error {
@@ -55,10 +57,12 @@ export interface XSecret {
   refreshToken: string;
 }
 
-export function xSecretOf(secret: string): XSecret | null {
+export function xSecretOf(secret: string, allowAccessToken = false): XSecret | null {
   try {
     const s = JSON.parse(secret) as Partial<XSecret>;
-    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken ? { accessToken: s.accessToken, refreshToken: s.refreshToken } : null;
+    if (typeof s.accessToken !== 'string' || !s.accessToken) return null;
+    if (typeof s.refreshToken === 'string' && s.refreshToken) return { accessToken: s.accessToken, refreshToken: s.refreshToken };
+    return allowAccessToken ? { accessToken: s.accessToken, refreshToken: '' } : null;
   } catch {
     return null;
   }
@@ -71,23 +75,29 @@ interface TokenAnswer {
   scope?: unknown;
 }
 
-class XClient {
+export class XClient {
   private readonly fetch: Fetch;
   private readonly app: XAppConfig;
 
   constructor(app: XAppConfig, fetchImpl?: Fetch) {
-    if (!/^[A-Za-z0-9_-]{16,64}$/.test(app.clientId)) throw new Error('invalid X client id');
-    if (!app.clientSecret) throw new Error('missing X client secret');
+    if (!app.hubBacked) {
+      if (!app.clientId || !/^[A-Za-z0-9_-]{16,64}$/.test(app.clientId)) throw new Error('invalid X client id');
+      if (!app.clientSecret) throw new Error('missing X client secret');
+    }
     this.app = app;
     this.fetch = allowlistedFetch(X_HOSTS, fetchImpl, 30_000);
   }
 
   get clientId(): string {
+    if (!this.app.clientId) throw new Error('missing X client id');
     return this.app.clientId;
   }
 
   // A confidential client: the app's id and secret in Basic auth.
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) {
+      throw new Error('missing X OAuth client credentials');
+    }
     const basic = Buffer.from(`${encodeURIComponent(this.app.clientId)}:${encodeURIComponent(this.app.clientSecret)}`).toString('base64');
     const response = await this.fetch(`${API}/oauth2/token`, {
       method: 'POST',
@@ -133,13 +143,26 @@ function connectorError(error: unknown, codeStep = false): ConnectorError {
   return new ConnectorError('provider', `X could not be reached: ${error instanceof Error ? `${error.name}: ${error.message}` : typeof error}`);
 }
 
+/** Looks up the authenticated X user's id and formatted display name. */
+export async function discoverXUser(client: XClient, token: string): Promise<{ id: string; displayName: string }> {
+  const me = await client.call<{ data?: { id?: unknown; name?: unknown; username?: unknown } }>('GET', '/users/me?user.fields=username,name', token).catch((error: unknown) => {
+    throw connectorError(error);
+  });
+  const id = typeof me?.data?.id === 'string' ? me.data.id : '';
+  if (!USER_ID.test(id)) throw new ConnectorError('provider', 'X answered without a user id');
+  const username = typeof me?.data?.username === 'string' && USERNAME.test(me.data.username) ? me.data.username : null;
+  const name = typeof me?.data?.name === 'string' && me.data.name.trim() ? me.data.name.trim() : null;
+  const displayName = name && username ? `${name} (@${username})` : (name ?? (username ? `@${username}` : `X ${id}`));
+  return { id, displayName: displayName.slice(0, 200) };
+}
+
 export class XConnector implements OAuthConnector {
   readonly provider = 'x' as const;
   readonly pkce = true;
   private readonly client: XClient;
 
   constructor(app: XAppConfig, fetchImpl?: Fetch) {
-    this.client = new XClient(app, fetchImpl);
+    this.client = new XClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   authorizeUrl(input: AuthorizeInput): string {
@@ -169,16 +192,9 @@ export class XConnector implements OAuthConnector {
     const granted = typeof answer.scope === 'string' ? answer.scope.split(' ').filter(Boolean) : [];
     // All of them: posting, images, the account's own posts to reconcile, and renewal.
     if (!X_SCOPES.every((s) => granted.includes(s))) throw new ConnectorError('denied', 'X did not grant the permissions Ludy needs', 'MISSING_PERMISSION');
-    const me = await this.client.call<{ data?: { id?: unknown; name?: unknown; username?: unknown } }>('GET', '/users/me?user.fields=username,name', answer.access_token).catch((error: unknown) => {
-      throw connectorError(error);
-    });
-    const id = typeof me?.data?.id === 'string' ? me.data.id : '';
-    if (!USER_ID.test(id)) throw new ConnectorError('provider', 'X answered without a user id');
-    const username = typeof me?.data?.username === 'string' && USERNAME.test(me.data.username) ? me.data.username : null;
-    const name = typeof me?.data?.name === 'string' && me.data.name.trim() ? me.data.name.trim() : null;
-    const displayName = name && username ? `${name} (@${username})` : (name ?? (username ? `@${username}` : `X ${id}`));
+    const { id, displayName } = await discoverXUser(this.client, answer.access_token);
     const secret: XSecret = { accessToken: answer.access_token, refreshToken: answer.refresh_token };
-    return [{ provider: 'x', externalAccountId: id, displayName: displayName.slice(0, 200), scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
+    return [{ provider: 'x', externalAccountId: id, displayName, scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
   }
 }
 
@@ -189,7 +205,7 @@ export class XRefresher implements Refresher {
   private readonly client: XClient;
 
   constructor(app: XAppConfig, fetchImpl?: Fetch) {
-    this.client = new XClient(app, fetchImpl);
+    this.client = new XClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string }> {
@@ -319,6 +335,7 @@ export class XPublisher implements Publisher {
   // A video's upload and processing take minutes; within the job's stale limit (600 s).
   readonly callTimeoutMs = 420_000;
   private readonly client: XClient;
+  private readonly allowAccessToken: boolean;
   private readonly processingWaitMs: number;
   private readonly pollMinMs: number;
   private readonly budgetMs: number;
@@ -330,6 +347,7 @@ export class XPublisher implements Publisher {
   readonly accountMetrics?: (input: AccountMetricsInput) => Promise<AccountMetricsResult>;
 
   constructor(app: XAppConfig, fetchImpl?: Fetch, timing: { processingWaitMs?: number; pollMinMs?: number; budgetMs?: number } = {}, options: { metrics?: boolean } = {}) {
+    this.allowAccessToken = app.hubBacked === true;
     this.client = new XClient(app, fetchImpl);
     if (options.metrics) {
       this.metrics = (input) => this.readMetrics(input);
@@ -342,7 +360,7 @@ export class XPublisher implements Publisher {
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     const { media } = input.content;
     // The poll and who may reply are checked before anything is read or uploaded, so a refusal posts nothing.
@@ -389,7 +407,7 @@ export class XPublisher implements Publisher {
   // A repost of the account's own post (#773): POST /2/users/:id/retweets. X answers with the post retweeted, not a new
   // id, so the repost is named by the account and the post.
   async repost(input: RepostInput): Promise<CommentResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!USER_ID.test(input.externalAccountId) || !POST_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     try {
@@ -404,7 +422,7 @@ export class XPublisher implements Publisher {
   // Deletes the account's own post (#860): DELETE /2/tweets/:id, answered { data: { deleted: true } }. A post X no
   // longer has (404) is gone already; any other answer leaves it unclear.
   async remove(input: RemoveInput): Promise<RemoveResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!POST_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     try {
@@ -417,7 +435,7 @@ export class XPublisher implements Publisher {
   }
 
   async comment(input: CommentInput): Promise<CommentResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!POST_ID.test(input.externalId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_POST_ID' };
     try {
@@ -431,7 +449,7 @@ export class XPublisher implements Publisher {
   }
 
   private async readFollowers(input: AccountMetricsInput): Promise<AccountMetricsResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     try {
       const answer = await this.client.call<{ data?: { id?: unknown; public_metrics?: { followers_count?: unknown } } }>('GET', '/users/me?user.fields=public_metrics', s.accessToken);
@@ -448,7 +466,7 @@ export class XPublisher implements Publisher {
   // Likes, replies, reposts and quotes, bookmarks and impressions of the account's own post, from public_metrics (one
   // post read). A post X no longer has is gone.
   private async readMetrics(input: MetricsInput): Promise<MetricsResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!POST_ID.test(input.externalId)) return { refused: 'gone' };
     try {
@@ -502,9 +520,14 @@ export class XPublisher implements Publisher {
     const video = media[0];
     if (!video || media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
     if (!VIDEO_TYPES.includes(video.mime)) return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TYPE' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
@@ -512,20 +535,33 @@ export class XPublisher implements Publisher {
     // it nothing is visible yet, so the call stops as transient instead of posting after the job recorded unknown.
     const budgetEnd = Date.now() + this.budgetMs;
     const late = (): PublishResult => ({ kind: 'rejected', error: 'transient', code: 'VIDEO_TOO_SLOW' });
+    const totalBytes = stream ? stream.size : (bytes as Uint8Array).byteLength;
     let id: string;
     try {
       const init = await this.client.call<{ data?: { id?: unknown } }>('POST', '/media/upload/initialize', token, {
-        json: { media_type: video.mime, total_bytes: bytes.byteLength, media_category: 'tweet_video' },
+        json: { media_type: video.mime, total_bytes: totalBytes, media_category: 'tweet_video' },
       });
       const got = init?.data?.id;
       if (typeof got !== 'string' || !MEDIA_ID.test(got)) return { kind: 'rejected', error: 'transient', code: 'NO_MEDIA_ID' };
       id = got;
-      for (let i = 0, start = 0; start < bytes.byteLength; i++, start += VIDEO_CHUNK) {
-        if (Date.now() >= budgetEnd) return late();
-        const form = new FormData();
-        form.set('segment_index', String(i));
-        form.set('media', new Blob([bytes.slice(start, start + VIDEO_CHUNK)], { type: 'application/octet-stream' }));
-        await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+      if (stream) {
+        let segment = 0;
+        for await (const chunk of fixedMediaChunks(stream.chunks, VIDEO_CHUNK)) {
+          if (Date.now() >= budgetEnd) return late();
+          const form = new FormData();
+          form.set('segment_index', String(segment++));
+          form.set('media', new Blob([new Uint8Array(chunk)], { type: 'application/octet-stream' }));
+          await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+        }
+      } else {
+        const buf = bytes as Uint8Array;
+        for (let i = 0, start = 0; start < buf.byteLength; i++, start += VIDEO_CHUNK) {
+          if (Date.now() >= budgetEnd) return late();
+          const form = new FormData();
+          form.set('segment_index', String(i));
+          form.set('media', new Blob([buf.slice(start, start + VIDEO_CHUNK)], { type: 'application/octet-stream' }));
+          await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+        }
       }
       const finished = await this.client.call<{ data?: { processing_info?: ProcessingInfo } }>('POST', `/media/upload/${id}/finalize`, token);
       let info = finished?.data?.processing_info;
@@ -543,6 +579,8 @@ export class XPublisher implements Publisher {
       }
     } catch (error) {
       return beforePost(publishResult(error));
+    } finally {
+      await closeMediaStream(stream);
     }
     if (Date.now() >= budgetEnd) return late();
     return this.post(token, textOf(input.content), [id], extras);
@@ -551,7 +589,7 @@ export class XPublisher implements Publisher {
   // The account's own posts since just before the call, matched by their text with links left out. A post with no
   // text but its images cannot be told from another one, so it stays unknown.
   async reconcile(input: ReconcileInput): Promise<ReconcileResult> {
-    const s = xSecretOf(input.secret);
+    const s = xSecretOf(input.secret, this.allowAccessToken);
     const wanted = comparableText(textOf(input.content));
     if (!s || !wanted || !USER_ID.test(input.externalAccountId)) return { found: 'unknown' };
     const from = new Date(input.after.getTime() - 60_000);
