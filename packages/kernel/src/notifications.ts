@@ -46,6 +46,7 @@ export const MCP_ENGAGE_READS_NOTICE = 'kernel.mcp_engage_reads';
 export const PROJECTS_WEEKLY_STATUS = 'projects.weekly_status';
 export const PROJECTS_COMMS_MENTION = 'projects.comms_mention';
 export const PROJECTS_COMMS_REPLY = 'projects.comms_reply';
+export const PROJECTS_WORK_ORDER_SUBMITTED = 'projects.work_order_submitted';
 // An ad platform refused a connection's token, or the member who connected it left (#2219): the account's sync is paused
 // until an owner or admin connects it again. Social tells its own channels' owners apart (its dispatch), so this one is
 // for the ad platforms' connections only.
@@ -189,6 +190,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
   'projects.comms.message.posted',
+  'projects.work_order.submitted',
 ] as const;
 
 export const notificationDispatch = defineCommand({
@@ -532,6 +534,90 @@ export const notificationDispatch = defineCommand({
             users: replyUsers,
             key: `projects_comms_reply:${e.data.messageId}`,
             subject: { type: 'projects.project_comms_thread', id: e.data.threadId },
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
+        return { sent };
+      }
+      case 'projects.work_order.submitted': {
+        if (!ctx.installed('projects') || (await offAppsOf(ctx.trx, ctx.orgId)).includes('projects')) {
+          return { sent: 0 };
+        }
+        const e = z
+          .object({
+            projectId: zId,
+            workOrderId: zId,
+            submissionId: zId,
+            roundNumber: z.number().int().positive(),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+
+        const project = await ctx.trx
+          .selectFrom('ludy_projects.project')
+          .select(['id', 'visibility', 'owner_user_id', 'status', 'is_template'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.projectId)
+          .executeTakeFirst();
+        if (!project || project.is_template || project.status === 'archived') return { sent: 0 };
+
+        const wo = await ctx.trx
+          .selectFrom('ludy_projects.project_work_order')
+          .select(['id', 'project_id', 'created_by', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.workOrderId)
+          .executeTakeFirst();
+        if (!wo || wo.project_id !== project.id || wo.status === 'cancelled') return { sent: 0 };
+
+        const primaryCandidates = [
+          ...new Set([project.owner_user_id, wo.created_by].filter((id): id is string => typeof id === 'string')),
+        ];
+        let recipients: string[] = [];
+        if (primaryCandidates.length > 0) {
+          const { rows } = await sql<{ user_id: string }>`
+            SELECT tm.user_id
+              FROM ludy_kernel.tenant_member tm
+              JOIN ludy_kernel.user_account u
+                ON u.id = tm.user_id
+               AND u.disabled_at IS NULL
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.user_id = ANY(${primaryCandidates}::uuid[])
+               AND (
+                 tm.role IN ('owner', 'admin')
+                 OR (tm.role <> 'viewer' AND tm.user_id = ${project.owner_user_id}::uuid)
+               )`.execute(ctx.trx);
+          recipients = rows.map((r) => r.user_id);
+        }
+        if (recipients.length === 0) {
+          const { rows } = await sql<{ user_id: string }>`
+            SELECT tm.user_id
+              FROM ludy_kernel.tenant_member tm
+              JOIN ludy_kernel.user_account u
+                ON u.id = tm.user_id
+               AND u.disabled_at IS NULL
+             WHERE tm.org_id = ${ctx.orgId}::uuid
+               AND tm.role IN ('owner', 'admin')`.execute(ctx.trx);
+          recipients = rows.map((r) => r.user_id);
+        }
+        if (recipients.length === 0) return { sent: 0 };
+
+        const detail = {
+          projectId: project.id,
+          workOrderId: wo.id,
+          submissionId: e.data.submissionId,
+          roundNumber: String(e.data.roundNumber),
+        };
+        let sent = 0;
+        for (const userId of new Set(recipients)) {
+          sent += await notifyMembers(ctx, {
+            kind: PROJECTS_WORK_ORDER_SUBMITTED,
+            users: [userId],
+            key: `projects_work_order_submitted:${e.data.submissionId}`,
+            subject: { type: 'projects.project', id: project.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
             detail,
             eventId: event.id,
             actor: event.actor,
