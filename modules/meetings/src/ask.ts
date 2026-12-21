@@ -26,7 +26,6 @@ import {
   type AskTarget,
   type AskWindow,
   type MeetingSearchHit,
-  type TranscriptStage,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { pageWithinWindow, WINDOW_PAGE } from './ask-window.ts';
@@ -34,12 +33,149 @@ import { findSearchHits } from './search.ts';
 import { vnDay, vnDayStart } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { readingStage } from './reading-stage.ts';
-import { ROLES, userOf } from './transcript.ts';
+import { ROLES } from './transcript.ts';
 
 export const ASK_FEATURE = 'meetings.ask';
+export const ASK_START_LOCK_PREFIX = 'meetings.ask.start';
 const MODULE = 'meetings';
 // The lines one single-word pass may add: a common word matches a lot, so its pass is short.
 const SINGLE_PASS_LINES = 15;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+function isValidClockDate(value: Date): boolean {
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+function resolveNow(now?: Date): Date {
+  return now instanceof Date && isValidClockDate(now) ? now : new Date();
+}
+
+/** Deterministic clock helper compatible with both CommandContext (`ctx.now`) and QueryContext (`new Date()` fallback). */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return resolveNow(ctx.now);
+}
+
+/** Require a direct authenticated user actor, rejecting system/agent actors and delegated MCP grants. */
+function directUserOf(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  const userId = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+  if (userId === '') {
+    throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
+  }
+  return userId;
+}
+
+/** Canonical case-folded advisory lock key serializing concurrent `meetings.ask.start` calls per (org, user). */
+export function askStartLockKey(orgId: string, userId: string): string {
+  return `${ASK_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
+}
+
+async function lockAskStart(trx: QueryContext['trx'], orgId: string, userId: string): Promise<void> {
+  const key = askStartLockKey(orgId, userId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the ask DomainError code and HTTP status (fail closed). */
+export function assertAskVyAllowed(reason: AskStatus['reason']): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('ASK_OFF', 422, 'Asking Vy about meetings is not turned on here');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  }
+  throw new DomainError('ASK_OFF', 422, 'Asking Vy about meetings is not turned on here');
+}
+
+/** Converts a DB timestamp (`Date`, ISO string, or finite epoch ms) to ISO 8601 without throwing RangeError on malformed values. */
+export function safeIsoTimestamp(raw: unknown): string {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? raw.toISOString() : '';
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const parsed = new Date(raw);
+    const ms = parsed.getTime();
+    return Number.isFinite(ms) ? parsed.toISOString() : '';
+  }
+  return '';
+}
+
+/** Coerces a transcript segment `start_seconds` value to a finite non-negative number, clamping NaN/Infinity/negative inputs to 0. */
+export function safeStartSeconds(raw: unknown): number {
+  if (typeof raw === 'string' && raw.trim() === '') return 0;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n;
+}
+
+/** Checks whether a hit's `heldAt` timestamp is finite and at or after a finite `startMs` window boundary (fail closed). */
+export function isHitWithinWindow(heldAt: string, startMs: number): boolean {
+  if (!Number.isFinite(startMs)) return false;
+  const heldMs = Date.parse(heldAt);
+  return Number.isFinite(heldMs) && heldMs >= startMs;
+}
+
+function safeVnDayStart(firstDay: string | null): string | null {
+  if (firstDay === null) return null;
+  try {
+    const iso = vnDayStart(firstDay);
+    return Number.isFinite(Date.parse(iso)) ? iso : null;
+  } catch {
+    return null;
+  }
+}
+
+function compareSegmentPosition(a: Pick<MeetingSearchHit, 'startSeconds' | 'segmentId'>, b: Pick<MeetingSearchHit, 'startSeconds' | 'segmentId'>): number {
+  if (a.startSeconds !== b.startSeconds) return a.startSeconds - b.startSeconds;
+  if (a.segmentId < b.segmentId) return -1;
+  if (a.segmentId > b.segmentId) return 1;
+  return 0;
+}
+
+interface SegmentHitRow {
+  segment_id: string;
+  meeting_id: string;
+  speaker_label: string;
+  text: string;
+  stage: string;
+  start_seconds: string | number;
+  title: string;
+  held_at: string | Date;
+}
+
+function rowToSearchHit(r: SegmentHitRow): MeetingSearchHit {
+  return {
+    meetingId: r.meeting_id,
+    meetingTitle: r.title,
+    heldAt: safeIsoTimestamp(r.held_at),
+    segmentId: r.segment_id,
+    startSeconds: safeStartSeconds(r.start_seconds),
+    speakerLabel: r.speaker_label,
+    text: r.text,
+    stage: r.stage === 'draft' ? 'draft' : 'published',
+  };
+}
+
+function dedupeAndSortHits(hits: readonly MeetingSearchHit[]): MeetingSearchHit[] {
+  const seen = new Set<string>();
+  const unique: MeetingSearchHit[] = [];
+  for (const hit of hits) {
+    if (seen.has(hit.segmentId)) continue;
+    seen.add(hit.segmentId);
+    unique.push(hit);
+  }
+  return unique.sort(compareSegmentPosition);
+}
 
 /**
  * The lines to give the model for a question, in the order to give them: found by the passes, one line once, those holding the most of the question's words first (ties in the order the search
@@ -47,11 +183,14 @@ const SINGLE_PASS_LINES = 15;
  */
 export function pickLines(found: ReadonlyArray<MeetingSearchHit>, words: readonly string[]): MeetingSearchHit[] {
   const ranked = found.map((hit, order) => ({ hit, order, rank: askRank(hit.text, words) })).sort((a, b) => b.rank - a.rank || a.order - b.order);
+  const seenSegments = new Set<string>();
   const meetings = new Set<string>();
   const picked: MeetingSearchHit[] = [];
   for (const { hit } of ranked) {
     if (picked.length >= ASK_LINES_MAX) break;
+    if (seenSegments.has(hit.segmentId)) continue;
     if (!meetings.has(hit.meetingId) && meetings.size >= ASK_MEETINGS_MAX) continue;
+    seenSegments.add(hit.segmentId);
     meetings.add(hit.meetingId);
     picked.push(hit);
   }
@@ -70,7 +209,14 @@ const MEETING_LINES_READ_MAX = 4000;
  * The recorder's working draft while one exists, else the published lines (the stage a reader reads): the rule of the transcript page and the file (#4910). With words in the question only the lines holding at least one of them are given (none: no line, so nothing to
  * answer from); a question with no usable word (a general one) gets lines spread evenly over the meeting. At most ASK_LINES_MAX lines, those holding the most words first, handed over in the order of the transcript.
  */
-export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, meetingId: string, words: readonly string[]): Promise<MeetingSearchHit[]> {
+export async function linesOfMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  words: readonly string[],
+  now: Date = new Date(),
+): Promise<MeetingSearchHit[]> {
+  const today = vnDay(resolveNow(now));
   // The stage first (a small read), so the cap below counts only the lines that are given: the recorder's working draft while one exists, else the published lines (#4910).
   const stage = await readingStage(trx, orgId, meetingId);
   const rows = await trx
@@ -84,33 +230,24 @@ export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, me
       's.stage',
       sql<string>`s.start_seconds::text`.as('start_seconds'),
       'm.title',
-      sql<string>`COALESCE(m.started_at, m.created_at)`.as('held_at'),
+      sql<string | Date>`COALESCE(m.started_at, m.created_at)`.as('held_at'),
     ])
     .where('s.org_id', '=', orgId)
+    .where('m.org_id', '=', orgId)
     .where('s.meeting_id', '=', meetingId)
     .where('s.stage', '=', stage)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
     .orderBy('s.start_seconds')
     .orderBy('s.id')
     .limit(MEETING_LINES_READ_MAX)
     .execute();
-  const hits: MeetingSearchHit[] = rows
-    .map((r) => ({
-      meetingId: r.meeting_id,
-      meetingTitle: r.title,
-      heldAt: new Date(r.held_at).toISOString(),
-      segmentId: r.segment_id,
-      startSeconds: Number(r.start_seconds),
-      speakerLabel: r.speaker_label,
-      text: r.text,
-      stage: r.stage as TranscriptStage,
-    }));
+  const hits = dedupeAndSortHits(rows.map(rowToSearchHit));
   // A question with no usable word (a general one: "tóm tắt cuộc họp") gets lines spread evenly over the whole meeting, not only its first minutes.
   if (words.length === 0) {
     if (hits.length <= ASK_LINES_MAX) return hits;
     return Array.from({ length: ASK_LINES_MAX }, (_, i) => hits[Math.floor((i * hits.length) / ASK_LINES_MAX)] as MeetingSearchHit);
   }
-  return pickLines(hits.filter((h) => askRank(h.text, words) > 0), words).sort((a, b) => a.startSeconds - b.startSeconds);
+  return pickLines(hits.filter((h) => askRank(h.text, words) > 0), words).sort(compareSegmentPosition);
 }
 
 /**
@@ -144,21 +281,34 @@ async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTa
  * A window (#9189, A3d) keeps only the meetings that started on or after its first Vietnam calendar day (`askWindowStartDay`): a condition next to the retention one on the same join, so it only reads less, never
  * a meeting the policies would not show. `cut` is true when more meetings than ASK_MEETINGS_MAX matched in the window, so the oldest were left out (one row more than the cap is read to know).
  */
-export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, target: AskTarget, words: readonly string[], window?: AskWindow): Promise<{ lines: MeetingSearchHit[]; cut: boolean }> {
+export async function linesOfTarget(
+  trx: QueryContext['trx'],
+  orgId: string,
+  target: AskTarget,
+  words: readonly string[],
+  window?: AskWindow,
+  now: Date = new Date(),
+): Promise<{ lines: MeetingSearchHit[]; cut: boolean }> {
   const customer = await customerOf(trx, orgId, target);
   if (customer === null) return { lines: [], cut: false };
   const column = customer.kind === 'party' ? 'l.party_id' : 'l.deal_id';
-  const firstDay = askWindowStartDay(window, vnDay(new Date()));
+  const today = vnDay(resolveNow(now));
+  const firstDay = askWindowStartDay(window, today);
+  const startIso = safeVnDayStart(firstDay);
+  if (firstDay !== null && startIso === null) return { lines: [], cut: false };
   let query = trx
     .selectFrom('ludy_meetings.meeting_link as l')
     .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
     .select('m.id as meeting_id')
     .where('l.org_id', '=', orgId)
+    .where('m.org_id', '=', orgId)
     .where(column, '=', customer.id)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]));
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]));
   // The window: only the meetings that started on or after its first Vietnam day (the start of the meeting, or its creation when it has none: the order's own key).
-  if (firstDay !== null) query = query.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${vnDayStart(firstDay)}::timestamptz`);
+  if (startIso !== null) query = query.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${startIso}::timestamptz`);
+  // Deduplicate meetings in SQL before the ASK_MEETINGS_MAX + 1 cap so duplicate meeting_link rows cannot consume limit slots or corrupt cut detection.
   const linked = await query
+    .groupBy(['m.id', 'm.started_at', 'm.created_at'])
     .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
     .orderBy('m.id', 'desc')
     .limit(ASK_MEETINGS_MAX + 1)
@@ -167,8 +317,65 @@ export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, tar
   const cut = distinct.length > ASK_MEETINGS_MAX;
   const meetingIds = distinct.slice(0, ASK_MEETINGS_MAX);
   if (meetingIds.length === 0) return { lines: [], cut: false };
-  const perMeeting: MeetingSearchHit[][] = [];
-  for (const id of meetingIds) perMeeting.push(await linesOfMeeting(trx, orgId, id, words));
+
+  // Batched sequential read 1 on trx: resolve which linked meetings have draft segments visible to this caller (RLS shows drafts to the recorder only).
+  const draftRows = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select('meeting_id')
+    .distinct()
+    .where('org_id', '=', orgId)
+    .where('meeting_id', 'in', meetingIds)
+    .where('stage', '=', 'draft')
+    .execute();
+  const draftSet = new Set(draftRows.map((r) => r.meeting_id));
+  const draftIds = meetingIds.filter((id) => draftSet.has(id));
+  const publishedIds = meetingIds.filter((id) => !draftSet.has(id));
+
+  // Batched sequential read 2 on trx: load stage-matched segments across all target meetings in one bounded query (MEETING_LINES_READ_MAX per meeting).
+  const rankedSegments = trx
+    .selectFrom('ludy_meetings.transcript_segment as s')
+    .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 's.org_id').onRef('m.id', '=', 's.meeting_id'))
+    .select([
+      's.id as segment_id',
+      's.meeting_id',
+      's.speaker_label',
+      's.text',
+      's.stage',
+      sql<string>`s.start_seconds::text`.as('start_seconds'),
+      'm.title',
+      sql<string | Date>`COALESCE(m.started_at, m.created_at)`.as('held_at'),
+      sql<number>`pg_catalog.row_number() over (partition by s.meeting_id order by s.start_seconds, s.id)`.as('rn'),
+    ])
+    .where('s.org_id', '=', orgId)
+    .where('m.org_id', '=', orgId)
+    .where('s.meeting_id', 'in', meetingIds)
+    .where((eb) => {
+      if (draftIds.length === 0) return eb('s.stage', '=', 'published');
+      if (publishedIds.length === 0) return eb('s.stage', '=', 'draft');
+      return eb.or([
+        eb.and([eb('s.meeting_id', 'in', draftIds), eb('s.stage', '=', 'draft')]),
+        eb.and([eb('s.meeting_id', 'in', publishedIds), eb('s.stage', '=', 'published')]),
+      ]);
+    })
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]));
+
+  const rows = await trx
+    .selectFrom(rankedSegments.as('ranked'))
+    .select(['segment_id', 'meeting_id', 'speaker_label', 'text', 'stage', 'start_seconds', 'title', 'held_at'])
+    .where('rn', '<=', MEETING_LINES_READ_MAX)
+    .orderBy('meeting_id')
+    .orderBy('rn')
+    .execute();
+
+  const byMeeting = new Map<string, MeetingSearchHit[]>();
+  for (const row of rows) {
+    const hit = rowToSearchHit(row);
+    const list = byMeeting.get(hit.meetingId);
+    if (list) list.push(hit);
+    else byMeeting.set(hit.meetingId, [hit]);
+  }
+  const perMeeting = meetingIds.map((id) => dedupeAndSortHits(byMeeting.get(id) ?? []).slice(0, MEETING_LINES_READ_MAX));
+
   if (words.length === 0) {
     // A general question: the same number of lines from each meeting, spread over it, so the newest meeting does not take them all.
     const share = Math.max(1, Math.floor(ASK_LINES_MAX / meetingIds.length));
@@ -176,8 +383,11 @@ export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, tar
   }
   // With words: the lines holding most of them first across the meetings (a tie goes to the newer meeting, then the earlier line), then handed over meeting by meeting.
   const order = new Map(meetingIds.map((id, index) => [id, index] as const));
-  const picked = pickLines(perMeeting.flat(), words);
-  return { lines: picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || a.startSeconds - b.startSeconds), cut };
+  const picked = pickLines(
+    perMeeting.flat().filter((h) => askRank(h.text, words) > 0),
+    words,
+  );
+  return { lines: picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || compareSegmentPosition(a, b)), cut };
 }
 
 // The lines a question's search finds, as the member reads them: a sensitive read (the question is hashed into its audit row, never kept), run when the member asks.
@@ -190,21 +400,25 @@ export const askLines = defineQuery({
   // later, on the server, and is not an input). The types are the entities their own modules declare.
   target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : input.target ? { type: ASK_TARGET_ENTITY[input.target.kind], id: input.target.targetId } : null),
   handler: async (ctx, input): Promise<AskLines> => {
-    userOf(ctx.actor);
+    directUserOf(ctx.actor);
+    const now = clockNow(ctx);
     const words = askKeywords(input.question);
     // One meeting asked about (#4815): the same lines rules, limited to that meeting.
-    if (input.meetingId) return zAskLines.parse({ lines: await linesOfMeeting(ctx.trx, ctx.orgId, input.meetingId, words) });
+    if (input.meetingId) return zAskLines.parse({ lines: await linesOfMeeting(ctx.trx, ctx.orgId, input.meetingId, words, now) });
     // One customer asked about (#5980): the meetings linked to that party or deal that the caller reads, under the same reader rule.
     if (input.target) {
-      const read = await linesOfTarget(ctx.trx, ctx.orgId, input.target, words, input.window);
+      const read = await linesOfTarget(ctx.trx, ctx.orgId, input.target, words, input.window, now);
       return zAskLines.parse({ lines: read.lines, ...(read.cut ? { cut: true } : {}) });
     }
     const queries = askQueries(words);
     // A window (#9236, A3e) keeps only the lines of meetings that started on or after its first Vietnam day. The first pass (all the words) pages deeper into the same search (newest first, up to its reach of 200
     // hits) until a hit older than the window shows or the reach is used up, and only the hits inside the window go on. A later pass (a few words, only a few lines of each) reads the same first page as before and
     // keeps its hits inside the window, so it stays as small as it was. No window (or `all`) reads the first page of each pass, as before.
-    const firstDay = askWindowStartDay(input.window, vnDay(new Date()));
-    const startMs = firstDay === null ? null : Date.parse(vnDayStart(firstDay));
+    const firstDay = askWindowStartDay(input.window, vnDay(now));
+    const startIso = safeVnDayStart(firstDay);
+    const parsedStartMs = startIso === null ? null : Date.parse(startIso);
+    const startMs = parsedStartMs !== null && Number.isFinite(parsedStartMs) ? parsedStartMs : null;
+    if (firstDay !== null && startMs === null) return zAskLines.parse({ lines: [] });
     let cut = false;
     const found = new Map<string, MeetingSearchHit>();
     for (const [index, q] of queries.entries()) {
@@ -213,11 +427,11 @@ export const askLines = defineQuery({
       let hits: ReadonlyArray<MeetingSearchHit>;
       if (startMs !== null && index === 0) {
         const paged = await pageWithinWindow((offset) => findSearchHits(ctx.trx, ctx.orgId, q, WINDOW_PAGE, offset), startMs);
-        hits = paged.hits;
+        hits = paged.hits.filter((hit) => isHitWithinWindow(hit.heldAt, startMs));
         cut = paged.cut;
       } else {
         hits = (await findSearchHits(ctx.trx, ctx.orgId, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0)).hits;
-        if (startMs !== null) hits = hits.filter((hit) => Date.parse(hit.heldAt) >= startMs);
+        if (startMs !== null) hits = hits.filter((hit) => isHitWithinWindow(hit.heldAt, startMs));
       }
       for (const hit of hits) if (!found.has(hit.segmentId)) found.set(hit.segmentId, hit);
     }
@@ -256,7 +470,7 @@ export const askStatus = defineQuery({
   input: zAskEmpty,
   access: ROLES,
   handler: async (ctx): Promise<AskStatus> => {
-    userOf(ctx.actor);
+    directUserOf(ctx.actor);
     const reason = await vyReason(ctx);
     return zAskStatus.parse({ enabled: reason === null, reason, estimate: null });
   },
@@ -272,7 +486,9 @@ export const askStart = defineCommand({
   sideEffect: 'internal',
   access: ROLES,
   handler: async (ctx) => {
-    userOf(ctx.actor);
+    const userId = directUserOf(ctx.actor);
+    assertAskVyAllowed(await vyReason(ctx));
+    await lockAskStart(ctx.trx, ctx.orgId, userId);
     if (!isSummaryEnabled()) throw new DomainError('ASK_OFF', 422, 'Asking Vy about meetings is not turned on here');
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: ASK_FEATURE, subjectType: ASK_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });
