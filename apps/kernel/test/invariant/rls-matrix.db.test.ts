@@ -226,6 +226,9 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
+  // Stage 39D HR (#11135, Step 0): workforce headcount budget lines and monthly payroll budget plans. Land before their tables.
+  'ludy_hr.headcount_budget_line',
+  'ludy_hr.payroll_budget_plan',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -359,6 +362,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
+  ['ludy_hr.headcount_budget_line', () => 'false'], // HR Stage 39D (#11135): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only direct table access in a user context (L1/branch managers read non-monetary slots only via ludy_hr.manager_headcount_budget_slots).
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
@@ -379,6 +383,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.payroll_branch_allocation', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only branch payroll cost allocations run only in a user context.
+  ['ludy_hr.payroll_budget_plan', () => 'false'], // HR Stage 39D (#11135): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only payroll budget caps run only in a user context.
   ['ludy_hr.payroll_dependent', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employee', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employment', () => 'false'], // HR, as above.
@@ -653,6 +658,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.employee_profile_change_request', 'false'],
   ['ludy_hr.employee_recognition_discipline', 'false'],
   ['ludy_hr.employment_letter_request', 'false'],
+  ['ludy_hr.headcount_budget_line', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
@@ -674,6 +680,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
   ['ludy_hr.payroll_bank_template', 'false'],
   ['ludy_hr.payroll_branch_allocation', 'false'],
+  ['ludy_hr.payroll_budget_plan', 'false'],
   ['ludy_hr.payroll_dependent', 'false'],
   ['ludy_hr.payroll_employee', 'false'],
   ['ludy_hr.payroll_employment', 'false'],
@@ -5985,6 +5992,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #11135 (Stage 39D, Step 0): workforce headcount budget line per fiscal year and org/department/branch scope (strict owner/admin-only SELECT/INSERT/UPDATE in a user context so planned_monthly_gross_vnd is never exposed via direct SQL or RLS; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); status stays 'archived' to keep seeded fixtures non-active. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.headcount_budget_line': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        fiscal_year: 2026,
+        scope_type: 'org',
+        role_title: 'RLS matrix role',
+        approved_headcount: 2,
+        planned_monthly_gross_vnd: '20000000',
+        status: 'archived',
+      },
+    }),
+  },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
   'ludy_hr.interview_booking_link': {
@@ -6341,6 +6364,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #11135 (Stage 39D, Step 0): monthly or annual payroll budget cap plan per fiscal year and org/department/branch scope (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); status stays 'archived' to avoid colliding with the partial unique index on active plans. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.payroll_budget_plan': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        fiscal_year: 2026,
+        scope_type: 'org',
+        payroll_cap_vnd: '150000000',
+        employer_burden_included: 'true',
+        status: 'archived',
+      },
+    }),
   },
   // position is an SQL keyword, so the catalog prints the name quoted.
   // #2530: a person on a payroll (ADR-0046), per legal entity (the org's default, by its trigger). Owners and admins alone read and write payroll: AUTHOR_ONLY keeps the system context out, and the "is for owners and
