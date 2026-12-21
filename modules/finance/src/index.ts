@@ -142,7 +142,7 @@ import { financeAdvanceSettleCandidatesQuery, financeAdvanceSettlePrepareQuery }
 import { employeeAdvanceCommands, employeeAdvanceQueries } from './employee-advance.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
-import { salesOrderSettlementQuery } from './sales-order-settlement.ts';
+import { salesOrderPeriodActivityQuery, salesOrderSettlementQuery } from './sales-order-settlement.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
 import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
@@ -772,6 +772,7 @@ export const financeQueries: FinanceQueryList = [
   ...employeeAdvanceQueries,
   partyInvoiceSummaryQuery,
   salesOrderSettlementQuery,
+  salesOrderPeriodActivityQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,
   openingBalancePreview,

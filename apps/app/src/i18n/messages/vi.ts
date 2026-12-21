@@ -8093,6 +8093,8 @@ export const vi = {
         'branch-cost-spike': 'Chi nhánh tăng chi phí lương vượt 20% so với tháng trước',
         'staff-expense-pending': 'Khoản đề nghị hoàn ứng chi phí nhân sự chờ duyệt',
         'petty-cash-cap-warning': 'Hạn mức chi phí định kỳ chi nhánh gần hoặc vượt ngưỡng',
+        'commission-pending-approval': 'Dòng sao kê hoa hồng bán hàng chờ duyệt',
+        'commission-clawback-review': 'Khoản thu hồi hoa hồng (clawback) chờ rà soát',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -8121,6 +8123,8 @@ export const vi = {
         branchCostSpike: '{count, plural, other {Có # chi nhánh tăng chi phí lương vượt 20% so với tháng trước cần rà soát.}}',
         staffExpensePending: '{count, plural, other {Có # khoản đề nghị hoàn ứng chi phí nhân sự đang chờ kiểm tra và phê duyệt.}}',
         pettyCashCapWarning: '{count, plural, other {Có # nhóm hạn mức chi phí tháng tại chi nhánh đạt từ 80% hoặc vượt ngưỡng cảnh báo.}}',
+        commissionPendingApproval: '{count, plural, other {Có # dòng sao kê hoa hồng bán hàng đang chờ kiểm tra và phê duyệt.}}',
+        commissionClawbackReview: '{count, plural, other {Có # khoản thu hồi hoa hồng (clawback) đang chờ rà soát trước khi đồng bộ bảng lương.}}',
       },
     },
   },
@@ -30097,6 +30101,7 @@ export const vi = {
       hr_team_manager_coverage_advise: '{finance} tư vấn ưu tiên duyệt đơn và rủi ro độ phủ nhân sự cho quản lý bộ phận từ dữ liệu ẩn danh (không gửi tên, lương hay PII)',
       hr_attendance_pay_brief: 'Tóm tắt thưởng chuyên cần, phụ cấp theo ngày công và biến động lương chi nhánh (chỉ mã ẩn danh E1..En, B1..Bn)',
       hr_staff_expense_brief: 'Tóm tắt kiểm tra trùng hóa đơn, hạn mức chi phí tháng và chứng từ VAT cho khoản hoàn ứng nhân sự (chỉ mã ẩn danh E1..En, B1..Bn)',
+      hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -41527,6 +41532,7 @@ export const vi = {
       QUOTE_NOT_VIEWED: 'Báo giá này chưa có lượt mở gần đây',
       ATTENTION_ITEM_NOT_FOUND: 'Không tìm thấy mục cần chú ý này hoặc bạn không có quyền xem',
       DEAL_OWNER_INVALID: 'Người phụ trách phải là thành viên của tổ chức',
+      DEAL_OWNER_LOCKED_BY_ORDER: 'Chỉ chủ sở hữu hoặc quản trị viên mới được đổi người phụ trách sau khi cơ hội đã có đơn hàng xác nhận',
       DEAL_STAGE_CLOSED: 'Deal mới chỉ tạo ở một giai đoạn đang mở',
       DEAL_REFERRER_SAME_AS_CUSTOMER: 'Người giới thiệu không thể là chính khách hàng của deal này',
       DEAL_CLOSED: 'Deal này đã đóng, không cần thêm bước tiếp theo nữa.',
@@ -42113,6 +42119,8 @@ export const vi = {
       HR_COMMISSION_AMOUNT_INVALID: 'Số tiền hoa hồng hoặc hoàn trừ không hợp lệ với loại dòng này',
       HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Không thể đổi hoặc gỡ liên kết khi còn dòng hoa hồng nháp hoặc thành viên này đã từng duyệt hoa hồng của hồ sơ đó',
       HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'Bạn không thể tự gỡ hoặc đổi liên kết tài khoản khỏi hồ sơ nhân viên của chính mình khi tổ chức có người duyệt khác',
+      HR_COMMISSION_PAYROLL_NOT_SYNCED: 'Không thể đồng bộ hoa hồng vào bảng lương nháp vì cột hoa hồng KPI của một số nhân sự đã được chỉnh tay',
+      HR_COMMISSION_ATTRIBUTION_TRUNCATED: 'Số lượng đơn hàng hoặc chứng từ thu tiền vượt ngưỡng xử lý một lượt; hãy tạo lại bảng kê hoặc thu hẹp phạm vi để tránh tính thiếu hoa hồng',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
@@ -44931,6 +44939,7 @@ export const vi = {
       sales_order: {
         cancel: 'Hủy đơn hàng',
         cancel_approved: 'Hủy đơn hàng (do đồng nghiệp AI đề xuất, người duyệt)',
+        commission_facts: 'Đọc dữ kiện đơn hàng bán để đối chiếu hoa hồng kinh doanh',
         deliver: 'Ghi một dòng đơn hàng đã giao',
         deliver_approved: 'Ghi một dòng đơn hàng đã giao (do đồng nghiệp AI đề xuất, người duyệt)',
         get: 'Xem một đơn hàng',
@@ -45158,7 +45167,7 @@ export const vi = {
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
-
+        period_activity: 'Đọc danh sách đơn hàng bán phát sinh hóa đơn hoặc thu tiền công nợ 131 trong kỳ',
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
       },
       customer: {
@@ -46249,6 +46258,16 @@ export const vi = {
         reject: 'Từ chối chứng từ hoàn ứng công tác của nhân viên',
       },
       commission: {
+        brief: {
+          ai_status: 'Kiểm tra trạng thái bật/tắt AI trước khi tóm tắt kiểm tra hoa hồng kinh doanh',
+          audit: 'Ghi nhận lượt tạo bản tóm tắt kiểm tra hoa hồng kinh doanh (chỉ mã ẩn danh, không lưu PII)',
+          read: 'Đọc dữ liệu tổng hợp ẩn danh theo kỳ để kiểm tra rủi ro công nợ 131, hoàn trừ trùng lặp và đột biến quỹ hoa hồng',
+        },
+        clawback: {
+          create: 'Tạo dòng hoàn trừ hoa hồng chờ người duyệt cho đơn hàng hủy hoặc giảm giá trị',
+          scan: 'Quét các đơn hàng đã hủy hoặc điều chỉnh để đề xuất dòng hoàn trừ hoa hồng',
+        },
+        export_xlsx: 'Xuất bảng kê hoa hồng kinh doanh định dạng Excel an toàn công thức',
         plan: {
           archive: 'Lưu trữ chính sách hoa hồng kinh doanh không còn áp dụng',
           list: 'Xem danh sách chính sách hoa hồng kinh doanh cùng mẫu SME Việt Nam',
@@ -46258,9 +46277,12 @@ export const vi = {
           approve: 'Duyệt dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả chờ chốt lương',
           cancel: 'Hủy dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
           create_manual: 'Tạo dòng bảng kê hoa hồng kinh doanh hoặc khấu trừ hoàn trả thủ công',
+          generate: 'Tạo nháp bảng kê hoa hồng kinh doanh từ đơn hàng CRM và công nợ 131 Kế toán',
           list: 'Xem hàng đợi duyệt và bảng kê hoa hồng kinh doanh theo kỳ',
+          preview: 'Xem trước kết quả tính hoa hồng kinh doanh theo đơn hàng CRM và trạng thái thu tiền 131',
           reject: 'Từ chối dòng bảng kê hoa hồng kinh doanh đang ở trạng thái nháp',
         },
+        sync_payroll: 'Đồng bộ các dòng hoa hồng kinh doanh đã duyệt vào bảng lương nháp (chịu thuế TNCN, không tính BHXH)',
       },
       staff_expense: {
         approve: 'Duyệt khoản hoàn ứng chi phí vận hành theo phạm vi quản lý chi nhánh hoặc chủ doanh nghiệp/quản trị viên',

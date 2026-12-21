@@ -8072,6 +8072,8 @@ export const en = {
         'branch-cost-spike': 'Branches with payroll cost up over 20% MoM',
         'staff-expense-pending': 'Staff expense reimbursement claims awaiting approval',
         'petty-cash-cap-warning': 'Branch petty-cash monthly caps approaching or exceeded',
+        'commission-pending-approval': 'Sales commission statements awaiting approval',
+        'commission-clawback-review': 'Sales commission clawbacks awaiting review',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -8100,6 +8102,8 @@ export const en = {
         branchCostSpike: '{count, plural, one {# branch increased} other {# branches increased}} payroll cost by more than 20% month-over-month and need review.',
         staffExpensePending: '{count, plural, one {# staff expense claim is} other {# staff expense claims are}} waiting for review and approval.',
         pettyCashCapWarning: '{count, plural, one {# branch petty-cash cap bucket has} other {# branch petty-cash cap buckets have}} reached at least 80% or exceeded the monthly warning threshold.',
+        commissionPendingApproval: '{count, plural, one {# sales commission statement line is} other {# sales commission statement lines are}} waiting for review and approval.',
+        commissionClawbackReview: '{count, plural, one {# sales commission clawback line is} other {# sales commission clawback lines are}} waiting for review before payroll sync.',
       },
     },
   },
@@ -30074,6 +30078,7 @@ export const en = {
       hr_team_manager_coverage_advise: 'Having {finance} advise L1 department managers on coverage risk and queue triage using anonymized counts and D1..D14 / M1..Mk aliases only (zero PII, zero salary)',
       hr_attendance_pay_brief: 'Summarize attendance bonus, per-day allowances, and branch labor cost shifts (aliases E1..En, B1..Bn only)',
       hr_staff_expense_brief: 'Summarize staff expense duplicate receipts, monthly soft caps, and VAT invoice flags (aliases E1..En, B1..Bn only)',
+      hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -41502,6 +41507,7 @@ export const en = {
       QUOTE_NOT_VIEWED: 'This quote has no recent view or is no longer waiting.',
       ATTENTION_ITEM_NOT_FOUND: 'This attention item was not found or is not visible to you.',
       DEAL_OWNER_INVALID: 'The person in charge must be a member of the organization.',
+      DEAL_OWNER_LOCKED_BY_ORDER: 'Only an owner or administrator can reassign the deal owner after a confirmed sales order exists.',
       DEAL_STAGE_CLOSED: 'A new deal can only start in an open stage.',
       DEAL_REFERRER_SAME_AS_CUSTOMER: 'The referrer cannot be the deal’s own customer.',
       DEAL_CLOSED: 'This deal is closed, so there is no next step to add.',
@@ -42088,6 +42094,8 @@ export const en = {
       HR_COMMISSION_AMOUNT_INVALID: 'The commission or clawback amount is invalid for this line kind',
       HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Cannot unlink or reassign this member while draft sales commission statement lines exist or if the member previously reviewed commission lines for this employee',
       HR_COMMISSION_SELF_UNLINK_FORBIDDEN: 'You cannot unlink or reassign your own active employee profile while another eligible approver exists in this organization',
+      HR_COMMISSION_PAYROLL_NOT_SYNCED: 'Cannot sync sales commission into this draft payroll run because KPI commission was manually overridden for one or more employees',
+      HR_COMMISSION_ATTRIBUTION_TRUNCATED: 'Too many sales orders or receivable activity records for a single pass; narrow the scope or re-run generation so commission tiers stay complete',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
@@ -44906,6 +44914,7 @@ export const en = {
       sales_order: {
         cancel: 'Cancel a sales order',
         cancel_approved: 'Cancel a sales order (asked for by an AI coworker, approved by a person)',
+        commission_facts: 'Read sales order facts for sales commission attribution',
         deliver: 'Mark a sales order line as delivered',
         deliver_approved: 'Mark a sales order line as delivered (asked for by an AI coworker, approved by a person)',
         get: 'View a sales order',
@@ -45133,6 +45142,7 @@ export const en = {
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
+        period_activity: 'Read sales orders with sales invoice or AR 131 receipt activity in a period',
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
 
@@ -46224,6 +46234,16 @@ export const en = {
         reject: 'Reject an employee business trip expense reimbursement claim',
       },
       commission: {
+        brief: {
+          ai_status: 'Check AI kill-switch status before generating a sales commission review brief',
+          audit: 'Record a sales commission review brief run (pseudonymized metadata only, zero PII)',
+          read: 'Read pseudonymized monthly sales commission data for AR 131 risk, clawback/duplicate, and pool spike checks',
+        },
+        clawback: {
+          create: 'Create draft sales commission clawback lines awaiting human approval for cancelled or adjusted orders',
+          scan: 'Scan cancelled or adjusted orders for sales commission clawback candidates',
+        },
+        export_xlsx: 'Export the formula-safe sales commission statement workbook in XLSX format',
         plan: {
           archive: 'Archive an inactive sales commission plan',
           list: 'List sales commission plans with Vietnam SME presets',
@@ -46233,9 +46253,12 @@ export const en = {
           approve: 'Approve a draft sales commission or clawback statement line for payroll settlement',
           cancel: 'Cancel a draft sales commission statement line',
           create_manual: 'Create a manual sales commission or clawback statement line',
+          generate: 'Generate draft sales commission statement lines from CRM orders and Finance AR 131 settlements',
           list: 'List sales commission statement lines and monthly summary by period',
+          preview: 'Preview sales commission attribution from CRM orders and Finance AR 131 collection status',
           reject: 'Reject a draft sales commission statement line',
         },
+        sync_payroll: 'Sync approved sales commission statement lines into a draft payroll run (PIT-taxable, outside BHXH)',
       },
       staff_expense: {
         approve: 'Approve a staff operating expense claim within branch manager or owner/admin authority',
