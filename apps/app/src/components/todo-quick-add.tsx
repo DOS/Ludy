@@ -17,7 +17,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
@@ -42,6 +42,36 @@ import {
 import { ErrorText } from './ui.tsx';
 
 const refreshTodos = () => void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+
+// Serialize rapid consecutive Quick Add create RPCs per QueryClient epoch and org so server-side sort_key
+// assignment (lockTodoSortOrder -> placeBetween(-1, 0)) always lands in the exact optimistic submission order (#11373).
+const todoCreateRpcChains = new WeakMap<object, Map<string, { epoch: number; tail: Promise<unknown> }>>();
+
+async function runSerializedTodoCreateRpc<T>(
+  qc: object,
+  orgKey: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const epoch = getCacheEpoch(qc as typeof queryClient);
+  let byOrg = todoCreateRpcChains.get(qc);
+  if (!byOrg) {
+    byOrg = new Map();
+    todoCreateRpcChains.set(qc, byOrg);
+  }
+  const existing = byOrg.get(orgKey);
+  const prev = existing && existing.epoch === epoch ? existing.tail.catch(() => undefined) : Promise.resolve();
+  const next = prev.then(fn);
+  byOrg.set(orgKey, { epoch, tail: next });
+  try {
+    return await next;
+  } finally {
+    const current = byOrg.get(orgKey);
+    if (current?.tail === next) {
+      byOrg.delete(orgKey);
+      if (byOrg.size === 0) todoCreateRpcChains.delete(qc);
+    }
+  }
+}
 
 function localIsoDay(now: Date, timeZone: string): string {
   const parts = Object.fromEntries(
@@ -188,11 +218,16 @@ export function TodoQuickAddBar({
       dismissedSnapshot: TodoQuickAddToken[];
       draftVersion: number;
       optimisticId: string;
-    }) => client.notes.todos.create(v.payload),
+      originOrg: string | null;
+    }) => {
+      const orgKey = v.originOrg ?? '';
+      const targetClient = v.originOrg ? clientForOrg(v.originOrg) : client;
+      return runSerializedTodoCreateRpc(queryClient, orgKey, () => targetClient.notes.todos.create(v.payload));
+    },
     onMutate: async (v) => {
       pendingCreateIdsRef.current.add(v.optimisticId);
       const originEpoch = getCacheEpoch(queryClient);
-      const originSharedOrg = getCurrentOrg();
+      const originSharedOrg = v.originOrg ?? getCurrentOrg();
       let cleared = false;
       let clearedDraftVersion = v.draftVersion;
       if (mountedRef.current) {
@@ -331,6 +366,7 @@ export function TodoQuickAddBar({
         dismissedSnapshot: [...dismissed],
         draftVersion: draftVersionRef.current,
         optimisticId: makeOptimisticTodoId(),
+        originOrg: getCurrentOrg(),
       });
     }
   };
