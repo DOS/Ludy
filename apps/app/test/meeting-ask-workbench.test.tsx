@@ -971,7 +971,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     expect(container.querySelector('[data-testid="meeting-ask-answer"]')?.textContent).toContain('Khách A yêu cầu thanh toán 30 ngày.');
 
     // Fire a second slow request on Party A, then switch to Party B.
-    const textarea = container.querySelector('#ask-customer-input-party');
+    const textarea = container.querySelector('[data-testid="ask-customer-input"]');
     await act(async () => {
       typeTextarea(textarea, 'What deadlines did Party A ask for?');
     });
@@ -982,7 +982,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     expect(state.askCalls).toHaveLength(2);
 
     await render(<MeetingAskCustomer kind="party" targetId={PARTY_B} />);
-    expect((container.querySelector('#ask-customer-input-party') as FakeDomNode | null)?.value).toBe('');
+    expect((container.querySelector('[data-testid="ask-customer-input"]') as FakeDomNode | null)?.value).toBe('');
     expect((container.querySelector('[data-testid="ask-customer-window"]') as FakeDomNode | null)?.value).toBe('all');
     expect(container.querySelector('[data-testid="meeting-ask-answer"]')).toBeNull();
 
