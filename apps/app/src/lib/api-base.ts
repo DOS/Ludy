@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Where the API is (#2261). Served by the kernel (self-host, `docker compose up`) the app and the API share an origin and
-// every call is a same-origin path. Served from another origin (Vercel at app.<domain>, the API at api.<domain>) the
-// build is given the API's origin in VITE_API_URL and every call goes there; the kernel answers CORS for the app's origin
-// (CORS_ALLOWED_ORIGINS). The value is a public address baked into the bundle, never a secret.
+// Where the API is (#2261, #11158). Served by the kernel (self-host, `docker compose up`) the app and the API share an
+// origin and every call is a same-origin path. Served from another origin (Vercel at app.<domain>, the API at
+// api.<domain>) the build is given the API's origin in VITE_API_URL and every call goes there; the kernel answers CORS
+// for the app's origin (CORS_ALLOWED_ORIGINS). A single build can also serve dual-domain aliases (for example
+// https://app.ludy.so=https://api.ludy.so) via VITE_API_URL_ALIASES, falling back to VITE_API_URL for any other host.
+// Both values are public addresses baked into the bundle, never secrets.
 
 // The origin in VITE_API_URL, without a trailing slash; '' (same origin) when unset or empty. Anything but an http(s)
 // origin is a build mistake and stops the app at load rather than sending sessions to a surprise address.
@@ -21,16 +23,71 @@ export function normalizeApiBase(raw: string | undefined): string {
   return url.origin;
 }
 
+function parseStrictOrigin(raw: string, label: string): string {
+  if (raw.includes('*')) {
+    throw new Error(`VITE_API_URL_ALIASES ${label} lists exact origins; a wildcard is not accepted`);
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`VITE_API_URL_ALIASES ${label} "${raw}" is not a valid http(s) origin`);
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.origin !== raw || url.username !== '' || url.password !== '') {
+    throw new Error(`VITE_API_URL_ALIASES ${label} must be an origin only (scheme, host, optional port; no path, query, fragment, userinfo or trailing slash), not ${raw}`);
+  }
+  return url.origin;
+}
+
+// Comma-separated `<appOrigin>=<apiOrigin>` pairs (e.g. `https://app.ludy.so=https://api.ludy.so`).
+// Every key and value must be an exact http(s) origin; malformed or duplicate entries fail fast at load.
+export function parseApiUrlAliases(raw: string | undefined): ReadonlyMap<string, string> {
+  const aliases = new Map<string, string>();
+  const value = (raw ?? '').trim();
+  if (value === '') return aliases;
+  for (const part of value.split(',')) {
+    const entry = part.trim();
+    if (entry === '') continue;
+    const eq = entry.indexOf('=');
+    if (eq <= 0 || eq !== entry.lastIndexOf('=') || eq === entry.length - 1) {
+      throw new Error(`VITE_API_URL_ALIASES entry "${entry}" must be <appOrigin>=<apiOrigin>`);
+    }
+    const appOrigin = parseStrictOrigin(entry.slice(0, eq).trim(), 'app origin');
+    const apiOrigin = parseStrictOrigin(entry.slice(eq + 1).trim(), 'API origin');
+    if (aliases.has(appOrigin)) {
+      throw new Error(`VITE_API_URL_ALIASES lists duplicate app origin ${appOrigin}`);
+    }
+    aliases.set(appOrigin, apiOrigin);
+  }
+  return aliases;
+}
+
 const base = normalizeApiBase(import.meta.env['VITE_API_URL'] as string | undefined);
+const aliases = parseApiUrlAliases(import.meta.env['VITE_API_URL_ALIASES'] as string | undefined);
+
+export function resolveApiBase(
+  pageOrigin: string | undefined = typeof window !== 'undefined' ? window.location?.origin : undefined,
+  defaultBase: string = base,
+  aliasMap: ReadonlyMap<string, string> = aliases,
+): string {
+  if (pageOrigin !== undefined) {
+    const mapped = aliasMap.get(pageOrigin);
+    if (mapped !== undefined) return mapped;
+  }
+  return defaultBase;
+}
 
 // A path of the API ("/api/config") as a URL to fetch. An absolute URL (a presigned one) passes unchanged.
-export function apiUrl(path: string, origin: string = base): string {
+export function apiUrl(path: string, origin: string = resolveApiBase()): string {
   if (/^https?:\/\//i.test(path)) return path;
   return `${origin}${path}`;
 }
 
-// The origin of what the kernel itself serves to browsers: link-in-bio pages, calendar feeds and the status page. The API's
-// origin when it is separate, else this page's own.
-export function serverOrigin(): string {
-  return base || window.location.origin;
+// The canonical origin of what the kernel itself serves to external callers and long-lived links: webhooks (Tingee,
+// bank feeds, social listening), link-in-bio pages, calendar feeds, signup embeds, API snippets, handover verification
+// links, and the status page. Always resolves to VITE_API_URL (PUBLIC_URL), never a per-domain alias, so rollback of an
+// alias domain never breaks registered webhooks or distributed links (#11158).
+// Pass `useAlias = true` only for live browser API/RPC/auth calls that should route through VITE_API_URL_ALIASES.
+export function serverOrigin(useAlias = false): string {
+  return (useAlias ? resolveApiBase() : base) || window.location.origin;
 }

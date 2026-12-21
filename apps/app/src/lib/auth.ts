@@ -182,7 +182,7 @@ export function auth(): Client {
   if (!isolated) migrateAuthStorage();
   const plainFetch: typeof fetch = (input, init) => fetch(input, init);
   // The identity provider's OAuth App (#4704): its sessions are refreshed at the OAuth token endpoint with the client id.
-  const baseFetch: typeof fetch = oauthSignIn ? oauthRefreshFetch(plainFetch, { authUrl: new URL(authUrl, serverOrigin()).toString(), config: oauthSignIn }) : plainFetch;
+  const baseFetch: typeof fetch = oauthSignIn ? oauthRefreshFetch(plainFetch, { authUrl: new URL(authUrl, serverOrigin(true)).toString(), config: oauthSignIn }) : plainFetch;
   client = new AuthClient({
     url: authUrl,
     headers: authAnonKey ? { apikey: authAnonKey, Authorization: `Bearer ${authAnonKey}` } : {},
@@ -190,7 +190,7 @@ export function auth(): Client {
     ...(isolated ? { storage: ISOLATED_CEREMONY_STORAGE } : {}),
     // A sign-up from an accept link carries the invite token for the proxy's sign-up policy (#563);
     // isolated in-person ceremony tabs skip it so they cannot read workspace invite storage.
-    fetch: isolated ? baseFetch : withInviteToken(baseFetch, new URL(authUrl, serverOrigin()).origin),
+    fetch: isolated ? baseFetch : withInviteToken(baseFetch, new URL(authUrl, serverOrigin(true)).origin),
     // Email links (confirmation, recovery) come back with a one-time code that only this browser can exchange.
     flowType: 'pkce',
     autoRefreshToken: !isolated,
