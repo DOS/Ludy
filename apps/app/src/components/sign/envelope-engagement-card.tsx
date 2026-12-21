@@ -18,9 +18,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { errorMessage, orpc } from '../../lib/api.ts';
-import { isConfidentialAiDraftRefusal } from '../../lib/sign-expiring-links.ts';
+import { isConfidentialAiDraftRefusal, stripExpiringLinkSentences } from '../../lib/sign-expiring-links.ts';
 import { toast } from '../../lib/toast.ts';
-import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 
@@ -43,6 +42,7 @@ export interface EnvelopeEngagementCardProps {
   envelopeId: string;
   docTitle: string;
   envelopeStatus: string;
+  canDraft?: boolean | undefined;
   confidentialBlocked?: boolean | undefined;
   engagementOverride?: SignEnvelopeEngagementResult | null | undefined;
   onDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
@@ -52,6 +52,7 @@ export function EnvelopeEngagementCard({
   envelopeId,
   docTitle,
   envelopeStatus,
+  canDraft = true,
   confidentialBlocked = false,
   engagementOverride,
   onDraftOverride,
@@ -62,7 +63,10 @@ export function EnvelopeEngagementCard({
   const selectId = useId();
 
   const [selectedSignerId, setSelectedSignerId] = useState<string>(ALL_SIGNERS_KEY);
-  const [draftResult, setDraftResult] = useState<SignInviteDraftResult | null>(null);
+  const [draftState, setDraftState] = useState<{
+    scopeKey: string;
+    result: SignInviteDraftResult;
+  } | null>(null);
   const [draftDismissed, setDraftDismissed] = useState(false);
 
   const engagementOrpc = (
@@ -106,9 +110,12 @@ export function EnvelopeEngagementCard({
   const draftMutation = useMutation(
     onDraftOverride
       ? {
-          mutationFn: onDraftOverride,
+          mutationFn: async (args: { scopeKey: string; input: SignInviteDraftInput }) => ({
+            scopeKey: args.scopeKey,
+            result: await onDraftOverride(args.input),
+          }),
           onSuccess: (res) => {
-            setDraftResult(res);
+            setDraftState(res);
             setDraftDismissed(false);
           },
           onError: (err) => {
@@ -118,9 +125,12 @@ export function EnvelopeEngagementCard({
         }
       : draftOrpc
         ? {
-            ...draftOrpc.mutationOptions(),
+            mutationFn: async (args: { scopeKey: string; input: SignInviteDraftInput }) => ({
+              scopeKey: args.scopeKey,
+              result: await draftOrpc.call(args.input),
+            }),
             onSuccess: (res) => {
-              setDraftResult(res);
+              setDraftState(res);
               setDraftDismissed(false);
             },
             onError: (err) => {
@@ -129,7 +139,7 @@ export function EnvelopeEngagementCard({
             },
           }
         : {
-            mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
+            mutationFn: async (_args: { scopeKey: string; input: SignInviteDraftInput }) => {
               throw new Error('sign.ai.draft_invite unavailable');
             },
           },
@@ -138,38 +148,71 @@ export function EnvelopeEngagementCard({
   const activeScope = useMemo(() => {
     if (!data) {
       return {
-        signerId: undefined as string | undefined,
-        signerName: undefined as string | undefined,
-        roleLabel: undefined as string | undefined,
         totalViewCount: 0,
         totalDwellMs: 0,
         topPageNumber: null as number | null,
         pages: [] as SignEnvelopeEngagementPageItem[],
+        followupTarget: null as {
+          signerId: string;
+          signerName: string;
+          roleLabel: string;
+          topPageNumber: number;
+          topPageDwellMs: number | undefined;
+        } | null,
       };
     }
+
+    const isPendingSigner = (status: string) => status === 'pending' || status === 'viewed';
+
     if (selectedSignerId !== ALL_SIGNERS_KEY) {
       const matched = data.signers.find((s) => s.signerId === selectedSignerId);
       if (matched) {
+        const topPageDwellMs =
+          matched.topPageNumber !== null
+            ? matched.pages.find((p) => p.pageNumber === matched.topPageNumber)?.dwellMs
+            : undefined;
         return {
-          signerId: matched.signerId,
-          signerName: matched.signerName,
-          roleLabel: matched.roleLabel,
           totalViewCount: matched.totalViewCount,
           totalDwellMs: matched.totalDwellMs,
           topPageNumber: matched.topPageNumber,
           pages: matched.pages,
+          followupTarget:
+            matched.topPageNumber !== null && isPendingSigner(matched.status)
+              ? {
+                  signerId: matched.signerId,
+                  signerName: matched.signerName,
+                  roleLabel: matched.roleLabel,
+                  topPageNumber: matched.topPageNumber,
+                  topPageDwellMs,
+                }
+              : null,
         };
       }
     }
-    const primarySigner = data.signers.find((s) => s.totalViewCount > 0) ?? data.signers[0];
+
+    // In aggregate mode, pick a pending/viewed signer that has engagement and use THAT signer's own topPageNumber
+    // so we never mix signer A's name with signer B's most-read page.
+    const candidate = data.signers.find((s) => isPendingSigner(s.status) && s.topPageNumber !== null) ?? null;
+    const candidateDwellMs =
+      candidate && candidate.topPageNumber !== null
+        ? candidate.pages.find((p) => p.pageNumber === candidate.topPageNumber)?.dwellMs
+        : undefined;
+
     return {
-      signerId: primarySigner?.signerId,
-      signerName: primarySigner?.signerName,
-      roleLabel: primarySigner?.roleLabel,
       totalViewCount: data.totalViewCount,
       totalDwellMs: data.totalDwellMs,
       topPageNumber: data.topPageNumber,
       pages: data.pages,
+      followupTarget:
+        candidate && candidate.topPageNumber !== null
+          ? {
+              signerId: candidate.signerId,
+              signerName: candidate.signerName,
+              roleLabel: candidate.roleLabel,
+              topPageNumber: candidate.topPageNumber,
+              topPageDwellMs: candidateDwellMs,
+            }
+          : null,
     };
   }, [data, selectedSignerId]);
 
@@ -181,36 +224,50 @@ export function EnvelopeEngagementCard({
     return max;
   }, [activeScope.pages]);
 
-  const topPageDwellMs = useMemo(() => {
-    if (activeScope.topPageNumber === null) return undefined;
-    return activeScope.pages.find((p) => p.pageNumber === activeScope.topPageNumber)?.dwellMs;
-  }, [activeScope.pages, activeScope.topPageNumber]);
+  const isEnvelopeActive = envelopeStatus === 'sent' || envelopeStatus === 'in_progress';
+  const followupTarget = activeScope.followupTarget;
+  const activeDraftResult =
+    draftState && draftState.scopeKey === selectedSignerId ? draftState.result : null;
 
   const canDraftFollowup =
+    canDraft &&
+    isEnvelopeActive &&
     !confidentialBlocked &&
     Boolean(onDraftOverride || draftOrpc) &&
-    activeScope.topPageNumber !== null &&
+    followupTarget !== null &&
     !draftMutation.isPending;
 
+  const handleSignerChange = (nextId: string) => {
+    setSelectedSignerId(nextId);
+    setDraftState(null);
+    setDraftDismissed(false);
+  };
+
   const handleDraftFollowup = () => {
-    if (!canDraftFollowup || activeScope.topPageNumber === null) return;
+    if (!canDraftFollowup || !followupTarget) return;
     draftMutation.mutate({
-      envelopeId,
-      ...(activeScope.signerId ? { signerId: activeScope.signerId } : {}),
-      docTitle: docTitle.trim().slice(0, 300) || undefined,
-      ...(activeScope.signerName ? { recipientName: activeScope.signerName.slice(0, 200) } : {}),
-      ...(activeScope.roleLabel ? { recipientRoleLabel: activeScope.roleLabel.slice(0, 120) } : {}),
-      tone: 'friendly',
-      language: locale,
-      isReminder: true,
-      focusPageNumber: activeScope.topPageNumber,
-      ...(topPageDwellMs && topPageDwellMs >= 100 ? { focusPageDwellMs: topPageDwellMs } : {}),
+      scopeKey: selectedSignerId,
+      input: {
+        envelopeId,
+        signerId: followupTarget.signerId,
+        docTitle: docTitle.trim().slice(0, 300) || undefined,
+        recipientName: followupTarget.signerName.slice(0, 200),
+        recipientRoleLabel: followupTarget.roleLabel.slice(0, 120),
+        tone: 'friendly',
+        language: locale,
+        isReminder: true,
+        focusPageNumber: followupTarget.topPageNumber,
+        ...(followupTarget.topPageDwellMs && followupTarget.topPageDwellMs >= 100
+          ? { focusPageDwellMs: followupTarget.topPageDwellMs }
+          : {}),
+      },
     });
   };
 
   const handleCopyDraft = async () => {
-    if (!draftResult) return;
-    const text = `${draftResult.subject}\n\n${draftResult.message}`;
+    if (!activeDraftResult) return;
+    const cleanedBody = stripExpiringLinkSentences(activeDraftResult.message) || activeDraftResult.message;
+    const text = `${activeDraftResult.subject}\n\n${cleanedBody}`;
     try {
       await navigator.clipboard.writeText(text);
       toast(t('copiedToast'));
@@ -239,9 +296,12 @@ export function EnvelopeEngagementCard({
         {engagementQuery.isLoading && engagementOverride === undefined ? (
           <p className="text-muted-foreground">{t('loading')}</p>
         ) : engagementQuery.isError && engagementOverride === undefined ? (
-          <ErrorText error={engagementQuery.error} />
-        ) : !data || activeScope.pages.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2.5 text-muted-foreground" data-testid="sign-engagement-empty">
+          <ErrorText>{errorMessage(engagementQuery.error)}</ErrorText>
+        ) : !data ? (
+          <p
+            className="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2.5 text-muted-foreground"
+            data-testid="sign-engagement-empty"
+          >
             {t('empty')}
           </p>
         ) : (
@@ -255,7 +315,7 @@ export function EnvelopeEngagementCard({
                   id={selectId}
                   className="min-h-11 w-full [&_select]:min-h-11"
                   value={selectedSignerId}
-                  onChange={(e) => setSelectedSignerId(e.target.value)}
+                  onChange={(e) => handleSignerChange(e.target.value)}
                   data-testid="sign-engagement-signer-select"
                 >
                   <NativeSelectOption value={ALL_SIGNERS_KEY}>{t('allSigners')}</NativeSelectOption>
@@ -268,129 +328,145 @@ export function EnvelopeEngagementCard({
               </div>
             ) : null}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
-              <div className="space-y-0.5">
-                <span className="text-muted-foreground">{t('totalTimeLabel')}: </span>
-                <span className="font-medium text-foreground" data-testid="sign-engagement-total-time">
-                  {formatEngagementDuration(activeScope.totalDwellMs, locale)}
-                </span>
-              </div>
-              {activeScope.topPageNumber !== null ? (
-                <Badge variant="outline" className="text-xs" data-testid="sign-engagement-top-page">
-                  {t('topPageBadge', { page: String(activeScope.topPageNumber) })}
-                </Badge>
-              ) : null}
-            </div>
-
-            <ul className="space-y-2" aria-label={t('barsAriaLabel')} data-testid="sign-engagement-bars">
-              {activeScope.pages.map((page) => {
-                const isTop = page.pageNumber === activeScope.topPageNumber;
-                const widthPct = maxDwellMs > 0 ? Math.max(8, Math.round((page.dwellMs / maxDwellMs) * 100)) : 8;
-                return (
-                  <li
-                    key={page.pageNumber}
-                    className="space-y-1"
-                    data-testid={`sign-engagement-page-${page.pageNumber}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={isTop ? 'font-semibold text-foreground' : 'text-foreground'}>
-                        {t('pageLabel', { page: String(page.pageNumber) })}
-                        {isTop ? ` (${t('mostReadTag')})` : ''}
-                      </span>
-                      <span className="shrink-0 text-muted-foreground">
-                        {t('pageStats', {
-                          views: String(page.viewCount),
-                          duration: formatEngagementDuration(page.dwellMs, locale),
-                        })}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={isTop ? 'h-full rounded-full bg-primary' : 'h-full rounded-full bg-primary/50'}
-                        style={{ width: `${widthPct}%` }}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-
-            {confidentialBlocked ? (
-              <p className="text-muted-foreground" data-testid="sign-engagement-confidential-note">
-                {t('confidentialNote')}
+            {activeScope.pages.length === 0 ? (
+              <p
+                className="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2.5 text-muted-foreground"
+                data-testid="sign-engagement-empty"
+              >
+                {t('empty')}
               </p>
             ) : (
-              <div className="space-y-2 border-t border-border pt-2.5">
-                <AiActionButton
-                  aiModule="sign"
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 w-full gap-1.5"
-                  disabled={!canDraftFollowup}
-                  loading={draftMutation.isPending}
-                  onClick={handleDraftFollowup}
-                  data-testid="sign-engagement-vy-followup-btn"
-                >
-                  <NavIcon name="appAi" className="text-proposal" />
-                  <span>
-                    {draftMutation.isPending
-                      ? t('draftingFollowup')
-                      : t('vyFollowupButton', { page: String(activeScope.topPageNumber ?? 1) })}
-                  </span>
-                </AiActionButton>
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                  <div className="space-y-0.5">
+                    <span className="text-muted-foreground">{t('totalTimeLabel')}: </span>
+                    <span className="font-medium text-foreground" data-testid="sign-engagement-total-time">
+                      {formatEngagementDuration(activeScope.totalDwellMs, locale)}
+                    </span>
+                  </div>
+                  {activeScope.topPageNumber !== null ? (
+                    <Badge variant="outline" className="text-xs" data-testid="sign-engagement-top-page">
+                      {t('topPageBadge', { page: String(activeScope.topPageNumber) })}
+                    </Badge>
+                  ) : null}
+                </div>
 
-                {draftMutation.isError && !isConfidentialAiDraftRefusal(draftMutation.error) ? (
-                  <ErrorText error={draftMutation.error} />
-                ) : null}
+                <ul className="space-y-2" aria-label={t('barsAriaLabel')} data-testid="sign-engagement-bars">
+                  {activeScope.pages.map((page) => {
+                    const isTop = page.pageNumber === activeScope.topPageNumber;
+                    const widthPct = maxDwellMs > 0 ? Math.max(8, Math.round((page.dwellMs / maxDwellMs) * 100)) : 8;
+                    return (
+                      <li
+                        key={page.pageNumber}
+                        className="space-y-1"
+                        data-testid={`sign-engagement-page-${page.pageNumber}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={isTop ? 'font-semibold text-foreground' : 'text-foreground'}>
+                            {t('pageLabel', { page: String(page.pageNumber) })}
+                            {isTop ? ` (${t('mostReadTag')})` : ''}
+                          </span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {t('pageStats', {
+                              views: String(page.viewCount),
+                              duration: formatEngagementDuration(page.dwellMs, locale),
+                            })}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={isTop ? 'h-full rounded-full bg-primary' : 'h-full rounded-full bg-primary/50'}
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
 
-                {draftResult && !draftDismissed ? (
-                  <ProposalSurface
-                    title={t('proposalTitle')}
-                    attribution={<CoworkerAttribution coworker="vy" />}
-                    data-testid="sign-engagement-vy-proposal"
-                  >
-                    <div className="space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <Badge variant="outline" className="text-xs">
-                          {tComposer(`statuses.${draftResult.ai}`)}
-                        </Badge>
-                        <span className="text-muted-foreground">{t('advisoryHint')}</span>
-                      </div>
-                      <div className="space-y-1 rounded border border-border bg-card p-2">
-                        <p className="font-medium text-foreground [overflow-wrap:anywhere]" data-testid="sign-engagement-draft-subject">
-                          {draftResult.subject}
-                        </p>
-                        <p className="whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]" data-testid="sign-engagement-draft-message">
-                          {draftResult.message}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="default"
-                          className="min-h-11 flex-1"
-                          onClick={() => void handleCopyDraft()}
-                          data-testid="sign-engagement-copy-draft-btn"
-                        >
-                          {t('copyDraftButton')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="min-h-11"
-                          onClick={() => setDraftDismissed(true)}
-                          data-testid="sign-engagement-dismiss-draft-btn"
-                        >
-                          {t('dismissDraftButton')}
-                        </Button>
-                      </div>
-                    </div>
-                  </ProposalSurface>
+                {confidentialBlocked ? (
+                  <p className="text-muted-foreground" data-testid="sign-engagement-confidential-note">
+                    {t('confidentialNote')}
+                  </p>
+                ) : canDraft && isEnvelopeActive && followupTarget ? (
+                  <div className="space-y-2 border-t border-border pt-2.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 w-full gap-1.5"
+                      disabled={!canDraftFollowup}
+                      loading={draftMutation.isPending}
+                      onClick={handleDraftFollowup}
+                      data-testid="sign-engagement-vy-followup-btn"
+                    >
+                      <NavIcon name="appAi" className="text-proposal" />
+                      <span>
+                        {draftMutation.isPending
+                          ? t('draftingFollowup')
+                          : t('vyFollowupButton', { page: String(followupTarget.topPageNumber) })}
+                      </span>
+                    </Button>
+
+                    {draftMutation.isError && !isConfidentialAiDraftRefusal(draftMutation.error) ? (
+                      <ErrorText>{errorMessage(draftMutation.error)}</ErrorText>
+                    ) : null}
+
+                    {activeDraftResult && !draftDismissed ? (
+                      <ProposalSurface className="space-y-2 p-2.5" data-testid="sign-engagement-vy-proposal">
+                        <CoworkerAttribution
+                          coworker="gm"
+                          title={t('proposalTitle')}
+                          badgeLabel={
+                            activeDraftResult.ai === 'used'
+                              ? tComposer('proposedBadge')
+                              : tComposer(`statuses.${activeDraftResult.ai}`)
+                          }
+                          badgeVariant={activeDraftResult.ai === 'used' ? 'proposal' : 'secondary'}
+                          tag={activeDraftResult.ai === 'used' ? 'ai' : 'rule'}
+                          source={t('advisoryHint')}
+                        />
+                        <div className="space-y-1 rounded border border-border bg-card p-2">
+                          <p
+                            className="font-medium text-foreground [overflow-wrap:anywhere]"
+                            data-testid="sign-engagement-draft-subject"
+                          >
+                            {activeDraftResult.subject}
+                          </p>
+                          <p
+                            className="whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]"
+                            data-testid="sign-engagement-draft-message"
+                          >
+                            {stripExpiringLinkSentences(activeDraftResult.message) || activeDraftResult.message}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            className="min-h-11 flex-1"
+                            onClick={() => void handleCopyDraft()}
+                            data-testid="sign-engagement-copy-draft-btn"
+                          >
+                            {t('copyDraftButton')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="min-h-11"
+                            onClick={() => setDraftDismissed(true)}
+                            data-testid="sign-engagement-dismiss-draft-btn"
+                          >
+                            {t('dismissDraftButton')}
+                          </Button>
+                        </div>
+                      </ProposalSurface>
+                    ) : null}
+                  </div>
                 ) : null}
-              </div>
+              </>
             )}
           </>
         )}

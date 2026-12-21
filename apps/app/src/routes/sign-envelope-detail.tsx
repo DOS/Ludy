@@ -4711,6 +4711,7 @@ export function SignEnvelopeDetailPage() {
                   envelopeId={envelope.id}
                   docTitle={envelope.title}
                   envelopeStatus={envelope.status}
+                  canDraft={hasWriterRole}
                   confidentialBlocked={vyConfidentialBlocked}
                 />
               </Suspense>

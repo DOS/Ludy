@@ -10132,11 +10132,23 @@ export function checkSignInviteDraftOutput(
     return { kind: 'none', code: 'EMPTY', subject: null, message: null };
   }
 
-  const trustedRaw = [request.orgName, request.docTitle, request.recipientRoleLabel, request.recipientName ?? ''].join(
-    '\n',
-  );
+  const focusPage =
+    typeof request.focusPageNumber === 'number' &&
+    Number.isInteger(request.focusPageNumber) &&
+    request.focusPageNumber >= 1 &&
+    request.focusPageNumber <= 500
+      ? request.focusPageNumber
+      : null;
+  const trustedRaw = [
+    request.orgName,
+    request.docTitle,
+    request.recipientRoleLabel,
+    request.recipientName ?? '',
+  ].join('\n');
+  const trustedNumbersRaw =
+    focusPage !== null ? `${trustedRaw}\npage ${focusPage}\ntrang ${focusPage}` : trustedRaw;
   const trustedHasScaleWords = hasUngroundedMoneyOrScaleWords(trustedRaw);
-  const sourceNumbers = buildSourceNumberContext(trustedRaw);
+  const sourceNumbers = buildSourceNumberContext(trustedNumbersRaw);
   const isUnsafeText = createSignOutputTextChecker([trustedRaw]);
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean =>

@@ -147,6 +147,26 @@ CREATE POLICY signer_page_view_delete ON ludy_sign.signer_page_view
     )
   );
 
+DROP POLICY IF EXISTS hr_contract_envelope_access ON ludy_sign.signer_page_view;
+CREATE POLICY hr_contract_envelope_access ON ludy_sign.signer_page_view
+  AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM ludy_sign.envelope e
+      WHERE e.org_id = signer_page_view.org_id
+        AND e.id = signer_page_view.envelope_id
+    )
+  )
+  WITH CHECK (
+    EXISTS (
+      SELECT 1
+      FROM ludy_sign.envelope e
+      WHERE e.org_id = signer_page_view.org_id
+        AND e.id = signer_page_view.envelope_id
+    )
+  );
+
 -- ---------------------------------------------------------------------------
 -- 2. ludy_sign.public_record_page_engagement(text, integer, integer)
 -- ---------------------------------------------------------------------------
@@ -195,6 +215,9 @@ BEGIN
   WHERE e.org_id = v_lookup.org_id
     AND e.id = v_lookup.envelope_id
   FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
 
   SELECT s.id, s.signer_role, s.routing_order, s.require_email_otp, s.status, s.passcode_hash, s.passcode_verified_at
   INTO v_signer
@@ -203,6 +226,9 @@ BEGIN
     AND s.envelope_id = v_lookup.envelope_id
     AND s.id = v_lookup.signer_id
   FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
 
   SELECT tok.id, tok.expires_at, tok.used_at, tok.revoked_at
   INTO v_tok
@@ -210,11 +236,17 @@ BEGIN
   WHERE tok.org_id = v_lookup.org_id
     AND tok.id = v_lookup.token_id
   FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
 
   SELECT t.status
   INTO v_tenant
   FROM ludy_kernel.tenant t
   WHERE t.org_id = v_lookup.org_id;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
 
   IF v_tenant.status IS DISTINCT FROM 'active'
      OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
@@ -274,9 +306,9 @@ GRANT EXECUTE ON FUNCTION ludy_sign.public_record_page_engagement(text, integer,
 -- ---------------------------------------------------------------------------
 
 -- ============================================================================
--- 9. Restate ludy_kernel.org_purge(integer) to purge Wave 36A tables in FK-safe order
+-- 6. Restate ludy_kernel.org_purge(integer) to purge Wave 36B tables in FK-safe order
 -- ============================================================================
--- migration-lint: cross-module #11031 org_purge restates the full cross-module table list from 20270603120000_ludy_hr_stage39c_sales_commission.sql to delete ludy_projects.project_work_order_attachment, ludy_projects.project_work_order_submission, and ludy_projects.project_work_order ahead of ludy_projects.project and collect work-order attachment blob keys
+-- migration-lint: cross-module #11180 org_purge restates the full cross-module table list from 20270603130000_ludy_projects_subcontractor_work_orders.sql to delete ludy_projects.portal_notification, ludy_projects.portal_zns_consent, and ludy_projects.portal_messaging_settings ahead of ludy_projects.portal_link
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -342,7 +374,7 @@ DECLARE
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_work_order_attachment', 'ludy_projects.project_work_order_submission', 'ludy_projects.project_work_order',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
+    'ludy_projects.portal_notification', 'ludy_projects.portal_zns_consent', 'ludy_projects.portal_messaging_settings', 'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
@@ -846,9 +878,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #11031 restated org_purge EXECUTE matrix: revoke from PUBLIC
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
--- migration-lint: cross-module #11031 restated org_purge EXECUTE matrix: revoke from non-owner roles
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -857,9 +889,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #11031 restated org_purge EXECUTE matrix: revoke from non-owner roles
+    -- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #11031 restated org_purge EXECUTE matrix: grant to ludy_worker only
+-- migration-lint: cross-module #11180 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

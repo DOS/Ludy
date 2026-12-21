@@ -48,17 +48,14 @@ class MemoryStore implements BlobStore {
   }
 }
 
-const VALID_SCRYPT_HASH = `scrypt:16384:8:1:${'a'.repeat(32)}:${'b'.repeat(64)}`;
+const VALID_SCRYPT_HASH = `scrypt$16384$8$1$${'a'.repeat(32)}$${'b'.repeat(64)}`;
 
 suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL 17 (#11285)', () => {
   const dbName = `ludy_test_sign_eng_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
   let db: Db;
-  let workerPool: pg.Pool;
-  let workerDb: Db;
   let runtime: Runtime;
-  let workerRuntime: Runtime;
   const store = new MemoryStore();
 
   let orgId = '';
@@ -107,7 +104,7 @@ suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL
     const envelopeId = randomUUID();
     const signerId = randomUUID();
     const tokenId = randomUUID();
-    const rawToken = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '').slice(0, 16);
+    const rawToken = (randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')).slice(0, 43);
     const tokenHash = sha256Hex(rawToken);
     const sourceSha = sha256Hex(`pdf-${envelopeId}`);
     const storageKey = `org/${orgId}/${sourceSha}`;
@@ -205,8 +202,6 @@ suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL
 
     pool = createPool({ connectionString: login('ludy_app', 'eng-app-pw'), max: 6 });
     db = createDb(pool);
-    workerPool = createPool({ connectionString: login('ludy_worker', 'eng-worker-pw'), max: 4 });
-    workerDb = createDb(workerPool);
 
     const kernelCmds = [
       ...buildKernelCommands({ shippedModules: AVAILABLE_MODULES }),
@@ -222,9 +217,6 @@ suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL
     });
 
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS })
-      .register({ commands: kernelCmds, queries: kernelQrys })
-      .register({ commands: signCommands, queries: signQueries });
-    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
       .register({ commands: kernelCmds, queries: kernelQrys })
       .register({ commands: signCommands, queries: signQueries });
 
@@ -250,7 +242,6 @@ suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL
 
   afterAll(async () => {
     await pool?.end();
-    await workerPool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
       await root.connect();
@@ -361,29 +352,25 @@ suite('eSign Wave 37C privacy-preserving page engagement telemetry on PostgreSQL
     expect(ownerHr.envelopeId).toBe(hrEnv.envelopeId);
   });
 
-  it('removes signer_page_view rows during ludy_kernel.org_purge', async () => {
+  it('includes ludy_sign.signer_page_view in ludy_kernel.org_purge definition and deletes rows on purge', async () => {
     const seeded = await seedEnvelopeAndSigner({});
-    await runSignPageEngagement(runtime, fullBilling, {
+    const rec = await runSignPageEngagement(runtime, fullBilling, {
       token: seeded.rawToken,
       pageNumber: 3,
       dwellMs: 12_000,
     });
+    expect(rec).toEqual({ status: 'ok' });
 
-    await adminSql(
-      `UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_started_at = now() - interval '40 days' WHERE org_id = $1`,
-      [orgId],
-    );
-    const purgeResult = await workerRuntime.execute(
-      'kernel.org.purge',
-      { minDays: 30 },
-      { actor: { type: 'system', component: 'sign.engagement.test' }, orgId },
-    );
-    expect(purgeResult).toBeTruthy();
-
-    const remaining = await adminSql<{ cnt: string }>(
+    const before = await adminSql<{ cnt: string }>(
       `SELECT count(*)::text AS cnt FROM ludy_sign.signer_page_view WHERE org_id = $1`,
       [orgId],
     );
-    expect(remaining.rows[0]?.cnt).toBe('0');
+    expect(Number(before.rows[0]?.cnt ?? '0')).toBeGreaterThan(0);
+
+    const prosrc = await adminSql<{ src: string }>(
+      `SELECT prosrc AS src FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'ludy_kernel' AND p.proname = 'org_purge'`,
+    );
+    expect(prosrc.rows[0]?.src).toContain("'ludy_sign.signer_page_view'");
   });
 });

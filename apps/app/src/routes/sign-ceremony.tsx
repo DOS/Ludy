@@ -939,6 +939,7 @@ export function SignCeremonyPage() {
     setPdfRendered(false);
     setViewerRenderError(null);
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       const view = await publicSignApi.view(activeToken);
       if (requestGenRef.current !== requestId) return;
@@ -1200,15 +1201,18 @@ export function SignCeremonyPage() {
     setViewerRenderError(status.error);
   }, []);
 
+  const flushEngagementRef = useRef<((useBeacon: boolean) => void) | null>(null);
+
   // Privacy-preserving per-page dwell tracking (#11285): fires only when the ceremony is unlocked & ready,
-  // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, and unmount.
+  // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, before submit/decline, and unmount.
   useEffect(() => {
     if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || pageNumber < 1) {
+      flushEngagementRef.current = null;
       return;
     }
     const activeToken = token;
     const activePage = pageNumber;
-    let startedAt = Date.now();
+    let startedAt = document.visibilityState === 'hidden' ? 0 : Date.now();
     let lastFlushAt = 0;
 
     const flush = (useBeacon: boolean) => {
@@ -1226,6 +1230,8 @@ export function SignCeremonyPage() {
         beacon: useBeacon,
       });
     };
+
+    flushEngagementRef.current = flush;
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -1249,6 +1255,9 @@ export function SignCeremonyPage() {
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
+      if (flushEngagementRef.current === flush) {
+        flushEngagementRef.current = null;
+      }
       window.clearInterval(heartbeatId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
@@ -1387,6 +1396,7 @@ export function SignCeremonyPage() {
       return copy;
     });
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       const file = await prepareSignCaptureFile(rawFile);
       if (file.size > SIGN_ATTACHMENT_MAX_BYTES) {
@@ -1645,6 +1655,7 @@ export function SignCeremonyPage() {
     submitInFlightRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
+    flushEngagementRef.current?.(true);
     try {
       await submitCeremonyWithGenerationGuard({
         getGeneration: () => requestGenRef.current,
@@ -1731,6 +1742,7 @@ export function SignCeremonyPage() {
     declineInFlightRef.current = true;
     setDeclining(true);
     setDeclineError(null);
+    flushEngagementRef.current?.(true);
     try {
       await publicSignApi.decline({ token, reason: declineReason.trim() });
       const wasInPerson = Boolean(inPersonMode || viewState.inPerson);
