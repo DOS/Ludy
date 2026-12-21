@@ -2843,6 +2843,217 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       qc.clear();
     }
   });
+
+  it('serializes rapid Quick Add creates and preserves J -> X completion across optimistic reconciliation and rollback (#11373)', async () => {
+    seedMyWork({ todos: [] });
+    const createDefers = [
+      createDeferred<{ todoId: string; revision: number }>(),
+      createDeferred<{ todoId: string; revision: number }>(),
+      createDeferred<{ todoId: string; revision: number }>(),
+      createDeferred<{ todoId: string; revision: number }>(),
+      createDeferred<{ todoId: string; revision: number }>(),
+    ];
+    const startedCreateTitles: string[] = [];
+    const completedIds: string[] = [];
+    testState.mutationHandlers.set('notes.todos.create', (raw) => {
+      const idx = startedCreateTitles.length;
+      startedCreateTitles.push((raw as { title: string }).title);
+      return createDefers[idx]!.promise;
+    });
+    testState.mutationHandlers.set('notes.todos.complete', (raw) => {
+      completedIds.push((raw as { todoId: string }).todoId);
+      return Promise.resolve({ status: 'done', nextTodoId: null });
+    });
+
+    const body = domHarness.installScopedDom();
+    type WindowKeyListener = ((e: Event) => void) | { handleEvent: (e: Event) => void };
+    const origAddEventListener = window.addEventListener.bind(window);
+    const origRemoveEventListener = window.removeEventListener.bind(window);
+    const windowListeners = new Map<string, Set<WindowKeyListener>>();
+    vi.stubGlobal(
+      'addEventListener',
+      (type: string, fn: WindowKeyListener | null, opts?: boolean | AddEventListenerOptions) => {
+        if (!fn) return;
+        let set = windowListeners.get(type);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(type, set);
+        }
+        set.add(fn);
+        origAddEventListener(type, fn as EventListenerOrEventListenerObject, opts);
+      },
+    );
+    vi.stubGlobal(
+      'removeEventListener',
+      (type: string, fn: WindowKeyListener | null, opts?: boolean | AddEventListenerOptions) => {
+        if (!fn) return;
+        windowListeners.get(type)?.delete(fn);
+        origRemoveEventListener(type, fn as EventListenerOrEventListenerObject, opts);
+      },
+    );
+    vi.stubGlobal('dispatchEvent', (event: Event) => {
+      for (const fn of windowListeners.get(event.type) ?? []) {
+        if (typeof fn === 'function') fn(event);
+        else fn.handleEvent(event);
+      }
+      return true;
+    });
+    (globalThis.document as unknown as { querySelector: (selector: string) => FakeDomNode | null }).querySelector = (
+      selector: string,
+    ) => {
+      const hit = body.querySelector(selector);
+      if (hit && typeof (hit as unknown as { scrollIntoView?: unknown }).scrollIntoView !== 'function') {
+        Object.assign(hit, { scrollIntoView: () => undefined });
+      }
+      return hit;
+    };
+
+    const dispatchKey = (key: string) => {
+      const event = {
+        type: 'keydown',
+        key,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        repeat: false,
+        target: body,
+        preventDefault: () => undefined,
+      } as unknown as Event;
+      window.dispatchEvent(event);
+    };
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(wrapApp(<MyWorkPage />));
+      });
+
+      const input = container.querySelector('[data-testid="todo-quick-add-input"]')!;
+      const form = input.closest('form')!;
+      const rowTitles = () =>
+        container.querySelectorAll('[data-testid="todo-title"]').map((node) => node.textContent.trim());
+
+      // Case 1: 3 rapid Quick Adds serialize FIFO on the wire; pressing J then X while #3 is still optimistic queues
+      // completion and fires notes.todos.complete as soon as #3 reconciles.
+      for (const title of ['Nộp tờ khai thuế', 'Kiểm tra hóa đơn nhà cung cấp', 'Gọi khách xin sao kê']) {
+        await act(async () => {
+          setFakeInputValue(input, title);
+        });
+        await act(async () => {
+          form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+        });
+        await flushMicrotasks();
+      }
+
+      expect(rowTitles()).toEqual(['Gọi khách xin sao kê', 'Kiểm tra hóa đơn nhà cung cấp', 'Nộp tờ khai thuế']);
+      expect(startedCreateTitles).toEqual(['Nộp tờ khai thuế']);
+
+      await act(async () => {
+        dispatchKey('j');
+      });
+      const firstRowBeforeReconcile = container.querySelectorAll('[data-testid="todo-row"]')[0]!;
+      expect(firstRowBeforeReconcile.getAttribute('aria-current')).toBe('true');
+      expect(firstRowBeforeReconcile.getAttribute('data-todo-id')?.startsWith('optimistic-todo-')).toBe(true);
+
+      await act(async () => {
+        dispatchKey('x');
+      });
+      await flushMicrotasks();
+      expect(completedIds).toEqual([]);
+
+      // Resolve creates #1 -> #2 -> #3 in strict FIFO order.
+      await act(async () => {
+        createDefers[0]!.resolve({ todoId: 'real-todo-1', revision: 1 });
+      });
+      await flushMicrotasks();
+      expect(startedCreateTitles).toEqual(['Nộp tờ khai thuế', 'Kiểm tra hóa đơn nhà cung cấp']);
+      expect(completedIds).toEqual([]);
+
+      await act(async () => {
+        createDefers[1]!.resolve({ todoId: 'real-todo-2', revision: 1 });
+      });
+      await flushMicrotasks();
+      expect(startedCreateTitles).toEqual([
+        'Nộp tờ khai thuế',
+        'Kiểm tra hóa đơn nhà cung cấp',
+        'Gọi khách xin sao kê',
+      ]);
+      expect(completedIds).toEqual([]);
+
+      await act(async () => {
+        createDefers[2]!.resolve({ todoId: 'real-todo-3', revision: 1 });
+      });
+      await flushMicrotasks();
+
+      expect(completedIds).toEqual(['real-todo-3']);
+      expect(rowTitles()).toEqual(['Kiểm tra hóa đơn nhà cung cấp', 'Nộp tờ khai thuế']);
+      expect(currentToasts().some((item) => item.action?.label === 'Hoàn tác')).toBe(true);
+
+      // Case 2: J selects an optimistic row, create reconciles BEFORE X -> aria-current stays on that row and X completes it immediately.
+      clearAllToasts();
+      await act(async () => {
+        setFakeInputValue(input, 'Việc reconcile giữa J và X');
+      });
+      await act(async () => {
+        form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await flushMicrotasks();
+
+      await act(async () => {
+        dispatchKey('j');
+      });
+      expect(container.querySelectorAll('[data-testid="todo-row"]')[0]?.getAttribute('aria-current')).toBe('true');
+
+      await act(async () => {
+        createDefers[3]!.resolve({ todoId: 'real-todo-4', revision: 1 });
+      });
+      await flushMicrotasks();
+
+      const reconciledRow = container.querySelector('[data-todo-id="real-todo-4"]');
+      expect(reconciledRow).not.toBeNull();
+      expect(reconciledRow?.getAttribute('aria-current')).toBe('true');
+
+      await act(async () => {
+        dispatchKey('x');
+      });
+      await flushMicrotasks();
+
+      expect(completedIds).toEqual(['real-todo-3', 'real-todo-4']);
+      expect(container.querySelector('[data-todo-id="real-todo-4"]')).toBeNull();
+
+      // Case 3: Pressing J -> X on an optimistic row whose create fails clears the queued completion without firing complete or Undo toast.
+      clearAllToasts();
+      await act(async () => {
+        setFakeInputValue(input, 'Việc tạo lỗi sau X');
+      });
+      await act(async () => {
+        form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await flushMicrotasks();
+
+      await act(async () => {
+        dispatchKey('j');
+      });
+      await act(async () => {
+        dispatchKey('x');
+      });
+      await act(async () => {
+        createDefers[4]!.reject(new Error('Create failed after X'));
+      });
+      await flushMicrotasks();
+
+      expect(completedIds).toEqual(['real-todo-3', 'real-todo-4']);
+      expect(currentToasts().some((item) => item.action?.label === 'Hoàn tác')).toBe(false);
+      expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Create failed after X'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {

@@ -2838,6 +2838,28 @@ export type HrCommissionStatementLineTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_BUDGET_SCOPE_TYPES = ['org', 'department', 'work_location'] as const;
+export type HrBudgetScopeType = (typeof HR_BUDGET_SCOPE_TYPES)[number];
+export const HR_BUDGET_STATUSES = ['active', 'archived'] as const;
+export type HrBudgetStatus = (typeof HR_BUDGET_STATUSES)[number];
+export type HrPayrollBudgetPlanTable = Refine<
+  G.HrPayrollBudgetPlanTable,
+  {
+    scope_type: HrBudgetScopeType;
+    status: Generated<HrBudgetStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrHeadcountBudgetLineTable = Refine<
+  G.HrHeadcountBudgetLineTable,
+  {
+    scope_type: HrBudgetScopeType;
+    status: Generated<HrBudgetStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
@@ -4606,6 +4628,7 @@ type Refined = Tables<{
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -4626,6 +4649,7 @@ type Refined = Tables<{
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
   'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
+  'ludy_hr.payroll_budget_plan': HrPayrollBudgetPlanTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;

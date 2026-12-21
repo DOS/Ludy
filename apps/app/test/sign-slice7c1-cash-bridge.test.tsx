@@ -8,9 +8,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Quote, SalesOrder, SignEnvelopeDepositRecordContract } from '@ludy/kernel-contract';
+import type { Deal, PipelineStage, Quote, SalesOrder, SignEnvelopeDepositRecordContract } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
-import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
+import { activeLocale, catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import {
   buildSalesInvoiceAcceptanceSearch,
   buildSalesInvoiceEnvelopeSearch,
@@ -91,8 +92,12 @@ const {
   canShowPostSealBridge,
   findWonPipelineStage,
   isPositiveMoneyAmount,
+  normalizePostSealCurrency,
+  resolvePostSealContractAmount,
   resolvePostSealCounterparty,
+  resolvePostSealDealAmountSync,
   resolvePostSealInvoiceAmount,
+  resolvePostSealInvoiceCurrency,
   resolveSalesInvoicePrefillPricing,
 } = await import('../src/components/sign/post-seal-bridge-card.tsx');
 const { OrderSignHandoff } = await import('../src/components/order-sign-handoff.tsx');
@@ -794,5 +799,232 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       />,
     );
     expect(orderCancelledHtml).toBe('');
+  });
+
+  it('guards cross-currency deal amount sync and blocks non-VND quote sales-invoice prefill (#11380)', () => {
+    const tagByTestId = (html: string, tag: string, testId: string) =>
+      html.match(new RegExp(`<${tag}[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+    const attrOf = (tagHtml: string, name: string) =>
+      tagHtml.match(new RegExp(`\\s${name}="([^"]+)"`))?.[1] ?? null;
+
+    const quoteId = '01900000-0000-7000-8000-000000000501';
+    const dealId = '01900000-0000-7000-8000-000000000502';
+    const usdQuote: Quote = {
+      id: quoteId,
+      dealId,
+      dealTitle: 'Export Advisory Deal',
+      partyId: '01900000-0000-7000-8000-000000000503',
+      partyName: 'Northwind Inc.',
+      number: 'BG-2026-0500',
+      revision: 1,
+      revisesId: null,
+      status: 'sent',
+      expired: false,
+      validUntil: '2026-12-31',
+      currency: 'USD',
+      subtotal: '500.00',
+      vatAmount: '0.00',
+      total: '500.00',
+      lineCount: 1,
+      sentAt: '2026-12-01T00:00:00Z',
+      sentVia: 'link',
+      firstViewedAt: null,
+      version: 1,
+      createdBy: '01900000-0000-7000-8000-000000000010',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      actorOrigin: 'ui',
+      tainted: false,
+      notes: null,
+      terms: null,
+      buyer: { name: 'Northwind Inc.', taxCode: null, address: null, email: null },
+      lines: [
+        {
+          lineNo: 1,
+          kind: 'item',
+          description: 'Advisory retainer',
+          unit: 'Month',
+          quantity: '1',
+          unitPrice: '500.00',
+          discountPercent: '0',
+          vatRate: '0%',
+          amount: '500.00',
+          vatAmount: '0.00',
+          stockItemId: null,
+        },
+      ],
+      links: [],
+    };
+    const vndDeal: Deal = {
+      id: dealId,
+      partyId: '01900000-0000-7000-8000-000000000503',
+      partyName: 'Northwind Inc.',
+      title: 'Export Advisory Deal',
+      amount: '15000000',
+      currency: 'VND',
+      stageId: '01900000-0000-7000-8000-000000000510',
+      stageKind: 'open',
+      expectedClose: null,
+      ownerUserId: null,
+      lostReason: null,
+      closedAt: null,
+      version: 1,
+      canDelete: true,
+      followUp: null,
+      partyDuplicateOf: null,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      actorOrigin: 'ui',
+      tainted: false,
+      referredByPartyId: null,
+      referredByPartyName: null,
+      referredByOrigin: 'ui',
+      referralWonAt: null,
+    };
+    const stages: PipelineStage[] = [
+      { id: '01900000-0000-7000-8000-000000000510', name: 'Open', kind: 'open', position: 0, winProbability: 20 },
+      { id: '01900000-0000-7000-8000-000000000511', name: 'Won', kind: 'won', position: 1, winProbability: 100 },
+    ];
+    const quoteEnvelope = {
+      id: '01900000-0000-7000-8000-000000000520',
+      title: 'USD Advisory Agreement',
+      status: 'completed',
+      sealStatus: 'sealed',
+      certificateCode: 'CERT-11380',
+      sourceKind: 'crm_quote',
+      sourceId: quoteId,
+      createdAt: '2026-12-01T08:00:00Z',
+    };
+
+    // Pure helpers: refuse cross-currency deal sync and non-VND e-invoice prefill.
+    expect(normalizePostSealCurrency(' usd ')).toBe('USD');
+    expect(resolvePostSealContractAmount({ obligation: null, quote: usdQuote, order: null })).toEqual({
+      amount: '500.00',
+      currency: 'USD',
+    });
+    expect(
+      resolvePostSealDealAmountSync({
+        deal: vndDeal,
+        order: null,
+        quote: usdQuote,
+        contractAmount: '500.00',
+        contractCurrency: 'USD',
+      }),
+    ).toEqual({
+      targetAmount: '500.00',
+      targetCurrency: 'USD',
+      dealCurrency: 'VND',
+      currencyMismatch: true,
+      canSync: false,
+    });
+    expect(
+      resolvePostSealDealAmountSync({
+        deal: { amount: '300.00', currency: 'USD' },
+        order: null,
+        quote: usdQuote,
+        contractAmount: '500.00',
+        contractCurrency: 'USD',
+      }),
+    ).toEqual({
+      targetAmount: '500.00',
+      targetCurrency: 'USD',
+      dealCurrency: 'USD',
+      currencyMismatch: false,
+      canSync: true,
+    });
+    expect(resolveSalesInvoicePrefillPricing({ quote: usdQuote })).toEqual({ amount: null, vatRate: null });
+    expect(
+      resolvePostSealInvoiceCurrency({
+        sourceKind: 'crm_quote',
+        order: null,
+        quote: usdQuote,
+        obligation: null,
+      }),
+    ).toBe('USD');
+
+    // SSR: sealed sent USD quote on open VND deal blocks invoice prefill and hides deal amount sync checkbox.
+    testState.modules = ['sign', 'finance', 'crm'];
+    testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId }], usdQuote);
+    testState.qc.setQueryData(['crm', 'deals', 'get', { dealId }], vndDeal);
+    testState.qc.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
+
+    const mismatchHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={quoteEnvelope} deposit={null} canEdit />,
+      'vi',
+    );
+    const invBtn = tagByTestId(mismatchHtml, 'button', 'post-seal-create-invoice-btn');
+    const currencyNoteId = attrOf(tagByTestId(mismatchHtml, 'p', 'post-seal-currency-unsupported-note'), 'id');
+    const protoBtn = tagByTestId(mismatchHtml, 'button', 'post-seal-acceptance-protocol-btn');
+    const protoNoteId = attrOf(tagByTestId(mismatchHtml, 'p', 'post-seal-protocol-currency-unsupported-note'), 'id');
+    expect(invBtn).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(currencyNoteId).toMatch(/-currency-unsupported-note$/);
+    expect(attrOf(invBtn, 'aria-describedby')).toBe(currencyNoteId);
+    expect(protoBtn).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(protoNoteId).toMatch(/-protocol-currency-unsupported-note$/);
+    expect(attrOf(protoBtn, 'aria-describedby')).toBe(protoNoteId);
+    expect(mismatchHtml).toContain('USD');
+    expect(mismatchHtml).not.toContain('post-seal-sync-deal-amount-checkbox');
+    expect(mismatchHtml).toContain('post-seal-deal-currency-mismatch-note');
+    expect(mismatchHtml).toContain('post-seal-win-deal-btn');
+    expect(mismatchHtml).not.toContain('500\u00a0₫');
+    expect(mismatchHtml).not.toContain('500 ₫');
+
+    // SSR: already-won VND deal with sealed USD quote also refuses retry sync button and shows mismatch note.
+    testState.qc.setQueryData(['crm', 'deals', 'get', { dealId }], { ...vndDeal, stageKind: 'won' as const });
+    const wonMismatchHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={quoteEnvelope} deposit={null} canEdit />,
+      'en',
+    );
+    expect(wonMismatchHtml).toContain('post-seal-deal-already-won');
+    expect(wonMismatchHtml).toContain('post-seal-deal-currency-mismatch-note');
+    expect(wonMismatchHtml).not.toContain('post-seal-sync-deal-amount-btn');
+
+    // SSR: same-currency USD deal + USD quote still offers amount sync formatted in USD, while invoice remains blocked.
+    testState.qc.setQueryData(['crm', 'deals', 'get', { dealId }], {
+      ...vndDeal,
+      amount: '300.00',
+      currency: 'USD',
+    });
+    const sameUsdHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={quoteEnvelope} deposit={null} canEdit />,
+      'en',
+    );
+    expect(sameUsdHtml).toContain('post-seal-sync-deal-amount-checkbox');
+    expect(sameUsdHtml).not.toContain('post-seal-deal-currency-mismatch-note');
+    expect(sameUsdHtml).toContain(formatMoney('500.00', 'en', 'USD'));
+    expect(sameUsdHtml).not.toContain(formatMoney('500.00', 'en', 'VND'));
+    expect(tagByTestId(sameUsdHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+
+    // SSR: existing sent VND quote on VND deal remains enabled and unchanged.
+    const vndQuote: Quote = {
+      ...usdQuote,
+      currency: 'VND',
+      subtotal: '100000',
+      vatAmount: '10000',
+      total: '110000',
+      lines: [{ ...usdQuote.lines[0]!, unitPrice: '100000', vatRate: '10%', amount: '100000', vatAmount: '10000' }],
+    };
+    testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId }], vndQuote);
+    testState.qc.setQueryData(['crm', 'deals', 'get', { dealId }], vndDeal);
+    const vndHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={quoteEnvelope} deposit={null} canEdit />,
+      'vi',
+    );
+    expect(tagByTestId(vndHtml, 'button', 'post-seal-create-invoice-btn')).not.toMatch(/\sdisabled(=""|\s|>)/);
+    expect(vndHtml).not.toContain('post-seal-currency-unsupported-note');
+    expect(tagByTestId(vndHtml, 'button', 'post-seal-acceptance-protocol-btn')).not.toMatch(/\sdisabled(=""|\s|>)/);
+    expect(vndHtml).not.toContain('post-seal-protocol-currency-unsupported-note');
+    expect(vndHtml).toContain('post-seal-sync-deal-amount-checkbox');
+    expect(vndHtml).not.toContain('post-seal-deal-currency-mismatch-note');
+
+    // i18n parity check for new postSealBridge currency keys (zero em/en dashes).
+    const viBridge = (catalog('vi').sign as { postSealBridge: Record<string, string> }).postSealBridge;
+    const enBridge = (catalog('en').sign as { postSealBridge: Record<string, string> }).postSealBridge;
+    for (const key of ['currencyInvoiceUnavailable', 'protocolCurrencyUnavailable', 'dealAmountCurrencyMismatch'] as const) {
+      expect(viBridge[key], `vi.${key}`).toBeTruthy();
+      expect(enBridge[key], `en.${key}`).toBeTruthy();
+      expect(viBridge[key]).not.toMatch(/[\u2013\u2014]/);
+      expect(enBridge[key]).not.toMatch(/[\u2013\u2014]/);
+    }
   });
 });

@@ -445,6 +445,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_page_engagement.sql',
       // #11284 (eSign Wave 37A-2 Slice 103 Part 2): org_purge restates the full table list adding ludy_sign.template_catalog_source ahead of ludy_sign.template_direct_link, preserving the meetings translation policy intact.
       'ludy_sign_template_catalog_source.sql',
+      // #11135 (HR Stage 39D S39D-1): org_purge restates the full table list adding ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan ahead of ludy_hr.department and ludy_hr.work_location, preserving the meetings translation policy intact.
+      'ludy_hr_stage39d_payroll_budget_planner.sql',
     ]);
   });
 });

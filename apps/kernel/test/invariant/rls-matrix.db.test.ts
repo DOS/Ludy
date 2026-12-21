@@ -226,9 +226,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
-  // Stage 39D HR (#11135, Step 0): workforce headcount budget lines and monthly payroll budget plans. Land before their tables.
-  'ludy_hr.headcount_budget_line',
-  'ludy_hr.payroll_budget_plan',
+  // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -270,6 +268,11 @@ const PENDING_TABLES = new Set<string>([
   // #10803 Step 0 (#10807) -> Slice 1 (Wave 35A): ludy_projects.portal_csat_rating graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11180 Step 0 (#11199) -> Slice 1 (Wave 36B): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + owner/admin write + briefing_sealed_closed.
+  // #11384 Step 0 -> #11385 (Projects Wave 36C Slice 1): project cash advance (TK 141), cash advance settlement, material issue, and material return tables. Land before their migration.
+  'ludy_projects.project_cash_advance',
+  'ludy_projects.project_cash_advance_settlement',
+  'ludy_projects.project_material_issue',
+  'ludy_projects.project_material_return',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -523,6 +526,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_calendar_feed', () => 'false'], // Per-project member ICS feed (#9409, ADR-0037); owner-only in user context, agent contexts read none.
+  ['ludy_projects.project_cash_advance', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project TK 141 cash advances, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_cash_advance_settlement', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project cash advance receipt settlements and cash returns, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_change_order', () => 'false'], // Projects Scope Change Orders (#10401, Wave 33B Slice 1); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_attachment', () => 'false'], // Projects Comms v2 Wave 17D (#8340); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_bookmark', () => 'false'], // Author-only personal Comms message bookmarks (#8340); owner-only in user context, agent contexts read none.
@@ -538,6 +543,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_material_issue', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project material consumption issues, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_material_return', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project material consumption returns, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_meta_field', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
@@ -963,6 +970,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.portal_document_request',
   'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_cash_advance',
+  'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
@@ -975,6 +984,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_handover_pack',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
+  'ludy_projects.project_material_issue',
+  'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
@@ -994,11 +1005,15 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_cash_advance',
+  'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
+  'ludy_projects.project_material_issue',
+  'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
   'ludy_projects.project_work_order',
@@ -1025,6 +1040,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_notification', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_cash_advance', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_cash_advance_settlement', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_change_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1037,6 +1054,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_material_issue', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_material_return', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1683,6 +1702,38 @@ const projectsWorkOrderRow = (o: { id: string; owner: string }, projectId: strin
   vat_rate: 'KCT',
   status: 'sent',
   payable_status: 'none',
+  created_by: o.owner,
+});
+const projectsCashAdvanceRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  recipient_name: 'RLS matrix recipient',
+  advance_date: '2026-12-21',
+  amount: '1000000.0000',
+  settled_expense_amount: '0.0000',
+  returned_cash_amount: '0.0000',
+  overspend_reimbursed_amount: '0.0000',
+  currency: 'VND',
+  purpose: 'RLS matrix cash advance',
+  status: 'open',
+  created_by: o.owner,
+});
+const projectsMaterialIssueRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  source_kind: 'manual',
+  item_name: 'RLS matrix material',
+  unit: 'pcs',
+  issued_on: '2026-12-21',
+  quantity: '10.000000',
+  returned_quantity: '0.000000',
+  unit_cost: '50000.0000',
+  unit_cost_provisional: 'false',
+  currency: 'VND',
+  status: 'issued',
+  note: 'RLS matrix material issue',
   created_by: o.owner,
 });
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
@@ -9288,6 +9339,44 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 36C Step 0 (#11384 -> #11385): per-project TK 141 cash advance under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_cash_advance': {
+    update: { set: 'purpose = purpose', blindSet: "purpose = 'RLS matrix cash advance updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsCashAdvanceRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 36C Step 0 (#11384 -> #11385): per-project TK 141 cash advance settlement (cash_return row without expense_id) under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_cash_advance_settlement': {
+    update: { set: 'note = note', blindSet: "note = 'RLS matrix cash advance settlement updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const advance = projectsCashAdvanceRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_cash_advance', values: advance },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          advance_id: advance.id,
+          settlement_kind: 'cash_return',
+          settled_on: '2026-12-21',
+          amount: '500000.0000',
+          applied_to_advance_amount: '500000.0000',
+          overspend_amount: '0.0000',
+          note: 'RLS matrix cash advance settlement',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Projects Wave 33B Slice 1 (#10401, graduated from Step 0 #10407): scope change orders under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true.
   'ludy_projects.project_change_order': {
     update: { set: 'title = title', blindSet: "title = 'RLS matrix change order'" },
@@ -9632,6 +9721,42 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_projects.project', values: project }],
         row: projectsLabelRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 36C Step 0 (#11384 -> #11385): per-project material consumption issue under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_material_issue': {
+    update: { set: 'note = note', blindSet: "note = 'RLS matrix material issue updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsMaterialIssueRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 36C Step 0 (#11384 -> #11385): per-project material consumption return under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_material_return': {
+    update: { set: 'return_note = return_note', blindSet: "return_note = 'RLS matrix material return updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const issue = projectsMaterialIssueRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_material_issue', values: issue },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          issue_id: issue.id,
+          returned_on: '2026-12-21',
+          quantity: '2.000000',
+          return_kind: 'partial_return',
+          return_note: 'RLS matrix material return',
+          created_by: o.owner,
+        },
       };
     },
   },

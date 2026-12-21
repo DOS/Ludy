@@ -21,7 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
-import type { SignDirectIntakeField } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, type SignDirectIntakeField } from '@ludy/kernel-contract';
 import { DirectIntakeEditor } from '../components/sign/direct-intake-editor.tsx';
 import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
 import { SignTemplateTidyPanel } from '../components/sign/sign-template-tidy-panel.tsx';
@@ -1192,14 +1192,63 @@ const EMPTY_MERGE_VARIABLES: readonly string[] = [];
 const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
 const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
 const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
-const EMPTY_CRM_QUOTES: readonly { id: string; number: string | null; partyName: string; total: string }[] = [];
-const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const EMPTY_CRM_QUOTES: readonly { id: string; number: string | null; partyName: string; total: string; currency?: string | undefined }[] = [];
+const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string; currency?: string | undefined }[] = [];
 const EMPTY_QUOTE_ITEMS: readonly SignQuoteTableRowInput[] = [];
 const EMPTY_TEMPLATE_MEMBERS: readonly { userId: string; displayName: string | null; email: string; role: string }[] = [];
 const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
 const NOOP_QUOTE_ITEMS_CHANGE = (_next: SignQuoteTableRowInput[]) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
+export function normalizeSignQuoteCurrency(currency: string | null | undefined, fallback = 'VND'): string {
+  const trimmed = currency?.trim().toUpperCase();
+  return trimmed && Object.prototype.hasOwnProperty.call(CURRENCY_MINOR_UNITS, trimmed) ? trimmed : fallback;
+}
+
+export function resolvePrefillQuoteCurrency(input: {
+  prefillCurrency?: string | null | undefined;
+  selectedSalesOrderCurrency?: string | null | undefined;
+  selectedQuoteCurrency?: string | null | undefined;
+  currentCurrency?: string | null | undefined;
+}): string {
+  if (input.prefillCurrency) {
+    return normalizeSignQuoteCurrency(input.prefillCurrency);
+  }
+  if (input.selectedSalesOrderCurrency) {
+    return normalizeSignQuoteCurrency(input.selectedSalesOrderCurrency);
+  }
+  if (input.selectedQuoteCurrency) {
+    return normalizeSignQuoteCurrency(input.selectedQuoteCurrency);
+  }
+  return normalizeSignQuoteCurrency(input.currentCurrency);
+}
+
+export function applyPrefillQuoteTableResult(input: {
+  currentItems: readonly SignQuoteTableRowInput[];
+  currentCurrency: string;
+  nextItems?: readonly SignQuoteTableRowInput[] | undefined;
+  prefillCurrency?: string | null | undefined;
+  selectedSalesOrderCurrency?: string | null | undefined;
+  selectedQuoteCurrency?: string | null | undefined;
+}): { items: SignQuoteTableRowInput[]; currency: string } {
+  // Always update quote rows and quote currency atomically as one unit so existing rows are never
+  // relabelled into a different currency without replacing their line prices.
+  if (!input.nextItems || input.nextItems.length === 0) {
+    return {
+      items: [...input.currentItems],
+      currency: normalizeSignQuoteCurrency(input.currentCurrency),
+    };
+  }
+  return {
+    items: [...input.nextItems],
+    currency: resolvePrefillQuoteCurrency({
+      prefillCurrency: input.prefillCurrency,
+      selectedSalesOrderCurrency: input.selectedSalesOrderCurrency,
+      selectedQuoteCurrency: input.selectedQuoteCurrency,
+      currentCurrency: input.currentCurrency,
+    }),
+  };
+}
 
 export function InstantiateTemplateForm({
   roles,
@@ -1210,6 +1259,7 @@ export function InstantiateTemplateForm({
   mergeVariables = EMPTY_MERGE_VARIABLES,
   mergeValues = EMPTY_MERGE_VALUES,
   quoteItems = EMPTY_QUOTE_ITEMS,
+  quoteCurrency = 'VND',
   crmEnabled = false,
   crmContacts = EMPTY_CRM_CONTACTS,
   crmQuotes = EMPTY_CRM_QUOTES,
@@ -1248,10 +1298,11 @@ export function InstantiateTemplateForm({
   mergeVariables?: readonly string[];
   mergeValues?: Readonly<Record<string, string>>;
   quoteItems?: readonly SignQuoteTableRowInput[] | undefined;
+  quoteCurrency?: string | undefined;
   crmEnabled?: boolean;
   crmContacts?: readonly { id: string; name: string; kind: string; taxCode: string | null }[];
-  crmQuotes?: readonly { id: string; number: string | null; partyName: string; total: string }[] | undefined;
-  crmSalesOrders?: readonly { id: string; number: string; buyerName: string; total: string }[];
+  crmQuotes?: readonly { id: string; number: string | null; partyName: string; total: string; currency?: string | undefined }[] | undefined;
+  crmSalesOrders?: readonly { id: string; number: string; buyerName: string; total: string; currency?: string | undefined }[];
   selectedContactId?: string;
   selectedQuoteId?: string | undefined;
   selectedSalesOrderId?: string;
@@ -1340,6 +1391,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-contact"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedContactId}
                     onChange={(e) => onChangeSelectedContactId(e.target.value)}
                     data-testid="sign-tpl-crm-contact-select"
@@ -1358,6 +1410,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-quote"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedQuoteId}
                     onChange={(e) => onChangeSelectedQuoteId(e.target.value)}
                     data-testid="sign-tpl-crm-quote-select"
@@ -1365,7 +1418,7 @@ export function InstantiateTemplateForm({
                     <NativeSelectOption value="">{t('crmQuoteNone')}</NativeSelectOption>
                     {crmQuotes.map((q) => (
                       <NativeSelectOption key={q.id} value={q.id}>
-                        {(q.number ?? q.id.slice(0, 8))} - {q.partyName} ({q.total})
+                        {(q.number ?? q.id.slice(0, 8))} - {q.partyName} ({q.total}{q.currency ? ` ${q.currency}` : ''})
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -1375,6 +1428,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-order"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedSalesOrderId}
                     onChange={(e) => onChangeSelectedSalesOrderId(e.target.value)}
                     data-testid="sign-tpl-crm-order-select"
@@ -1382,7 +1436,7 @@ export function InstantiateTemplateForm({
                     <NativeSelectOption value="">{t('crmSalesOrderNone')}</NativeSelectOption>
                     {crmSalesOrders.map((o) => (
                       <NativeSelectOption key={o.id} value={o.id}>
-                        {o.number} - {o.buyerName} ({o.total})
+                        {o.number} - {o.buyerName} ({o.total}{o.currency ? ` ${o.currency}` : ''})
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -1434,7 +1488,7 @@ export function InstantiateTemplateForm({
           {hasQuoteTable ? (
             <SignQuoteTableEditor
               rows={quoteItems}
-              currency="VND"
+              currency={normalizeSignQuoteCurrency(quoteCurrency)}
               disabled={pending}
               aiSuggested={prefillAiSuggested}
               onChangeRows={onChangeQuoteItems}
@@ -1688,12 +1742,14 @@ export function SignTemplatesPage() {
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Instantiate dialog state
+  const instSessionRef = useRef(0);
   const [instOpen, setInstOpen] = useState(false);
   const [instTitle, setInstTitle] = useState('');
   const [instAutoSend, setInstAutoSend] = useState(false);
   const [instRecipients, setInstRecipients] = useState<Record<string, RecipientDraft>>({});
   const [instMergeValues, setInstMergeValues] = useState<Record<string, string>>({});
   const [instQuoteItems, setInstQuoteItems] = useState<SignQuoteTableRowInput[]>([]);
+  const [instQuoteCurrency, setInstQuoteCurrency] = useState<string>('VND');
   const [instCrmContactId, setInstCrmContactId] = useState('');
   const [instCrmQuoteId, setInstCrmQuoteId] = useState('');
   const [instCrmSalesOrderId, setInstCrmSalesOrderId] = useState('');
@@ -2743,7 +2799,9 @@ export function SignTemplatesPage() {
         autoSend: mergeVariables.length > 0 ? false : instAutoSend,
         recipients,
         ...(mergeVariables.length > 0 ? { mergeValues: instMergeValues } : {}),
-        ...(validQuoteItems.length > 0 ? { quoteItems: validQuoteItems, quoteCurrency: 'VND' } : {}),
+        ...(validQuoteItems.length > 0
+          ? { quoteItems: validQuoteItems, quoteCurrency: normalizeSignQuoteCurrency(instQuoteCurrency) }
+          : {}),
       });
       return { res, capturedSlug: vars.capturedSlug };
     },
@@ -2773,24 +2831,48 @@ export function SignTemplatesPage() {
   const prefillMutation = useMutation({
     mutationFn: async (vars: { capturedSlug: string | undefined; mode: 'crm' | 'vy' }) => {
       if (!detail) throw new Error('No template selected');
-      const hasCrmRecord = Boolean(instCrmContactId || instCrmQuoteId || instCrmSalesOrderId);
+      const sessionId = instSessionRef.current;
+      const crmQuoteId = instCrmQuoteId;
+      const crmSalesOrderId = instCrmSalesOrderId;
+      const hasCrmRecord = Boolean(instCrmContactId || crmQuoteId || crmSalesOrderId);
       const trimmedNotes = instPrefillNotes.trim();
       const includeNotes = vars.mode === 'vy' || !hasCrmRecord;
       const res = await signApi.prefillTemplateVariables({
         templateId: detail.template.id,
         ...(instCrmContactId ? { crmContactId: instCrmContactId } : {}),
-        ...(instCrmQuoteId ? { crmQuoteId: instCrmQuoteId } : {}),
-        ...(instCrmSalesOrderId ? { crmSalesOrderId: instCrmSalesOrderId } : {}),
+        ...(crmQuoteId ? { crmQuoteId } : {}),
+        ...(crmSalesOrderId ? { crmSalesOrderId } : {}),
         ...(includeNotes && trimmedNotes ? { notes: trimmedNotes } : {}),
         ...(vars.mode === 'vy' ? { language: locale === 'en' ? 'en' : 'vi' } : {}),
       });
-      return { res, capturedSlug: vars.capturedSlug };
+      return {
+        res,
+        capturedSlug: vars.capturedSlug,
+        sessionId,
+        crmQuoteId,
+        crmSalesOrderId,
+      };
     },
-    onSuccess: ({ res, capturedSlug }) => {
-      if (!isSameActiveOrgContext(capturedSlug)) return;
+    onSuccess: ({ res, capturedSlug, sessionId, crmQuoteId, crmSalesOrderId }) => {
+      if (!isSameActiveOrgContext(capturedSlug) || sessionId !== instSessionRef.current) return;
       setInstMergeValues((prev) => ({ ...prev, ...res.values }));
       if (res.quoteItems && res.quoteItems.length > 0) {
-        setInstQuoteItems(res.quoteItems);
+        const selectedOrderCurrency = crmSalesOrderId
+          ? crmSalesOrdersQuery.data?.items.find((o) => o.id === crmSalesOrderId)?.currency
+          : undefined;
+        const selectedQuoteCurrency = crmQuoteId
+          ? crmQuotesQuery.data?.items.find((q) => q.id === crmQuoteId)?.currency
+          : undefined;
+        const applied = applyPrefillQuoteTableResult({
+          currentItems: instQuoteItems,
+          currentCurrency: instQuoteCurrency,
+          nextItems: res.quoteItems,
+          prefillCurrency: res.quoteTotals?.currency,
+          selectedSalesOrderCurrency: selectedOrderCurrency,
+          selectedQuoteCurrency,
+        });
+        setInstQuoteItems(applied.items);
+        setInstQuoteCurrency(applied.currency);
       }
       setInstPrefillAiSuggested(res.proposedByAi);
       setInstPrefillSummary(res.summary);
@@ -2810,6 +2892,7 @@ export function SignTemplatesPage() {
 
   const openInstantiateDialog = () => {
     if (!detail) return;
+    instSessionRef.current += 1;
     setInstTitle(detail.template.title);
     setInstAutoSend(false);
     setInstError(null);
@@ -2830,6 +2913,7 @@ export function SignTemplatesPage() {
     }
     setInstMergeValues(nextVars);
     setInstQuoteItems(hasQuoteTableMergeVariables(mergeVars) ? [createEmptyQuoteRow()] : []);
+    setInstQuoteCurrency('VND');
     const nextRecipients: Record<string, RecipientDraft> = {};
     for (const r of detail.roles) {
       nextRecipients[r.roleKey] = {
@@ -4693,7 +4777,13 @@ export function SignTemplatesPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={instOpen} onOpenChange={setInstOpen}>
+      <Dialog
+        open={instOpen}
+        onOpenChange={(next) => {
+          if (!next) instSessionRef.current += 1;
+          setInstOpen(next);
+        }}
+      >
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" closeLabel={common('close')}>
           <DialogHeader>
             <DialogTitle>{instCompleted ? t('mintedLinksTitle') : t('instantiateTitle')}</DialogTitle>
@@ -4747,6 +4837,7 @@ export function SignTemplatesPage() {
               mergeVariables={detail?.template.mergeVariables ?? []}
               mergeValues={instMergeValues}
               quoteItems={instQuoteItems}
+              quoteCurrency={instQuoteCurrency}
               crmEnabled={crmEnabled}
               crmContacts={(crmContactsQuery.data?.items ?? []).map((c) => ({
                 id: c.id,
@@ -4759,12 +4850,14 @@ export function SignTemplatesPage() {
                 number: q.number,
                 partyName: q.partyName,
                 total: q.total,
+                currency: q.currency,
               }))}
               crmSalesOrders={(crmSalesOrdersQuery.data?.items ?? []).map((o) => ({
                 id: o.id,
                 number: o.number,
                 buyerName: o.buyerName,
                 total: o.total,
+                currency: o.currency,
               }))}
               selectedContactId={instCrmContactId}
               selectedQuoteId={instCrmQuoteId}
