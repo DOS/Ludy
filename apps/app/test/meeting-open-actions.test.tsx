@@ -591,8 +591,13 @@ describe('MeetingOpenActions (#8773)', () => {
       expect(links[0]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID_1}`);
       expect(links[1]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID_2}`);
 
-      for (const id of ['open-actions-owner', 'open-actions-party', 'open-actions-deal', 'open-actions-project']) {
-        const select = container.querySelector(`#${id}`);
+      for (const testId of [
+        'open-actions-owner-select',
+        'open-actions-party-select',
+        'open-actions-deal-select',
+        'open-actions-project-select',
+      ]) {
+        const select = container.querySelector(`[data-testid="${testId}"]`);
         expect(select).not.toBeNull();
         expect(select?.parentNode?.className).toContain('w-full');
       }
@@ -604,8 +609,8 @@ describe('MeetingOpenActions (#8773)', () => {
     const container = await mountOpenActions('vi');
     await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, 'initial cards');
 
-    const ownerSelect = container.querySelector('#open-actions-owner');
-    const partySelect = container.querySelector('#open-actions-party');
+    const ownerSelect = container.querySelector('[data-testid="open-actions-owner-select"]');
+    const partySelect = container.querySelector('[data-testid="open-actions-party-select"]');
     expect(ownerSelect).not.toBeNull();
     expect(partySelect).not.toBeNull();
 
@@ -827,18 +832,27 @@ describe('MeetingOpenActions (#8773)', () => {
       await flushAsync();
     });
     await waitUntil(() => state.chartCalls >= 1, 'lazy chart.get on expand');
+    const multiCard = () => container.querySelector(`[data-open-action-id="${idMulti}"]`);
+    const unmatchedCard = () => container.querySelector(`[data-open-action-id="${idUnmatched}"]`);
     await waitUntil(
-      () => (container.querySelector(`#open-action-seat-${idMulti}`)?.querySelectorAll('option').length ?? 0) === 5,
+      () => (multiCard()?.querySelector('[data-testid="open-action-accept-seat"]')?.querySelectorAll('option').length ?? 0) === 5,
       'chart seats hydrated in select',
     );
-    expect(container.querySelector(`#open-action-title-${idMulti}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-seat-${idMulti}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-due-${idMulti}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-title-${idUnmatched}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-seat-${idUnmatched}`)).not.toBeNull();
-    expect(container.querySelector(`#open-action-due-${idUnmatched}`)).not.toBeNull();
-
-    const multiSeatSelect = container.querySelector(`#open-action-seat-${idMulti}`);
+    const multiTitle = multiCard()?.querySelector('[data-testid="open-action-accept-title"]');
+    const multiSeatSelect = multiCard()?.querySelector('[data-testid="open-action-accept-seat"]');
+    const multiDue = multiCard()?.querySelector('[data-testid="open-action-accept-due"]');
+    const unmatchedTitle = unmatchedCard()?.querySelector('[data-testid="open-action-accept-title"]');
+    const unmatchedSeat = unmatchedCard()?.querySelector('[data-testid="open-action-accept-seat"]');
+    const unmatchedDue = unmatchedCard()?.querySelector('[data-testid="open-action-accept-due"]');
+    expect(multiTitle).not.toBeNull();
+    expect(multiSeatSelect).not.toBeNull();
+    expect(multiDue).not.toBeNull();
+    expect(unmatchedTitle).not.toBeNull();
+    expect(unmatchedSeat).not.toBeNull();
+    expect(unmatchedDue).not.toBeNull();
+    expect(multiTitle?.id).not.toBe(unmatchedTitle?.id);
+    expect(multiSeatSelect?.id).not.toBe(unmatchedSeat?.id);
+    expect(multiDue?.id).not.toBe(unmatchedDue?.id);
     const optionValues = multiSeatSelect?.querySelectorAll('option').map((o) => o.value) ?? [];
     expect(optionValues).toEqual(['', SEAT_NAM_1.id, SEAT_NAM_2.id, SEAT_MINH.id, SEAT_LAN.id]);
     expect(optionValues).not.toContain(SEAT_ARCHIVED.id);
@@ -1061,7 +1075,7 @@ describe('MeetingOpenActions (#8773)', () => {
     await waitUntil(() => onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]') !== null, 'suggestion shown');
     expect(state.assigneeSuggestCalls).toEqual([{ itemId: idUnmatched }]);
 
-    const seatSelect = onContainer.querySelector(`#open-action-seat-${idUnmatched}`);
+    const seatSelect = onContainer.querySelector('[data-testid="open-action-accept-seat"]');
     expect(seatSelect?.options.find((o) => o.value === SEAT_MINH.id)?.selected).toBe(true);
 
     const openCallsBeforeError = state.openCalls.length;
@@ -1084,7 +1098,7 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(onContainer.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('DRAFT_STALE');
     await waitUntil(() => state.openCalls.length > openCallsBeforeError, 'openList refreshed after stale error');
     await waitUntil(
-      () => onContainer.querySelector(`#open-action-title-${idUnmatched}`)?.value === 'Kiểm tra bảng giá [đã che]',
+      () => onContainer.querySelector('[data-testid="open-action-accept-title"]')?.value === 'Kiểm tra bảng giá [đã che]',
       'form title resynced to fresh redacted title',
     );
     expect(onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]')).toBeNull();
@@ -1134,7 +1148,7 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(container.querySelectorAll('[data-testid="open-focus-meeting-link"]')[0]?.getAttribute('href')).toBe(`/acme/meetings/${first.meetingId}`);
 
     // A filter change drops the answer: it belongs to the filters it was made with. The next ask carries the new filter.
-    const ownerSelect = container.querySelector('#open-actions-owner');
+    const ownerSelect = container.querySelector('[data-testid="open-actions-owner-select"]');
     await act(async () => {
       if (ownerSelect) setSelectValue(ownerSelect, 'mine');
       await flushAsync();
@@ -1718,7 +1732,7 @@ describe('MeetingOpenActions (#8773)', () => {
     const container = await mountOpenActions('vi');
     await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 flat cards');
     const callsAfterLoad = state.openCalls.length;
-    const groupSelect = container.querySelector('#open-actions-group-by');
+    const groupSelect = container.querySelector('[data-testid="open-actions-group-select"]');
     expect(groupSelect).not.toBeNull();
     expect(groupSelect?.parentNode?.className).toContain('w-full');
 
@@ -1824,7 +1838,7 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(cardTriggers[0]?.className).toContain('max-md:min-h-11');
 
     // Switch to meeting grouping: trigger moves cleanly to the recorder's meeting group header.
-    const groupSelect = container.querySelector('#open-actions-group-by');
+    const groupSelect = container.querySelector('[data-testid="open-actions-group-select"]');
     await act(async () => {
       if (groupSelect) setSelectValue(groupSelect, 'meeting');
       await flushAsync();

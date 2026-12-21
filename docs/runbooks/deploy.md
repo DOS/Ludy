@@ -388,3 +388,68 @@ This one has no registry credentials, so it needs the previous images on the hos
 - **Exit 3:** the deploy and the rollback both failed. On the server: `docker compose ps` and `docker compose logs --tail 100 ludy auth` in the stack directory, and `/readyz` (`curl -s http://127.0.0.1:8080/readyz`) for the reason (`database`, `schema`, `auth_grants`).
 - **The run was cancelled or the connection dropped:** the script on the host ignores the hangup and finishes, so the result is in `.deploy/history.log` (`deploy.sh status`). A run stopped by a signal is logged there as "interrupted"; check `docker compose ps` and deploy or roll back again.
 - **"another deploy (pid N) is running":** a deploy holds the lock `.deploy/lock`. A lock whose process is gone is removed by the next run.
+
+## Dual-domain Production setup (`app.ludy.so` and `api.ludy.so`, #11158)
+
+Ludy supports serving a single `apps/app` build and a single kernel deployment on both `app.ludy.vn` / `api.ludy.vn` and `app.ludy.so` / `api.ludy.so` without duplicating infrastructure or breaking existing integrations. `PUBLIC_URL` (`https://api.ludy.vn`) stays the single canonical OAuth/MCP issuer and webhook origin so existing webhooks, MCP grants, and OAuth clients continue working unchanged.
+
+Do not apply these Production steps until the release containing `#11158` is deployed and the owner approves the Production rollout.
+
+### 1. Cloudflare DNS (`ludy.so` zone)
+
+1. **`app.ludy.so`:** Add the CNAME record pointing to Vercel's custom domain target (as shown when attaching the domain in Vercel; keep DNS-only while Vercel issues its TLS certificate).
+2. **`api.ludy.so`:** Point `api.ludy.so` to the same API ingress as `api.ludy.vn` (Cloudflare proxied CNAME/A to the API load balancer or Cloud Run domain mapping) with Full (strict) TLS and valid origin certificate.
+
+### 2. Cloud Run / API ingress (`api.ludy.so`)
+
+1. Map `api.ludy.so` on the API's external Application Load Balancer or Cloud Run domain mapping (or Caddy reverse proxy on a VPS) to the same kernel backend service as `api.ludy.vn`.
+2. Provision and verify the managed TLS certificate for `api.ludy.so`.
+3. Keep `TRUSTED_PROXY_HOPS` consistent across both `api.ludy.vn` and `api.ludy.so` (if `api.ludy.so` traverses the same proxy chain as `api.ludy.vn`, no change is needed; otherwise align the proxy path so both hostnames append the same number of `X-Forwarded-For` hops).
+
+### 3. Kernel environment (`api` and `worker`)
+
+Update the Production `.env` (or secret/env manager) for the kernel:
+
+```env
+PUBLIC_URL=https://api.ludy.vn
+APP_URL=https://app.ludy.vn
+APP_URL_ALIASES=https://app.ludy.so
+CORS_ALLOWED_ORIGINS=https://app.ludy.vn,https://app.ludy.so
+```
+
+- Every origin in `APP_URL_ALIASES` must be `https://` and must also appear in `CORS_ALLOWED_ORIGINS`; the kernel refuses to boot otherwise.
+- Do **not** change `PUBLIC_URL`: it remains `https://api.ludy.vn` for OAuth/MCP issuer metadata, webhooks, and canonical links.
+- If `S3_PRESIGNED_URLS=true`, also add `https://app.ludy.so` to the object storage bucket's CORS `AllowedOrigins` list.
+- Restart or redeploy the kernel after updating the environment variables.
+
+### 4. DOS ID OAuth App redirect URI
+
+In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CLIENT_ID`:
+
+1. Keep `https://app.ludy.vn/oauth-login/callback` registered.
+2. Add `https://app.ludy.so/oauth-login/callback` as an allowed redirect URI.
+3. If `AUTH_HOSTED_LOGIN_URL` is used instead of `AUTH_SIGN_IN=oauth`, add `https://app.ludy.so/hosted-login/callback` to the hosted login provider's redirect allowlist.
+4. For self-hosted bundled Supabase Auth (GoTrue), set `GOTRUE_URI_ALLOW_LIST=https://app.ludy.vn/**,https://app.ludy.so/**` in `.env` and restart the `auth` service.
+5. Third-party integration OAuth callbacks (Google Calendar, Meta, Zoom, etc.) remain registered on canonical `APP_URL` (`https://app.ludy.vn`); initiate those third-party connections from `https://app.ludy.vn`.
+
+### 5. Vercel (`apps/app` project)
+
+1. Attach `app.ludy.so` as a Production custom domain on the `apps/app` Vercel project (alongside `app.ludy.vn`) and wait for TLS verification.
+2. In Vercel Project Settings -> Environment Variables (Production), keep `VITE_API_URL=https://api.ludy.vn` and add:
+   ```env
+   VITE_API_URL_ALIASES=https://app.ludy.so=https://api.ludy.so
+   ```
+   `apps/app/src/lib/api-base.ts` routes `https://app.ludy.so` requests to `https://api.ludy.so` and falls back to `VITE_API_URL` for `https://app.ludy.vn` and any other origin. `apps/app/vite-csp.ts` automatically includes `https://api.ludy.so` in the build-time `<meta>` CSP (`connect-src`, `media-src`, and `frame-src`).
+3. Trigger a fresh Production build of the `release` branch so the new `VITE_API_URL_ALIASES` value and CSP meta tag are baked into the served bundle.
+
+### 6. Verification and rollback
+
+- **Preflight check:** Run `pnpm pilot:check --url https://api.ludy.vn` with the updated Production env and confirm `Split app and API` passes and CORS preflights succeed for both `https://app.ludy.vn` and `https://app.ludy.so` while rejecting an unlisted origin.
+- **API alias check:** Confirm `curl -fsS https://api.ludy.so/version` returns the same build SHA as `https://api.ludy.vn/version`, and that an `OPTIONS` preflight from `Origin: https://app.ludy.so` to `https://api.ludy.so/api/rpc/me/get` returns `204` with `Access-Control-Allow-Origin: https://app.ludy.so` and no `Access-Control-Allow-Credentials`.
+- **Browser check:** Open `https://app.ludy.so`, sign in through DOS ID, verify `/api/config` and `/api/rpc/*` go to `https://api.ludy.so` with zero CSP or CORS errors, and confirm `https://app.ludy.vn` continues routing to `https://api.ludy.vn`.
+- **Rollback:**
+  1. Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`.
+  2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS` on the kernel (and from object storage bucket CORS if `S3_PRESIGNED_URLS=true`) and restart the kernel.
+  3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
+  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`; if any external caller was manually given `https://api.ludy.so`, migrate it to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
+

@@ -76,6 +76,8 @@ export const VAT_FILING_PERIODS = ['month', 'quarter'] as const;
 export const MEETING_CONSENT_POLICIES = ['standard', 'strict'] as const;
 export const HR_ADVANCE_CAP_MODES = ['reject', 'warn'] as const;
 export type HrAdvanceCapMode = (typeof HR_ADVANCE_CAP_MODES)[number];
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export type LocalizationPack = (typeof LOCALIZATION_PACKS)[number];
 
 export type TenantTable = Refine<
   G.KernelTenantTable,
@@ -85,6 +87,7 @@ export type TenantTable = Refine<
     vat_filing_period: (typeof VAT_FILING_PERIODS)[number] | null;
     meeting_consent_policy: Generated<(typeof MEETING_CONSENT_POLICIES)[number]>;
     hr_advance_cap_mode: Generated<HrAdvanceCapMode>;
+    localization_pack: Generated<LocalizationPack>;
     // inbound_token is the active inbound token. Every token ever issued, retired ones included, is in
     // ludy_kernel.inbound_address, which only definers read and write; rotation is the command kernel.inbound.rotate.
   }

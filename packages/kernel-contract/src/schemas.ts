@@ -369,11 +369,20 @@ export const zPurchaseProposal = z.object({
 });
 export type PurchaseProposal = z.infer<typeof zPurchaseProposal>;
 
+// Global Mode v1 (#11155): org localization pack, ISO 3166-1 alpha-2 country code, and ISO 4217 base currency.
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export const zLocalizationPack = z.enum(LOCALIZATION_PACKS);
+export type LocalizationPack = z.infer<typeof zLocalizationPack>;
+export const zCountryCode = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 country code');
+
 export const zOrgSummary = z.object({
   orgId: zId,
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode.optional(),
+  localizationPack: zLocalizationPack.optional(),
+  baseCurrency: z.string().optional(),
   // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
   externallySynced: z.boolean().optional(),
 });
@@ -403,6 +412,9 @@ export const zOrgDetail = z.object({
   slug: z.string(),
   name: z.string(),
   role: zRole,
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
   // The org's own tax code (MST), normalized; null until an owner or admin sets it. An e-invoice whose seller has this
   // tax code is a sale (issue #313).
   taxCode: z.string().nullable(),
@@ -808,7 +820,7 @@ export const zVoucherAmount = z
 // A whole number of VND, at most 15 digits; 0 allowed.
 export const zJournalAmount = z.string().regex(/^\d{1,15}$/, 'whole VND amount');
 
-// ISO 4217 minor units matching ludy_kernel.currency (#963). VND, JPY and KRW have none.
+// ISO 4217 minor units matching ludy_kernel.currency (#963, #11155). VND, JPY and KRW have none.
 export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   VND: 0,
   JPY: 0,
@@ -819,10 +831,37 @@ export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   CNY: 2,
   SGD: 2,
   THB: 2,
+  AUD: 2,
+  CAD: 2,
   KWD: 3,
   BHD: 3,
   CLF: 4,
 };
+
+export const zBaseCurrency = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'ISO 4217 currency code')
+  .refine((code) => CURRENCY_MINOR_UNITS[code] !== undefined, 'unsupported currency');
+
+export const zOrgLocaleSetInput = z
+  .object({
+    countryCode: zCountryCode.optional(),
+    localizationPack: zLocalizationPack.optional(),
+  })
+  .refine(
+    (v) => v.countryCode !== undefined || v.localizationPack !== undefined,
+    'at least one locale field is required',
+  );
+export type OrgLocaleSetInput = z.infer<typeof zOrgLocaleSetInput>;
+
+export const zOrgLocaleSetResult = z.object({
+  countryCode: zCountryCode,
+  localizationPack: zLocalizationPack,
+  baseCurrency: z.string(),
+});
+export type OrgLocaleSetResult = z.infer<typeof zOrgLocaleSetResult>;
 
 // Positive foreign-currency amount, up to 4 decimals (numeric(20,4)).
 export const zForeignAmount = z

@@ -5,6 +5,7 @@ import {
   EMPTY_MEETING_FILTER,
   buildMeetingsFilterUrl,
   buildMeetingsTabUrl,
+  clearOrgScopedMeetingFilters,
   countActiveMeetingFilters,
   entityChoicesOf,
   filterAndSortMeetings,
@@ -419,5 +420,163 @@ describe('meetings-list hardening (#10517)', () => {
     const labels = { hours: () => 'h', hoursMinutes: () => 'hm', minutes: () => 'm', seconds: () => 's', empty: '-' };
     expect(formatMeetingDuration(undefined, labels)).toBe('-');
     expect(formatMeetingDuration(Number.NaN, labels)).toBe('-');
+  });
+});
+
+describe('meetings-list hardening (#11152)', () => {
+  it('clears org-scoped label along with entity IDs and preserves reference identity when all four are empty', () => {
+    const clean: MeetingListFilter = {
+      ...EMPTY_MEETING_FILTER,
+      search: 'hoa sen',
+      status: 'ready',
+      mineOnly: true,
+      dateRange: '7d',
+    };
+    expect(clearOrgScopedMeetingFilters(clean)).toBe(clean);
+
+    const withLabelOnly: MeetingListFilter = {
+      ...clean,
+      label: 'Khách Hoa Sen',
+    };
+    const clearedLabel = clearOrgScopedMeetingFilters(withLabelOnly);
+    expect(clearedLabel).not.toBe(withLabelOnly);
+    expect(clearedLabel).toEqual({ ...clean, label: '', partyId: '', dealId: '', projectId: '' });
+
+    const withAll: MeetingListFilter = {
+      ...clean,
+      label: 'Khách Hoa Sen',
+      partyId: '00000000-0000-4000-8000-0000000000a1',
+      dealId: '00000000-0000-4000-8000-0000000000d1',
+      projectId: '00000000-0000-4000-8000-0000000000b1',
+    };
+    expect(clearOrgScopedMeetingFilters(withAll)).toEqual(clean);
+  });
+
+  it('normalizes protocol-relative pathnames and strips control characters in buildMeetingsFilterUrl and buildMeetingsTabUrl', () => {
+    const state = { filter: { ...EMPTY_MEETING_FILTER, mineOnly: true }, sort: 'started_desc' as const };
+    expect(buildMeetingsFilterUrl({ pathname: '//evil.test/meetings' }, state)).toBe('/evil.test/meetings?mine=1');
+    expect(buildMeetingsFilterUrl({ pathname: '/\\evil.test/meetings' }, state)).toBe('/evil.test/meetings?mine=1');
+    expect(buildMeetingsFilterUrl({ pathname: '///evil.test/meetings' }, state)).toBe('/evil.test/meetings?mine=1');
+    expect(buildMeetingsFilterUrl({ pathname: '\t//evil.test/meetings\r\n', hash: '#list\u0000\u202E' }, state)).toBe(
+      '/evil.test/meetings?mine=1#list',
+    );
+    expect(buildMeetingsFilterUrl({ pathname: '/\u0000/evil.test/meetings' }, state)).toBe('/evil.test/meetings?mine=1');
+    expect(buildMeetingsTabUrl({ pathname: '\t/\\evil.test/meetings\r\n', hash: '#top\u202E' }, 'today')).toBe(
+      '/evil.test/meetings?meetingsTab=today#top',
+    );
+  });
+
+  it('ignores whitespace-only and invisible-only filter values in filterAndSortMeetings, countActiveMeetingFilters, and hasActiveMeetingFilter', () => {
+    const rows: MeetingListItem[] = [
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000001', title: 'Họp tuần' }), labels: ['Khách Hoa Sen'], links: [] },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000002', title: 'Review Q4' }), labels: [], links: [] },
+    ];
+    const labels = labelsByMeetingOf(rows);
+
+    const blankFilter: MeetingListFilter = {
+      ...EMPTY_MEETING_FILTER,
+      search: '  \u200B\u202E\u0000  ',
+      label: '  \u200B\u200E\t  ',
+      partyId: '   ',
+      dealId: '\u200B\u202E',
+      projectId: '\u0000\t\n',
+    };
+
+    expect(countActiveMeetingFilters(blankFilter)).toBe(0);
+    expect(hasActiveMeetingFilter(blankFilter)).toBe(false);
+    expect(filterAndSortMeetings(rows, blankFilter, 'started_desc', labels, new Set()).map((m) => m.id)).toEqual([
+      rows[0]!.id,
+      rows[1]!.id,
+    ]);
+  });
+
+  it('keys labelsByMeetingOf by normalized meeting id, sanitizes/merges duplicates safely, and matches mixed-case UUIDs in .get() and hasLabel', () => {
+    const MIXED_ID = '00000000-0000-4000-8000-0000000000Ab';
+    const rows: MeetingListItem[] = [
+      { ...meeting({ id: `  ${MIXED_ID}  ` }), labels: ['  Khách\u202E   Hoa Sen  ', '\u200B  '] },
+      { ...meeting({ id: MIXED_ID.toLowerCase() }), labels: ['khách hoa sen', 'Họp\u202E tuần'] },
+      { ...meeting({ id: MIXED_ID.toUpperCase() }), labels: [] },
+    ];
+    const map = labelsByMeetingOf(rows);
+    expect(map.size).toBe(1);
+    expect([...map.keys()]).toEqual([MIXED_ID.toLowerCase()]);
+    expect(map.get(MIXED_ID.toLowerCase())).toEqual(['Khách Hoa Sen', 'Họp tuần']);
+    expect(map.get(MIXED_ID.toUpperCase())).toEqual(['Khách Hoa Sen', 'Họp tuần']);
+    expect(map.get(`  ${MIXED_ID}  `)).toEqual(['Khách Hoa Sen', 'Họp tuần']);
+    expect(map.has(MIXED_ID.toUpperCase())).toBe(true);
+    expect(map.get('   ')).toBeUndefined();
+    expect(map.has('   ')).toBe(false);
+    expect(hasLabel(map, MIXED_ID.toLowerCase(), 'Khách Hoa Sen')).toBe(true);
+    expect(hasLabel(map, MIXED_ID.toUpperCase(), 'họp tuần')).toBe(true);
+    expect(hasLabel(map, `  ${MIXED_ID}  `, 'Họp tuần')).toBe(true);
+    expect(
+      filterAndSortMeetings([meeting({ id: MIXED_ID.toUpperCase() })], { ...EMPTY_MEETING_FILTER, label: 'Họp tuần' }, 'started_desc', map).map(
+        (m) => m.id,
+      ),
+    ).toEqual([MIXED_ID.toUpperCase()]);
+  });
+
+  it('validates UUIDs and sanitizes choice names in entityChoicesOf and stores cleaned labels in labelChoicesOf', () => {
+    const VALID_PARTY = '00000000-0000-4000-8000-0000000000A1';
+    const VALID_DEAL = '00000000-0000-4000-8000-0000000000D1';
+    const VALID_PROJECT = '00000000-0000-4000-8000-0000000000B1';
+    const rows: MeetingListItem[] = [
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000001' }),
+        labels: ['  Khách   Hoa\tSen  ', '\u200B\u202E', 'Họp\u202E\ntuần'],
+        links: [
+          { kind: 'party', id: ` ${VALID_PARTY} `, name: '  Công ty\u202E\u0000\uD800 Hoa\t\nSen  ' },
+          { kind: 'party', id: 'not-a-uuid', name: 'Invalid ID Party' },
+          { kind: 'deal', id: `${VALID_DEAL}\u200B`, name: 'Invisible Suffixed UUID' },
+          { kind: 'deal', id: VALID_DEAL, name: '\u200B\u202E\u0000\uD800   ' },
+          { kind: 'project', id: VALID_PROJECT, name: 'Dự\u0007 án\u2066 ERP' },
+        ],
+      },
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000002' }),
+        labels: ['khách hoa sen'.normalize('NFD')],
+        links: [{ kind: 'party', id: VALID_PARTY.toLowerCase(), name: 'Công ty Hoa Sen' }],
+      },
+    ];
+
+    expect(entityChoicesOf(rows)).toEqual({
+      parties: [{ id: VALID_PARTY.toLowerCase(), name: 'Công ty Hoa Sen', count: 2 }],
+      deals: [],
+      projects: [{ id: VALID_PROJECT.toLowerCase(), name: 'Dự án ERP', count: 1 }],
+    });
+    expect(labelChoicesOf(rows)).toEqual([
+      { label: 'Khách Hoa Sen', count: 2 },
+      { label: 'Họp tuần', count: 1 },
+    ]);
+  });
+
+  it('sanitizes filter.search controls inside filterAndSortMeetings and uses locale-neutral lowercasing', () => {
+    const rows = [
+      meeting({ id: '00000000-0000-4000-8000-000000000001', title: 'INTERNAL Báo giá Hoa Sen' }),
+      meeting({ id: '00000000-0000-4000-8000-000000000002', title: 'Khác' }),
+    ];
+    expect(
+      filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: '  báo\u202E\u0000 giá\uD800  ' }, 'started_desc').map((m) => m.id),
+    ).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: 'báo\r\ngiá' }, 'started_desc').map((m) => m.id)).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: 'internal' }, 'started_desc').map((m) => m.id)).toEqual([rows[0]!.id]);
+  });
+
+  it('computes monthEndIsoDay accurately for years 0-99 without Date.UTC mapping them to 1900-1999', () => {
+    // Year 0004 is a leap year; Date.UTC(4, 2, 0) would have produced 1904-02-29.
+    expect(meetingDateRangeBounds('this_month', new Date('0004-02-15T05:00:00.000Z'))).toEqual({
+      from: '0004-02-01',
+      to: '0004-02-29',
+    });
+    // Year 0000 is a leap year (divisible by 400); Date.UTC(0, 2, 0) mapped to 1900 (non-leap) -> 1900-02-28.
+    expect(meetingDateRangeBounds('this_month', new Date('0000-02-15T05:00:00.000Z'))).toEqual({
+      from: '0000-02-01',
+      to: '0000-02-29',
+    });
+    // Year 0050 is a non-leap year; Date.UTC(50, 2, 0) would have produced 1950-02-28.
+    expect(meetingDateRangeBounds('this_month', new Date('0050-02-15T05:00:00.000Z'))).toEqual({
+      from: '0050-02-01',
+      to: '0050-02-28',
+    });
   });
 });

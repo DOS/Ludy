@@ -125,6 +125,11 @@ import {
   type CitEvidenceSummaryResult,
 } from './cit-evidence-summary.ts';
 import {
+  TaxDossierReadinessCoworker,
+  type TaxDossierReadinessFacts,
+  type TaxDossierReadinessResult,
+} from './tax-dossier-readiness.ts';
+import {
   WorkingCapitalCommentaryCoworker,
   type WorkingCapitalCommentaryFacts,
   type WorkingCapitalCommentaryResult,
@@ -1524,6 +1529,7 @@ export class InboxReader {
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly citEvidenceSummaryCoworker: CitEvidenceSummaryCoworker;
+  private readonly taxDossierReadinessCoworker: TaxDossierReadinessCoworker;
   private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
   private readonly inventoryHealthCommentaryCoworker: InventoryHealthCommentaryCoworker;
   private readonly statementVarianceCommentaryCoworker: StatementVarianceCommentaryCoworker;
@@ -1547,6 +1553,7 @@ export class InboxReader {
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.citEvidenceSummaryCoworker = new CitEvidenceSummaryCoworker(config);
+    this.taxDossierReadinessCoworker = new TaxDossierReadinessCoworker(config);
     this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
     this.inventoryHealthCommentaryCoworker = new InventoryHealthCommentaryCoworker(config);
     this.statementVarianceCommentaryCoworker = new StatementVarianceCommentaryCoworker(config);
@@ -3133,6 +3140,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<CitEvidenceSummaryResult> {
     return this.citEvidenceSummaryCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered strictly PII-free Tax-Audit Dossier readiness brief (Wave 8B-1, #11096). */
+  taxDossierReadiness(
+    facts: TaxDossierReadinessFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<TaxDossierReadinessResult> {
+    return this.taxDossierReadinessCoworker.draft(facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Working Capital (DSO/DPO) & Concentration commentary (Wave 7C-2A, #10960). */

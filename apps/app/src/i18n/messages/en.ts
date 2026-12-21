@@ -30671,6 +30671,7 @@ export const en = {
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
       finance_cit_evidence_summary: 'CIT deductible expense evidence checklist summary',
+      finance_tax_dossier_readiness: '5-folder tax-audit dossier readiness brief',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
       finance_inventory_health_commentary: 'Inventory capital health, slow/dead stock aging, COGS TK 632 & TK 2294 provision commentary',
       finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
@@ -42262,6 +42263,10 @@ export const en = {
       TAX_LOOKUP_ORG_DISABLED: 'Enterprise tax-code lookup is turned off for this organization; an owner or admin can enable it in settings.',
       TAX_LOOKUP_RATE_LIMIT: 'Tax-code lookup rate limit reached for now; enter the name and address manually, or try again later.',
       INVALID_ADDRESS: 'Not a valid address: one line, at most 500 characters.',
+      BASE_CURRENCY_IMMUTABLE: 'Base currency can only be set when the organization is created.',
+      FINANCE_REQUIRES_VND: 'Vietnam Finance currently requires VND as the organization base currency.',
+      UNKNOWN_CURRENCY: 'This currency is not supported.',
+      VN_PACK_REQUIRES_VND: 'Vietnam localization pack requires VND as the organization base currency.',
       INVALID_PARTY_NAME: 'Not a valid name: one line, at most 300 characters.',
       INVALID_EMAIL: 'Not a valid email address.',
       INVALID_PHONE: 'Not a valid phone number: digits, spaces, +, -, . and brackets, at most 30 characters.',
@@ -46143,6 +46148,14 @@ export const en = {
       cit_evidence: {
         period: 'Read the per-invoice CIT deductible expense evidence checklist of a month',
       },
+      tb_supporting: {
+        period: 'Read the 7-account balance-sheet supporting-docs roll-forward of a month',
+      },
+      tax_audit_dossier: {
+        preview: 'Preview the 5-folder tax-audit dossier readiness for a month or fiscal year',
+        original_files: 'Read original invoice XML/PDF metadata for a tax-audit dossier export',
+        export: 'Export a deterministic 5-folder tax-audit dossier ZIP with INDEX.csv and MANIFEST.sha256.json',
+      },
       working_capital: {
         workbench: 'Read working capital (DSO/DPO), live AR/AP aging, party concentration, and credit-risk watchlist',
       },
@@ -48403,6 +48416,7 @@ export const en = {
         set_approval_preset: 'Set the approval preset',
         set_contact_email: 'Set the contact email',
         set_hr_minutes_attach: 'Turn attaching meeting minutes to HR records on or off',
+        set_locale: "Set the organization's region and country",
         set_tax_code: 'Set the tax code',
         set_vat_filing_period: 'Set the VAT filing period',
         sync_external: 'Sync organization from external identity provider',

@@ -3,6 +3,7 @@
 // from the visitor's choice (a cookie the header toggle sets) or, on a first visit, from the browser's language.
 // The proxy (src/proxy.ts) turns that into a rewrite to the page's English route, which stays under /en inside the app.
 import { APP_PAGES, LEGAL_PAGES, RETIRED_PAGES } from '../content/site';
+import type { Edition } from './edition';
 
 export type Lang = 'vi' | 'en';
 
@@ -35,8 +36,14 @@ export function languageFromAcceptHeader(header: string | null | undefined): Lan
   return 'en';
 }
 
-export function chooseLanguage(cookie: string | undefined, acceptLanguage: string | null | undefined): Lang {
-  return isLang(cookie) ? cookie : languageFromAcceptHeader(acceptLanguage);
+export function chooseLanguage(
+  cookie: string | undefined,
+  acceptLanguage: string | null | undefined,
+  edition: Edition = 'vn',
+): Lang {
+  if (isLang(cookie)) return cookie;
+  if (edition === 'global') return 'en';
+  return languageFromAcceptHeader(acceptLanguage);
 }
 
 // The home page, each app page and each legal page: its public address (the same in both languages) and the route of its English tree.

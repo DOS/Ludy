@@ -45,6 +45,7 @@ export * from './payment-reminder.ts';
 export * from './finance-month-close.ts';
 export * from './finance-month-end.ts';
 export * from './finance-cit-evidence.ts';
+export * from './finance-tax-audit-dossier.ts';
 export * from './finance-costing.ts';
 export * from './finance-working-capital.ts';
 export * from './finance-inventory-health.ts';

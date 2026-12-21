@@ -89,6 +89,8 @@ export const AI_FEATURES = {
   'finance.supplier_risk_summary': 'finance',
   // Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093): reads strictly aggregate counts by category/status and total CIT exposure VND only (zero vendor names, zero MSTs, zero invoice numbers, zero UUIDs), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.cit_evidence_summary': 'finance',
+  // Ly coworker's metered strictly PII-free Tax-Audit Dossier readiness brief (Wave 8B-1, #11096): reads strictly scope/period, 5-folder file counts, 7-account closed statuses, and missing-source counts only (zero VND amounts, zero vendor names, zero MSTs, zero document IDs/UUIDs), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.tax_dossier_readiness': 'finance',
   // Ly coworker's metered PII-free Working Capital (DSO/DPO), AR/AP Aging & Concentration executive commentary (Wave 7C-2A, #10960): reads strictly aggregate aging buckets, DSO/DPO/gap days, Top-3 concentration percentages, and watchlist aggregate count/VND only (zero party names, zero MSTs, zero contact details), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.working_capital_commentary': 'finance',
   // Ly coworker's metered PII-free Inventory Capital Health executive commentary (Wave 8C-1, #11094): reads strictly aggregate GL/sub-ledger balances, 60/90/180d+ aging totals, DIO days, negative-stock/unpriced/unclosed counts, and TT48 TK 2294 readiness flags only (zero SKU names/codes, zero supplier names, zero document IDs), falls back deterministically when AI is off or capped, never writes to DB.

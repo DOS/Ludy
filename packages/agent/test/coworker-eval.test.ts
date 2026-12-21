@@ -20,6 +20,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -1859,6 +1860,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Cần rà soát 3 hóa đơn cần hồ sơ chứng từ chi phí TNDN kỳ 2026-07 (3 mục còn thiếu) với rủi ro ước tính 6.200.000 VND.',
+      },
+      usage: zeroUsage,
+    })),
+    taxDossierReadiness: new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát hồ sơ kiểm tra thuế 5 thư mục kỳ 2026-07: còn 3 tài khoản CĐKT (TK 331, 335, 341) và 4 lưu ý cần bổ sung chứng từ trước khi xuất ZIP.',
       },
       usage: zeroUsage,
     })),

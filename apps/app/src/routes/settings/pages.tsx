@@ -39,7 +39,7 @@ import { MarketplaceVatRateCard } from '../marketplace-vat-rate.tsx';
 import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
-import { AddressField, ContactEmailField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
+import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -98,6 +98,14 @@ export function SettingsOrgPage() {
                   <dd className="font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
+              {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
+              <OrgLocaleField
+                key={`locale:${org.slug}:${org.localizationPack}:${org.countryCode}:${org.baseCurrency}`}
+                countryCode={org.countryCode}
+                localizationPack={org.localizationPack}
+                baseCurrency={org.baseCurrency}
+                canManage={canManage}
+              />
               {/* Keyed by org too: a value typed in one org must not stay in the form when the page shows another. */}
               <AddressField key={`address:${org.slug}:${org.address ?? ''}`} address={org.address ?? null} canManage={canManage} />
               {modules.includes('finance') && (
@@ -116,10 +124,12 @@ export function SettingsOrgPage() {
             </dl>
             {org.role === 'owner' && org.inboundAddress && <RotateInboundAddress />}
           </Card>
-          {/* The tax code lookup of the whole org (contacts, import, the tax code below), off until an owner or admin turns it on (#7280). */}
-          <TaxLookupSwitchCard key={`tax-lookup-switch:${org.slug}`} canManage={canManage} />
+          {/* Vietnam tax registry lookup and Vietnam tax profile (MST, VAT filing period, VN tax calendar) are shown only for Vietnam pack orgs (#11155). */}
+          {org.localizationPack !== 'global' && (
+            <TaxLookupSwitchCard key={`tax-lookup-switch:${org.slug}`} canManage={canManage} />
+          )}
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
-          {modules.includes('finance') && (
+          {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
             <Card padding="md" className="block">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>

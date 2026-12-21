@@ -30694,6 +30694,7 @@ export const vi = {
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
       finance_cit_evidence_summary: 'Tóm tắt hồ sơ chứng từ chi phí được trừ thuế TNDN',
+      finance_tax_dossier_readiness: 'Ghi chú sẵn sàng bộ hồ sơ kiểm tra thuế 5 thư mục',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
       finance_inventory_health_commentary: 'Nhận định sức khỏe vốn tồn kho, hàng chậm luân chuyển, giá vốn TK 632 và gợi ý dự phòng TK 2294',
       finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',
@@ -42287,6 +42288,10 @@ export const vi = {
       TAX_LOOKUP_ORG_DISABLED: 'Tổ chức chưa bật tra cứu mã số thuế doanh nghiệp; chủ sở hữu hoặc quản trị viên có thể bật trong cài đặt',
       TAX_LOOKUP_RATE_LIMIT: 'Đã đạt giới hạn tra cứu mã số thuế lúc này; hãy tự nhập tên và địa chỉ, hoặc thử lại sau',
       INVALID_ADDRESS: 'Địa chỉ không hợp lệ: một dòng, tối đa 500 ký tự',
+      BASE_CURRENCY_IMMUTABLE: 'Đồng tiền cơ sở chỉ đặt được khi tạo tổ chức',
+      FINANCE_REQUIRES_VND: 'Phân hệ Tài chính Việt Nam hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
+      UNKNOWN_CURRENCY: 'Đồng tiền này chưa được hỗ trợ',
+      VN_PACK_REQUIRES_VND: 'Gói bản địa hóa Việt Nam yêu cầu đồng tiền cơ sở là VND',
       INVALID_PARTY_NAME: 'Tên không hợp lệ: một dòng, tối đa 300 ký tự',
       INVALID_EMAIL: 'Email không hợp lệ',
       INVALID_PHONE: 'Số điện thoại không hợp lệ: chữ số, dấu cách, dấu +, -, . và ngoặc, tối đa 30 ký tự',
@@ -46167,6 +46172,14 @@ export const vi = {
       cit_evidence: {
         period: 'Xem danh mục hồ sơ chứng từ chi phí được trừ thuế TNDN của một tháng',
       },
+      tb_supporting: {
+        period: 'Xem bảng theo dõi kế thừa chứng từ 7 tài khoản CĐKT của một tháng',
+      },
+      tax_audit_dossier: {
+        preview: 'Xem trước mức độ sẵn sàng bộ hồ sơ kiểm tra thuế 5 thư mục theo tháng hoặc năm tài chính',
+        original_files: 'Đọc thông tin tệp gốc hóa đơn XML/PDF để đính kèm gói hồ sơ kiểm tra thuế',
+        export: 'Xuất gói ZIP hồ sơ kiểm tra thuế 5 thư mục kèm INDEX.csv và MANIFEST.sha256.json',
+      },
       working_capital: {
         workbench: 'Xem vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả, độ tập trung đối tác và danh sách cảnh báo tín dụng',
       },
@@ -48427,6 +48440,7 @@ export const vi = {
         set_approval_preset: 'Đặt cách duyệt của tổ chức',
         set_contact_email: 'Đặt email liên hệ của tổ chức',
         set_hr_minutes_attach: 'Bật hoặc tắt tính năng gắn biên bản họp vào hồ sơ nhân sự',
+        set_locale: 'Đặt khu vực và quốc gia của tổ chức',
         set_tax_code: 'Đặt mã số thuế',
         set_vat_filing_period: 'Đặt kỳ khai thuế GTGT',
         sync_external: 'Đồng bộ tổ chức từ hệ thống đăng nhập ngoài',

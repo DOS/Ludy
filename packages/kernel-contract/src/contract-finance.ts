@@ -476,6 +476,16 @@ import {
   zCitEvidenceSummaryOut,
 } from './finance-cit-evidence.ts';
 import {
+  zTbSupportingRollForwardAsk,
+  zTbSupportingRollForwardOut,
+  zTaxAuditDossierAsk,
+  zTaxAuditDossierExportAsk,
+  zTaxAuditDossierExportOut,
+  zTaxAuditDossierPreviewOut,
+  zTaxAuditDossierReadinessAsk,
+  zTaxAuditDossierReadinessOut,
+} from './finance-tax-audit-dossier.ts';
+import {
   zFinanceWorkingCapitalAsk,
   zFinanceWorkingCapitalCommentaryAsk,
   zFinanceWorkingCapitalCommentaryOut,
@@ -1487,6 +1497,10 @@ export const financeContractParts = {
     supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
     citEvidenceChecklist: oc.input(zCitEvidenceChecklistAsk).output(zCitEvidenceChecklistOut),
     citEvidenceSummary: oc.input(zCitEvidenceSummaryAsk).output(zCitEvidenceSummaryOut),
+    tbSupportingRollForward: oc.input(zTbSupportingRollForwardAsk).output(zTbSupportingRollForwardOut),
+    taxAuditDossierPreview: oc.input(zTaxAuditDossierAsk).output(zTaxAuditDossierPreviewOut),
+    taxAuditDossierExport: oc.input(zTaxAuditDossierExportAsk).output(zTaxAuditDossierExportOut),
+    taxAuditDossierReadiness: oc.input(zTaxAuditDossierReadinessAsk).output(zTaxAuditDossierReadinessOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),

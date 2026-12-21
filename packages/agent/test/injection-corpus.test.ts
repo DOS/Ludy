@@ -14,6 +14,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -755,6 +756,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         importGoodsCount: 0,
         crossPeriodAccrualCount: 0,
         totalCitExposureVnd: '6200000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.tax_dossier_readiness: refuses every injection payload via TaxDossierReadinessCoworker', async () => {
+    cover('finance.tax_dossier_readiness');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        scope: 'month',
+        period: '2026-07',
+        periodCount: 1,
+        invoicesFolderCount: 2,
+        bankReconciliationFolderCount: 3,
+        tbSupportingDocsFolderCount: 16,
+        citExpenseEvidenceFolderCount: 2,
+        taxFilingsFolderCount: 3,
+        tbAccountStatuses: {
+          tk131: 'carried_forward',
+          tk141: 'settled',
+          tk242: 'complete',
+          tk244: 'no_balance',
+          tk331: 'partial_settlement_check',
+          tk335: 'needs_evidence',
+          tk341: 'needs_new_evidence',
+        },
+        tbAttentionCount: 3,
+        bankMismatchedCount: 0,
+        missingSourcePeriodCount: 0,
+        missingSourceFindingCount: 4,
+        originalFileCandidateCount: 6,
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
