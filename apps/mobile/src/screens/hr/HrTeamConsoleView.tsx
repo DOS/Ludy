@@ -48,6 +48,8 @@ import {
   type HrShiftCoverageBranchGapsResult,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
+import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
@@ -95,6 +97,7 @@ interface HrTeamConsoleViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
   isUnlinkedManager?: boolean;
@@ -319,6 +322,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     serverUrl,
     orgSlug,
     userId,
+    selfEmployeeId = null,
     role,
     locale,
     isUnlinkedManager = false,
@@ -337,6 +341,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
+  const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -428,11 +433,13 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setAdviseNeedsMfa(false);
     setAdviseResult(null);
     purgeStaffExpenseApprovalQueries(qc);
+    purgeCommissionApprovalQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
     if (!isActiveTab) {
       purgeStaffExpenseApprovalQueries(qc);
+      purgeCommissionApprovalQueries(qc);
     }
   }, [isActiveTab, qc]);
 
@@ -790,6 +797,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setBranchWindow(currentBranchCoverageWindow());
     setKioskOfflineRefreshSignal((prev) => prev + 1);
     setStaffExpenseRefreshSignal((prev) => prev + 1);
+    setCommissionRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -1507,6 +1515,23 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           isActive={isActiveTab}
           isReadOnly={isReadOnly}
           refreshSignal={staffExpenseRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
+        />
+      ) : null}
+
+      {!isReadOnly && !consoleErrorReason ? (
+        <HrCommissionApprovalSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          selfEmployeeId={selfEmployeeId}
+          role={role}
+          locale={locale}
+          mode="manager"
+          departmentId={selectedDepartmentId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={commissionRefreshSignal}
           onScopeRevoked={onScopeRevoked}
         />
       ) : null}
