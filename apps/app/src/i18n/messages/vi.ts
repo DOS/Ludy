@@ -55864,6 +55864,8 @@ export const vi = {
       orderAlreadyInvoicedToast: 'Các dòng đơn bán đều đã có hóa đơn nháp hoặc hóa đơn đã phát hành.',
       orderNothingToInvoiceToast: 'Không còn dòng hàng hợp lệ để lập hóa đơn (đã chiết khấu hoặc đã lập trước đó).',
       orderInvoiceUnavailable: 'Đơn bán liên kết đã bị hủy nên không thể lập hóa đơn.',
+      currencyInvoiceUnavailable: 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ chứng từ bằng VND (hồ sơ hiện đang dùng {currency}).',
+      protocolCurrencyUnavailable: 'Biên bản nghiệm thu/thanh lý tự động hiện chỉ hỗ trợ hợp đồng bằng VND (hồ sơ hiện đang dùng {currency}).',
       crmDisabledInvoiceUnavailable:
         'Ứng dụng CRM đang tắt nên không đọc được báo giá hoặc đơn bán liên kết. Hãy bật lại CRM để lập hóa đơn từ đó.',
       skippedLinesNote: 'Đã bỏ qua dòng chiết khấu: {lines}.',
@@ -55874,6 +55876,7 @@ export const vi = {
       quoteStaleWarning: 'Báo giá đã thay đổi sau khi tạo hồ sơ ký; hãy gửi ký lại trước khi xác nhận đồng ý.',
       syncDealAmountLabel: 'Đồng bộ giá trị deal thành {amount}',
       syncDealAmountButton: 'Đồng bộ giá trị deal thành {amount}',
+      dealAmountCurrencyMismatch: 'Giá trị hợp đồng ({sourceCurrency}) khác đơn vị tiền tệ của deal ({dealCurrency}), nên hệ thống giữ nguyên giá trị deal hiện tại.',
       winDealButton: 'Chuyển deal sang Thắng',
       dealWonToast: 'Đã chuyển deal sang Thắng.',
       dealAmountSyncedToast: 'Đã đồng bộ giá trị deal.',

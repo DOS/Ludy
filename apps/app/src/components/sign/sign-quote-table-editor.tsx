@@ -4,7 +4,7 @@
 // (zero JS floating-point arithmetic; server recalculates authoritative totals on instantiate).
 import { useMemo } from 'react';
 import { useTranslations } from 'use-intl';
-import { SIGN_QUOTE_TABLE_MAX_ROWS, type SignQuoteTableRowInput } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, SIGN_QUOTE_TABLE_MAX_ROWS, type SignQuoteTableRowInput } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -73,7 +73,7 @@ export function SignQuoteTableEditor({
 }: SignQuoteTableEditorProps) {
   const t = useTranslations('sign.templates.quoteTable');
   const normalizedCurrency = currency.trim().toUpperCase() || 'VND';
-  const scale = normalizedCurrency === 'VND' ? 0 : 2;
+  const scale = CURRENCY_MINOR_UNITS[normalizedCurrency] ?? 2;
 
   const preview = useMemo(() => {
     let subtotalAcc = new Decimal(0);

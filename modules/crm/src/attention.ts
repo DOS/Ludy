@@ -510,6 +510,7 @@ export interface QuoteViewedForFollowup {
   days: number;
   label: string;
   total: string;
+  currency: string;
   validUntil: string;
 }
 
@@ -523,6 +524,7 @@ export async function findQuoteViewedForFollowup(ctx: Reader, quoteId: string): 
     status: string;
     number: string | null;
     revision: number;
+    currency: string;
     total: string;
     valid_until: string;
     closed: boolean;
@@ -530,7 +532,7 @@ export async function findQuoteViewedForFollowup(ctx: Reader, quoteId: string): 
     party_email: string | null;
     org_name: string;
   }>`
-    SELECT q.id, q.deal_id, q.party_id, coalesce(p.duplicate_of, p.id) AS keep_id, q.status, q.number, q.revision, q.total::text AS total,
+    SELECT q.id, q.deal_id, q.party_id, coalesce(p.duplicate_of, p.id) AS keep_id, q.status, q.number, q.revision, q.currency, q.total::text AS total,
            q.valid_until::text AS valid_until, d.closed_at IS NOT NULL AS closed,
            p.name AS party_name, p.email AS party_email,
            (SELECT t.name FROM ludy_kernel.tenant t WHERE t.org_id = q.org_id) AS org_name
@@ -570,6 +572,7 @@ export async function findQuoteViewedForFollowup(ctx: Reader, quoteId: string): 
     days: daysRow.rows[0]?.days ?? 0,
     label: q.revision > 1 ? `${q.number}-R${q.revision}` : q.number,
     total: q.total,
+    currency: q.currency,
     validUntil: q.valid_until,
   };
 }
