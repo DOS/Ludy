@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
+      invariant_only: ${{ steps.paths.outputs.invariant_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,25 +53,43 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Base-controlled path fast-paths (#11457): Step 0 PRs that touch only **/test/invariant/** skip Playwright shards
+      # and the AI stack while protected.yml, ci.yml, docs-check and gitleaks still run in full. Fail closed without a base copy.
+      - name: Path fast-paths (classifier from base)
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/path-fast-paths.mjs' 2>/dev/null; then
+            git show 'HEAD^1:tools/ci/path-fast-paths.mjs' > "$RUNNER_TEMP/path-fast-paths.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/path-fast-paths.mjs"
+          else
+            echo "invariant_only=false: not a pull request, or the base has no tools/ci/path-fast-paths.mjs yet"
+            echo "skip_web=false" >> "$GITHUB_OUTPUT"
+            echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
-  # ten shards now (four until #3756, five until #9387: five shards ran about 22 minutes of wall time with the suite past 3900 s of planned
-  # tests), each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
-  # (tools/ci/e2e-shards.mjs, times in tools/ci/e2e-test-times.json). A spec file is never split and never skipped:
-  # tools/test/e2e-shards.test.ts checks that every file is in exactly one shard. The required check "Playwright on docker
-  # compose" is the gate job below, which passes only when every shard passed.
+  # sixteen shards now (four until #3756, five until #9387, ten until #11457: ten shards ran 13 to 17 minutes of wall time with
+  # the suite past 6800 s of planned tests), each its own job with its own docker compose stack (fresh volumes), balanced by
+  # measured file time (tools/ci/e2e-shards.mjs, times in tools/ci/e2e-test-times.json). A spec file is never split and never
+  # skipped: tools/test/e2e-shards.test.ts checks that every file is in exactly one shard. The required check "Playwright on
+  # docker compose" is the gate job below, which passes only when every shard passed.
   shard:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
-    name: Playwright shard ${{ matrix.shard }} of 10
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true'
+    name: Playwright shard ${{ matrix.shard }} of 16
     runs-on: ubuntu-latest
-    # Measured on dev (2026-12-02, #3756): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build). Ten
-    # shards plan about 400 s of tests each (#9387: about 7 minutes of tests, 9 to 10 with the setup). The browser install alone
+    # Measured on dev (2026-12-21, #11457): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build).
+    # Sixteen shards plan about 430 s of tests each (~7 minutes of tests, ~9 minutes with setup). The browser install alone
     # took 6 minutes once, so 25 minutes leaves twice the measured time and still cancels a hung job.
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
+        shard: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +247,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)
+          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 16)
           echo "Running ${#files[@]} spec files"
           pnpm --filter @ludy/e2e exec playwright test "${files[@]}"
 
@@ -241,8 +260,8 @@ jobs:
           started="${E2E_SHARD_STARTED:-}"
           [ -n "$started" ] || exit 0
           elapsed=$(( $(date +%s) - started ))
-          planned=$(node tools/ci/e2e-shards.mjs --plan 10 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
-          printf 'Playwright shard %s of 10: tests ran %dm%02ds (planned test time %s, job timeout 25m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
+          planned=$(node tools/ci/e2e-shards.mjs --plan 16 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
+          printf 'Playwright shard %s of 16: tests ran %dm%02ds (planned test time %s, job timeout 25m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stack logs
         if: failure()
@@ -268,7 +287,7 @@ jobs:
   # e2e/tests-ai with their own Playwright config. The shards never run them and this job never runs the shards' files. The gate below needs it.
   ai:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true'
     name: Playwright AI stack (fake model)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -424,15 +443,21 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          INVARIANT_ONLY: ${{ needs.changes.outputs.invariant_only }}
           SHARDS: ${{ needs.shard.result }}
           AI: ${{ needs.ai.result }}
         run: |
           set -euo pipefail
-          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}"
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, invariant_only: ${INVARIANT_ONLY:-<unset>}"
           test "$CHANGES" = success
           # A docs-only pull request (#9454) skipped the shards and the AI stack on purpose.
           if [ "$DOCS_ONLY" = true ]; then
             echo "Docs-only pull request: Playwright was skipped (tools/ci/docs-only.mjs)."
+            exit 0
+          fi
+          # A Step 0 invariant-test-only pull request (#11457) skipped Playwright on purpose (protected.yml and ci.yml still run in full).
+          if [ "$INVARIANT_ONLY" = true ]; then
+            echo "Invariant-test-only pull request: Playwright was skipped (tools/ci/path-fast-paths.mjs)."
             exit 0
           fi
           echo "Playwright shards: $SHARDS, AI stack: $AI"
