@@ -27,6 +27,7 @@ import {
   dateOnly,
   enqueueMinutesHook,
   formatInstant,
+  lockMeetingHookOrgIfEnabled,
   meetingHookClear,
   meetingHookDelivery,
   meetingHookGet,
@@ -379,6 +380,7 @@ describe('meetings hook hardening (#10966)', () => {
       expect(dateOnly('0050-01-01')).toBe('0050-01-01');
       expect(dateOnly('9999-12-31')).toBe('9999-12-31');
       expect(dateOnly('2026-11-13T03:00:00.000Z')).toBe('2026-11-13');
+      expect(dateOnly('2026-11-13T03:00:00.123456Z')).toBe('2026-11-13');
       expect(dateOnly('2026-11-13T10:30:00+07:00')).toBe('2026-11-13');
       expect(dateOnly(new Date('2026-11-13T15:45:00.000Z'))).toBe('2026-11-13');
     });
@@ -485,6 +487,17 @@ describe('meetings hook hardening (#10966)', () => {
       expect(clearH.queries[clearLockIdx]?.parameters[0]).toBe(`${MEETING_HOOK_ORG_LOCK_PREFIX}:${ORG_ID}`);
     });
 
+    it('lockMeetingHookOrgIfEnabled acquires the org advisory lock only when the org switch is enabled', async () => {
+      const offH = createHarness({ orgId: ORG_ID_UPPER, tenantSwitch: false });
+      await lockMeetingHookOrgIfEnabled(offH.commandCtx.trx, ORG_ID_UPPER);
+      expect(offH.queries.some((q) => q.sql.includes('pg_advisory_xact_lock'))).toBe(false);
+
+      const onH = createHarness({ orgId: ORG_ID_UPPER, tenantSwitch: true });
+      await lockMeetingHookOrgIfEnabled(onH.commandCtx.trx, ORG_ID_UPPER);
+      const lockQ = onH.queries.find((q) => q.sql.includes('pg_advisory_xact_lock'));
+      expect(lockQ?.parameters[0]).toBe(`${MEETING_HOOK_ORG_LOCK_PREFIX}:${ORG_ID}`);
+    });
+
     it('fast-paths when hook is disabled or absent without acquiring the org lock or querying meeting', async () => {
       const h = createHarness({ hookForPublishResponses: [[]] });
       const stored = await enqueueMinutesHook(h.commandCtx, defaultPublished());
@@ -528,6 +541,7 @@ describe('meetings hook hardening (#10966)', () => {
         Object.assign(new Error('MEETING_HOOK_NOT_FOUND'), { code: '22023' }),
         Object.assign(new Error('MEETING_HOOKS_OFF'), { code: '22023' }),
         Object.assign(new Error('insert or update on table "hook_delivery" violates foreign key constraint "hook_delivery_hook_fk"'), { code: '23503' }),
+        Object.assign(new Error('localized foreign key failure'), { code: '23503', constraint: 'hook_delivery_hook_fk' }),
       ];
       for (const err of benignErrors) {
         const h = createHarness({ enqueueError: err });
@@ -593,6 +607,12 @@ describe('meetings hook hardening (#10966)', () => {
 
       const enqueueQuery = h.queries.find((q) => q.sql.includes('ludy_meetings.hook_enqueue_publish'));
       expect(enqueueQuery?.parameters.slice(0, 3)).toEqual([RESULT_ID, HOOK_ID, MEETING_ID]);
+
+      // Whitespace-only resultId falls back to a fresh lowercase UUID rather than failing zId.
+      const wsH = createHarness({ orgId: ORG_ID_UPPER });
+      expect(await enqueueMinutesHook(wsH.commandCtx, defaultPublished({ resultId: '   ' }))).toBe(true);
+      const wsBody = lastEnqueuedBody(wsH.queries);
+      expect(wsBody.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     });
 
     it('omits title and summary when raw values sanitize to empty instead of failing z.string().min(1) and dropping the delivery', async () => {
@@ -707,6 +727,7 @@ describe('meetings hook hardening (#10966)', () => {
         'https://10.0.0.1/hook',
         'https://localhost/hook',
         'https://hooks.example.com/path#fragment',
+        'https://hooks.example.com/path#',
         'https://user:pass@hooks.example.com/path',
         'https://hooks.ex\tample.com/path',
         'https://hooks.example.com/path\u0000',
@@ -735,10 +756,16 @@ describe('meetings hook hardening (#10966)', () => {
         403,
       );
 
+      const nowSec = Math.floor(Date.now() / 1000);
       const staleMfaH = createHarness({
-        actor: { type: 'user', userId: USER_ID, aal: 'aal2', mfaAt: new Date(Date.now() - 10 * 60 * 1000) } as unknown as QueryContext['actor'],
+        actor: { type: 'user', userId: USER_ID, aal: 'aal2', mfaAt: nowSec - 600 },
       });
       await expectDomainError(() => meetingHooksSwitchSet.handler(staleMfaH.commandCtx, { on: true }), 'STEP_UP_REQUIRED', 403);
+
+      const freshMfaH = createHarness({
+        actor: { type: 'user', userId: USER_ID, aal: 'aal2', mfaAt: nowSec - 30 },
+      });
+      expect(await meetingHooksSwitchSet.handler(freshMfaH.commandCtx, { on: true })).toEqual({ on: true });
 
       const userH = createHarness();
       await expectDomainError(() => meetingHookQueued.handler(userH.commandCtx, { id: EVENT_ID }), 'FORBIDDEN', 403);

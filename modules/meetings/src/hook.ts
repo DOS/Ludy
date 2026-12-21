@@ -32,7 +32,7 @@ const MIN_ISO_INSTANT_MS = Date.parse('0001-01-01T00:00:00.000Z');
 const MAX_ISO_INSTANT_MS = Date.parse('9999-12-31T23:59:59.999Z');
 const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const PLAIN_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 // Strip lone surrogates (\p{Cs}), control chars (\p{Cc}), invisible/bidi/format chars (\p{Cf}), Unicode Tags (U+E0000..U+E007F), and U+034F (CGJ, kept outside [...] for lint).
 const LONE_SURROGATE_RE = /\p{Cs}+/gu;
@@ -115,7 +115,7 @@ export function clamp(text: string, max: number, multiline = false): string {
 /** Trims, validates, and canonicalizes a webhook HTTPS URL before persistence. */
 export function normalizeHookUrl(raw: string): { href: string; hostname: string } {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || UNSAFE_URL_CHARS_RE.test(trimmed) || mcpWakeUrlProblem(trimmed) !== null) {
+  if (trimmed.length === 0 || trimmed.includes('#') || UNSAFE_URL_CHARS_RE.test(trimmed) || mcpWakeUrlProblem(trimmed) !== null) {
     throw new DomainError('INVALID', 422, 'Địa chỉ nhận phải là https, dùng tên miền công khai, cổng 443, không kèm tài khoản');
   }
   let parsed: URL;
@@ -125,7 +125,7 @@ export function normalizeHookUrl(raw: string): { href: string; hostname: string 
     throw new DomainError('INVALID', 422, 'Địa chỉ nhận phải là https, dùng tên miền công khai, cổng 443, không kèm tài khoản');
   }
   const href = parsed.href;
-  if (mcpWakeUrlProblem(href) !== null) {
+  if (href.includes('#') || mcpWakeUrlProblem(href) !== null) {
     throw new DomainError('INVALID', 422, 'Địa chỉ nhận phải là https, dùng tên miền công khai, cổng 443, không kèm tài khoản');
   }
   return { href, hostname: parsed.hostname };
@@ -152,12 +152,26 @@ async function lockMeetingHookOrg(trx: Trx, orgId: string): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${meetingHookOrgLockKey(orgId)}, 0))`.execute(trx);
 }
 
+/**
+ * Acquires the per-org meeting hook advisory lock before republish UPDATEs on meeting_result fire hook_drop_queued,
+ * keeping a strict lock order (meetings.hook.org -> hook_delivery) against concurrent switch-off / hook mutations.
+ * Skips the lock when the org switch is off (zero queued deliveries exist).
+ */
+export async function lockMeetingHookOrgIfEnabled(trx: Trx, orgId: string): Promise<void> {
+  const canonicalOrgId = normalizeUuid(orgId);
+  const tenant = await trx.selectFrom('ludy_kernel.tenant').select(['meeting_hooks']).where('org_id', '=', canonicalOrgId).executeTakeFirst();
+  if (tenant?.meeting_hooks === true) {
+    await lockMeetingHookOrg(trx, canonicalOrgId);
+  }
+}
+
 function isBenignHookEnqueueRace(error: unknown): boolean {
-  const err = error as { message?: unknown; code?: unknown } | null;
+  const err = error as { message?: unknown; code?: unknown; constraint?: unknown } | null;
   const message = typeof err?.message === 'string' ? err.message : '';
   const code = typeof err?.code === 'string' ? err.code : '';
+  const constraint = typeof err?.constraint === 'string' ? err.constraint : '';
   if (message === 'MEETING_HOOK_NOT_FOUND' || message === 'MEETING_HOOKS_OFF') return true;
-  if (code === '23503' && message.includes('hook_delivery_hook_fk')) return true;
+  if (code === '23503' && (constraint === 'hook_delivery_hook_fk' || message.includes('hook_delivery_hook_fk'))) return true;
   return false;
 }
 
@@ -415,7 +429,8 @@ export async function enqueueMinutesHook(ctx: CommandContext, published: Publish
 
   const meeting = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['title', 'started_at', 'length_seconds']).where('org_id', '=', orgId).where('id', '=', meetingId).executeTakeFirst();
   if (!meeting) return false;
-  const eventId = published.resultId ? normalizeUuid(published.resultId) : randomUUID().toLowerCase();
+  const normalizedResultId = typeof published.resultId === 'string' ? normalizeUuid(published.resultId) : '';
+  const eventId = normalizedResultId.length > 0 ? normalizedResultId : randomUUID().toLowerCase();
   const publishedAt = clockNow(ctx).toISOString();
   const startedAt = formatInstant(meeting.started_at) ?? publishedAt;
   const data: Record<string, unknown> = {
