@@ -39,6 +39,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
 import {
   formatWorkOrderFileSize,
+  formatWorkOrderInputAmount,
   isValidWorkOrderAmountInput,
   loadPublicWorkOrderView,
   safeWorkOrderDeliverableUrl,
@@ -98,7 +99,7 @@ export function PublicWorkOrderView({
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
 
   const [submitterName, setSubmitterName] = useState(wo?.vendorName ?? '');
-  const [claimedAmount, setClaimedAmount] = useState(wo?.agreedAmount ?? '');
+  const [claimedAmount, setClaimedAmount] = useState(formatWorkOrderInputAmount(wo?.agreedAmount));
   const [invoiceRef, setInvoiceRef] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
   const [links, setLinks] = useState<LinkDraftRow[]>([]);
@@ -128,7 +129,7 @@ export function PublicWorkOrderView({
   useEffect(() => {
     if (!view || !wo) return;
     setSubmitterName(wo.vendorName);
-    setClaimedAmount(wo.agreedAmount);
+    setClaimedAmount(formatWorkOrderInputAmount(wo.agreedAmount));
     setInvoiceRef('');
     setDeliveryNote('');
     setLinks([]);
@@ -683,8 +684,11 @@ export function PublicWorkOrderView({
                           id={`${idPrefix}-file-input`}
                           type="file"
                           multiple
+                          hidden
+                          tabIndex={-1}
+                          aria-hidden="true"
+                          aria-label={t('selectFilesBtn')}
                           accept=".pdf,.jpg,.jpeg,.png,.webp,.zip,application/pdf,image/jpeg,image/png,image/webp,application/zip"
-                          className="sr-only"
                           disabled={
                             uploadingFileName !== null ||
                             attachments.length >= PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION

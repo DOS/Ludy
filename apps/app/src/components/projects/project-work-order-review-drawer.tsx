@@ -459,7 +459,7 @@ function ProjectWorkOrderReviewDrawerContent({
         billable: activeAcceptDraft.billable,
         ...(trimmedNote ? { decisionNote: trimmedNote } : {}),
         createFinancePayableProposal: wantFinance,
-        ...(wantFinance && trimmedVendorParty ? { vendorPartyId: trimmedVendorParty } : {}),
+        ...(wantFinance ? { vendorPartyId: trimmedVendorParty || null } : {}),
         ...(wantFinance && !trimmedVendorParty
           ? { createVendorPartyIfMissing: activeAcceptDraft.createVendorPartyIfMissing }
           : {}),
@@ -730,6 +730,14 @@ function ProjectWorkOrderReviewDrawerContent({
                     </Button>
                   </div>
                 </div>
+              )}
+
+              {(rotateMutation.error ?? revokeMutation.error ?? cancelMutation.error) != null && (
+                <ErrorText>
+                  {errorMessage(
+                    rotateMutation.error ?? revokeMutation.error ?? cancelMutation.error,
+                  )}
+                </ErrorText>
               )}
 
               {/* Scope */}
@@ -1357,6 +1365,7 @@ export function ProjectWorkOrderReviewDrawer(props: ProjectWorkOrderReviewDrawer
     <Sheet open={props.open && props.workOrderId !== null} onOpenChange={props.onOpenChange}>
       {props.open && props.workOrderId !== null && (
         <ProjectWorkOrderReviewDrawerContent
+          key={props.workOrderId}
           onOpenChange={props.onOpenChange}
           slug={props.slug}
           projectId={props.projectId}

@@ -69,6 +69,19 @@ export function subscribeToWorkOrderHash(onChange: () => void): () => void {
   };
 }
 
+/** Normalize a DB numeric string (e.g. '3000000.0000') into a clean decimal input ('3000000'). */
+export function formatWorkOrderInputAmount(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite()) return trimmed;
+    return dec.toFixed();
+  } catch {
+    return trimmed;
+  }
+}
+
 /** Validate positive decimal work-order amount string (at most 4 decimal places). */
 export function isValidWorkOrderAmountInput(raw: string): boolean {
   return zProjectWorkOrderAmount.safeParse(raw).success;
@@ -205,6 +218,7 @@ export async function loadPublicWorkOrderView(
   }
   const res = await doFetch(apiUrl('/api/projects/work-order/view'), {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'content-type': 'application/json',
       [WORK_ORDER_TOKEN_HEADER]: token,
@@ -241,6 +255,7 @@ export async function uploadPublicWorkOrderAttachment(
   form.append('file', file, file.name);
   const res = await doFetch(apiUrl('/api/projects/work-order/attachment'), {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       [WORK_ORDER_TOKEN_HEADER]: token,
     },
@@ -300,6 +315,7 @@ export async function submitPublicWorkOrder(
   }
   const res = await doFetch(apiUrl('/api/projects/work-order/submit'), {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'content-type': 'application/json',
       [WORK_ORDER_TOKEN_HEADER]: token,

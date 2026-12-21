@@ -36,7 +36,11 @@ async function auditScreen(
   label: string,
 ): Promise<string[]> {
   await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
-  await page.goto(url);
+  if (page.url() === url) {
+    await page.reload();
+  } else {
+    await page.goto(url);
+  }
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(
     theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/,
@@ -174,7 +178,11 @@ test('Wave 36A Slice 2 E2E: subcontractor work orders, zero-login magic link, re
     publicProblems.push(...(await auditScreen(publicPage, magicUrl, 'dark', 'public-mobile-375')));
     await publicPage.setViewportSize({ width: 1680, height: 900 });
     await publicPage.evaluate(() => localStorage.setItem('ludy-theme', 'light'));
-    await publicPage.goto(magicUrl);
+    if (publicPage.url() === magicUrl) {
+      await publicPage.reload();
+    } else {
+      await publicPage.goto(magicUrl);
+    }
 
     await publicPage.getByTestId('public-work-order-submitter-input').fill('Nguyễn Minh Anh');
     await publicPage.getByTestId('public-work-order-invoice-ref-input').fill('DNTT-W36A-01');

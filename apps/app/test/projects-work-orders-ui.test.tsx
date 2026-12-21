@@ -2,15 +2,15 @@
 // Wave 36A Slice 2 (#11107): Unit & SSR UI tests for:
 //   - lib/project-work-orders.ts pure helpers (hash-only token extraction, Decimal PIT threshold,
 //     amount diff comparison, VAT preview, file validation, safe https:// URL validation,
-//     public fetch header-only token transport)
-//   - ProjectWorkOrdersCard KPIs, list rendering, status/PIT/AP badges, empty state
+//     public fetch header-only token transport with credentials: 'omit' & no-referrer)
+//   - ProjectWorkOrdersCard KPIs, list rendering, status/PIT/AP badges
 //   - ProjectWorkOrderFormDialog strict lazy-mount & Finance-OFF zero-query guards, edit vendor lock,
 //     Slice 3 scopeActionSlot hook
 //   - ProjectWorkOrderReviewDrawer submission rounds, tainted badge, safe https:// links only,
-//     diff confirmation checkbox, Circular 111/2013 PIT reminder, Finance ON vs OFF/non-VND fallback,
+//     diff confirmation checkbox, Circular 111/2013 PIT reminder, Finance OFF fallback,
 //     Slice 3 auditPanelSlot hook
 //   - ProjectExpensesCard work-order read-only lock badge & hidden edit/delete actions
-//   - PublicWorkOrderView states (loading, invalid, rate-limited, revision banner, form, submitted)
+//   - PublicWorkOrderView states (invalid, rateLimited, revision banner, form, submitted)
 //     and safe markdown rendering (no raw HTML execution)
 //   - VI/EN i18n parity, zero em dashes, zero forbidden coworker/assistant terms.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -21,16 +21,17 @@ import {
   type ProjectExpenseListResult,
   type ProjectMarginSummary,
   type ProjectWorkOrderDetail,
+  type ProjectWorkOrderGetResult,
   type ProjectWorkOrderItem,
   type ProjectWorkOrderListResult,
   type ProjectWorkOrderPublicViewResult,
-  type ProjectWorkOrderSubmission,
+  type ProjectWorkOrderSubmissionItem,
 } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -38,6 +39,7 @@ import {
   WORK_ORDER_PAGE_PATH,
   computeWorkOrderVatPreview,
   formatWorkOrderFileSize,
+  formatWorkOrderInputAmount,
   isPitReminderRequired,
   isValidWorkOrderAmountInput,
   loadPublicWorkOrderView,
@@ -196,8 +198,11 @@ const { PublicWorkOrderView } = await import('../src/routes/public-work-order.ts
 
 const PROJECT_ID = '01900000-0000-7000-8000-000000000501';
 const ORDER_ID = '01900000-0000-7000-8000-000000000601';
+const ORDER_ID_2 = '01900000-0000-7000-8000-000000000602';
 const EXPENSE_ID = '01900000-0000-7000-8000-000000000701';
 const PROPOSAL_ID = '01900000-0000-7000-8000-000000000801';
+const SUBMISSION_ID = '01900000-0000-7000-8000-000000000901';
+const ATTACHMENT_ID = '01900000-0000-7000-8000-000000000951';
 const VALID_TOKEN = 'A'.repeat(43);
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
@@ -252,13 +257,13 @@ function makeWorkOrderItem(overrides: Partial<ProjectWorkOrderItem> = {}): Proje
     acceptedVatAmount: null,
     acceptedAt: null,
     acceptedBy: null,
-    acceptedNote: null,
     expenseId: null,
     financeProposalId: null,
     payableStatus: 'none',
     pitReminderRequired: true,
-    linkActive: true,
+    hasActiveLink: true,
     linkExpiresAt: '2027-01-20T00:00:00.000Z',
+    linkRevokedAt: null,
     latestRoundNo: 1,
     latestClaimedAmount: '3500000.0000',
     createdBy: null,
@@ -269,10 +274,10 @@ function makeWorkOrderItem(overrides: Partial<ProjectWorkOrderItem> = {}): Proje
 }
 
 function makeSubmission(
-  overrides: Partial<ProjectWorkOrderSubmission> = {},
-): ProjectWorkOrderSubmission {
+  overrides: Partial<ProjectWorkOrderSubmissionItem> = {},
+): ProjectWorkOrderSubmissionItem {
   return {
-    id: '01900000-0000-7000-8000-000000000901',
+    id: SUBMISSION_ID,
     workOrderId: ORDER_ID,
     roundNo: 1,
     submitterName: 'Nguyen Minh Anh',
@@ -297,10 +302,14 @@ function makeSubmission(
     createdAt: '2026-12-15T04:00:00.000Z',
     attachments: [
       {
-        id: '01900000-0000-7000-8000-000000000951',
+        id: ATTACHMENT_ID,
+        workOrderId: ORDER_ID,
+        submissionId: SUBMISSION_ID,
         filename: 'deliverable-spec.pdf',
-        mimeType: 'application/pdf',
+        contentType: 'application/pdf',
         sizeBytes: 124_500,
+        sha256: 'a'.repeat(64),
+        tainted: true,
         createdAt: '2026-12-15T03:55:00.000Z',
       },
     ],
@@ -314,7 +323,9 @@ function makeWorkOrderDetail(
   return {
     ...makeWorkOrderItem(),
     submissions: [makeSubmission()],
+    unattachedAttachments: [],
     financeProposalLive: null,
+    financeEnabled: true,
     ...overrides,
   };
 }
@@ -337,9 +348,10 @@ function makePublicView(
       dueOn: '2026-12-30',
       status: 'sent',
       linkExpiresAt: '2027-01-20T00:00:00.000Z',
+      canSubmit: true,
     },
     submissions: [],
-    canSubmit: true,
+    attachments: [],
     ...overrides,
   };
 }
@@ -390,23 +402,23 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     queryOptionsLog.paths = [];
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it('parses hash-only magic-link tokens and enforces exact Decimal PIT and VAT helpers', () => {
     expect(WORK_ORDER_PAGE_PATH).toBe('/-/work-order');
     expect(workOrderShareUrl('https://app.ludy.vn', `/-/work-order#${VALID_TOKEN}`)).toBe(
       `https://app.ludy.vn/-/work-order#${VALID_TOKEN}`,
     );
-    expect(workOrderShareUrl('https://app.ludy.vn', `https://other.example/-/work-order#${VALID_TOKEN}`)).toBe(
-      `https://other.example/-/work-order#${VALID_TOKEN}`,
-    );
+    expect(
+      workOrderShareUrl('https://app.ludy.vn', `https://other.example/-/work-order#${VALID_TOKEN}`),
+    ).toBe(`https://other.example/-/work-order#${VALID_TOKEN}`);
 
     expect(workOrderTokenOfHash(`#${VALID_TOKEN}`)).toBe(VALID_TOKEN);
     expect(workOrderTokenOfHash('')).toBeNull();
     expect(workOrderTokenOfHash('#')).toBeNull();
     expect(workOrderTokenOfHash('#short')).toBeNull();
+
+    expect(formatWorkOrderInputAmount('3000000.0000')).toBe('3000000');
+    expect(formatWorkOrderInputAmount('100.5000')).toBe('100.5');
+    expect(formatWorkOrderInputAmount(null)).toBe('');
 
     expect(isValidWorkOrderAmountInput('3000000')).toBe(true);
     expect(isValidWorkOrderAmountInput('3000000.25')).toBe(true);
@@ -477,12 +489,14 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     expect(safeWorkOrderDeliverableUrl('data:text/html,hi')).toBeNull();
   });
 
-  it('transports public magic-link tokens strictly in the x-work-order-token header, never in URLs', async () => {
+  it('transports public magic-link tokens strictly in the x-work-order-token header with credentials omitted', async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       expect(url).not.toContain(VALID_TOKEN);
       expect(url).not.toContain('?');
       expect(init?.referrerPolicy).toBe('no-referrer');
+      expect(init?.credentials).toBe('omit');
       const headers = new Headers(init?.headers);
       expect(headers.get(WORK_ORDER_TOKEN_HEADER)).toBe(VALID_TOKEN);
       if (url.endsWith('/api/projects/work-order/view')) {
@@ -495,9 +509,11 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
         return new Response(
           JSON.stringify({
             attachment: {
-              id: '01900000-0000-7000-8000-000000000951',
+              id: ATTACHMENT_ID,
+              workOrderId: ORDER_ID,
+              submissionId: null,
               filename: 'sample.pdf',
-              mimeType: 'application/pdf',
+              contentType: 'application/pdf',
               sizeBytes: 12,
               createdAt: '2026-12-15T04:00:00.000Z',
             },
@@ -507,14 +523,17 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
       }
       return new Response(
         JSON.stringify({
+          workOrderId: ORDER_ID,
+          workOrderStatus: 'submitted',
           submission: {
-            id: '01900000-0000-7000-8000-000000000901',
+            id: SUBMISSION_ID,
             roundNo: 1,
             submitterName: 'Nguyen Minh Anh',
             claimedAmount: '3000000.0000',
             invoiceRef: null,
             deliveryNote: null,
             deliverableLinks: [],
+            hasBankInfo: false,
             decision: 'pending',
             createdAt: '2026-12-15T04:00:00.000Z',
           },
@@ -537,7 +556,7 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
 
     const submitRes = await submitPublicWorkOrder(
       VALID_TOKEN,
-      { claimedAmount: '3000000' },
+      { claimedAmount: '3000000', deliverableLinks: [], attachmentIds: [] },
       fetchMock as unknown as typeof fetch,
     );
     expect(submitRes.kind).toBe('ok');
@@ -547,9 +566,9 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
   it('validates work order form drafts and enforces lazy mount + Finance-OFF zero-query guards', () => {
     const emptyDraft = initialWorkOrderFormDraft(null);
     expect(validateWorkOrderFormDraft(emptyDraft, false)).toBe('vendorNameRequiredError');
-    expect(
-      validateWorkOrderFormDraft({ ...emptyDraft, vendorName: 'Anh' }, false),
-    ).toBe('titleRequiredError');
+    expect(validateWorkOrderFormDraft({ ...emptyDraft, vendorName: 'Anh' }, false)).toBe(
+      'titleRequiredError',
+    );
     expect(
       validateWorkOrderFormDraft(
         { ...emptyDraft, vendorName: 'Anh', title: 'Design', agreedAmount: '0' },
@@ -592,7 +611,7 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
           projectCurrency="VND"
           financeEnabled={true}
           tasks={[]}
-          milestones={[]}
+          editingWorkOrder={null}
         />,
       ),
     );
@@ -610,16 +629,20 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
           projectCurrency="VND"
           financeEnabled={false}
           tasks={[]}
-          milestones={[]}
-          scopeActionSlot={() => <button type="button" data-testid="vy-scope-slot">Vy slot</button>}
+          editingWorkOrder={null}
+          scopeActionSlot={() => (
+            <button type="button" data-testid="vy-scope-slot">
+              Vy slot
+            </button>
+          )}
         />,
       ),
     );
     expect(openFinanceOffHtml).toContain('data-testid="work-order-form-dialog"');
     expect(openFinanceOffHtml).toContain('data-testid="vy-scope-slot"');
-    expect(queryOptionsLog.paths.filter((p) => p.includes('parties') || p.includes('finance'))).toEqual(
-      [],
-    );
+    expect(
+      queryOptionsLog.paths.filter((p) => p.includes('parties') || p.includes('finance')),
+    ).toEqual([]);
 
     // Edit mode on non-draft work order locks vendor fields
     const lockedEditHtml = renderToStaticMarkup(
@@ -632,7 +655,6 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
           projectCurrency="VND"
           financeEnabled={true}
           tasks={[]}
-          milestones={[]}
           editingWorkOrder={makeWorkOrderItem({ status: 'sent' })}
         />,
       ),
@@ -643,10 +665,12 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
 
   it('renders ProjectWorkOrdersCard with KPIs, PIT badge, AP status badge, and review CTA', () => {
     const listData: ProjectWorkOrderListResult = {
+      projectId: PROJECT_ID,
+      financeEnabled: true,
       items: [
         makeWorkOrderItem({ id: ORDER_ID, status: 'submitted', pitReminderRequired: true }),
         makeWorkOrderItem({
-          id: '01900000-0000-7000-8000-000000000602',
+          id: ORDER_ID_2,
           title: 'Accepted branding package',
           status: 'accepted',
           acceptedAmount: '5000000.0000',
@@ -656,16 +680,16 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
         }),
       ],
       total: 2,
-      nextCursor: null,
       summary: {
-        activeCount: 1,
+        totalCount: 2,
+        openCount: 1,
         submittedCount: 1,
         acceptedCount: 1,
-        acceptedTotalByCurrency: [{ currency: 'VND', total: '5000000.0000' }],
-        apPendingCount: 1,
+        agreedTotalByCurrency: { VND: '8000000.0000' },
+        acceptedTotalByCurrency: { VND: '5000000.0000' },
       },
     };
-    const listInput = { projectId: PROJECT_ID, limit: 20 };
+    const listInput = { projectId: PROJECT_ID, limit: 20, offset: 0 };
     const { queryKey } = orpc.projects.workOrders.list.queryOptions({ input: listInput });
     queryClientState.current.setQueryData(queryKey, listData);
 
@@ -673,20 +697,21 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
       wrap(
         'vi',
         <ProjectWorkOrdersCard
-          project={{ id: PROJECT_ID, currency: 'VND', archived: false }}
-          orgSlug="demo-org"
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          project={{ id: PROJECT_ID, name: 'Website Redesign', status: 'active' }}
+          projectCurrency="VND"
           canManage={true}
-          financeEnabled={true}
           tasks={[]}
-          milestones={[]}
+          initialListData={listData}
         />,
       ),
     );
 
     expect(html).toContain('data-testid="project-work-orders-card"');
     expect(html).toContain('data-testid="project-work-orders-kpis"');
-    expect(html).toContain('data-testid="work-order-pit-badge-01900000-0000-7000-8000-000000000601"');
-    expect(html).toContain('data-testid="work-order-ap-badge-01900000-0000-7000-8000-000000000602"');
+    expect(html).toContain(`data-testid="work-order-pit-badge-${ORDER_ID}"`);
+    expect(html).toContain(`data-testid="work-order-ap-badge-${ORDER_ID_2}"`);
     expect(html).toContain('Landing page UI design');
     expect(html).toContain('Accepted branding package');
   });
@@ -699,22 +724,23 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
         <ProjectWorkOrderReviewDrawer
           open={false}
           onOpenChange={() => {}}
+          slug="demo-org"
+          projectId={PROJECT_ID}
           workOrderId={ORDER_ID}
-          orgSlug="demo-org"
           canManage={true}
-          financeEnabled={true}
         />,
       ),
     );
     expect(closedHtml).toBe('');
     expect(queryOptionsLog.paths).toEqual([]);
 
-    // Seed detail query with pending submission where claimed (3.5M) != agreed (3.0M)
-    const detail = makeWorkOrderDetail();
+    // Seed detail query with Finance OFF and pending submission where claimed (3.5M) != agreed (3.0M)
+    const detail = makeWorkOrderDetail({ financeEnabled: false });
+    const getResult: ProjectWorkOrderGetResult = { workOrder: detail };
     const { queryKey } = orpc.projects.workOrders.get.queryOptions({
-      input: { workOrderId: ORDER_ID },
+      input: { projectId: PROJECT_ID, workOrderId: ORDER_ID },
     });
-    queryClientState.current.setQueryData(queryKey, detail);
+    queryClientState.current.setQueryData(queryKey, getResult);
 
     const htmlFinanceOff = renderToStaticMarkup(
       wrap(
@@ -722,10 +748,11 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
         <ProjectWorkOrderReviewDrawer
           open={true}
           onOpenChange={() => {}}
+          slug="demo-org"
+          projectId={PROJECT_ID}
           workOrderId={ORDER_ID}
-          orgSlug="demo-org"
           canManage={true}
-          financeEnabled={false}
+          initialDetail={detail}
           auditPanelSlot={() => <div data-testid="vy-audit-slot">Vy audit slot</div>}
         />,
       ),
@@ -753,11 +780,18 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
 
   it('shows read-only lock badge and hides Edit/Delete buttons for work-order-linked rows in ProjectExpensesCard', () => {
     const listData: ProjectExpenseListResult = {
-      items: [makeExpense({ id: EXPENSE_ID })],
-      nextCursor: null,
+      projectId: PROJECT_ID,
+      projectCurrency: 'VND',
+      defaultHourlyCostRate: null,
+      totalCount: 1,
+      hasMore: false,
+      canManageProject: true,
+      canWrite: true,
+      marginSummary: sampleMargin,
+      expenses: [makeExpense({ id: EXPENSE_ID })],
     };
     const { queryKey } = orpc.projects.expenses.list.queryOptions({
-      input: { projectId: PROJECT_ID, limit: PROJECT_EXPENSE_LIST_LIMIT },
+      input: { projectId: PROJECT_ID, limit: PROJECT_EXPENSE_LIST_LIMIT, offset: 0 },
     });
     queryClientState.current.setQueryData(queryKey, listData);
 
@@ -765,10 +799,11 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
       wrap(
         'vi',
         <ProjectExpensesCard
-          project={{ id: PROJECT_ID, name: 'Website Redesign', archived: false }}
-          orgSlug="demo-org"
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          project={{ id: PROJECT_ID, name: 'Website Redesign', status: 'active', clientPartyId: null }}
           canManage={true}
-          margin={sampleMargin}
+          marginSummary={sampleMargin}
           financeEnabled={false}
           workOrderLinkedExpenseIds={new Set([EXPENSE_ID])}
         />,
@@ -812,6 +847,7 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
               workOrder: {
                 ...makePublicView().workOrder,
                 status: 'revision_requested',
+                canSubmit: true,
               },
               submissions: [
                 {
@@ -822,6 +858,7 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
                   invoiceRef: null,
                   deliveryNote: 'First draft',
                   deliverableLinks: [{ url: 'https://figma.com/file/v1', label: 'v1' }],
+                  hasBankInfo: false,
                   decision: 'revision_requested',
                   decisionNote: 'Please export icons at 2x resolution.',
                   decidedAt: '2026-12-16T02:00:00.000Z',
@@ -837,6 +874,7 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     expect(formHtml).toContain('data-testid="public-work-order-revision-banner"');
     expect(formHtml).toContain('Please export icons at 2x resolution.');
     expect(formHtml).toContain('data-testid="public-work-order-form"');
+    expect(formHtml).toContain('value="3000000"');
     expect(formHtml).not.toContain('<script>');
 
     const submittedHtml = renderToStaticMarkup(
@@ -847,8 +885,11 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
           state={{
             kind: 'ok',
             view: makePublicView({
-              workOrder: { ...makePublicView().workOrder, status: 'submitted' },
-              canSubmit: false,
+              workOrder: {
+                ...makePublicView().workOrder,
+                status: 'submitted',
+                canSubmit: false,
+              },
             }),
           }}
           onRetry={() => {}}
