@@ -15,6 +15,7 @@ import {
   type CashForecastCashDipAlert,
   type CashForecastExplanation,
   type CashForecastPayrollEstimate,
+  type CashForecastProjectInflowsSummary,
   type CashForecastRecurringExpense,
   type ExpenseBudgetCategory,
   type TaxObligation,
@@ -23,6 +24,7 @@ import { sum, toMoney } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -31,6 +33,7 @@ import { CashForecastLine } from './cash-forecast-line.tsx';
 import { LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
 const isNegative = (amount: string): boolean => amount.startsWith('-') && !/^-0(\.0+)?$/.test(amount);
@@ -92,10 +95,27 @@ export function cashForecastExplainFingerprint(data: CashForecast): string {
 
 // The coworker's note: nothing at all unless it came back used. `version` is the deterministic fingerprint of the
 // forecast facts on screen: the note is asked again only when those figures change (or after 5 min on a transient AI error), never on unchanged 60s polls.
-function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEntityId: string; version: string; includeTaxEstimates: boolean }) {
+function Explanation({
+  legalEntityId,
+  version,
+  includeTaxEstimates,
+  includeProjectInflows,
+}: {
+  legalEntityId: string;
+  version: string;
+  includeTaxEstimates: boolean;
+  includeProjectInflows?: boolean | undefined;
+}) {
   const t = useTranslations('financeCashForecast');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
-  const base = orpc.financeCashForecast.explain.queryOptions({ input: { legalEntityId, lang, includeTaxEstimates } });
+  const base = orpc.financeCashForecast.explain.queryOptions({
+    input: {
+      legalEntityId,
+      lang,
+      includeTaxEstimates,
+      ...(includeProjectInflows ? { includeProjectInflows: true } : {}),
+    },
+  });
   const explain = useQuery({
     ...base,
     queryKey: [...base.queryKey, version],
@@ -334,18 +354,138 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
   );
 }
 
+function ProjectInflowsSection({
+  summary,
+  includeProjectInflows,
+  onToggleProjectInflows,
+}: {
+  summary: CashForecastProjectInflowsSummary | undefined;
+  includeProjectInflows: boolean;
+  onToggleProjectInflows?: (() => void) | undefined;
+}) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  return (
+    <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-project-inflows">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium text-foreground">{t('projectInflows.title')}</h3>
+          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-project-inflows-badge">
+            {t('projectInflows.badge')}
+          </Badge>
+          <InfoPopover label={t('projectInflows.title')} side="bottom" align="start">
+            {t('projectInflows.toggleHint')}
+          </InfoPopover>
+        </div>
+        <button
+          type="button"
+          aria-pressed={includeProjectInflows}
+          onClick={onToggleProjectInflows}
+          className="inline-flex min-h-11 items-center rounded-md border px-3 py-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="cash-forecast-project-inflows-toggle"
+        >
+          {includeProjectInflows ? t('projectInflows.toggleOn') : t('projectInflows.toggleOff')}
+        </button>
+      </div>
+      {!includeProjectInflows ? (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-project-inflows-off">
+          {t('projectInflows.offNote')}
+        </p>
+      ) : !summary || !summary.available ? (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-project-inflows-unavailable">
+          {t('projectInflows.unavailableNote')}
+        </p>
+      ) : (
+        <>
+          {summary.itemCount > 0 ? (
+            <>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3" data-testid="cash-forecast-project-inflows-horizons">
+                <div className="rounded-md bg-muted/50 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('projectInflows.horizon30')}</p>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total30, summary.currency)}</MoneyText>
+                </div>
+                <div className="rounded-md bg-muted/50 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('projectInflows.horizon60')}</p>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total60, summary.currency)}</MoneyText>
+                </div>
+                <div className="rounded-md bg-muted/50 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('projectInflows.horizon90')}</p>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total90, summary.currency)}</MoneyText>
+                </div>
+              </div>
+              <DisclosureCard
+                title={t('projectInflows.confidenceBreakdownTitle')}
+                badge={
+                  <span className="text-xs text-muted-foreground">
+                    {t('projectInflows.itemCount', { count: String(summary.itemCount) })}
+                  </span>
+                }
+                className="mt-3"
+                data-testid="cash-forecast-project-inflows-breakdown"
+              >
+                <ul className="divide-y text-xs">
+                  <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-high">
+                    <span className="text-muted-foreground">{t('projectInflows.confidence.high')}</span>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.high, summary.currency)}</MoneyText>
+                  </li>
+                  <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-medium">
+                    <span className="text-muted-foreground">{t('projectInflows.confidence.medium')}</span>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.medium, summary.currency)}</MoneyText>
+                  </li>
+                  <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-projected">
+                    <span className="text-muted-foreground">{t('projectInflows.confidence.projected')}</span>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.projected, summary.currency)}</MoneyText>
+                  </li>
+                </ul>
+              </DisclosureCard>
+            </>
+          ) : (
+            <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-project-inflows-empty">
+              {t('projectInflows.emptyNote')}
+            </p>
+          )}
+          <div className="mt-2 space-y-1 text-xs text-subtle-foreground">
+            {summary.excludedAlreadyInvoicedCount > 0 && (
+              <p data-testid="cash-forecast-project-inflows-excluded">
+                {t('projectInflows.excludedNote', { count: String(summary.excludedAlreadyInvoicedCount) })}
+              </p>
+            )}
+            {summary.otherCurrenciesCount > 0 && (
+              <p data-testid="cash-forecast-project-inflows-other-currencies">
+                {t('projectInflows.otherCurrenciesNote', { count: String(summary.otherCurrenciesCount) })}
+              </p>
+            )}
+            <p data-testid="cash-forecast-project-inflows-org-scope">{t('projectInflows.orgScopedNote')}</p>
+            {summary.truncated && (
+              <p className="text-warning" role="status">
+                {t('projectInflows.truncatedNote')}
+              </p>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function CashForecastView({
   data,
   version,
   slug,
   includeTaxEstimates = data.includeTaxEstimates,
   onToggleTaxEstimates,
+  projectsAppEnabled = false,
+  includeProjectInflows = data.includeProjectInflows === true,
+  onToggleProjectInflows,
 }: {
   data: CashForecast;
   version?: string | undefined;
   slug?: string | undefined;
   includeTaxEstimates?: boolean | undefined;
   onToggleTaxEstimates?: (() => void) | undefined;
+  projectsAppEnabled?: boolean | undefined;
+  includeProjectInflows?: boolean | undefined;
+  onToggleProjectInflows?: (() => void) | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
   const obligations = useTranslations('taxCalendar.obligations');
@@ -354,6 +494,7 @@ export function CashForecastView({
   const negative = isNegative(data.low.balance);
   const left = data.notIncluded.map((key) => t(`notIncluded.${key}`)).join(', ');
   const showTaxSection = data.taxEstimates.length > 0 || !includeTaxEstimates;
+  const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
   return (
     <section aria-labelledby="cash-forecast-title" className="mt-8" data-testid="cash-forecast">
@@ -410,7 +551,19 @@ export function CashForecastView({
             </TableBody>
           </Table>
         </div>
-        <Explanation legalEntityId={data.legalEntityId} version={explainVersion} includeTaxEstimates={includeTaxEstimates} />
+        <Explanation
+          legalEntityId={data.legalEntityId}
+          version={explainVersion}
+          includeTaxEstimates={includeTaxEstimates}
+          includeProjectInflows={includeProjectInflows}
+        />
+        {showProjectInflowsSection && (
+          <ProjectInflowsSection
+            summary={data.projectInflows}
+            includeProjectInflows={includeProjectInflows}
+            onToggleProjectInflows={onToggleProjectInflows}
+          />
+        )}
         <RecurringExpensesSection key={data.legalEntityId} items={recurringExpenses} truncated={data.truncated} />
         <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} />
         {showTaxSection && (
@@ -489,8 +642,15 @@ export function CashForecastView({
 // The card of the Tổng quan: the forecast of the chosen legal entity, read again with the screen.
 export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string | undefined; legalEntityId: string | undefined; ready: boolean }) {
   const live = useStreamLive();
+  const projectsAppEnabled = useProjectsAppEnabled(ready);
   const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
-  const input = legalEntityId ? { legalEntityId, includeTaxEstimates } : { includeTaxEstimates };
+  const [includeProjectInflows, setIncludeProjectInflows] = useState(false);
+  const effectiveIncludeProjectInflows = projectsAppEnabled && includeProjectInflows;
+  const input = {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    includeTaxEstimates,
+    ...(effectiveIncludeProjectInflows ? { includeProjectInflows: true } : {}),
+  };
   const query = useQuery({ ...orpc.financeCashForecast.get.queryOptions({ input }), enabled: ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const explainFingerprint = useMemo(
     () => (query.data && !query.data.empty ? cashForecastExplainFingerprint(query.data) : ''),
@@ -511,6 +671,9 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
       slug={slug}
       includeTaxEstimates={includeTaxEstimates}
       onToggleTaxEstimates={() => setIncludeTaxEstimates((on) => !on)}
+      projectsAppEnabled={projectsAppEnabled}
+      includeProjectInflows={effectiveIncludeProjectInflows}
+      onToggleProjectInflows={() => setIncludeProjectInflows((on) => !on)}
     />
   );
 }

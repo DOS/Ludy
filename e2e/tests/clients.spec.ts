@@ -13,7 +13,7 @@ test('an accountant sees every company on one screen and opens one with a click'
   await signInNewUser(page, newEmail('clients'));
   const first = await createOrg(page, 'Công ty An Bình');
   // A new org opens on the overview (#3225); the uploads are on the Inbox.
-  await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
 
   await test.step('the first company files quarterly and has an invoice waiting', async () => {
     await page.locator('input[type=file]').setInputFiles(INVOICE);
@@ -49,7 +49,7 @@ test('an accountant sees every company on one screen and opens one with a click'
 
   await test.step('one click opens a company, and the sidebar leads back', async () => {
     await page.getByRole('link', { name: 'Công ty Bình Minh' }).click();
-    await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${second}/vy$`));
     const topBar = page.getByRole('banner');
     await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
     await topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' }).click();

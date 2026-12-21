@@ -702,6 +702,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalCashCsatDraft: async () => ({
+      output: {
+        subject: 'Nhắc thanh toán cột mốc Giai đoạn 2: Nghiệm thu giao diện (INV-2026-088)',
+        messageBody:
+          'Kính gửi Quý khách, đội ngũ Dự án Triển khai Website Bán hàng xin gửi lời nhắc lịch sự về khoản thanh toán còn lại 15.000.000 VND cho cột mốc Giai đoạn 2: Nghiệm thu giao diện (hóa đơn INV-2026-088, hạn 2026-12-25). Quý khách có thể chuyển khoản về Vietcombank số tài khoản 0011223344 với nội dung LDY12345678.',
+        internalChecklist: [
+          'Đối chiếu số tiền còn lại 15.000.000 VND và số tài khoản 0011223344 trước khi gửi.',
+          'Kiểm tra mã nội dung chuyển khoản LDY12345678 khớp chứng từ.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [

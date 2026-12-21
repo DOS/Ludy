@@ -1972,6 +1972,181 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(await orgBDomainsRes.json()).toMatchObject({ domains: [], verifiedCount: 0 });
   });
 
+  it('supports explicit fromDomain selection, default sender domain precedence, and 7-day API deliverability guard pause/resume (#10875)', async () => {
+    const mailDomainId = await admin(async (c) => {
+      const existing = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sender_domain WHERE org_id = $1 AND domain = 'mail.acme-test.example'`,
+        [orgA.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'notify.acme-test.example', 'pending', $2, 'ludy2', $3, $4)`,
+        [orgA.orgId, 'e'.repeat(32), 'E'.repeat(128), owner.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'orgb.acme-test.example', 'pending', $2, 'ludy3', $3, $4)`,
+        [orgB.orgId, 'f'.repeat(32), 'F'.repeat(128), foreignOwner.userId],
+      );
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  dmarc_policy = 'reject',
+                  verified_at = now() + interval '1 minute',
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'notify.acme-test.example'`,
+          [orgA.orgId],
+        );
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  dmarc_policy = 'quarantine',
+                  verified_at = now(),
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'orgb.acme-test.example'`,
+          [orgB.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+      return existing.rows[0]!.id;
+    });
+
+    // Pin older mail.acme-test.example as explicit default over newer notify.acme-test.example.
+    const setDefaultRes = await rpc<{ id: string; isDefault: boolean }>(
+      'email/setDefaultDomain',
+      owner,
+      { id: mailDomainId, idempotencyKey: randomUUID() },
+    );
+    expect(setDefaultRes.status).toBe(200);
+    expect(setDefaultRes.body).toMatchObject({ id: mailDomainId, isDefault: true });
+
+    const domainsAfterDefault = await apiGet('/api/v1/email/domains', `Bearer ${readOnlySecret}`);
+    expect(domainsAfterDefault.status).toBe(200);
+    const domainsBody = (await domainsAfterDefault.json()) as {
+      domains: Array<{ domain: string; isDefault: boolean; dmarcPolicy: string | null }>;
+    };
+    expect(domainsBody.domains[0]).toMatchObject({ domain: 'mail.acme-test.example', isDefault: true });
+    expect(domainsBody.domains[1]).toMatchObject({
+      domain: 'notify.acme-test.example',
+      isDefault: false,
+      dmarcPolicy: 'reject',
+    });
+
+    // Omitting fromDomain uses the org's explicit default verified domain.
+    const defaultSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'default-domain@example.com', subject: 'Default domain send', text: 'Uses default domain.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'from-domain-default-1', targetApp: appProd },
+    );
+    expect(defaultSend.status).toBe(202);
+    const defaultSendBody = (await defaultSend.json()) as { messageId: string };
+    const defaultRow = await admin(async (c) =>
+      (
+        await c.query<{ payload: Record<string, unknown> }>(
+          'SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, defaultSendBody.messageId],
+        )
+      ).rows[0]!,
+    );
+    expect(defaultRow.payload.fromAddress).toBe('noreply@mail.acme-test.example');
+
+    // Explicit fromDomain (case-insensitive, trailing dot normalized) selects notify.acme-test.example.
+    const explicitSend = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'explicit-domain@example.com',
+        fromDomain: 'NOTIFY.acme-test.example.',
+        fromLocalPart: 'alerts',
+        subject: 'Explicit domain send',
+        text: 'Uses secondary verified domain.',
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'from-domain-explicit-1', targetApp: appProd },
+    );
+    expect(explicitSend.status).toBe(202);
+    const explicitSendBody = (await explicitSend.json()) as { messageId: string };
+    const explicitRow = await admin(async (c) =>
+      (
+        await c.query<{ payload: Record<string, unknown> }>(
+          'SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, explicitSendBody.messageId],
+        )
+      ).rows[0]!,
+    );
+    expect(explicitRow.payload.fromAddress).toBe('alerts@notify.acme-test.example');
+
+    // Pending, unknown, and cross-org fromDomain values all fail closed with 422 SENDER_DOMAIN_NOT_VERIFIED.
+    for (const [idx, badDomain] of ['pending.acme-test.example', 'missing.acme-test.example', 'orgb.acme-test.example'].entries()) {
+      const badRes = await apiPost(
+        '/api/v1/email/send',
+        { to: 'bad-domain@example.com', fromDomain: badDomain, subject: 'Bad domain', text: 'Should reject.' },
+        { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: `from-domain-bad-${idx}`, targetApp: appProd },
+      );
+      expect(badRes.status, badDomain).toBe(422);
+      assertNoStoreHeaders(badRes);
+      expect(await badRes.json()).toMatchObject({ code: 'SENDER_DOMAIN_NOT_VERIFIED' });
+    }
+
+    // Pause the 7-day External API deliverability guard -> POST /api/v1/email/send fails with 422 API_SENDING_PAUSED_HEALTH_GUARD.
+    await admin(async (c) => {
+      await c.query('ALTER TABLE ludy_email.marketing_setting DISABLE TRIGGER b_marketing_setting_guard');
+      try {
+        await c.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, api_guard_paused_at, api_guard_pause_reason, api_guard_complaint_rate, api_guard_bounce_rate)
+           VALUES ($1, now(), 'hard_bounce_rate', 0, 0.08)
+           ON CONFLICT (org_id) DO UPDATE
+             SET api_guard_paused_at = EXCLUDED.api_guard_paused_at,
+                 api_guard_pause_reason = EXCLUDED.api_guard_pause_reason,
+                 api_guard_complaint_rate = EXCLUDED.api_guard_complaint_rate,
+                 api_guard_bounce_rate = EXCLUDED.api_guard_bounce_rate`,
+          [orgA.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.marketing_setting ENABLE ALWAYS TRIGGER b_marketing_setting_guard');
+      }
+    });
+
+    const pausedRes = await apiPost(
+      '/api/v1/email/send',
+      { to: 'paused@example.com', subject: 'Guard paused', text: 'Should refuse.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'guard-paused-1' },
+    );
+    expect(pausedRes.status).toBe(422);
+    assertNoStoreHeaders(pausedRes);
+    expect(await pausedRes.json()).toMatchObject({ code: 'API_SENDING_PAUSED_HEALTH_GUARD' });
+
+    // Owner resumes the External API guard via authenticated RPC -> sends succeed again.
+    const resumeRes = await rpc<{ resumed: boolean; resumedAt: string | null }>(
+      'email/resumeApiGuard',
+      owner,
+      { idempotencyKey: randomUUID() },
+    );
+    expect(resumeRes.status).toBe(200);
+    expect(resumeRes.body.resumed).toBe(true);
+    expect(resumeRes.body.resumedAt).toBeTruthy();
+
+    const resumedSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'resumed@example.com', subject: 'Guard resumed', text: 'Accepted after resume.' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'guard-resumed-1' },
+    );
+    expect(resumedSend.status).toBe(202);
+  });
+
   it('enforces per-key and per-IP rate limits and cleans up api_key + api_daily_usage on org_purge', async () => {
     const k1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
     expect(k1.status).toBe(404);

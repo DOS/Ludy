@@ -14,18 +14,34 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  zEmailApiGuardEvaluateInput,
+  zEmailApiGuardResumeInput,
   zEmailFromInput,
   zEmailSenderDomainAdd,
   zEmailSenderDomainRecordCheck,
   zEmailSenderDomainRef,
   tableWrite,
+  vietnamDayBounds,
+  vietnamMonth,
   vietnamToday,
+  type EmailApiGuardEvaluateResult,
+  type EmailApiGuardResumeResult,
+  type EmailDeliverabilityHealth,
+  type EmailDmarcPolicy,
   type EmailFrom,
+  type EmailGuardPauseReason,
   type EmailSenderDomain,
   type EmailSenderDomainList,
 } from '@ludy/kernel-contract';
 import { kernelManifest, notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  EMAIL_API_GUARD_WINDOW_DAYS,
+  computeStreamDeliverabilityStatus,
+  effectiveDefaultDomainId,
+  effectiveDmarcPolicy,
+  evaluateApiGuardRates,
+} from './deliverability.ts';
 import {
   MAX_SENDER_DOMAINS_PER_ORG,
   RECHECK_MIN_SECONDS,
@@ -34,12 +50,19 @@ import {
   nextStatus,
   normalizeDomain,
   resolveFrom,
+  spfIncludeOf,
   type DomainEvaluation,
   type SenderDomainState,
   type SenderDomainStatus,
 } from './domain.ts';
 import { emailManifest } from './manifest.ts';
-import { deploymentSender } from './settings.ts';
+import {
+  apiRequiresVerifiedDomain,
+  complaintsSupported,
+  configuredMailProvider,
+  defaultMonthlySendCap,
+  deploymentSender,
+} from './settings.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -75,6 +98,7 @@ interface Row {
   id: string;
   domain: string;
   status: SenderDomainStatus;
+  is_default: boolean;
   verify_token: string;
   dkim_selector: string;
   dkim_public_key: string;
@@ -82,6 +106,7 @@ interface Row {
   spf_ok: boolean | null;
   dkim_ok: boolean | null;
   dmarc_present: boolean | null;
+  dmarc_policy: EmailDmarcPolicy | null;
   check_error: 'dns_unavailable' | null;
   held_elsewhere: boolean;
   verified_at: Date | null;
@@ -91,7 +116,7 @@ interface Row {
 }
 
 const COLUMNS = [
-  'id', 'domain', 'status', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error',
+  'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
   'held_elsewhere', 'verified_at', 'failing_since', 'checked_at', 'created_at',
 ] as const;
 
@@ -104,6 +129,8 @@ export function senderDomainView(row: Row): EmailSenderDomain {
     id: row.id,
     domain: row.domain,
     status: row.status,
+    isDefault: row.is_default,
+    dmarcPolicy: row.dmarc_policy,
     records: expectedRecords({ domain: row.domain, verifyToken: row.verify_token, dkimSelector: row.dkim_selector, dkimPublicKey: row.dkim_public_key }).map((r) => ({
       ...r,
       ok: row.checked_at === null ? null : found[r.purpose],
@@ -202,7 +229,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
   access: 'system',
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', [
-      'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
+      'status', 'is_default', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
     ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
       'org_id', 'id', 'user_id', 'kind', 'dedupe_key', 'event_id', 'subject_type', 'subject_id', 'detail', 'created_at',
@@ -211,7 +238,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
   handler: async (ctx, input): Promise<{ status: SenderDomainStatus }> => {
     const row = await ctx.trx
       .selectFrom('ludy_email.sender_domain')
-      .select(['domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'verified_at', 'failing_since', 'unavailable_since'])
+      .select(['domain', 'status', 'is_default', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'verified_at', 'failing_since', 'unavailable_since'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -223,6 +250,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
       spfOk: input.spfOk,
       dkimOk: input.dkimOk,
       dmarcPresent: input.dmarcPresent,
+      ...(input.dmarcPolicy !== undefined ? { dmarcPolicy: input.dmarcPolicy } : {}),
       unavailable: input.unavailable,
       ...(input.txtChecked !== undefined ? { txtChecked: input.txtChecked } : {}),
       ...(input.spfChecked !== undefined ? { spfChecked: input.spfChecked } : {}),
@@ -238,6 +266,9 @@ export const emailSenderDomainRecordCheck = defineCommand({
     const next = new Date(ctx.now.getTime() + step.nextCheckSeconds * 1000);
     const stoppedMarketing = previous !== 'failing' && step.status === 'failing';
     const releasedHold = previous === 'failing' && step.status === 'pending';
+    const nextIsDefault = step.status === 'verified' ? row.is_default : false;
+    const resolvedDmarcPolicy: EmailDmarcPolicy | null =
+      input.dmarcPolicy !== undefined ? input.dmarcPolicy : (input.dmarcPresent ? (row.dmarc_policy ?? 'none') : null);
     if (evaluation.unavailable) {
       // The resolver did not answer a deciding lookup: keep last flags for unanswered records (bounded by DNS_UNAVAILABLE_LIMIT_SECONDS),
       // while recording any records that did answer (such as confirmed DMARC removal during an unrelated TXT timeout).
@@ -245,10 +276,12 @@ export const emailSenderDomainRecordCheck = defineCommand({
         .updateTable('ludy_email.sender_domain')
         .set({
           status: step.status,
+          is_default: nextIsDefault,
           txt_ok: input.txtChecked === true ? evaluation.txtOk : row.txt_ok,
           spf_ok: input.spfChecked === true ? evaluation.spfOk : row.spf_ok,
           dkim_ok: input.dkimChecked === true ? evaluation.dkimOk : row.dkim_ok,
           dmarc_present: input.dmarcChecked === true ? evaluation.dmarcPresent : row.dmarc_present,
+          dmarc_policy: input.dmarcChecked === true ? resolvedDmarcPolicy : row.dmarc_policy,
           check_error: 'dns_unavailable',
           held_elsewhere: false,
           verified_at: step.status === 'pending' ? null : row.verified_at,
@@ -278,10 +311,12 @@ export const emailSenderDomainRecordCheck = defineCommand({
       .updateTable('ludy_email.sender_domain')
       .set({
         status: step.status,
+        is_default: nextIsDefault,
         txt_ok: input.txtChecked === false ? null : evaluation.txtOk,
         spf_ok: input.spfChecked === false ? null : evaluation.spfOk,
         dkim_ok: input.dkimChecked === false ? null : evaluation.dkimOk,
         dmarc_present: input.dmarcChecked === false ? null : evaluation.dmarcPresent,
+        dmarc_policy: input.dmarcChecked === false ? null : resolvedDmarcPolicy,
         check_error: null,
         held_elsewhere: step.heldElsewhere,
         verified_at: step.status === 'pending' ? null : step.status === 'verified' && previous !== 'verified' ? ctx.now : row.verified_at,
@@ -314,6 +349,450 @@ export const emailSenderDomainRecordCheck = defineCommand({
   },
 });
 
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & { actor: { type: 'user'; userId: string } } {
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
+}
+
+export const emailSenderDomainSetDefault = defineCommand({
+  name: 'email.sender_domain.set_default',
+  input: zEmailSenderDomainRef,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', ['is_default', 'updated_at'])],
+  handler: async (ctx, input): Promise<EmailSenderDomain> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới đặt tên miền gửi mặc định được');
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.sender_domain:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+    const row = (await ctx.trx
+      .selectFrom('ludy_email.sender_domain')
+      .select(COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst()) as Row | undefined;
+    if (!row) throw notFound();
+    if (row.status !== 'verified') {
+      throw new DomainError('SENDER_DOMAIN_NOT_VERIFIED', 422, 'Chỉ tên miền đã xác minh mới có thể đặt làm mặc định');
+    }
+    if (row.is_default) {
+      ctx.audit({ domain: row.domain, alreadyDefault: true });
+      return senderDomainView(row);
+    }
+    await ctx.trx
+      .updateTable('ludy_email.sender_domain')
+      .set({ is_default: false, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('is_default', '=', true)
+      .where('id', '!=', input.id)
+      .execute();
+    const updated = (await ctx.trx
+      .updateTable('ludy_email.sender_domain')
+      .set({ is_default: true, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .returning(COLUMNS)
+      .executeTakeFirstOrThrow()) as Row;
+    ctx.audit({ domain: updated.domain });
+    return senderDomainView(updated);
+  },
+});
+
+export const emailApiGuardEvaluate = defineCommand({
+  name: 'email.api_guard.evaluate',
+  input: zEmailApiGuardEvaluateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', [
+      'api_guard_paused_at',
+      'api_guard_pause_reason',
+      'api_guard_complaint_rate',
+      'api_guard_bounce_rate',
+      'updated_at',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id',
+      'id',
+      'user_id',
+      'kind',
+      'dedupe_key',
+      'event_id',
+      'subject_type',
+      'subject_id',
+      'detail',
+      'created_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailApiGuardEvaluateResult> => {
+    const msg = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message')
+      .select(['id', 'source'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!msg || msg.source !== 'email.api_v1') {
+      return { evaluated: false, paused: false, newlyPaused: false, reason: null };
+    }
+
+    const setting = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    if (setting?.api_guard_paused_at) {
+      return {
+        evaluated: true,
+        paused: true,
+        newlyPaused: false,
+        reason: (setting.api_guard_pause_reason ?? null) as EmailGuardPauseReason | null,
+      };
+    }
+
+    const sevenDaysAgo = new Date(ctx.now.getTime() - EMAIL_API_GUARD_WINDOW_DAYS * 86_400_000);
+    const resumedAt = setting?.api_guard_resumed_at ?? null;
+    const windowStart = resumedAt && resumedAt.getTime() > sevenDaysAgo.getTime() ? resumedAt : sevenDaysAgo;
+
+    const { rows: evRows } = await sql<{ complaints: string; hard_bounces: string }>`
+      SELECT
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' THEN e.message_id END)::text AS complaints,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' THEN e.message_id END)::text AS hard_bounces
+        FROM ludy_kernel.mail_event e
+        JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.api_v1'
+         AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
+         AND e.occurred_at >= ${windowStart}
+         AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
+
+    const complained = Number(evRows[0]?.complaints ?? '0');
+    const hardBounced = Number(evRows[0]?.hard_bounces ?? '0');
+    if (complained === 0 && hardBounced === 0) {
+      return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+
+    const { rows: sentRows } = await sql<{ sent_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS sent_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.api_v1'
+         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+         AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
+
+    const sent = Number(sentRows[0]?.sent_cnt ?? '0');
+    const evaluation = evaluateApiGuardRates({ sent, hardBounced, complained });
+    if (!evaluation.breached || !evaluation.pauseReason) {
+      return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+
+    // Re-check under row lock so a concurrent pause or human resume cannot race with this breach decision.
+    const lockedSetting = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (lockedSetting?.api_guard_paused_at) {
+      return {
+        evaluated: true,
+        paused: true,
+        newlyPaused: false,
+        reason: (lockedSetting.api_guard_pause_reason ?? null) as EmailGuardPauseReason | null,
+      };
+    }
+    if ((lockedSetting?.api_guard_resumed_at?.getTime() ?? null) !== (resumedAt?.getTime() ?? null)) {
+      return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+
+    const complaintRateFixed = Math.min(1, Math.max(0, Number(evaluation.complaintRate.toFixed(5))));
+    const bounceRateFixed = Math.min(1, Math.max(0, Number(evaluation.hardBounceRate.toFixed(5))));
+    const { rows: pauseRows } = await sql<{ paused: boolean }>`
+      SELECT ludy_email.api_guard_pause(
+        ${ctx.now.toISOString()}::timestamptz,
+        ${evaluation.pauseReason},
+        ${String(complaintRateFixed)}::numeric,
+        ${String(bounceRateFixed)}::numeric
+      ) AS paused`.execute(ctx.trx);
+    const newlyPaused = pauseRows[0]?.paused === true;
+
+    if (newlyPaused) {
+      const users = await ownersAndAdmins(ctx);
+      if (users.length > 0) {
+        const hourBucket = ctx.now.toISOString().slice(0, 13);
+        await notifyMembers(ctx, {
+          kind: 'email.api_guard_paused',
+          users,
+          key: `email_api_guard_paused:${ctx.orgId}:${hourBucket}`,
+          required: true,
+          detail: {
+            reason: evaluation.pauseReason,
+            complaintRate: String(complaintRateFixed),
+            hardBounceRate: String(bounceRateFixed),
+            sent: String(sent),
+          },
+        });
+      }
+      ctx.audit({
+        event: 'api_guard_paused',
+        pauseReason: evaluation.pauseReason,
+        complaintRate: complaintRateFixed,
+        hardBounceRate: bounceRateFixed,
+        sent,
+        triggerKind: input.kind,
+      });
+    }
+
+    return { evaluated: true, paused: true, newlyPaused, reason: evaluation.pauseReason };
+  },
+});
+
+export const emailApiGuardResume = defineCommand({
+  name: 'email.api_guard.resume',
+  input: zEmailApiGuardResumeInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', [
+      'api_guard_paused_at',
+      'api_guard_pause_reason',
+      'api_guard_resumed_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx): Promise<EmailApiGuardResumeResult> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới mở lại gửi API được');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['api_guard_paused_at'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    if (!existing?.api_guard_paused_at) {
+      throw new DomainError('API_GUARD_NOT_PAUSED', 409, 'Luồng gửi API hiện không bị tạm dừng bởi cơ chế bảo vệ');
+    }
+    const { rows } = await sql<{ resumed: boolean }>`
+      SELECT ludy_email.api_guard_resume(${ctx.now.toISOString()}::timestamptz) AS resumed`.execute(ctx.trx);
+    if (rows[0]?.resumed !== true) {
+      throw new DomainError('API_GUARD_NOT_PAUSED', 409, 'Luồng gửi API hiện không bị tạm dừng bởi cơ chế bảo vệ');
+    }
+    const resumedAt = ctx.now.toISOString();
+    ctx.audit({ event: 'api_guard_resumed', resumedAt });
+    return { resumed: true, resumedAt };
+  },
+});
+
+export const emailDeliverabilityHealth = defineQuery({
+  name: 'email.deliverability.health',
+  input: z.strictObject({}),
+  access: MANAGERS,
+  handler: async (ctx): Promise<EmailDeliverabilityHealth> => {
+    const now = new Date();
+    const sevenDaysAgo = new Date(now.getTime() - EMAIL_API_GUARD_WINDOW_DAYS * 86_400_000);
+    const setting = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select([
+        'warmup_daily_cap',
+        'max_daily_cap',
+        'monthly_send_cap',
+        'api_daily_send_cap',
+        'guard_paused_at',
+        'guard_pause_reason',
+        'guard_resumed_at',
+        'api_guard_paused_at',
+        'api_guard_pause_reason',
+        'api_guard_resumed_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+
+    const mktResumedAt = setting?.guard_resumed_at ?? null;
+    const mktWindowStart = mktResumedAt && mktResumedAt.getTime() > sevenDaysAgo.getTime() ? mktResumedAt : sevenDaysAgo;
+    const apiResumedAt = setting?.api_guard_resumed_at ?? null;
+    const apiWindowStart = apiResumedAt && apiResumedAt.getTime() > sevenDaysAgo.getTime() ? apiResumedAt : sevenDaysAgo;
+
+    const { rows: mktSentRows } = await sql<{ sent_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS sent_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+         AND COALESCE(m.sent_at, m.created_at) >= ${mktWindowStart}`.execute(ctx.trx);
+
+    const { rows: mktEvRows } = await sql<{
+      delivered: string;
+      hard_bounces: string;
+      soft_bounces: string;
+      complaints: string;
+    }>`
+      SELECT
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'delivered' THEN e.message_id END)::text AS delivered,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' THEN e.message_id END)::text AS hard_bounces,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_soft' THEN e.message_id END)::text AS soft_bounces,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' THEN e.message_id END)::text AS complaints
+        FROM ludy_kernel.mail_event e
+        JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND COALESCE(m.sent_at, m.created_at) >= ${mktWindowStart}
+         AND e.occurred_at >= ${mktWindowStart}
+         AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft', 'complaint')`.execute(ctx.trx);
+
+    const { rows: apiSentRows } = await sql<{ sent_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS sent_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.api_v1'
+         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+         AND COALESCE(m.sent_at, m.created_at) >= ${apiWindowStart}`.execute(ctx.trx);
+
+    const { rows: apiEvRows } = await sql<{
+      delivered: string;
+      hard_bounces: string;
+      soft_bounces: string;
+      complaints: string;
+    }>`
+      SELECT
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'delivered' THEN e.message_id END)::text AS delivered,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' THEN e.message_id END)::text AS hard_bounces,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_soft' THEN e.message_id END)::text AS soft_bounces,
+        pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' THEN e.message_id END)::text AS complaints
+        FROM ludy_kernel.mail_event e
+        JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.api_v1'
+         AND COALESCE(m.sent_at, m.created_at) >= ${apiWindowStart}
+         AND e.occurred_at >= ${apiWindowStart}
+         AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft', 'complaint')`.execute(ctx.trx);
+
+    const { start: todayStart, end: todayEnd } = vietnamDayBounds(vietnamToday(now));
+    const { rows: mktTodayRows } = await sql<{ today_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS today_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+         AND m.created_at >= ${todayStart}
+         AND m.created_at < ${todayEnd}`.execute(ctx.trx);
+
+    const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
+    const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
+    const { rows: mktMonthRows } = await sql<{ month_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS month_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+         AND m.created_at >= ${monthStart}
+         AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
+
+    const { rows: apiTodayRows } = await sql<{ cnt: number }>`
+      SELECT ludy_email.api_daily_usage_today() AS cnt`.execute(ctx.trx);
+
+    const domainRows = await domainsOf(ctx);
+    const defaultId = effectiveDefaultDomainId(
+      domainRows.map((d) => ({
+        id: d.id,
+        domain: d.domain,
+        status: d.status,
+        isDefault: d.is_default,
+        verifiedAt: d.verified_at,
+        createdAt: d.created_at,
+      })),
+    );
+
+    const mktSent = Number(mktSentRows[0]?.sent_cnt ?? '0');
+    const mktDelivered = Number(mktEvRows[0]?.delivered ?? '0');
+    const mktHardBounced = Number(mktEvRows[0]?.hard_bounces ?? '0');
+    const mktSoftBounced = Number(mktEvRows[0]?.soft_bounces ?? '0');
+    const mktComplained = Number(mktEvRows[0]?.complaints ?? '0');
+    const mktRates = evaluateApiGuardRates({ sent: mktSent, hardBounced: mktHardBounced, complained: mktComplained });
+    const mktPausedAt = iso(setting?.guard_paused_at ?? null);
+
+    const apiSent = Number(apiSentRows[0]?.sent_cnt ?? '0');
+    const apiDelivered = Number(apiEvRows[0]?.delivered ?? '0');
+    const apiHardBounced = Number(apiEvRows[0]?.hard_bounces ?? '0');
+    const apiSoftBounced = Number(apiEvRows[0]?.soft_bounces ?? '0');
+    const apiComplained = Number(apiEvRows[0]?.complaints ?? '0');
+    const apiRates = evaluateApiGuardRates({ sent: apiSent, hardBounced: apiHardBounced, complained: apiComplained });
+    const apiPausedAt = iso(setting?.api_guard_paused_at ?? null);
+
+    return {
+      marketing: {
+        status: computeStreamDeliverabilityStatus({
+          pausedAt: mktPausedAt,
+          complaintRate: mktRates.complaintRate,
+          hardBounceRate: mktRates.hardBounceRate,
+        }),
+        windowStart: mktWindowStart.toISOString(),
+        sent: mktSent,
+        delivered: mktDelivered,
+        hardBounced: mktHardBounced,
+        softBounced: mktSoftBounced,
+        complained: mktComplained,
+        hardBounceRate: mktRates.hardBounceRate,
+        complaintRate: mktRates.complaintRate,
+        pausedAt: mktPausedAt,
+        pauseReason: (setting?.guard_pause_reason ?? null) as EmailGuardPauseReason | null,
+        resumedAt: iso(mktResumedAt),
+      },
+      apiV1: {
+        status: computeStreamDeliverabilityStatus({
+          pausedAt: apiPausedAt,
+          complaintRate: apiRates.complaintRate,
+          hardBounceRate: apiRates.hardBounceRate,
+        }),
+        windowStart: apiWindowStart.toISOString(),
+        sent: apiSent,
+        delivered: apiDelivered,
+        hardBounced: apiHardBounced,
+        softBounced: apiSoftBounced,
+        complained: apiComplained,
+        hardBounceRate: apiRates.hardBounceRate,
+        complaintRate: apiRates.complaintRate,
+        pausedAt: apiPausedAt,
+        pauseReason: (setting?.api_guard_pause_reason ?? null) as EmailGuardPauseReason | null,
+        resumedAt: iso(apiResumedAt),
+      },
+      quotas: {
+        warmupDailyCap: setting?.warmup_daily_cap ?? 50,
+        maxDailyCap: setting?.max_daily_cap ?? 1000,
+        marketingSentToday: Number(mktTodayRows[0]?.today_cnt ?? '0'),
+        marketingSentMonth: Number(mktMonthRows[0]?.month_cnt ?? '0'),
+        monthlySendCap: setting?.monthly_send_cap ?? defaultMonthlySendCap(),
+        apiDailyCap: setting?.api_daily_send_cap ?? 1000,
+        apiSentToday: Number(apiTodayRows[0]?.cnt ?? 0),
+      },
+      provider: {
+        mailProvider: configuredMailProvider(),
+        complaintsSupported: complaintsSupported(),
+        requireVerifiedDomain: apiRequiresVerifiedDomain(),
+        spfInclude: spfIncludeOf(),
+      },
+      domains: domainRows.map((d) => ({
+        id: d.id,
+        domain: d.domain,
+        status: d.status,
+        isDefault: d.is_default,
+        effectiveDefault: defaultId !== null && d.id === defaultId,
+        spfOk: d.spf_ok,
+        dkimOk: d.dkim_ok,
+        dmarcPresent: d.dmarc_present,
+        dmarcPolicy: effectiveDmarcPolicy(d.dmarc_present, d.dmarc_policy),
+      })),
+    };
+  },
+});
+
 export const emailSenderDomainList = defineQuery({
   name: 'email.sender_domain.list',
   input: z.strictObject({}),
@@ -333,7 +812,14 @@ export const emailSenderFrom = defineQuery({
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     const fallback = deploymentSender();
     const rows = await domainsOf(ctx);
-    const domains: SenderDomainState[] = rows.map((r) => ({ domain: r.domain, status: r.status, spfOk: r.spf_ok, dkimOk: r.dkim_ok, dmarcPresent: r.dmarc_present }));
+    const domains: SenderDomainState[] = rows.map((r) => ({
+      domain: r.domain,
+      status: r.status,
+      isDefault: r.is_default,
+      spfOk: r.spf_ok,
+      dkimOk: r.dkim_ok,
+      dmarcPresent: r.dmarc_present,
+    }));
     if (input.stream !== 'marketing' && !domains.some((d) => d.status === 'verified') && !fallback) {
       throw new DomainError('MAIL_NOT_CONFIGURED', 503, 'Máy chủ này chưa cấu hình địa chỉ gửi thư');
     }
@@ -351,5 +837,13 @@ export const emailSenderFrom = defineQuery({
   },
 });
 
-export const senderCommands = [emailSenderDomainAdd, emailSenderDomainCheck, emailSenderDomainRemove, emailSenderDomainRecordCheck];
-export const senderQueries = [emailSenderDomainList, emailSenderFrom];
+export const senderCommands = [
+  emailSenderDomainAdd,
+  emailSenderDomainCheck,
+  emailSenderDomainRemove,
+  emailSenderDomainSetDefault,
+  emailSenderDomainRecordCheck,
+  emailApiGuardEvaluate,
+  emailApiGuardResume,
+];
+export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailDeliverabilityHealth];

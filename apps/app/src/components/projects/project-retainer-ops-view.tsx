@@ -53,6 +53,7 @@ import { formatPercentDisplay, formatProfitabilityMoney } from '../../lib/projec
 import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectCashInflowsPanel } from './project-cash-inflows-panel.tsx';
 
 interface ProjectRetainerOpsViewProps {
   slug: string;
@@ -246,6 +247,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.monthEndConsole.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.cashForecast.upcomingInflows.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.projects.list.key() }),
     ]);
   };
@@ -1316,6 +1318,8 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
           )}
         </>
       ) : null}
+
+      <ProjectCashInflowsPanel slug={slug} />
 
       {/* Lazy-Mounted Dry-Run Confirmation Dialog */}
       {dialogState && dialogDryRun && (

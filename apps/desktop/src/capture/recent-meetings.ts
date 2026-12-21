@@ -8,15 +8,33 @@ import type { FileIO, SecretBox } from '../token-store.ts';
 
 export const MAX_RECENT_MEETINGS = 5;
 export const RECENT_MEETING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 export const MAX_RECENT_TITLE_CHARS = 160;
 export const MAX_RECENT_ACCOUNTS = 20;
 export const RECENT_STATUS_POLL_MS = 15_000;
 export const RECENT_STATUS_MAX_AUTO_POLLS = 20;
 export const RECENT_STATUS_CONCURRENCY = 2;
 export const RECENT_TERMINAL_RECHECK_MS = 5 * 60 * 1000;
+const MIN_POLL_INTERVAL_MS = 1_000;
+const MAX_POLL_INTERVAL_MS = 60 * 60 * 1000;
+const MIN_MAX_AUTO_POLLS = 1;
+const MAX_MAX_AUTO_POLLS = 1_000;
+const MIN_TERMINAL_RECHECK_MS = 1_000;
+const MAX_TERMINAL_RECHECK_MS = 24 * 60 * 60 * 1000;
+const MIN_CONCURRENCY = 1;
+const MAX_CONCURRENCY = 5;
+const MAX_DISK_ACCOUNTS_SCAN = 100;
+const MAX_NORMALIZE_ITEMS_SCAN = 100;
+const MAX_RAW_TEXT_SCAN = 16_384;
+const MAX_LOG_CHARS = 512;
+const MAX_TOKEN_ID_CHARS = 128;
+const MAX_ACCOUNT_KEY_CHARS = 512;
 const MAX_LENGTH_SECONDS = 24 * 3600;
 const DEFAULT_MEETING_TITLE = 'Cuộc họp';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WHITESPACE_CHAR_RE = /^[\s\u0085]$/u;
+const FORMAT_CHAR_RE = /^\p{Cf}$/u;
+const COMBINING_MARK_RE = /^\p{M}$/u;
 const VERSION = 1;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -66,51 +84,299 @@ export function isTerminalRecentStatus(status: RecentMeetingStatus): boolean {
   return status === 'completed' || status === 'error';
 }
 
+function isInvisibleFillerCode(code: number): boolean {
+  return (
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0
+  );
+}
+
+function hasUnsafeChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code === 0x2028 || code === 0x2029 || isInvisibleFillerCode(code)) return true;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const cp = value.slice(i, i + 2);
+      const codePoint = value.codePointAt(i) ?? 0;
+      if ((codePoint >= 0xe0000 && codePoint <= 0xe007f) || FORMAT_CHAR_RE.test(cp)) return true;
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+    if (FORMAT_CHAR_RE.test(value.charAt(i))) return true;
+  }
+  return false;
+}
+
+function truncateUtf16Safe(value: string, maxChars: number): string {
+  if (maxChars <= 0 || value.length === 0) return '';
+  if (value.length <= maxChars) return value;
+  let end = maxChars;
+  // Never split a UTF-16 surrogate pair at the boundary.
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  // Back off trailing combining marks so truncation never orphans diacritics.
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    let step = 1;
+    if (code >= 0xdc00 && code <= 0xdfff && end >= 2) {
+      const prev = value.charCodeAt(end - 2);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        step = 2;
+      }
+    }
+    const cp = value.slice(end - step, end);
+    if (!COMBINING_MARK_RE.test(cp)) break;
+    end -= step;
+  }
+  return value.slice(0, end).trimEnd();
+}
+
+function cleanSingleLineText(raw: string, maxChars: number): string {
+  if (maxChars <= 0 || raw.length === 0) return '';
+  const rawScanLimit = Math.min(raw.length, MAX_RAW_TEXT_SCAN);
+  const maxCollected = maxChars * 4 + 4;
+  let out = '';
+  let collected = 0;
+  let pendingSpace = false;
+  let i = 0;
+
+  while (i < rawScanLimit && collected < maxCollected) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x9f) {
+      i += 1;
+      if (code === 0x20 || (code >= 0x09 && code <= 0x0d) || code === 0x85) {
+        if (collected > 0) pendingSpace = true;
+        continue;
+      }
+      if (code < 0x20 || code >= 0x7f) {
+        continue;
+      }
+      if (pendingSpace) {
+        out += ' ';
+        collected += 1;
+        pendingSpace = false;
+        if (collected >= maxCollected) break;
+      }
+      out += String.fromCharCode(code);
+      collected += 1;
+      continue;
+    }
+
+    if (isInvisibleFillerCode(code)) {
+      i += 1;
+      continue;
+    }
+
+    let cp: string;
+    let codePoint: number;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = raw.slice(i, i + 2);
+          codePoint = raw.codePointAt(i) ?? 0;
+          i += 2;
+        } else {
+          i += 1;
+          continue;
+        }
+      } else {
+        i += 1;
+        continue;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      i += 1;
+      continue;
+    } else {
+      cp = raw.charAt(i);
+      codePoint = code;
+      i += 1;
+    }
+
+    // Strip \p{Cf} and Unicode Tags before whitespace so U+FEFF is removed instead of becoming a space.
+    if ((codePoint >= 0xe0000 && codePoint <= 0xe007f) || FORMAT_CHAR_RE.test(cp)) {
+      continue;
+    }
+    if (WHITESPACE_CHAR_RE.test(cp)) {
+      if (collected > 0) pendingSpace = true;
+      continue;
+    }
+
+    if (pendingSpace) {
+      out += ' ';
+      collected += 1;
+      pendingSpace = false;
+      if (collected >= maxCollected) break;
+    }
+    out += cp;
+    collected += cp.length;
+  }
+
+  return truncateUtf16Safe(out.normalize('NFC').trim(), maxChars);
+}
+
+function readOwnProp(obj: Record<string, unknown>, key: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.hasOwn(obj, key)) return { ok: true, value: undefined };
+    return { ok: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isValidNowMs(nowMs: unknown): nowMs is number {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0;
+}
+
+function isValidStoreAccountKey(key: unknown): key is string {
+  return (
+    typeof key === 'string' &&
+    key.length > 0 &&
+    key.length <= MAX_ACCOUNT_KEY_CHARS &&
+    !FORBIDDEN_KEYS.has(key) &&
+    !hasUnsafeChars(key)
+  );
+}
+
+function validateKeySegment(value: unknown, allowEmpty: boolean): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length > MAX_ACCOUNT_KEY_CHARS || hasUnsafeChars(value) || value.includes('|')) return null;
+  const trimmed = value.trim();
+  if (!allowEmpty && trimmed.length === 0) return null;
+  return trimmed;
+}
+
+function sanitizeTokenId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (raw.length > MAX_RAW_TEXT_SCAN || hasUnsafeChars(raw)) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_TOKEN_ID_CHARS ? trimmed : undefined;
+}
+
+function formatErrorMessage(error: unknown): string {
+  let raw = '';
+  if (error instanceof Error) {
+    try {
+      raw = typeof error.message === 'string' ? error.message : '';
+    } catch {
+      raw = '';
+    }
+  } else if (typeof error === 'string') {
+    raw = error;
+  } else {
+    try {
+      raw = String(error);
+    } catch {
+      raw = '';
+    }
+  }
+  const cleaned = cleanSingleLineText(raw, MAX_LOG_CHARS);
+  return cleaned.length > 0 ? cleaned : 'unknown error';
+}
+
+function clampFinitePositiveInt(raw: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.floor(raw)));
+}
+
 export function recentMeetingsKeyFor(identity: {
   ludyUrl: string;
   apiUrl?: string | undefined;
   orgId?: string | null | undefined;
   userId?: string | null | undefined;
 }): string | null {
-  if (typeof identity.orgId !== 'string' || identity.orgId.length === 0) return null;
-  const apiUrl = identity.apiUrl ?? identity.ludyUrl;
-  const key = `${identity.ludyUrl}|${apiUrl}|${identity.orgId}|${identity.userId ?? ''}`;
-  return FORBIDDEN_KEYS.has(key) ? null : key;
+  if (identity === null || typeof identity !== 'object') return null;
+  let rawLudyUrl: unknown;
+  let rawApiUrl: unknown;
+  let rawOrgId: unknown;
+  let rawUserId: unknown;
+  try {
+    rawLudyUrl = identity.ludyUrl;
+    rawApiUrl = identity.apiUrl;
+    rawOrgId = identity.orgId;
+    rawUserId = identity.userId;
+  } catch {
+    return null;
+  }
+  const ludyUrl = validateKeySegment(rawLudyUrl, false);
+  if (ludyUrl === null) return null;
+  const apiUrl = rawApiUrl === undefined ? ludyUrl : validateKeySegment(rawApiUrl, false);
+  if (apiUrl === null) return null;
+  const orgId = validateKeySegment(rawOrgId, false);
+  if (orgId === null) return null;
+  const userId = rawUserId === undefined || rawUserId === null ? '' : validateKeySegment(rawUserId, true);
+  if (userId === null) return null;
+  const key = `${ludyUrl}|${apiUrl}|${orgId}|${userId}`;
+  return isValidStoreAccountKey(key) ? key : null;
 }
 
 function stripControlChars(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += raw[i];
-  }
-  return out.replace(/\s+/g, ' ').trim();
+  return cleanSingleLineText(raw, MAX_RECENT_TITLE_CHARS);
 }
 
 export function sanitizeRecentMeetingItem(raw: unknown, nowMs: number): RecentMeetingItem | null {
+  if (!isValidNowMs(nowMs)) return null;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.meetingId !== 'string') return null;
-  const meetingId = obj.meetingId.trim().toLowerCase();
+
+  const meetingIdProp = readOwnProp(obj, 'meetingId');
+  if (
+    !meetingIdProp.ok ||
+    typeof meetingIdProp.value !== 'string' ||
+    meetingIdProp.value.length > MAX_RAW_TEXT_SCAN ||
+    hasUnsafeChars(meetingIdProp.value)
+  ) {
+    return null;
+  }
+  const meetingId = meetingIdProp.value.trim().toLowerCase();
   if (!UUID_RE.test(meetingId)) return null;
 
-  const recordedAtMs = typeof obj.recordedAtMs === 'number' && Number.isFinite(obj.recordedAtMs) ? Math.floor(obj.recordedAtMs) : NaN;
+  const recordedAtProp = readOwnProp(obj, 'recordedAtMs');
+  if (!recordedAtProp.ok) return null;
+  const recordedAtMs =
+    typeof recordedAtProp.value === 'number' && Number.isFinite(recordedAtProp.value)
+      ? Math.floor(recordedAtProp.value)
+      : NaN;
   if (!Number.isFinite(recordedAtMs) || recordedAtMs <= 0) return null;
   if (nowMs - recordedAtMs > RECENT_MEETING_MAX_AGE_MS) return null;
+  if (recordedAtMs > nowMs + MAX_FUTURE_SKEW_MS) return null;
 
-  const rawLength = typeof obj.lengthSeconds === 'number' && Number.isFinite(obj.lengthSeconds) ? Math.round(obj.lengthSeconds) : 0;
+  const lengthProp = readOwnProp(obj, 'lengthSeconds');
+  if (!lengthProp.ok) return null;
+  const rawLength =
+    typeof lengthProp.value === 'number' && Number.isFinite(lengthProp.value)
+      ? Math.round(lengthProp.value)
+      : 0;
   const lengthSeconds = Math.min(MAX_LENGTH_SECONDS, Math.max(0, rawLength));
 
-  const cleanedTitle = typeof obj.title === 'string' ? stripControlChars(obj.title) : '';
-  const title = cleanedTitle.length > 0 ? cleanedTitle.slice(0, MAX_RECENT_TITLE_CHARS) : DEFAULT_MEETING_TITLE;
+  const titleProp = readOwnProp(obj, 'title');
+  if (!titleProp.ok) return null;
+  const cleanedTitle = typeof titleProp.value === 'string' ? stripControlChars(titleProp.value) : '';
+  const title = cleanedTitle.length > 0 ? cleanedTitle : DEFAULT_MEETING_TITLE;
 
+  const statusProp = readOwnProp(obj, 'status');
+  if (!statusProp.ok) return null;
   const status: RecentMeetingStatus =
-    typeof obj.status === 'string' && VALID_RECENT_STATUSES.has(obj.status)
-      ? (obj.status as RecentMeetingStatus)
+    typeof statusProp.value === 'string' && VALID_RECENT_STATUSES.has(statusProp.value)
+      ? (statusProp.value as RecentMeetingStatus)
       : 'uploaded';
 
-  const rawTokenId = typeof obj.tokenId === 'string' ? obj.tokenId.trim() : '';
-  const tokenId = rawTokenId.length > 0 && rawTokenId.length <= 128 ? rawTokenId : undefined;
+  const tokenIdProp = readOwnProp(obj, 'tokenId');
+  if (!tokenIdProp.ok) return null;
+  const tokenId = sanitizeTokenId(tokenIdProp.value);
 
   return {
     meetingId,
@@ -123,9 +389,17 @@ export function sanitizeRecentMeetingItem(raw: unknown, nowMs: number): RecentMe
 }
 
 function normalizeAccountList(rawItems: unknown, nowMs: number): RecentMeetingItem[] {
-  if (!Array.isArray(rawItems)) return [];
+  if (!Array.isArray(rawItems) || !isValidNowMs(nowMs)) return [];
   const byId = new Map<string, RecentMeetingItem>();
-  for (const entry of rawItems) {
+  const scanLimit = Math.min(rawItems.length, MAX_NORMALIZE_ITEMS_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(rawItems, i)) continue;
+      entry = rawItems[i];
+    } catch {
+      continue;
+    }
     const item = sanitizeRecentMeetingItem(entry, nowMs);
     if (!item) continue;
     const existing = byId.get(item.meetingId);
@@ -155,6 +429,22 @@ export function createRecentMeetingsStore(options: {
   let loadedFromDisk = false;
   let queue: Promise<void> = Promise.resolve();
 
+  const safeNow = (): number => {
+    try {
+      return now();
+    } catch {
+      return NaN;
+    }
+  };
+
+  const isBoxAvailable = (): boolean => {
+    try {
+      return Boolean(box.isAvailable());
+    } catch {
+      return false;
+    }
+  };
+
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = queue.then(fn, fn);
     queue = run.then(
@@ -165,6 +455,7 @@ export function createRecentMeetingsStore(options: {
   };
 
   const pruneAll = (nowMs: number): void => {
+    if (!isValidNowMs(nowMs)) return;
     const entries: Array<{ key: string; items: RecentMeetingItem[]; newestMs: number }> = [];
     for (const [key, list] of memory.entries()) {
       const cleaned = normalizeAccountList(list, nowMs);
@@ -184,11 +475,12 @@ export function createRecentMeetingsStore(options: {
   };
 
   const ensureLoaded = async (nowMs: number): Promise<void> => {
+    if (!isValidNowMs(nowMs)) return;
     if (loadedFromDisk) {
       pruneAll(nowMs);
       return;
     }
-    if (!box.isAvailable()) {
+    if (!isBoxAvailable()) {
       pruneAll(nowMs);
       return;
     }
@@ -204,16 +496,35 @@ export function createRecentMeetingsStore(options: {
     loadedFromDisk = true;
     try {
       if (blob !== null && blob.byteLength > 0) {
-        const parsed = JSON.parse(box.decrypt(blob)) as unknown;
-        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const env = parsed as Partial<PersistedEnvelope>;
-          if (env.v === VERSION && env.accounts !== null && typeof env.accounts === 'object' && !Array.isArray(env.accounts)) {
-            for (const [key, value] of Object.entries(env.accounts)) {
-              if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
-              const diskItems = normalizeAccountList(value, nowMs);
-              const existingItems = memory.get(key) ?? [];
-              const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
-              if (merged.length > 0) memory.set(key, merged);
+        const decrypted: unknown = box.decrypt(blob);
+        if (typeof decrypted === 'string' && decrypted.length > 0) {
+          const parsed: unknown = JSON.parse(decrypted);
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const envObj = parsed as Record<string, unknown>;
+            const versionProp = readOwnProp(envObj, 'v');
+            const accountsProp = readOwnProp(envObj, 'accounts');
+            if (
+              versionProp.ok &&
+              versionProp.value === VERSION &&
+              accountsProp.ok &&
+              accountsProp.value !== null &&
+              typeof accountsProp.value === 'object' &&
+              !Array.isArray(accountsProp.value)
+            ) {
+              const accountsObj = accountsProp.value as Record<string, unknown>;
+              let scannedAccounts = 0;
+              for (const key in accountsObj) {
+                if (!Object.hasOwn(accountsObj, key)) continue;
+                if (scannedAccounts >= MAX_DISK_ACCOUNTS_SCAN) break;
+                scannedAccounts += 1;
+                if (!isValidStoreAccountKey(key)) continue;
+                const valueProp = readOwnProp(accountsObj, key);
+                if (!valueProp.ok) continue;
+                const diskItems = normalizeAccountList(valueProp.value, nowMs);
+                const existingItems = memory.get(key) ?? [];
+                const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
+                if (merged.length > 0) memory.set(key, merged);
+              }
             }
           }
         }
@@ -229,11 +540,11 @@ export function createRecentMeetingsStore(options: {
   };
 
   const persist = async (): Promise<void> => {
-    // Never write plaintext meeting titles to disk when OS encryption is unavailable.
-    if (!box.isAvailable()) return;
+    // Never write plaintext titles or overwrite unread disk history before ensureLoaded succeeds.
+    if (!loadedFromDisk || !isBoxAvailable()) return;
     const accounts = Object.create(null) as Record<string, RecentMeetingItem[]>;
     for (const [key, list] of memory.entries()) {
-      if (list.length > 0 && !FORBIDDEN_KEYS.has(key)) accounts[key] = list;
+      if (list.length > 0 && isValidStoreAccountKey(key)) accounts[key] = list;
     }
     if (Object.keys(accounts).length === 0) {
       await io.remove(file).catch(() => undefined);
@@ -247,18 +558,21 @@ export function createRecentMeetingsStore(options: {
   return {
     list(accountKey: string): Promise<RecentMeetingItem[]> {
       return enqueue(async () => {
-        if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) return [];
-        await ensureLoaded(now());
+        if (!isValidStoreAccountKey(accountKey)) return [];
+        const nowMs = safeNow();
+        if (!isValidNowMs(nowMs)) return [];
+        await ensureLoaded(nowMs);
         return (memory.get(accountKey) ?? []).map((item) => ({ ...item }));
       });
     },
 
     record(accountKey: string, item: RecentMeetingRecordInput): Promise<RecentMeetingItem[]> {
       return enqueue(async () => {
-        if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) return [];
-        const nowMs = now();
+        if (!isValidStoreAccountKey(accountKey)) return [];
+        const nowMs = safeNow();
+        if (!isValidNowMs(nowMs)) return [];
         await ensureLoaded(nowMs);
-        const sanitized = sanitizeRecentMeetingItem({ ...item, status: item.status ?? 'uploaded' }, nowMs);
+        const sanitized = sanitizeRecentMeetingItem(item, nowMs);
         if (!sanitized) {
           return (memory.get(accountKey) ?? []).map((entry) => ({ ...entry }));
         }
@@ -279,17 +593,16 @@ export function createRecentMeetingsStore(options: {
       lengthSeconds?: number | null | undefined,
     ): Promise<{ changed: boolean; items: RecentMeetingItem[] }> {
       return enqueue(async () => {
-        if (
-          typeof accountKey !== 'string' ||
-          accountKey.length === 0 ||
-          FORBIDDEN_KEYS.has(accountKey) ||
-          !VALID_RECENT_STATUSES.has(status)
-        ) {
+        if (!isValidStoreAccountKey(accountKey) || !VALID_RECENT_STATUSES.has(status)) {
           return { changed: false, items: [] };
         }
-        const id = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
+        if (typeof meetingId !== 'string' || meetingId.length > MAX_RAW_TEXT_SCAN || hasUnsafeChars(meetingId)) {
+          return { changed: false, items: [] };
+        }
+        const id = meetingId.trim().toLowerCase();
         if (!UUID_RE.test(id)) return { changed: false, items: [] };
-        const nowMs = now();
+        const nowMs = safeNow();
+        if (!isValidNowMs(nowMs)) return { changed: false, items: [] };
         await ensureLoaded(nowMs);
         const existing = memory.get(accountKey) ?? [];
         let changed = false;
@@ -313,12 +626,16 @@ export function createRecentMeetingsStore(options: {
 
     remove(accountKey: string, meetingId: string): Promise<{ removed: boolean; items: RecentMeetingItem[] }> {
       return enqueue(async () => {
-        if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) {
+        if (!isValidStoreAccountKey(accountKey)) {
           return { removed: false, items: [] };
         }
-        const id = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
-        if (!UUID_RE.test(id)) return { removed: false, items: (memory.get(accountKey) ?? []).map((entry) => ({ ...entry })) };
-        const nowMs = now();
+        const nowMs = safeNow();
+        if (!isValidNowMs(nowMs)) return { removed: false, items: [] };
+        if (typeof meetingId !== 'string' || meetingId.length > MAX_RAW_TEXT_SCAN || hasUnsafeChars(meetingId)) {
+          return { removed: false, items: [] };
+        }
+        const id = meetingId.trim().toLowerCase();
+        if (!UUID_RE.test(id)) return { removed: false, items: [] };
         await ensureLoaded(nowMs);
         const existing = memory.get(accountKey) ?? [];
         const next = existing.filter((entry) => entry.meetingId !== id);
@@ -334,8 +651,9 @@ export function createRecentMeetingsStore(options: {
 
     clearAccount(accountKey: string): Promise<void> {
       return enqueue(async () => {
-        if (typeof accountKey !== 'string' || accountKey.length === 0 || FORBIDDEN_KEYS.has(accountKey)) return;
-        await ensureLoaded(now());
+        if (!isValidStoreAccountKey(accountKey)) return;
+        const nowMs = safeNow();
+        if (isValidNowMs(nowMs)) await ensureLoaded(nowMs);
         if (!memory.has(accountKey)) return;
         memory.delete(accountKey);
         await persist().catch(() => undefined);
@@ -350,7 +668,7 @@ export async function applyRecentMeetingServerStatus(
   meetingId: string,
   result: DesktopMeetingStatusResult,
 ): Promise<{ changed: boolean; unauthorized: boolean; items: RecentMeetingItem[] | null }> {
-  if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) {
+  if (!isValidStoreAccountKey(accountKey)) {
     return { changed: false, unauthorized: false, items: null };
   }
   if (result.state === 'found') {
@@ -407,14 +725,35 @@ export interface RecentMeetingsRefresher {
 }
 
 function canQueryStatusWithSession(item: RecentMeetingItem, sess: RecentMeetingsRefreshSession): boolean {
-  return typeof sess.tokenId === 'string' && sess.tokenId.length > 0 && item.tokenId === sess.tokenId;
+  const sessTokenId = sanitizeTokenId(sess.tokenId);
+  return sessTokenId !== undefined && item.tokenId === sessTokenId;
 }
 
 export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps): RecentMeetingsRefresher {
-  const pollIntervalMs = deps.pollIntervalMs ?? RECENT_STATUS_POLL_MS;
-  const maxAutoPolls = deps.maxAutoPolls ?? RECENT_STATUS_MAX_AUTO_POLLS;
-  const terminalRecheckMs = deps.terminalRecheckMs ?? RECENT_TERMINAL_RECHECK_MS;
-  const concurrency = Math.max(1, Math.min(5, deps.concurrency ?? RECENT_STATUS_CONCURRENCY));
+  const pollIntervalMs = clampFinitePositiveInt(
+    deps.pollIntervalMs,
+    RECENT_STATUS_POLL_MS,
+    MIN_POLL_INTERVAL_MS,
+    MAX_POLL_INTERVAL_MS,
+  );
+  const maxAutoPolls = clampFinitePositiveInt(
+    deps.maxAutoPolls,
+    RECENT_STATUS_MAX_AUTO_POLLS,
+    MIN_MAX_AUTO_POLLS,
+    MAX_MAX_AUTO_POLLS,
+  );
+  const terminalRecheckMs = clampFinitePositiveInt(
+    deps.terminalRecheckMs,
+    RECENT_TERMINAL_RECHECK_MS,
+    MIN_TERMINAL_RECHECK_MS,
+    MAX_TERMINAL_RECHECK_MS,
+  );
+  const concurrency = clampFinitePositiveInt(
+    deps.concurrency,
+    RECENT_STATUS_CONCURRENCY,
+    MIN_CONCURRENCY,
+    MAX_CONCURRENCY,
+  );
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
@@ -426,6 +765,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
   let refreshing = false;
   let pendingUiRefreshClearKey: string | null = null;
   let suspended = false;
+  let stopped = false;
   let autoPollCount = 0;
   let pollTimer: unknown;
   let inFlight: {
@@ -438,20 +778,109 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
   } | null = null;
   const checkedAtById = new Map<string, number>();
 
+  const safeLog = (message: string): void => {
+    const cleaned = cleanSingleLineText(message, MAX_LOG_CHARS);
+    if (cleaned.length === 0) return;
+    try {
+      log(cleaned);
+    } catch {
+      // Never let a throwing logger crash or wedge polling.
+    }
+  };
+
+  const safeNow = (): number => {
+    try {
+      return now();
+    } catch {
+      return NaN;
+    }
+  };
+
+  const safeGetSession = (): RecentMeetingsRefreshSession | null => {
+    try {
+      return deps.getSession() ?? null;
+    } catch (error: unknown) {
+      safeLog(`recent status getSession failed: ${formatErrorMessage(error)}`);
+      return null;
+    }
+  };
+
+  const safeIsHomeVisible = (): boolean => {
+    try {
+      return Boolean(deps.isHomeVisible());
+    } catch (error: unknown) {
+      safeLog(`recent status isHomeVisible failed: ${formatErrorMessage(error)}`);
+      return false;
+    }
+  };
+
+  const safeOnUpdate = (key: string, items: RecentMeetingItem[], isRef: boolean): void => {
+    try {
+      deps.onUpdate(key, items, isRef);
+    } catch (error: unknown) {
+      safeLog(`recent status onUpdate failed: ${formatErrorMessage(error)}`);
+    }
+  };
+
+  const safeOnUnauthorized = (): void => {
+    if (!deps.onUnauthorized) return;
+    try {
+      deps.onUnauthorized();
+    } catch (error: unknown) {
+      safeLog(`recent status onUnauthorized failed: ${formatErrorMessage(error)}`);
+    }
+  };
+
+  const safeStoreList = async (
+    key: string,
+    fallback: RecentMeetingItem[],
+  ): Promise<{ ok: boolean; items: RecentMeetingItem[] }> => {
+    try {
+      const items = await deps.store.list(key);
+      return { ok: true, items };
+    } catch (error: unknown) {
+      safeLog(`recent status store.list failed: ${formatErrorMessage(error)}`);
+      return { ok: false, items: fallback };
+    }
+  };
+
+  const pruneCheckedAt = (items: readonly RecentMeetingItem[]): void => {
+    if (checkedAtById.size === 0) return;
+    const activeIds = new Set<string>();
+    for (const item of items) {
+      activeIds.add(item.meetingId);
+    }
+    for (const id of checkedAtById.keys()) {
+      if (!activeIds.has(id)) {
+        checkedAtById.delete(id);
+      }
+    }
+  };
+
   const needsTerminalCheck = (meetingId: string, nowMs: number): boolean => {
     const checkedAt = checkedAtById.get(meetingId);
-    return checkedAt === undefined || nowMs - checkedAt >= terminalRecheckMs;
+    if (checkedAt === undefined || !isValidNowMs(checkedAt) || !isValidNowMs(nowMs)) {
+      return true;
+    }
+    return nowMs < checkedAt || nowMs - checkedAt >= terminalRecheckMs;
   };
 
   const stopTimer = (): void => {
-    if (pollTimer !== undefined) clearTimer(pollTimer);
+    const handle = pollTimer;
     pollTimer = undefined;
+    if (handle !== undefined) {
+      try {
+        clearTimer(handle);
+      } catch (error: unknown) {
+        safeLog(`recent status clearInterval failed: ${formatErrorMessage(error)}`);
+      }
+    }
   };
 
   const sessionForPolling = (): RecentMeetingsRefreshSession | null => {
-    if (suspended) return null;
-    const sess = deps.getSession();
-    if (!sess || !sess.meetingsEnabled || !sess.key || FORBIDDEN_KEYS.has(sess.key)) return null;
+    if (stopped || suspended) return null;
+    const sess = safeGetSession();
+    if (!sess || !sess.meetingsEnabled || !isValidStoreAccountKey(sess.key)) return null;
     return sess;
   };
 
@@ -460,8 +889,13 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
     becameActive: boolean;
     tokenChanged: boolean;
   } => {
-    const sess = sessionForPolling();
-    const visibleKey = suspended ? null : (deps.getSession()?.key ?? null);
+    if (stopped) {
+      return { session: null, becameActive: false, tokenChanged: false };
+    }
+    const rawSess = suspended ? null : safeGetSession();
+    const sess =
+      rawSess && rawSess.meetingsEnabled && isValidStoreAccountKey(rawSess.key) ? rawSess : null;
+    const visibleKey = rawSess?.key ?? null;
     const nextKey = sess?.key ?? null;
     const nextTokenId = sess?.tokenId ?? null;
     const prevKey = activeKey;
@@ -478,18 +912,16 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       stopTimer();
       activeKey = nextKey;
       activeTokenId = nextTokenId;
-      if (clearKey !== null && visibleKey === clearKey && !FORBIDDEN_KEYS.has(clearKey)) {
+      if (clearKey !== null && visibleKey === clearKey && isValidStoreAccountKey(clearKey)) {
         pendingUiRefreshClearKey = clearKey;
-        void deps.store
-          .list(clearKey)
-          .then((items) => {
-            const curKey = suspended ? null : (deps.getSession()?.key ?? null);
-            if (clearSeq === refreshSeq && curKey === clearKey) {
-              if (pendingUiRefreshClearKey === clearKey) pendingUiRefreshClearKey = null;
-              deps.onUpdate(clearKey, items, false);
-            }
-          })
-          .catch(() => undefined);
+        void safeStoreList(clearKey, []).then(({ ok, items }) => {
+          if (!ok || stopped) return;
+          const curKey = suspended ? null : (safeGetSession()?.key ?? null);
+          if (clearSeq === refreshSeq && curKey === clearKey) {
+            if (pendingUiRefreshClearKey === clearKey) pendingUiRefreshClearKey = null;
+            safeOnUpdate(clearKey, items, false);
+          }
+        });
       }
     }
     return {
@@ -500,23 +932,32 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
   };
 
   const armPollTimer = (sess: RecentMeetingsRefreshSession | null): void => {
-    if (!sess || !deps.isHomeVisible() || autoPollCount >= maxAutoPolls) {
+    if (stopped || suspended || !sess || !safeIsHomeVisible() || autoPollCount >= maxAutoPolls) {
       stopTimer();
       return;
     }
     if (pollTimer === undefined) {
-      pollTimer = setTimer(() => {
-        if (suspended || !deps.isHomeVisible() || autoPollCount >= maxAutoPolls) {
-          stopTimer();
-          return;
-        }
-        autoPollCount += 1;
-        void runRefresh({ forceAll: false, includeTerminal: false, syncUiOnSkip: false });
-      }, pollIntervalMs);
+      try {
+        pollTimer = setTimer(() => {
+          if (stopped || suspended || !safeIsHomeVisible() || autoPollCount >= maxAutoPolls) {
+            stopTimer();
+            return;
+          }
+          autoPollCount += 1;
+          void runRefresh({ forceAll: false, includeTerminal: false, syncUiOnSkip: false });
+        }, pollIntervalMs);
+      } catch (error: unknown) {
+        pollTimer = undefined;
+        safeLog(`recent status setInterval failed: ${formatErrorMessage(error)}`);
+      }
     }
   };
 
   const syncTimer = (items: readonly RecentMeetingItem[], sess = sessionForPolling()): void => {
+    if (stopped) {
+      stopTimer();
+      return;
+    }
     const hasPending =
       sess !== null && items.some((item) => !isTerminalRecentStatus(item.status) && canQueryStatusWithSession(item, sess));
     if (!hasPending) {
@@ -527,6 +968,10 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
   };
 
   const runRefresh = (opts: { forceAll: boolean; includeTerminal: boolean; syncUiOnSkip: boolean }): Promise<RecentMeetingItem[]> => {
+    if (stopped) {
+      stopTimer();
+      return Promise.resolve([]);
+    }
     const { session: sess } = syncSessionInternal();
     if (!sess) {
       stopTimer();
@@ -549,9 +994,11 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
     const controller = new AbortController();
 
     const run = (async (): Promise<RecentMeetingItem[]> => {
-      const initialItems = await deps.store.list(key).catch(() => [] as RecentMeetingItem[]);
+      const initialList = await safeStoreList(key, []);
+      const initialItems = initialList.items;
       const initialSession = sessionForPolling();
       if (
+        stopped ||
         seq !== refreshSeq ||
         initialSession?.key !== key ||
         initialSession?.tokenId !== sess.tokenId ||
@@ -559,8 +1006,11 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       ) {
         return [];
       }
+      if (initialList.ok) {
+        pruneCheckedAt(initialItems);
+      }
       const eligible = initialItems.filter((item) => canQueryStatusWithSession(item, sess));
-      const checkNowMs = now();
+      const checkNowMs = safeNow();
       const targets = opts.forceAll
         ? [...eligible]
         : opts.includeTerminal
@@ -571,16 +1021,10 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         if (opts.forceAll || opts.syncUiOnSkip || refreshing || pendingUiRefreshClearKey === key) {
           refreshing = false;
           if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-          deps.onUpdate(key, initialItems, false);
+          safeOnUpdate(key, initialItems, false);
         }
         syncTimer(initialItems, sess);
         return initialItems;
-      }
-
-      if (opts.forceAll) {
-        refreshing = true;
-        pendingUiRefreshClearKey = key;
-        deps.onUpdate(key, initialItems, true);
       }
 
       let anyChanged = false;
@@ -591,6 +1035,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         while (queue.length > 0) {
           const curBefore = sessionForPolling();
           if (
+            stopped ||
             seq !== refreshSeq ||
             controller.signal.aborted ||
             curBefore?.key !== key ||
@@ -603,11 +1048,15 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
           let result: DesktopMeetingStatusResult;
           try {
             result = await deps.fetchStatus(sess.apiUrl, sess.token, entry.meetingId, controller.signal);
-          } catch {
+          } catch (error: unknown) {
+            if (!controller.signal.aborted) {
+              safeLog(`recent status fetch failed: ${formatErrorMessage(error)}`);
+            }
             result = { state: 'unknown' };
           }
           const curAfter = sessionForPolling();
           if (
+            stopped ||
             seq !== refreshSeq ||
             controller.signal.aborted ||
             curAfter?.key !== key ||
@@ -616,7 +1065,12 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
             return;
           }
           if (result.state === 'found') {
-            checkedAtById.set(entry.meetingId, now());
+            const checkedNow = safeNow();
+            if (isValidNowMs(checkedNow)) {
+              checkedAtById.set(entry.meetingId, checkedNow);
+            } else {
+              checkedAtById.delete(entry.meetingId);
+            }
           } else if (result.state === 'not_found') {
             checkedAtById.delete(entry.meetingId);
           }
@@ -636,44 +1090,64 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
 
       let latest = initialItems;
       try {
+        if (opts.forceAll) {
+          refreshing = true;
+          pendingUiRefreshClearKey = key;
+          safeOnUpdate(key, initialItems, true);
+        }
         await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
       } catch (error: unknown) {
-        log(`recent status refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+        safeLog(`recent status refresh failed: ${formatErrorMessage(error)}`);
       } finally {
-        latest = await deps.store.list(key).catch(() => initialItems);
+        const finalList = await safeStoreList(key, initialItems);
+        latest = finalList.items;
         const curFinal = sessionForPolling();
-        const sameKey = seq === refreshSeq && curFinal !== null && curFinal.key === key;
+        const sameKey = !stopped && seq === refreshSeq && curFinal !== null && curFinal.key === key;
         const sameToken = sameKey && curFinal.tokenId === sess.tokenId;
         if (sameKey) {
+          if (finalList.ok) {
+            pruneCheckedAt(latest);
+          }
           const wasRefreshing = refreshing;
           refreshing = false;
           if (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClearKey === key || anyChanged) {
             if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-            deps.onUpdate(key, latest, false);
+            safeOnUpdate(key, latest, false);
           }
           if (sawUnauthorized && sameToken) {
             stopTimer();
           } else {
             syncTimer(latest, curFinal);
           }
-        } else if (seq === refreshSeq) {
+        } else if (!stopped && seq === refreshSeq) {
           const wasRefreshing = refreshing;
           refreshing = false;
-          const visibleKey = suspended ? null : (deps.getSession()?.key ?? null);
+          const visibleKey = suspended ? null : (safeGetSession()?.key ?? null);
           if (
             visibleKey === key &&
             (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClearKey === key)
           ) {
             if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
-            deps.onUpdate(key, latest, false);
+            safeOnUpdate(key, latest, false);
           }
+        } else if (stopped) {
+          refreshing = false;
+          pendingUiRefreshClearKey = null;
+          stopTimer();
         }
         const curAuth = sessionForPolling();
-        if (sawUnauthorized && seq === refreshSeq && curAuth !== null && curAuth.key === key && curAuth.tokenId === sess.tokenId) {
-          deps.onUnauthorized?.();
+        if (
+          !stopped &&
+          sawUnauthorized &&
+          seq === refreshSeq &&
+          curAuth !== null &&
+          curAuth.key === key &&
+          curAuth.tokenId === sess.tokenId
+        ) {
+          safeOnUnauthorized();
         }
       }
-      return seq === refreshSeq && sessionForPolling()?.key === key ? latest : [];
+      return !stopped && seq === refreshSeq && sessionForPolling()?.key === key ? latest : [];
     })();
 
     const tracked = run.finally(() => {
@@ -692,14 +1166,17 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
 
   return {
     syncSession() {
+      if (stopped) return { becameActive: false, tokenChanged: false };
       const { becameActive, tokenChanged } = syncSessionInternal();
       return { becameActive, tokenChanged };
     },
     onHomeOpened() {
+      if (stopped) return Promise.resolve([]);
       autoPollCount = 0;
       return runRefresh({ forceAll: false, includeTerminal: true, syncUiOnSkip: true });
     },
     onHomeHidden() {
+      if (stopped) return;
       if (inFlight === null && !refreshing && pollTimer === undefined) return;
       const hiddenSeq = ++refreshSeq;
       inFlight?.controller.abort();
@@ -711,24 +1188,23 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         pendingUiRefreshClearKey = clearKey;
         const sess = sessionForPolling();
         if (sess && sess.key === clearKey) {
-          void deps.store
-            .list(sess.key)
-            .then((items) => {
-              if (hiddenSeq === refreshSeq && sessionForPolling()?.key === sess.key) {
-                if (pendingUiRefreshClearKey === sess.key) pendingUiRefreshClearKey = null;
-                deps.onUpdate(sess.key, items, false);
-              }
-            })
-            .catch(() => undefined);
+          void safeStoreList(sess.key, []).then(({ ok, items }) => {
+            if (!ok || stopped) return;
+            if (hiddenSeq === refreshSeq && sessionForPolling()?.key === sess.key) {
+              if (pendingUiRefreshClearKey === sess.key) pendingUiRefreshClearKey = null;
+              safeOnUpdate(sess.key, items, false);
+            }
+          });
         }
       }
     },
     onHomeVisible() {
-      if (suspended || !deps.isHomeVisible()) return Promise.resolve([]);
+      if (stopped || suspended || !safeIsHomeVisible()) return Promise.resolve([]);
       autoPollCount = 0;
       return runRefresh({ forceAll: false, includeTerminal: true, syncUiOnSkip: true });
     },
     onHomeClosed() {
+      if (stopped) return;
       refreshSeq += 1;
       inFlight?.controller.abort();
       inFlight = null;
@@ -739,20 +1215,23 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       stopTimer();
     },
     onMeetingRecorded(accountKey: string, meetingId: string) {
+      if (stopped) return;
       const { session: sess } = syncSessionInternal();
       if (!sess || sess.key !== accountKey) return;
       const normalizedId = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
       if (normalizedId) checkedAtById.delete(normalizedId);
       autoPollCount = 0;
-      if (typeof sess.tokenId === 'string' && sess.tokenId.length > 0) {
+      if (sanitizeTokenId(sess.tokenId) !== undefined) {
         armPollTimer(sess);
       }
     },
     refreshNow(forceAll = true) {
+      if (stopped) return Promise.resolve([]);
       if (forceAll) autoPollCount = 0;
       return runRefresh({ forceAll, includeTerminal: true, syncUiOnSkip: forceAll });
     },
     suspend() {
+      if (stopped) return;
       suspended = true;
       refreshSeq += 1;
       inFlight?.controller.abort();
@@ -762,13 +1241,16 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       stopTimer();
     },
     resume() {
+      if (stopped) return;
       suspended = false;
-      if (deps.isHomeVisible() && sessionForPolling()) {
+      if (safeIsHomeVisible() && sessionForPolling()) {
         autoPollCount = 0;
         void runRefresh({ forceAll: false, includeTerminal: true, syncUiOnSkip: true });
       }
     },
     stop() {
+      stopped = true;
+      suspended = true;
       refreshSeq += 1;
       activeKey = null;
       activeTokenId = null;

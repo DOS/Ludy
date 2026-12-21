@@ -28,7 +28,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(account).toBeInViewport();
   await expect(topBar.getByTestId('topbar-home-link')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-search-btn')).toBeInViewport();
-  await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
+  // On /vy home, topbar-vy-btn is intentionally hidden (#10720, #10889); it appears on non-/vy screens below.
+  await expect(topBar.getByTestId('topbar-vy-btn')).toHaveCount(0);
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
@@ -47,6 +48,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
 
   // A deep link opens with its app selected in AppRail and its 192px contextual sidebar, keeping 0px chrome shift.
   await page.goto(`/${slug}/journal`);
+  await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(appRail.getByRole('link', { name: 'Tài chính' })).toBeVisible();
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');

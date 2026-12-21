@@ -2009,6 +2009,11 @@ export interface EmailMarketingSettingTable {
   open_tracking_enabled: Generated<boolean>;
   monthly_send_cap: number | null;
   api_daily_send_cap: Generated<number>;
+  api_guard_paused_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  api_guard_pause_reason: ColumnType<string | null, string | null, NotGranted>;
+  api_guard_resumed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  api_guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
+  api_guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_email.sender_domain */
@@ -2035,6 +2040,8 @@ export interface EmailSenderDomainTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_default: Generated<boolean>;
+  dmarc_policy: string | null;
 }
 
 /** ludy_email.sequence_enrollment */

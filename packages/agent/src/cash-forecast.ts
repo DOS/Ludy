@@ -13,6 +13,7 @@ export const CASH_FORECAST_SENTENCES_MAX = 3;
 // entered_in and entered_out are the items the owner entered (#5326): the note is told the kind only, never the owner's label or its category.
 // derived_tax is an estimated VAT payable or provisional CIT outflow derived from the books (#6773).
 // recurring_expense and payroll_estimate are auto-populated from active recurring templates and latest posted payroll (#10610).
+// project_inflow is an opt-in unbilled project milestone or projected retainer inflow (#10863).
 export type CashForecastFactItemKind =
   | 'receipt'
   | 'payable'
@@ -22,7 +23,8 @@ export type CashForecastFactItemKind =
   | 'entered_out'
   | 'derived_tax'
   | 'recurring_expense'
-  | 'payroll_estimate';
+  | 'payroll_estimate'
+  | 'project_inflow';
 export type CashForecastNotIncluded = 'payroll' | 'insurance' | 'tax' | 'rent' | 'loans' | 'recurring';
 
 // What the note is written from: the opening cash, the lowest balance and its day, the three checkpoints and the largest items up to the low day, as decimal strings and ISO dates.
@@ -65,6 +67,7 @@ const KIND_LABEL = {
     derived_tax: 'khoản thuế ước tính từ sổ (GTGT hoặc TNDN tạm nộp)',
     recurring_expense: 'chi phí định kỳ từ mẫu hoạt động',
     payroll_estimate: 'ước tính chi lương và bảo hiểm từ kỳ lương gần nhất',
+    project_inflow: 'khoản thu dự kiến từ cột mốc và gói dự án chưa xuất hóa đơn',
   },
   en: {
     receipt: 'receipt from a sales invoice falling due',
@@ -76,6 +79,7 @@ const KIND_LABEL = {
     derived_tax: 'estimated tax payment from the books (VAT or provisional CIT)',
     recurring_expense: 'recurring fixed expense from an active template',
     payroll_estimate: 'estimated payroll and statutory insurance from the latest posted payroll',
+    project_inflow: 'expected inflow from an unbilled project milestone or retainer cycle',
   },
 } as const;
 const PAYABLE_CONCRETE_LABEL = {

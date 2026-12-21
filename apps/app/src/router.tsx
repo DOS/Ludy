@@ -339,10 +339,10 @@ const indexRoute = createRoute({
       await auth().signOut({ scope: 'local' });
       throw redirect({ to: '/login' });
     });
-    // Active synced org (ADR-0068 Step 3, #8039) lands on its overview; otherwise several orgs land on clients, one on overview, none on onboarding.
+    // Active synced org (ADR-0068 Step 3, #8039) lands on its Vy home (#10889); otherwise several orgs land on clients, one on Vy home, none on onboarding.
     const landing = landingFor(me.orgs, me.activeOrgId);
     if (landing.to === 'clients') throw redirect({ to: '/clients' });
-    if (landing.to === 'overview') throw redirect({ to: '/$slug/overview', params: { slug: landing.slug } });
+    if (landing.to === 'overview') throw redirect({ to: '/$slug/vy', params: { slug: landing.slug } });
     throw redirect({ to: '/onboarding' });
   },
 });
@@ -827,7 +827,7 @@ async function loadOrgApps(slug: string) {
 // is the matched route's own path ('/$slug/journal' for /acme/JOURNAL), not the address as typed.
 function requireInstalledScreen(slug: string, matches: readonly { fullPath: unknown }[]) {
   const screen = matches.at(-1)?.fullPath;
-  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/overview', params: { slug } });
+  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/vy', params: { slug } });
 }
 
 // Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
@@ -841,7 +841,7 @@ const legacyOrgIndexRoute = createRoute({
   path: '/o/$slug',
   beforeLoad: ({ params, location }) => {
     throw redirect({
-      to: '/$slug/overview',
+      to: '/$slug/vy',
       params: { slug: params.slug },
       search: true,
       ...optionalHash(location.hash),
@@ -857,7 +857,7 @@ const legacyOrgSplatRoute = createRoute({
     const rawSplat = (params._splat ?? '').replace(/^\/+/, '');
     if (!rawSplat) {
       throw redirect({
-        to: '/$slug/overview',
+        to: '/$slug/vy',
         params: { slug: params.slug },
         search: true,
         ...optionalHash(location.hash),
@@ -894,7 +894,7 @@ const orgIndexRoute = createRoute({
   path: '/',
   beforeLoad: ({ params, location }) => {
     throw redirect({
-      to: '/$slug/overview',
+      to: '/$slug/vy',
       params: { slug: params.slug },
       search: true,
       ...optionalHash(location.hash),
@@ -1148,8 +1148,16 @@ const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journa
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
 // The print view of one posted cash voucher (#6814): a sibling of the list, so it is not drawn inside it; the shell around it hides itself when printing.
 const voucherPrintRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers/$id/print', component: VoucherPrintPage });
-// The register of fixed assets and prepaid costs (issue #919).
-const fixedAssetsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'fixed-assets', component: FixedAssetsPage });
+// The register of fixed assets and prepaid costs (issue #919); optional ?period=YYYY-MM&guard=open deep-links the TT45 guard (#10817).
+const fixedAssetsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'fixed-assets',
+  validateSearch: (search: Record<string, unknown>): { period?: string; guard?: 'open' } => ({
+    ...(typeof search.period === 'string' && /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(search.period) ? { period: search.period } : {}),
+    ...(search.guard === 'open' ? { guard: 'open' as const } : {}),
+  }),
+  component: FixedAssetsPage,
+});
 const financeBudgetsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'budgets', component: FinanceBudgetsPage });
 // VAT working per month or quarter (issue #316); ?period= keeps the one picked (#1513), as on the portal list.
 const vatRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vat', validateSearch: parsePeriodSearch, component: VatPage });
@@ -1255,6 +1263,13 @@ const parseTodayMailSearch = (search: Record<string, unknown>): { todayMail?: 'o
 const vyWorkspaceRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'vy',
+  loader: ({ params }) => {
+    // Warm core Vy Home bootstrap reads in parallel during route transition (#10889).
+    prefetchActiveOrg(params.slug, orpc.today.list.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }));
+    prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
+  },
   component: lazyRouteComponent(() => import('./routes/vy-workspace.tsx'), 'VyWorkspacePage'),
 });
 

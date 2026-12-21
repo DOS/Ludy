@@ -72,7 +72,14 @@ interface RawAuthResult {
 }
 
 interface RawSendContextResult {
-  status: 'unauthorized' | 'not_found' | 'forbidden' | 'template_not_found' | 'template_not_published' | 'ok';
+  status:
+    | 'unauthorized'
+    | 'not_found'
+    | 'forbidden'
+    | 'sender_domain_not_verified'
+    | 'template_not_found'
+    | 'template_not_published'
+    | 'ok';
   orgId?: string;
   orgName?: string;
   orgSlug?: string;
@@ -96,11 +103,21 @@ interface RawSendContextResult {
 }
 
 interface RawSendResult {
-  status: 'unauthorized' | 'not_found' | 'forbidden' | 'idempotency_conflict' | 'daily_cap_exceeded' | 'error' | 'ok';
+  status:
+    | 'unauthorized'
+    | 'not_found'
+    | 'forbidden'
+    | 'idempotency_conflict'
+    | 'api_sending_paused_health_guard'
+    | 'daily_cap_exceeded'
+    | 'error'
+    | 'ok';
   code?: string;
   httpStatus?: number;
   message?: string;
   dailyCap?: number;
+  reason?: string | null;
+  pausedAt?: string | null;
   replayed?: boolean;
   response?: EmailApiV1SendResult;
 }
@@ -220,6 +237,16 @@ const zVariablesMap = z
 
 const zCommonSendFields = {
   to: z.email().max(320),
+  fromDomain: z
+    .string()
+    .trim()
+    .min(1)
+    .max(253)
+    .transform((v) => v.toLowerCase().replace(/\.$/, ''))
+    .refine((v) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v), {
+      message: 'fromDomain must be a valid domain name (for example, mail.example.com)',
+    })
+    .optional(),
   fromLocalPart: z
     .string()
     .trim()
@@ -525,14 +552,28 @@ export async function runEmailApiV1Send(
   const toAddress = parsed.to.trim().toLowerCase();
   const replyTo = parsed.replyTo ? parsed.replyTo.trim().toLowerCase() : null;
   const fromLocalPart = parsed.fromLocalPart ?? 'noreply';
+  const requestedFromDomain = parsed.fromDomain ?? null;
   const normalizedVars = parsed.mode === 'template' ? normalizeVariables(parsed.variables) : {};
 
   const ctxRow = await runtime.orgless(async (db) => {
+    const templateSlug = parsed.mode === 'template' ? (parsed.templateSlug ?? null) : null;
+    const templateId = parsed.mode === 'template' ? (parsed.templateId ?? null) : null;
+    if (requestedFromDomain !== null) {
+      const { rows } = await sql<{ res: RawSendContextResult | null }>`
+        SELECT ludy_email.api_v1_resolve_send_context(
+          ${auth.keySha256}::text,
+          ${templateSlug}::text,
+          ${templateId}::uuid,
+          ${requestedFromDomain}::text
+        ) AS res
+      `.execute(db);
+      return rows[0]?.res ?? null;
+    }
     const { rows } = await sql<{ res: RawSendContextResult | null }>`
       SELECT ludy_email.api_v1_resolve_send_context(
         ${auth.keySha256}::text,
-        ${parsed.mode === 'template' ? (parsed.templateSlug ?? null) : null}::text,
-        ${parsed.mode === 'template' ? (parsed.templateId ?? null) : null}::uuid
+        ${templateSlug}::text,
+        ${templateId}::uuid
       ) AS res
     `.execute(db);
     return rows[0]?.res ?? null;
@@ -541,6 +582,13 @@ export async function runEmailApiV1Send(
   if (!ctxRow || ctxRow.status === 'unauthorized') return { status: 'unauthorized' };
   if (ctxRow.status === 'not_found') return { status: 'not_found' };
   if (ctxRow.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:send' };
+  if (ctxRow.status === 'sender_domain_not_verified') {
+    throw new DomainError(
+      'SENDER_DOMAIN_NOT_VERIFIED',
+      422,
+      'The requested fromDomain is not a verified sender domain for this organization',
+    );
+  }
   if (ctxRow.status === 'template_not_found') {
     throw new DomainError('EMAIL_TEMPLATE_NOT_FOUND', 404, 'Transactional email template not found');
   }
@@ -639,6 +687,7 @@ export async function runEmailApiV1Send(
       ? {
           mode: 'template',
           to: toAddress,
+          ...(requestedFromDomain ? { fromDomain: requestedFromDomain } : {}),
           fromLocalPart,
           fromName: parsed.fromName ?? null,
           replyTo,
@@ -649,6 +698,7 @@ export async function runEmailApiV1Send(
       : {
           mode: 'inline',
           to: toAddress,
+          ...(requestedFromDomain ? { fromDomain: requestedFromDomain } : {}),
           fromLocalPart,
           fromName: parsed.fromName ?? null,
           replyTo,
@@ -697,6 +747,17 @@ export async function runEmailApiV1Send(
       'IDEMPOTENCY_CONFLICT',
       409,
       'Idempotency-Key was already used with a different request payload',
+    );
+  }
+  if (sendRow.status === 'api_sending_paused_health_guard') {
+    throw new DomainError(
+      'API_SENDING_PAUSED_HEALTH_GUARD',
+      422,
+      'External API sending is paused by the 7-day deliverability health guard; an organization owner or admin must review and resume it in Ludy',
+      {
+        ...(sendRow.reason ? { reason: sendRow.reason } : {}),
+        ...(sendRow.pausedAt ? { pausedAt: sendRow.pausedAt } : {}),
+      },
     );
   }
   if (sendRow.status === 'daily_cap_exceeded') {
@@ -1166,6 +1227,7 @@ export interface EmailApiV1DomainSummary {
   spfOk: boolean | null;
   dkimOk: boolean | null;
   dmarcPresent: boolean | null;
+  dmarcPolicy: 'none' | 'quarantine' | 'reject' | null;
   marketingReady: boolean;
   verifiedAt: string | null;
   checkedAt: string | null;
@@ -1217,6 +1279,7 @@ interface RawDomainRow {
   spfOk: boolean | null;
   dkimOk: boolean | null;
   dmarcPresent: boolean | null;
+  dmarcPolicy?: 'none' | 'quarantine' | 'reject' | null;
   verifiedAt: string | null;
   checkedAt: string | null;
 }
@@ -1427,6 +1490,7 @@ export async function runEmailApiV1DomainsList(
     spfOk: d.spfOk ?? null,
     dkimOk: d.dkimOk ?? null,
     dmarcPresent: d.dmarcPresent ?? null,
+    dmarcPolicy: d.dmarcPolicy ?? null,
     marketingReady: marketingEligible({
       status: d.status,
       spfOk: d.spfOk ?? null,

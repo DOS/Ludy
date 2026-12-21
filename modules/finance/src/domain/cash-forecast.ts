@@ -36,6 +36,8 @@ import {
   type CashForecastNotIncluded,
   type CashForecastPayrollEstimate,
   type CashForecastPayrollOccurrence,
+  type CashForecastProjectInflowItem,
+  type CashForecastProjectInflowsSummary,
   type CashForecastRecurringExpense,
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
@@ -716,6 +718,15 @@ export function citProvisionalDueDate(quarterKey: string): string | null {
   return dues.find((d) => d.obligation === 'cit_provisional' && d.period === quarterKey)?.dueDate ?? null;
 }
 
+export interface ProjectInflowsForecastInput {
+  available: boolean;
+  currency?: string | undefined;
+  items: readonly CashForecastProjectInflowItem[];
+  excludedAlreadyInvoicedCount: number;
+  otherCurrenciesCount: number;
+  truncated: boolean;
+}
+
 export interface CashForecastInput {
   legalEntityId: string;
   // Day 0, YYYY-MM-DD.
@@ -742,6 +753,9 @@ export interface CashForecastInput {
   recurringDedup?: RecurringExpenseDedupSignals | undefined;
   // Trailing payroll ledger rows from ludy_finance (TK 334 / TK 3382..3386) for deterministic monthly payroll projection (#10610).
   payrollRows?: readonly PayrollLedgerRow[] | undefined;
+  // Opt-in unbilled project milestone & retainer inflows read via cross-module contract query (false by default, #10863).
+  includeProjectInflows?: boolean | undefined;
+  projectInflows?: ProjectInflowsForecastInput | undefined;
   truncated: boolean;
 }
 
@@ -840,13 +854,86 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     items.push({ kind: 'payroll_estimate', date: occ.dueDate, amount: occ.totalAmount, estimated: true });
   }
 
+  const includeProjectInflows = input.includeProjectInflows === true;
+  let projectInflowsSummary: CashForecastProjectInflowsSummary | undefined;
+  let truncated = input.truncated;
+  if (includeProjectInflows) {
+    if (input.projectInflows?.available === true) {
+      let total30 = ZERO;
+      let total60 = ZERO;
+      let total90 = ZERO;
+      let high = ZERO;
+      let medium = ZERO;
+      let projected = ZERO;
+      const normalizedItems: CashForecastProjectInflowItem[] = [];
+      for (const inflow of input.projectInflows.items) {
+        const amount = new Decimal(inflow.amount);
+        if (!amount.isFinite() || amount.lessThanOrEqualTo(0)) continue;
+        const at = indexOf(today, inflow.expectedDate);
+        if (at < 0 || at > CASH_FORECAST_DAYS) continue;
+        const normalized = canonical(amount);
+        if (at <= 30) total30 = total30.plus(amount);
+        if (at <= 60) total60 = total60.plus(amount);
+        total90 = total90.plus(amount);
+        if (inflow.confidence === 'high') high = high.plus(amount);
+        else if (inflow.confidence === 'medium') medium = medium.plus(amount);
+        else projected = projected.plus(amount);
+        normalizedItems.push({
+          expectedDate: inflow.expectedDate,
+          amount: normalized,
+          confidence: inflow.confidence,
+          sourceKind: inflow.sourceKind,
+          periodKey: inflow.periodKey ?? null,
+        });
+        items.push({ kind: 'project_inflow', date: inflow.expectedDate, amount: normalized, estimated: true });
+      }
+      if (input.projectInflows.truncated) truncated = true;
+      projectInflowsSummary = {
+        available: true,
+        ...(input.projectInflows.currency ? { currency: input.projectInflows.currency } : {}),
+        total30: canonical(total30),
+        total60: canonical(total60),
+        total90: canonical(total90),
+        byConfidence: {
+          high: canonical(high),
+          medium: canonical(medium),
+          projected: canonical(projected),
+        },
+        itemCount: normalizedItems.length,
+        excludedAlreadyInvoicedCount: input.projectInflows.excludedAlreadyInvoicedCount,
+        otherCurrenciesCount: input.projectInflows.otherCurrenciesCount,
+        orgScopedNote: true,
+        truncated: input.projectInflows.truncated,
+        items: normalizedItems,
+      };
+    } else {
+      projectInflowsSummary = {
+        available: false,
+        ...(input.projectInflows?.currency ? { currency: input.projectInflows.currency } : {}),
+        total30: '0',
+        total60: '0',
+        total90: '0',
+        byConfidence: { high: '0', medium: '0', projected: '0' },
+        itemCount: 0,
+        excludedAlreadyInvoicedCount: 0,
+        otherCurrenciesCount: 0,
+        orgScopedNote: true,
+        truncated: false,
+        items: [],
+      };
+    }
+  }
+
   const opening = new Decimal(input.openingCash);
   const inOf: DecimalValue[] = Array.from({ length: CASH_FORECAST_DAYS + 1 }, () => ZERO);
   const outOf: DecimalValue[] = Array.from({ length: CASH_FORECAST_DAYS + 1 }, () => ZERO);
   for (const item of items) {
     const at = indexOf(today, item.date);
-    if (item.kind === 'receipt' || item.kind === 'entered_in') inOf[at] = (inOf[at] ?? ZERO).plus(item.amount);
-    else outOf[at] = (outOf[at] ?? ZERO).plus(item.amount);
+    if (item.kind === 'receipt' || item.kind === 'entered_in' || item.kind === 'project_inflow') {
+      inOf[at] = (inOf[at] ?? ZERO).plus(item.amount);
+    } else {
+      outOf[at] = (outOf[at] ?? ZERO).plus(item.amount);
+    }
   }
   const series: { date: string; balance: string }[] = [];
   const balances: DecimalValue[] = [];
@@ -903,6 +990,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     recurringExpenses,
     payrollEstimate,
     cashDipAlert,
-    truncated: input.truncated,
+    ...(includeProjectInflows ? { includeProjectInflows: true, projectInflows: projectInflowsSummary } : {}),
+    truncated,
   };
 }

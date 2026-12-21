@@ -712,6 +712,17 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
         .catch((error: unknown) =>
           console.error(`[email.webhook] dsn enqueue_mail_event ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
         );
+      if (kind === 'bounce_hard') {
+        await deps.runtime
+          .execute(
+            'email.api_guard.evaluate',
+            { messageId: mail.message_id, kind },
+            { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+          )
+          .catch((error: unknown) =>
+            console.error(`[email.api_guard] dsn evaluate ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+          );
+      }
     }
   }
   return { duplicate: false, fileIds: [], bounce: kind };

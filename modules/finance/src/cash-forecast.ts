@@ -20,9 +20,14 @@ import {
   VIETNAM_TIME_ZONE,
   zFinanceCashForecastInput,
   type CashForecast,
+  type CashForecastProjectInflowConfidence,
+  type CashForecastProjectInflowItem,
+  type CashForecastProjectInflowSourceKind,
   type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type FinanceCashForecastInput,
+  type ProjectBudgetCurrency,
+  type ProjectCashForecastUpcomingInflowsResult,
 } from '@ludy/kernel-contract';
 import type { VatFilingPeriod } from '@ludy/kernel-contract';
 import { taxDuesOf } from '@ludy/kernel';
@@ -42,6 +47,7 @@ import {
   type ApprovedPayment,
   type EnteredForecastItem,
   type PayrollLedgerRow,
+  type ProjectInflowsForecastInput,
   type RecurringExpenseDedupSignals,
   type RecurringExpenseSchedule,
 } from './domain/cash-forecast.ts';
@@ -518,6 +524,71 @@ async function derivedTaxEstimates(
   return { estimates, truncated };
 }
 
+const UNAVAILABLE_PROJECT_INFLOWS: ProjectInflowsForecastInput = {
+  available: false,
+  items: [],
+  excludedAlreadyInvoicedCount: 0,
+  otherCurrenciesCount: 0,
+  truncated: false,
+};
+
+function asSupportedProjectCurrency(raw: string): ProjectBudgetCurrency | null {
+  const normalized = raw.trim().toUpperCase();
+  if (normalized === 'VND' || normalized === 'USD' || normalized === 'EUR') return normalized;
+  return null;
+}
+
+// Read-only cross-module consumption via ctx.query('projects.cash_forecast.upcoming_inflows') with summaryOnly: true.
+// Zero imports from modules/projects and zero direct Projects-schema SQL (#10863).
+async function loadProjectCashInflows(
+  ctx: QueryContext,
+  today: string,
+  bookCurrencyCode: string,
+): Promise<ProjectInflowsForecastInput> {
+  const unavailable: ProjectInflowsForecastInput = { ...UNAVAILABLE_PROJECT_INFLOWS, currency: bookCurrencyCode };
+  if (!ctx.installed('projects')) return unavailable;
+  if (ctx.appEnabled && !(await ctx.appEnabled('projects'))) return unavailable;
+  const projectCurrency = asSupportedProjectCurrency(bookCurrencyCode);
+  if (projectCurrency === null) return unavailable;
+
+  try {
+    const res = await ctx.query<ProjectCashForecastUpcomingInflowsResult>(
+      'projects.cash_forecast.upcoming_inflows',
+      {
+        asOf: today,
+        horizonDays: CASH_FORECAST_DAYS,
+        currency: projectCurrency,
+        summaryOnly: true,
+      },
+    );
+    if (res.status !== 'ok') return unavailable;
+    const payload = res.value;
+    // Distinguish lack of project financial access (viewer or non-managing member) from zero upcoming inflows.
+    if (!payload.canManageAny) return { ...UNAVAILABLE_PROJECT_INFLOWS, currency: projectCurrency };
+    // Explicitly project only PII-free scalar fields (zero project/milestone/client names or UUIDs).
+    const items: CashForecastProjectInflowItem[] = payload.items.map((item) => ({
+      expectedDate: item.expectedDate,
+      amount: item.amount,
+      confidence: item.confidence as CashForecastProjectInflowConfidence,
+      sourceKind: item.sourceKind as CashForecastProjectInflowSourceKind,
+      periodKey: item.periodKey ?? null,
+    }));
+    return {
+      available: true,
+      currency: projectCurrency,
+      items,
+      excludedAlreadyInvoicedCount: payload.excludedAlreadyInvoicedCount,
+      otherCurrenciesCount: payload.otherCurrenciesCount,
+      truncated: payload.truncated,
+    };
+  } catch (err) {
+    if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN')) {
+      return unavailable;
+    }
+    throw err;
+  }
+}
+
 export async function financeCashForecast(ctx: QueryContext, input: FinanceCashForecastInput): Promise<CashForecast> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = input.asOf ?? (await databaseToday(ctx.trx));
@@ -610,6 +681,10 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months);
   if (recurringDedupResult.truncated) truncated = true;
 
+  const includeProjectInflows = input.includeProjectInflows === true;
+  const projectInflows = includeProjectInflows ? await loadProjectCashInflows(ctx, today, currency) : undefined;
+  if (projectInflows?.truncated) truncated = true;
+
   return buildCashForecast({
     legalEntityId: entity,
     today,
@@ -627,6 +702,8 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     recurringTemplates,
     recurringDedup: recurringDedupResult.signals,
     payrollRows: payrollResult.rows,
+    includeProjectInflows,
+    projectInflows,
     truncated,
   });
 }

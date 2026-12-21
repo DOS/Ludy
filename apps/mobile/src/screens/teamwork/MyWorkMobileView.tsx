@@ -57,6 +57,7 @@ export interface MyWorkMobileViewProps {
   acknowledgingSopKey?: string | null | undefined;
   feedback: TeamworkFeedbackBanner | null;
   dailyBriefSlot?: ReactNode;
+  eodWrapupSlot?: ReactNode;
   onRefresh: () => void;
   onSyncNow: () => void;
   onOpenQuickCapture: () => void;
@@ -97,6 +98,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
     acknowledgingSopKey = null,
     feedback,
     dailyBriefSlot,
+    eodWrapupSlot,
     onRefresh,
     onSyncNow,
     onOpenQuickCapture,
@@ -356,6 +358,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
       }
     >
       {dailyBriefSlot ? <View>{dailyBriefSlot}</View> : null}
+      {eodWrapupSlot ? <View>{eodWrapupSlot}</View> : null}
 
       {isOfflineOrReadOnly && snapshot ? (
         <Banner tone="warn">

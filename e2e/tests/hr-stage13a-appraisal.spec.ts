@@ -97,7 +97,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
 
     const ownerToken = await requireAccessToken(page);
     const memberToken = await requireAccessToken(memberPage);

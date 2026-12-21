@@ -37,6 +37,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.timeUnbilledStale', params: { count: 4 } },
   { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
   { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
+  { key: 'projects.portalCsatRecoveryNeeded', params: { count: 2 } },
   { key: 'projects.triageReadyToNotify', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
@@ -215,6 +216,15 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.triageReadyToNotify', { count: 3 })).toBe(
       '3 yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
+    );
+    expect(enSay('today.items.projects.portalCsatRecoveryNeeded', { count: 1 })).toBe(
+      '1 client portal CSAT rating is at 3 stars or below and needs recovery follow-up',
+    );
+    expect(enSay('today.items.projects.portalCsatRecoveryNeeded', { count: 3 })).toBe(
+      '3 client portal CSAT ratings are at 3 stars or below and need recovery follow-up',
+    );
+    expect(viSay('today.items.projects.portalCsatRecoveryNeeded', { count: 3 })).toBe(
+      '3 đánh giá hài lòng trên cổng khách hàng từ 3 sao trở xuống đang chờ xử lý khắc phục',
     );
   });
 });

@@ -109,16 +109,142 @@ export interface RecordingQueueUpdateResult<R = void> {
   result: R;
 }
 
+const DEFAULT_RECORDING_FILENAME = 'ghi-am-cuoc-hop.m4a';
+const MAX_QUEUE_FILENAME_LENGTH = 200;
+const UNSAFE_TEXT_CHARS_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isWhitespaceControlCode(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isInvisibleFillerCode(code: number): boolean {
+  return (
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xffa0
+  );
+}
+
+function isSurrogatePairAt(text: string, index: number): boolean {
+  if (index < 0 || index + 1 >= text.length) return false;
+  const high = text.charCodeAt(index);
+  const low = text.charCodeAt(index + 1);
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+}
+
+function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value.slice(i, i + 2);
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (replaceWhitespaceControls && isWhitespaceControlCode(code)) {
+      out += ' ';
+      continue;
+    }
+    if (isInvisibleFillerCode(code)) {
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out;
+}
+
+function sanitizeUnicodeText(raw: string, collapseWhitespace: boolean): string {
+  if (raw.length === 0) return '';
+  const cleaned = stripLoneSurrogates(raw, collapseWhitespace)
+    .replace(UNSAFE_TEXT_CHARS_RE, '')
+    .normalize('NFC');
+  return collapseWhitespace ? cleaned.replace(/\s+/gu, ' ').trim() : cleaned;
+}
+
+function truncateCodePoints(text: string, maxUnits: number): string {
+  if (maxUnits <= 0 || text.length === 0) return '';
+  let end = 0;
+  while (end < text.length) {
+    const step = isSurrogatePairAt(text, end) ? 2 : 1;
+    if (end + step > maxUnits) break;
+    end += step;
+  }
+  return text.slice(0, end);
+}
+
+function sanitizeItemId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return truncateCodePoints(sanitizeUnicodeText(raw, false).trim(), 80).trim();
+}
+
+function sanitizeQueueFilename(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_RECORDING_FILENAME;
+  const cleaned = sanitizeUnicodeText(raw, false).trim();
+  if (cleaned.length === 0) return DEFAULT_RECORDING_FILENAME;
+  const segments = cleaned.split(/[\\/]/);
+  if (segments.some((segment) => segment.trim() === '..')) {
+    return DEFAULT_RECORDING_FILENAME;
+  }
+  const lastSegment = (segments[segments.length - 1] ?? '').trim();
+  if (lastSegment.length === 0 || lastSegment === '.' || lastSegment === '..') {
+    return DEFAULT_RECORDING_FILENAME;
+  }
+  const stripped = lastSegment.replace(/^[.\s]+/, '').trim();
+  if (stripped.length === 0) return DEFAULT_RECORDING_FILENAME;
+  const safe = truncateCodePoints(stripped, MAX_QUEUE_FILENAME_LENGTH).trim();
+  if (safe.length === 0 || safe === '.' || safe === '..') return DEFAULT_RECORDING_FILENAME;
+  return safe;
+}
+
 // The moment an entry last changed, or null when the entry does not say (never judged, so never deleted by age).
 function lastChangeOf(item: Pick<QueuedMeetingRecording, 'updatedAt' | 'createdAt'>): number | null {
-  const at = item.updatedAt > 0 ? item.updatedAt : item.createdAt;
-  return Number.isFinite(at) && at > 0 ? at : null;
+  if (!item || typeof item !== 'object') return null;
+  const updatedAt = item.updatedAt;
+  if (typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0) {
+    return updatedAt;
+  }
+  if (updatedAt !== 0 && updatedAt !== undefined) {
+    return null;
+  }
+  const createdAt = item.createdAt;
+  return typeof createdAt === 'number' && Number.isFinite(createdAt) && createdAt > 0 ? createdAt : null;
 }
 
 // Whole days left before a failed entry is deleted, or null when it is not failed or its time is unknown. `notBefore` is the day this version first ran: an entry that failed
 // before it counts from it, so no recording is deleted the day the update arrives.
 export function failedRecordingDaysLeft(item: QueuedMeetingRecording, nowMs: number, notBefore = 0): number | null {
-  if (item.status !== 'failed') return null;
+  if (!item || typeof item !== 'object' || item.status !== 'failed') return null;
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
+  if (typeof notBefore !== 'number' || !Number.isFinite(notBefore) || notBefore < 0) return null;
   const changed = lastChangeOf(item);
   if (changed === null) return null;
   const at = Math.max(changed, notBefore);
@@ -129,6 +255,7 @@ export function failedRecordingDaysLeft(item: QueuedMeetingRecording, nowMs: num
 // The name of a recording file, whatever the path in front of it: the app container of an iOS phone changes between runs (and /var is /private/var, and a file URL may name
 // localhost), the file name does not. Two files with one name are one file here: a sweep that confuses them keeps a file, never deletes one.
 export function fileKeyOf(uri: string): string {
+  if (typeof uri !== 'string') return '';
   // A query or a fragment is not part of the file's name.
   let path = (uri.trim().split(/[?#]/, 1)[0] ?? '').trim();
   try {
@@ -136,15 +263,18 @@ export function fileKeyOf(uri: string): string {
   } catch {
     // Not valid percent-encoding: compared as it is.
   }
-  const name = path.split(/[\\/]/).filter((part) => part.length > 0).pop();
-  return (name ?? '').toLowerCase();
+  const rawName = path.split(/[\\/]/).filter((part) => part.length > 0).pop() ?? '';
+  return sanitizeUnicodeText(rawName, false).trim().toLowerCase().normalize('NFC');
 }
 
 // The failed entries past their time. Only `failed` ever expires: a recording that waits for a network, or is uploading, is never deleted by age, and neither is one whose time
 // is unknown or ahead of the clock.
 export function expiredFailedRecordings(items: readonly QueuedMeetingRecording[], nowMs: number, notBefore = 0): QueuedMeetingRecording[] {
+  if (!Array.isArray(items)) return [];
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return [];
+  if (typeof notBefore !== 'number' || !Number.isFinite(notBefore) || notBefore < 0) return [];
   return items.filter((item) => {
-    if (item.status !== 'failed') return false;
+    if (!item || typeof item !== 'object' || item.status !== 'failed') return false;
     const changed = lastChangeOf(item);
     if (changed === null || changed - nowMs > FUTURE_SLACK_MS) return false;
     return nowMs - Math.max(changed, notBefore) > FAILED_RECORDING_MAX_AGE_MS;
@@ -217,20 +347,29 @@ function utf8ByteLength(text: string): number {
   return encoder.encode(text).length;
 }
 
-function splitUtf8Chunks(text: string, maxBytes: number): string[] {
-  if (!text) return [''];
+export function splitUtf8Chunks(text: string, maxBytes: number): string[] {
+  if (typeof text !== 'string' || text.length === 0) return [''];
+  const limit =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
+      ? Math.max(4, Math.floor(maxBytes))
+      : MAX_CHUNK_BYTES;
   const chunks: string[] = [];
   let start = 0;
   while (start < text.length) {
-    let end = Math.min(text.length, start + maxBytes);
-    while (end > start && encoder.encode(text.slice(start, end)).length > maxBytes) {
-      end = start + Math.max(1, Math.floor((end - start) * 0.75));
+    let end = Math.min(text.length, start + limit);
+    if (end > start && end < text.length && isSurrogatePairAt(text, end - 1)) {
+      end -= 1;
     }
-    if (end < text.length) {
-      const code = text.charCodeAt(end - 1);
-      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    while (end > start && encoder.encode(text.slice(start, end)).length > limit) {
+      const nextEnd = start + Math.max(1, Math.floor((end - start) * 0.75));
+      end = nextEnd < end ? nextEnd : end - 1;
+      if (end > start && end < text.length && isSurrogatePairAt(text, end - 1)) {
+        end -= 1;
+      }
     }
-    if (end <= start) end = start + 1;
+    if (end <= start) {
+      end = isSurrogatePairAt(text, start) ? start + 2 : start + 1;
+    }
     chunks.push(text.slice(start, end));
     start = end;
   }
@@ -330,162 +469,242 @@ function isPositiveInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1;
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function createUnreadableMap(): Record<string, UnreadableEpisode> {
+  return Object.create(null) as Record<string, UnreadableEpisode>;
+}
+
+function isValidEpisodeKey(key: string): boolean {
+  if (key === 'manifest') return true;
+  if (!key.startsWith('slot:')) return false;
+  const id = Number(key.slice(5));
+  return isPositiveInt(id) && key === `slot:${id}`;
+}
+
+function cloneUnreadableMap(source: Record<string, UnreadableEpisode>): Record<string, UnreadableEpisode> {
+  const copy = createUnreadableMap();
+  for (const key of Object.keys(source)) {
+    if (!Object.hasOwn(source, key) || !isValidEpisodeKey(key)) continue;
+    const episode = source[key];
+    if (episode) copy[key] = { since: episode.since, at: episode.at };
+  }
+  return copy;
+}
+
 function isManifest(raw: unknown): raw is QueueManifest {
-  if (!raw || typeof raw !== 'object') return false;
-  const obj = raw as Record<string, unknown>;
-  if (obj.v !== QUEUE_VERSION || !isPositiveInt(obj.nextSlotId) || !Array.isArray(obj.slots)) {
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const nextSlotId = ownProp(raw, 'nextSlotId');
+  const slots = ownProp(raw, 'slots');
+  if (v !== QUEUE_VERSION || !isPositiveInt(nextSlotId) || !Array.isArray(slots)) {
     return false;
   }
-  return obj.slots.every((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const slot = entry as Record<string, unknown>;
+  return slots.every((entry) => {
+    if (!isPlainRecord(entry)) return false;
+    const slotId = ownProp(entry, 'slotId');
+    const serverUrl = ownProp(entry, 'serverUrl');
+    const orgId = ownProp(entry, 'orgId');
+    const orgSlug = ownProp(entry, 'orgSlug');
+    const userId = ownProp(entry, 'userId');
+    const updatedAt = ownProp(entry, 'updatedAt');
     return (
-      isPositiveInt(slot.slotId) &&
-      typeof slot.serverUrl === 'string' &&
-      slot.serverUrl.length > 0 &&
-      typeof slot.orgId === 'string' &&
-      slot.orgId.length > 0 &&
-      typeof slot.orgSlug === 'string' &&
-      typeof slot.userId === 'string' &&
-      slot.userId.length > 0 &&
-      typeof slot.updatedAt === 'number' &&
-      Number.isFinite(slot.updatedAt)
+      isPositiveInt(slotId) &&
+      typeof serverUrl === 'string' &&
+      serverUrl.length > 0 &&
+      typeof orgId === 'string' &&
+      orgId.length > 0 &&
+      typeof orgSlug === 'string' &&
+      typeof userId === 'string' &&
+      userId.length > 0 &&
+      isNonNegativeFinite(updatedAt)
     );
   });
 }
 
 function isVerifiedOrgsStore(raw: unknown): raw is VerifiedOrgsStore {
-  if (!raw || typeof raw !== 'object') return false;
-  const obj = raw as Record<string, unknown>;
-  if (obj.v !== QUEUE_VERSION || !Array.isArray(obj.items)) return false;
-  return obj.items.every((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const item = entry as Record<string, unknown>;
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const items = ownProp(raw, 'items');
+  if (v !== QUEUE_VERSION || !Array.isArray(items)) return false;
+  return items.every((entry) => {
+    if (!isPlainRecord(entry)) return false;
+    const serverUrl = ownProp(entry, 'serverUrl');
+    const orgSlug = ownProp(entry, 'orgSlug');
+    const userId = ownProp(entry, 'userId');
+    const orgId = ownProp(entry, 'orgId');
     return (
-      typeof item.serverUrl === 'string' &&
-      item.serverUrl.length > 0 &&
-      typeof item.orgSlug === 'string' &&
-      item.orgSlug.length > 0 &&
-      typeof item.userId === 'string' &&
-      item.userId.length > 0 &&
-      typeof item.orgId === 'string' &&
-      item.orgId.length > 0
+      typeof serverUrl === 'string' &&
+      serverUrl.length > 0 &&
+      typeof orgSlug === 'string' &&
+      orgSlug.length > 0 &&
+      typeof userId === 'string' &&
+      userId.length > 0 &&
+      typeof orgId === 'string' &&
+      orgId.length > 0
     );
   });
 }
 
 function isSlotMeta(raw: unknown): raw is SlotMeta {
-  if (!raw || typeof raw !== 'object') return false;
-  const obj = raw as Record<string, unknown>;
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const slotId = ownProp(raw, 'slotId');
+  const gen = ownProp(raw, 'gen');
+  const serverUrl = ownProp(raw, 'serverUrl');
+  const orgId = ownProp(raw, 'orgId');
+  const orgSlug = ownProp(raw, 'orgSlug');
+  const userId = ownProp(raw, 'userId');
+  const chunks = ownProp(raw, 'chunks');
+  const updatedAt = ownProp(raw, 'updatedAt');
   return (
-    obj.v === QUEUE_VERSION &&
-    isPositiveInt(obj.slotId) &&
-    isPositiveInt(obj.gen) &&
-    typeof obj.serverUrl === 'string' &&
-    typeof obj.orgId === 'string' &&
-    typeof obj.orgSlug === 'string' &&
-    typeof obj.userId === 'string' &&
-    isPositiveInt(obj.chunks) &&
-    obj.chunks <= MAX_CHUNKS_PER_SLOT &&
-    typeof obj.updatedAt === 'number' &&
-    Number.isFinite(obj.updatedAt)
+    v === QUEUE_VERSION &&
+    isPositiveInt(slotId) &&
+    isPositiveInt(gen) &&
+    typeof serverUrl === 'string' &&
+    typeof orgId === 'string' &&
+    typeof orgSlug === 'string' &&
+    typeof userId === 'string' &&
+    isPositiveInt(chunks) &&
+    chunks <= MAX_CHUNKS_PER_SLOT &&
+    isNonNegativeFinite(updatedAt)
   );
 }
 
 function isSlotStage(raw: unknown): raw is SlotStage {
-  if (!raw || typeof raw !== 'object') return false;
-  const obj = raw as Record<string, unknown>;
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const slotId = ownProp(raw, 'slotId');
+  const gen = ownProp(raw, 'gen');
+  const chunks = ownProp(raw, 'chunks');
   return (
-    obj.v === QUEUE_VERSION &&
-    isPositiveInt(obj.slotId) &&
-    isPositiveInt(obj.gen) &&
-    isPositiveInt(obj.chunks) &&
-    obj.chunks <= MAX_CHUNKS_PER_SLOT
+    v === QUEUE_VERSION &&
+    isPositiveInt(slotId) &&
+    isPositiveInt(gen) &&
+    isPositiveInt(chunks) &&
+    chunks <= MAX_CHUNKS_PER_SLOT
   );
 }
 
 function isCleanupList(raw: unknown): raw is CleanupEntry[] {
   if (!Array.isArray(raw)) return false;
   return raw.every((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const obj = entry as Record<string, unknown>;
-    return isPositiveInt(obj.slotId) && isPositiveInt(obj.gen) && isPositiveInt(obj.chunks) && obj.chunks <= MAX_CHUNKS_PER_SLOT;
+    if (!isPlainRecord(entry)) return false;
+    const slotId = ownProp(entry, 'slotId');
+    const gen = ownProp(entry, 'gen');
+    const chunks = ownProp(entry, 'chunks');
+    return isPositiveInt(slotId) && isPositiveInt(gen) && isPositiveInt(chunks) && chunks <= MAX_CHUNKS_PER_SLOT;
   });
 }
 
 function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
-  if (typeof obj.idempotencyKey !== 'string' || !obj.idempotencyKey.trim()) return null;
-  if (typeof obj.title !== 'string' || !obj.title.trim()) return null;
-  if (obj.consentConfirmed !== true) return null;
-  if (!isLiveConsentMethod(obj.consentMethod)) return null;
-  if (typeof obj.mimeType !== 'string' || !ACCEPTED_AUDIO_SET.has(obj.mimeType)) return null;
-  if (typeof obj.sizeBytes !== 'number' || !Number.isFinite(obj.sizeBytes) || obj.sizeBytes <= 0 || obj.sizeBytes > MAX_MEETING_AUDIO_BYTES) {
+  if (!isPlainRecord(raw)) return null;
+  const id = sanitizeItemId(ownProp(raw, 'id'));
+  if (!id) return null;
+  const idempotencyKey = sanitizeItemId(ownProp(raw, 'idempotencyKey'));
+  if (!idempotencyKey) return null;
+  const rawTitle = ownProp(raw, 'title');
+  if (typeof rawTitle !== 'string') return null;
+  const title = truncateCodePoints(sanitizeUnicodeText(rawTitle, true), MEETING_TITLE_MAX).trim();
+  if (!title) return null;
+  if (ownProp(raw, 'consentConfirmed') !== true) return null;
+  const consentMethod = ownProp(raw, 'consentMethod');
+  if (!isLiveConsentMethod(consentMethod)) return null;
+  const rawMimeType = ownProp(raw, 'mimeType');
+  if (typeof rawMimeType !== 'string' || !ACCEPTED_AUDIO_SET.has(rawMimeType)) return null;
+  const rawSizeBytes = ownProp(raw, 'sizeBytes');
+  if (typeof rawSizeBytes !== 'number' || !Number.isFinite(rawSizeBytes) || rawSizeBytes > MAX_MEETING_AUDIO_BYTES) {
     return null;
   }
+  const sizeBytes = Math.trunc(rawSizeBytes);
+  if (sizeBytes <= 0) return null;
 
-  const uri = typeof obj.uri === 'string' && isSafeLocalReceiptUri(obj.uri) ? obj.uri.trim() : null;
+  const rawUri = ownProp(raw, 'uri');
+  const uri = typeof rawUri === 'string' && isSafeLocalReceiptUri(rawUri) ? rawUri.trim() : null;
+  const rawStatus = ownProp(raw, 'status');
   const status =
-    obj.status === 'queued' || obj.status === 'uploading' || obj.status === 'uploaded' || obj.status === 'failed'
-      ? obj.status
+    rawStatus === 'queued' || rawStatus === 'uploading' || rawStatus === 'uploaded' || rawStatus === 'failed'
+      ? rawStatus
       : 'queued';
 
+  const rawLengthSeconds = ownProp(raw, 'lengthSeconds');
   const lengthSeconds =
-    typeof obj.lengthSeconds === 'number' && Number.isInteger(obj.lengthSeconds) && obj.lengthSeconds > 0
-      ? obj.lengthSeconds
+    typeof rawLengthSeconds === 'number' && Number.isInteger(rawLengthSeconds) && rawLengthSeconds > 0
+      ? rawLengthSeconds
       : null;
 
+  const rawServerMeetingId = ownProp(raw, 'serverMeetingId');
   const serverMeetingId =
-    typeof obj.serverMeetingId === 'string' && UUID_SHAPE_RE.test(obj.serverMeetingId)
-      ? obj.serverMeetingId.toLowerCase()
+    typeof rawServerMeetingId === 'string' && UUID_SHAPE_RE.test(rawServerMeetingId)
+      ? rawServerMeetingId.toLowerCase()
       : null;
+  const rawServerFileId = ownProp(raw, 'serverFileId');
   const serverFileId =
-    typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
-      ? obj.serverFileId.toLowerCase()
+    typeof rawServerFileId === 'string' && UUID_SHAPE_RE.test(rawServerFileId)
+      ? rawServerFileId.toLowerCase()
       : null;
-  const mediaUploaded = serverMeetingId !== null && obj.mediaUploaded === true;
+  const mediaUploaded = serverMeetingId !== null && ownProp(raw, 'mediaUploaded') === true;
+  const rawProjectId = ownProp(raw, 'projectId');
   const projectId =
-    typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
-      ? obj.projectId.toLowerCase()
+    typeof rawProjectId === 'string' && UUID_SHAPE_RE.test(rawProjectId)
+      ? rawProjectId.toLowerCase()
       : null;
+  const rawPartyId = ownProp(raw, 'partyId');
   const partyId =
-    typeof obj.partyId === 'string' && UUID_SHAPE_RE.test(obj.partyId)
-      ? obj.partyId.toLowerCase()
+    typeof rawPartyId === 'string' && UUID_SHAPE_RE.test(rawPartyId)
+      ? rawPartyId.toLowerCase()
       : null;
+  const rawAgendaId = ownProp(raw, 'agendaId');
   const agendaId =
-    typeof obj.agendaId === 'string' && UUID_SHAPE_RE.test(obj.agendaId)
-      ? obj.agendaId.toLowerCase()
+    typeof rawAgendaId === 'string' && UUID_SHAPE_RE.test(rawAgendaId)
+      ? rawAgendaId.toLowerCase()
       : null;
-  const agendaLinkFailed = obj.agendaLinkFailed === true;
-  const pendingNotes = sanitizePendingRecordingNotes(obj.pendingNotes);
-  const notesFlushSkipped = pendingNotes.length > 0 && obj.notesFlushSkipped === true;
+  const agendaLinkFailed = ownProp(raw, 'agendaLinkFailed') === true;
+  const pendingNotes = sanitizePendingRecordingNotes(ownProp(raw, 'pendingNotes'));
+  const notesFlushSkipped = pendingNotes.length > 0 && ownProp(raw, 'notesFlushSkipped') === true;
+  const rawCreateKey = ownProp(raw, 'createKey');
+  const rawLanguage = ownProp(raw, 'language');
+  const rawVisibility = ownProp(raw, 'visibility');
+  const rawSummaryTemplate = ownProp(raw, 'summaryTemplate');
+  const rawConsentNoticeVersion = ownProp(raw, 'consentNoticeVersion');
+  const consentNoticeVersion =
+    typeof rawConsentNoticeVersion === 'string'
+      ? truncateCodePoints(sanitizeUnicodeText(rawConsentNoticeVersion, false).trim(), 20).trim() || CONSENT_NOTICE_VERSION
+      : CONSENT_NOTICE_VERSION;
+  const rawAttempts = ownProp(raw, 'attempts');
+  const rawNextRetryAt = ownProp(raw, 'nextRetryAt');
+  const rawRetryable = ownProp(raw, 'retryable');
+  const rawLastErrorCode = ownProp(raw, 'lastErrorCode');
+  const lastErrorCode =
+    typeof rawLastErrorCode === 'string'
+      ? truncateCodePoints(sanitizeUnicodeText(rawLastErrorCode, false).trim(), 64).trim() || null
+      : null;
+  const rawCreatedAt = ownProp(raw, 'createdAt');
+  const rawUpdatedAt = ownProp(raw, 'updatedAt');
 
   return {
-    id: obj.id.trim().slice(0, 80),
-    idempotencyKey: obj.idempotencyKey.trim().slice(0, 80),
-    createKey: typeof obj.createKey === 'string' && UUID_SHAPE_RE.test(obj.createKey) ? obj.createKey.toLowerCase() : null,
-    title: obj.title.trim().slice(0, MEETING_TITLE_MAX),
-    language: obj.language === 'en' ? 'en' : 'vi',
-    visibility: obj.visibility === 'org' ? 'org' : 'attendees',
-    summaryTemplate: normalizeSummaryTemplate(obj.summaryTemplate),
-    consentMethod: obj.consentMethod,
-    consentNoticeVersion:
-      typeof obj.consentNoticeVersion === 'string' && obj.consentNoticeVersion.trim()
-        ? obj.consentNoticeVersion.trim().slice(0, 20)
-        : CONSENT_NOTICE_VERSION,
+    id,
+    idempotencyKey,
+    createKey: typeof rawCreateKey === 'string' && UUID_SHAPE_RE.test(rawCreateKey) ? rawCreateKey.toLowerCase() : null,
+    title,
+    language: rawLanguage === 'en' ? 'en' : 'vi',
+    visibility: rawVisibility === 'org' ? 'org' : 'attendees',
+    summaryTemplate: normalizeSummaryTemplate(rawSummaryTemplate),
+    consentMethod,
+    consentNoticeVersion,
     consentConfirmed: true,
-    filename: typeof obj.filename === 'string' && obj.filename.trim() ? obj.filename.trim().slice(0, 200) : 'ghi-am-cuoc-hop.m4a',
-    mimeType: obj.mimeType as AcceptedMeetingAudioMimeType,
-    sizeBytes: Math.trunc(obj.sizeBytes),
+    filename: sanitizeQueueFilename(ownProp(raw, 'filename')),
+    mimeType: rawMimeType as AcceptedMeetingAudioMimeType,
+    sizeBytes,
     lengthSeconds,
     uri,
     status,
-    attempts: typeof obj.attempts === 'number' && Number.isInteger(obj.attempts) && obj.attempts >= 0 ? obj.attempts : 0,
-    nextRetryAt: typeof obj.nextRetryAt === 'number' && Number.isFinite(obj.nextRetryAt) ? obj.nextRetryAt : null,
-    retryable: typeof obj.retryable === 'boolean' ? obj.retryable : true,
-    lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
+    attempts: typeof rawAttempts === 'number' && Number.isInteger(rawAttempts) && rawAttempts >= 0 ? rawAttempts : 0,
+    nextRetryAt: isNonNegativeFinite(rawNextRetryAt) ? rawNextRetryAt : null,
+    retryable: typeof rawRetryable === 'boolean' ? rawRetryable : true,
+    lastErrorCode,
     serverMeetingId,
     serverFileId,
     ...(mediaUploaded ? { mediaUploaded: true } : {}),
@@ -495,12 +714,13 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     ...(agendaLinkFailed ? { agendaLinkFailed: true } : {}),
     ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
     ...(notesFlushSkipped ? { notesFlushSkipped: true } : {}),
-    createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
-    updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
+    createdAt: isNonNegativeFinite(rawCreatedAt) ? rawCreatedAt : 0,
+    updatedAt: isNonNegativeFinite(rawUpdatedAt) ? rawUpdatedAt : 0,
   };
 }
 
 function sanitizeItems(items: readonly QueuedMeetingRecording[]): QueuedMeetingRecording[] {
+  if (!Array.isArray(items)) return [];
   const deduped: QueuedMeetingRecording[] = [];
   const seen = new Set<string>();
   for (const raw of items) {
@@ -560,7 +780,21 @@ function fitSlotChunks(items: readonly QueuedMeetingRecording[]): {
 }
 
 function isValidScope(scope: MeetingRecordingScope): boolean {
-  return Boolean(scope.serverUrl && scope.orgId && scope.orgSlug && scope.userId);
+  if (!isPlainRecord(scope)) return false;
+  const serverUrl = ownProp(scope, 'serverUrl');
+  const orgId = ownProp(scope, 'orgId');
+  const orgSlug = ownProp(scope, 'orgSlug');
+  const userId = ownProp(scope, 'userId');
+  return (
+    typeof serverUrl === 'string' &&
+    serverUrl.length > 0 &&
+    typeof orgId === 'string' &&
+    orgId.length > 0 &&
+    typeof orgSlug === 'string' &&
+    orgSlug.length > 0 &&
+    typeof userId === 'string' &&
+    userId.length > 0
+  );
 }
 
 export function createMeetingRecordingQueueStore(store: KeyValue, options: MeetingRecordingQueueStoreOptions = {}): MeetingRecordingQueueStore {
@@ -587,29 +821,62 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
   const nowMs = (): number => options.now?.() ?? Date.now();
 
   async function readSweepState(): Promise<StoredSweepState> {
-    const empty: StoredSweepState = { expiryEpoch: null, lastSweepAt: null, unreadableAt: null, unreadable: {} };
+    const empty: StoredSweepState = {
+      expiryEpoch: null,
+      lastSweepAt: null,
+      unreadableAt: null,
+      unreadable: createUnreadableMap(),
+    };
     const raw = await store.get(SWEEP_STATE_KEY);
     if (!raw) return empty;
     try {
-      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-      const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-      const episodes: Record<string, UnreadableEpisode> = {};
-      const stored = parsed?.unreadable;
-      if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-        for (const [key, value] of Object.entries(stored as Record<string, unknown>).slice(0, SLOT_ID_SCAN_LIMIT + 1)) {
-          const since = num((value as Record<string, unknown> | null)?.since);
-          const at = num((value as Record<string, unknown> | null)?.at);
-          if (since !== null && at !== null) episodes[key] = { since, at };
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPlainRecord(parsed)) return empty;
+      const nonNegNum = (value: unknown): number | null => (isNonNegativeFinite(value) ? value : null);
+      const episodes = createUnreadableMap();
+      const stored = ownProp(parsed, 'unreadable');
+      if (isPlainRecord(stored)) {
+        let count = 0;
+        for (const key of Object.keys(stored)) {
+          if (count >= SLOT_ID_SCAN_LIMIT + 1) break;
+          if (!Object.hasOwn(stored, key) || !isValidEpisodeKey(key)) continue;
+          const value = stored[key];
+          if (!isPlainRecord(value)) continue;
+          const since = nonNegNum(ownProp(value, 'since'));
+          const at = nonNegNum(ownProp(value, 'at'));
+          if (since !== null && at !== null) {
+            episodes[key] = { since, at };
+            count += 1;
+          }
         }
       }
-      return { expiryEpoch: num(parsed?.expiryEpoch), lastSweepAt: num(parsed?.lastSweepAt), unreadableAt: num(parsed?.unreadableAt), unreadable: episodes };
+      return {
+        expiryEpoch: nonNegNum(ownProp(parsed, 'expiryEpoch')),
+        lastSweepAt: nonNegNum(ownProp(parsed, 'lastSweepAt')),
+        unreadableAt: nonNegNum(ownProp(parsed, 'unreadableAt')),
+        unreadable: episodes,
+      };
     } catch {
       return empty;
     }
   }
 
   async function writeSweepState(state: StoredSweepState): Promise<void> {
-    await store.set(SWEEP_STATE_KEY, JSON.stringify(state));
+    const unreadable: Record<string, UnreadableEpisode> = {};
+    for (const key of Object.keys(state.unreadable)) {
+      if (!Object.hasOwn(state.unreadable, key) || !isValidEpisodeKey(key)) continue;
+      const episode = state.unreadable[key];
+      if (episode) unreadable[key] = { since: episode.since, at: episode.at };
+    }
+    await store.set(
+      SWEEP_STATE_KEY,
+      JSON.stringify({
+        expiryEpoch: state.expiryEpoch,
+        lastSweepAt: state.lastSweepAt,
+        unreadableAt: state.unreadableAt,
+        unreadable,
+      }),
+    );
   }
 
   // The things that have an unreadable episode on the store (null until read once): a healthy read of one of them ends its episode, at the cost of one lookup in memory.
@@ -617,11 +884,12 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
   // A thing that was unreadable and reads fine now starts no new episode with the next failure: two failed reads with healthy ones between them are not one long outage.
   async function clearEpisode(what: string): Promise<void> {
+    if (!isValidEpisodeKey(what)) return;
     try {
       if (episodeKeys === null) episodeKeys = new Set(Object.keys((await readSweepState()).unreadable));
       if (!episodeKeys.has(what)) return;
       const state = await readSweepState();
-      const next = { ...state.unreadable };
+      const next = cloneUnreadableMap(state.unreadable);
       delete next[what];
       await writeSweepState({ ...state, unreadable: next });
       episodeKeys.delete(what);
@@ -633,12 +901,16 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
   // Something stored could not be read: the file sweep judges no file for a while, and the next save does not overwrite it at once. The day of protection is that of the thing found
   // ('manifest', or one slot): a new failure elsewhere starts its own day. Best effort (a locked store fails here too).
   async function markUnreadable(what: string): Promise<void> {
+    if (!isValidEpisodeKey(what)) return;
     try {
       const state = await readSweepState();
       const now = nowMs();
-      const known = state.unreadable[what];
+      if (!isNonNegativeFinite(now)) return;
+      const known = Object.hasOwn(state.unreadable, what) ? state.unreadable[what] : undefined;
       const sameEpisode = known !== undefined && now - known.at < UNREADABLE_EPISODE_GAP_MS;
-      await writeSweepState({ ...state, unreadableAt: now, unreadable: { ...state.unreadable, [what]: { since: sameEpisode ? known.since : now, at: now } } });
+      const next = cloneUnreadableMap(state.unreadable);
+      next[what] = { since: sameEpisode ? known.since : now, at: now };
+      await writeSweepState({ ...state, unreadableAt: now, unreadable: next });
       episodeKeys?.add(what);
     } catch {
       // Nothing more to do.
@@ -647,9 +919,12 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
   // True once what could not be read has stayed unreadable long enough to be taken for lost, not for a flaky read.
   async function mayOverwriteUnreadable(what: string): Promise<boolean> {
+    if (!isValidEpisodeKey(what)) return false;
     try {
-      const known = (await readSweepState()).unreadable[what];
-      return known !== undefined && nowMs() - known.since >= UNREADABLE_OVERWRITE_AFTER_MS;
+      const state = await readSweepState();
+      const known = Object.hasOwn(state.unreadable, what) ? state.unreadable[what] : undefined;
+      const now = nowMs();
+      return known !== undefined && isNonNegativeFinite(now) && now - known.since >= UNREADABLE_OVERWRITE_AFTER_MS;
     } catch {
       return false;
     }
@@ -901,10 +1176,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         parts.push(part);
       }
       const parsed: unknown = JSON.parse(parts.join(''));
-      const rawItems = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).items : null;
+      const rawItems = isPlainRecord(parsed) ? ownProp(parsed, 'items') : null;
       if (!Array.isArray(rawItems)) return null;
       const names = rawItems.flatMap((raw) => {
-        const uri = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).uri : null;
+        const uri = isPlainRecord(raw) ? ownProp(raw, 'uri') : null;
         return typeof uri === 'string' && uri.trim() ? [uri.trim()] : [];
       });
       return { items: sanitizeItems(rawItems as QueuedMeetingRecording[]), names, rawCount: rawItems.length };
@@ -997,10 +1272,11 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
     const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
 
     const { chunks, fitted } = fitSlotChunks(items);
-    // The fit keeps the sanitized form of an id (trimmed, cut at 80 characters): compare in that form.
-    const idOf = (id: string): string => id.trim().slice(0, 80);
-    const fittedIds = new Set(fitted.map((item) => idOf(item.id)));
-    const cutByFit = items.filter((item) => !fittedIds.has(idOf(item.id)));
+    // The fit keeps the sanitized form of an id (trimmed, code-point bounded): compare in that form.
+    const fittedIds = new Set(fitted.map((item) => sanitizeItemId(item.id)));
+    const cutByFit = Array.isArray(items)
+      ? items.filter((item) => isPlainRecord(item) && !fittedIds.has(sanitizeItemId(ownProp(item, 'id'))))
+      : [];
 
     if (staged && staged.gen !== previous?.gen) {
       await removeChunks(slotId, staged.gen, staged.chunks);
@@ -1215,7 +1491,8 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
         try {
           const state = await readSweepState();
           // Something was found unreadable not long ago: the entries it hid may still name files.
-          let readable = !(state.unreadableAt !== null && nowMs() - state.unreadableAt < UNREADABLE_HOLD_MS);
+          const now = nowMs();
+          let readable = isNonNegativeFinite(now) && !(state.unreadableAt !== null && now - state.unreadableAt < UNREADABLE_HOLD_MS);
           const raw = await store.get(MANIFEST_KEY);
           // A manifest that was never written is an empty queue, unless a slot is on the store all the same; one that is there and cannot be parsed is not.
           if (raw === null) return { readable: readable && !(await slotOutsideManifest(new Set(), SLOT_ID_SCAN_LIMIT)), scopes: [], names: [] };
@@ -1245,8 +1522,11 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       return serialize(async () => {
         const state = await readSweepState();
         if (state.expiryEpoch === null) {
-          await writeSweepState({ ...state, expiryEpoch: now });
-          return { expiryEpoch: now, lastSweepAt: state.lastSweepAt };
+          if (isNonNegativeFinite(now)) {
+            await writeSweepState({ ...state, expiryEpoch: now });
+            return { expiryEpoch: now, lastSweepAt: state.lastSweepAt };
+          }
+          return { expiryEpoch: 0, lastSweepAt: state.lastSweepAt };
         }
         return { expiryEpoch: state.expiryEpoch, lastSweepAt: state.lastSweepAt };
       });
@@ -1254,12 +1534,14 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
 
     recordSweep(now) {
       return serialize(async () => {
+        if (!isNonNegativeFinite(now)) return;
         await writeSweepState({ ...(await readSweepState()), lastSweepAt: now });
       });
     },
 
     restartExpiry(now) {
       return serialize(async () => {
+        if (!isNonNegativeFinite(now)) return;
         await writeSweepState({ ...(await readSweepState()), expiryEpoch: now });
       });
     },

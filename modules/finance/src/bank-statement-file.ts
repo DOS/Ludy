@@ -19,7 +19,7 @@
 //   (conflicts: stored flagged when imported, never silently dropped as duplicates).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMIT_RETRIES, EXTRACT_LIMITS, ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
 import {
   BANK_IMPORT_MAX_ROWS,
@@ -39,6 +39,7 @@ import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, 
 import { Decimal } from '@ludy/l10n-vn';
 import { mappedAccounts, maskAccountNumber } from './account-number.ts';
 import { importStatement, previewStatement } from './bank.ts';
+import { parseBankStatementText, type PdfBankStatementRow } from './domain/pdf-bank-statement-parser.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 export const BANK_STATEMENT_ACTOR = { type: 'system' as const, component: 'finance.bank_statement' };
@@ -48,6 +49,7 @@ const IMPORTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ZIP = 'application/zip';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const CSV = 'text/csv';
+const PDF = 'application/pdf';
 
 const zStatementFile = z.strictObject({
   fileId: zId,
@@ -326,6 +328,29 @@ export function statementFileRows(
   return out;
 }
 
+export function pdfStatementFileRows(rows: readonly PdfBankStatementRow[]): BankStatementRow[] | { tooLongRow: number } {
+  const out: BankStatementRow[] = [];
+  for (const r of rows) {
+    const moneyIn = r.credit;
+    const moneyOut = r.debit;
+    const balance = r.balance ?? '';
+    if (moneyIn.length > AMOUNT_TEXT_MAX || moneyOut.length > AMOUNT_TEXT_MAX || balance.length > AMOUNT_TEXT_MAX) {
+      return { tooLongRow: r.rowNo };
+    }
+    out.push({
+      rowNo: r.rowNo,
+      date: r.date,
+      description: r.description.slice(0, 1000),
+      moneyIn,
+      moneyOut,
+      balance,
+      reference: r.reference.slice(0, 100),
+      ...(r.counterpartyAccount ? { counterpartyAccount: r.counterpartyAccount.slice(0, 40) } : {}),
+    });
+  }
+  return out;
+}
+
 // Fails the pending re-read `version` of a bank statement with the reason, for a job that kept failing (#2142): the run
 // is a statement's, so a ZIP is let through, as for any record of a statement run.
 export function recordStatementReadFailure(runtime: Runtime, orgId: string, fileId: string, version: number, error: string) {
@@ -350,11 +375,12 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     { fileId, ...(version === undefined ? {} : { version }) },
     { actor: { type: 'system', component: 'finance.extract' }, orgId },
   );
-  if (!file || ![ZIP, XLSX, CSV].includes(file.content_type)) return { handled: false };
+  if (!file || ![ZIP, XLSX, CSV, PDF].includes(file.content_type)) return { handled: false };
   // Already read (a retried job, or an archive opened before), or a re-read that is no longer pending: nothing to do, and
   // the caller's own checks never run, as they never did for a file already read.
   if (version === undefined ? file.hasExtraction : !file.due) return { handled: true };
   const asCsv = file.content_type === CSV;
+  const asPdf = file.content_type === PDF;
   const record = (status: 'done' | 'failed', fields: { error: string | null; result?: unknown; summary?: string; legalEntityId?: string }) =>
     deps.runtime.execute(
       'kernel.extraction.record',
@@ -375,10 +401,77 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     );
   const bytes = await readVerified(deps.store, { key: file.storage_key, generation: file.generation, sha256: file.sha256 });
   // Over the sandbox's statement cap the sandbox would refuse the body at its door: a big ZIP is an archive of invoices
-  // (opened as before, with its own caps), a big CSV is too large to read.
+  // (opened as before, with its own caps), a big PDF passes to the normal PDF invoice path, a big CSV is too large to read.
   if (bytes.byteLength > EXTRACT_LIMITS.maxStatementBytes) {
     if (!asCsv) return { handled: false };
     await record('failed', { error: TOO_LARGE });
+    return { handled: true };
+  }
+  if (asPdf) {
+    // Deterministic PDF bank statement staging (Wave 7B-2A, #10904): extracts PDF text inside the crove-extract sandbox
+    // without AI, parses VCB/TCB/ACB/MB or generic bank tables, and stages rows for human review (never auto-posts).
+    // Non-statement PDFs (invoices, contracts, scanned PDFs) return handled: false so extractAndPropose handles them as before.
+    let pdfRead;
+    try {
+      pdfRead = await deps.extract.extract('pdf_text', bytes);
+    } catch (error) {
+      if (error instanceof ExtractServiceError) return { handled: false };
+      throw error;
+    }
+    if (!pdfRead.ok) {
+      // Return handled: false immediately so heavy/unreadable invoice PDFs go straight to extractAndPropose's own handling.
+      return { handled: false };
+    }
+    const parsed = parseBankStatementText(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });
+    if (!parsed.recognized) return { handled: false };
+    // Refuse truncated PDF statements rather than silently staging an incomplete subset of rows.
+    if (pdfRead.text.length >= EXTRACT_LIMITS.maxTextChars || parsed.truncated) {
+      await record('failed', {
+        error: 'Sao kê PDF quá dài nên nội dung văn bản bị cắt bớt; hãy chia thành nhiều tệp theo tháng rồi tải lại',
+      });
+      return { handled: true };
+    }
+    if (parsed.tooMany) {
+      await record('failed', { error: TOO_MANY });
+      return { handled: true };
+    }
+    if (parsed.skippedRowCount > 0) {
+      await record('failed', {
+        error: `Sao kê PDF có ${vnNumber(parsed.skippedRowCount)} dòng giao dịch không đọc được; hãy kiểm tra lại tệp hoặc xuất tệp Excel/CSV từ ngân hàng để nhập đầy đủ`,
+      });
+      return { handled: true };
+    }
+    if (parsed.rows.length === 0) return { handled: false };
+    const rows = pdfStatementFileRows(parsed.rows);
+    if ('tooLongRow' in rows) {
+      await record('failed', { error: `Dòng ${rows.tooLongRow} của tệp có số tiền quá dài (tối đa ${AMOUNT_TEXT_MAX} ký tự); hãy kiểm tra lại tệp` });
+      return { handled: true };
+    }
+    const outcome = await deps.runtime.query<StatementStageOutcome>(
+      'finance.bank.statement_stage',
+      {
+        fileId,
+        filename: file.filename.slice(0, 255),
+        accountNumber: parsed.accountNumber,
+        rows,
+      },
+      { actor, orgId },
+    );
+    if (outcome.outcome !== 'staged') {
+      await record('failed', { error: failureMessage(outcome).slice(0, 2000) });
+      return { handled: true };
+    }
+    const { summary } = outcome;
+    const balanceWarn =
+      parsed.balanceMismatchCount > 0
+        ? `, cảnh báo lệch số dư lũy kế (${vnNumber(parsed.balanceMismatchCount)} dòng)`
+        : '';
+    await record('done', {
+      error: null,
+      result: { kind: 'bank_statement', summary, rows },
+      legalEntityId: summary.legalEntityId,
+      summary: `Sao kê PDF (${parsed.bankCode}) tài khoản ${summary.bankAccount} chờ nhập: ${summary.lines} dòng, ${summary.newLines} dòng mới${summary.feed && summary.feed.leftOut > 0 ? `, ${summary.feed.leftOut} dòng bỏ qua (nguồn tự động từ ${summary.feed.from})` : ''}${balanceWarn}`.slice(0, 500),
+    });
     return { handled: true };
   }
   const read = await deps.extract.extract('bank_statement', bytes);

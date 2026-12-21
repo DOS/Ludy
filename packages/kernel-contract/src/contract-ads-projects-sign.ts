@@ -39,6 +39,10 @@ import {
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
 import {
+  zProjectPortalCashCsatVyDraftInput,
+  zProjectPortalCashCsatVyDraftResult,
+} from './projects-portal-cash-csat.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -321,6 +325,8 @@ import {
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zProjectCashForecastUpcomingInflowsInput,
+  zProjectCashForecastUpcomingInflowsResult,
   zProjectRetainerMonthEndConsoleInput,
   zProjectRetainerMonthEndConsoleResult,
   zProjectRetainerBatchMonthEndRolloverInput,
@@ -902,6 +908,9 @@ import {
   zEmailWebhookDeliveriesInput,
   zEmailWebhookDeliveriesResult,
   zEmailApiPlaygroundPreviewInput,
+  zEmailApiGuardResumeCall,
+  zEmailApiGuardResumeResult,
+  zEmailDeliverabilityHealth,
   zEmailApiPlaygroundPreviewResult,
   zEmailApiPlaygroundTestSendCall,
   zEmailApiPlaygroundTestSendResult,
@@ -922,6 +931,9 @@ export const emailContract = {
   addDomain: oc.input(zEmailSenderDomainAddCall).output(zEmailSenderDomain),
   checkDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ queued: z.literal(true) })),
   removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
+  setDefaultDomain: oc.input(zEmailSenderDomainRefCall).output(zEmailSenderDomain),
+  deliverabilityHealth: oc.output(zEmailDeliverabilityHealth),
+  resumeApiGuard: oc.input(zEmailApiGuardResumeCall).output(zEmailApiGuardResumeResult),
   from: oc.input(zEmailFromInput).output(zEmailFrom),
   topics: oc.output(zEmailTopicList),
   createTopic: oc.input(zEmailTopicCreateCall).output(zEmailTopic),
@@ -1628,6 +1640,11 @@ export const projectsContract = {
       .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerBatchRequestBillingProposalsResult),
   },
+  cashForecast: {
+    upcomingInflows: oc
+      .input(zProjectCashForecastUpcomingInflowsInput)
+      .output(zProjectCashForecastUpcomingInflowsResult),
+  },
   sopPlaybooks: {
     previewFromNote: oc
       .input(zSopPlaybookPreviewFromNoteInput)
@@ -1925,6 +1942,9 @@ export const projectsContract = {
         .input(zProjectPortalCsatResolveInput.extend({ idempotencyKey: zId }))
         .output(zProjectPortalCsatResolveResult),
     },
+    vyCashCsatDraft: oc
+      .input(zProjectPortalCashCsatVyDraftInput)
+      .output(zProjectPortalCashCsatVyDraftResult),
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
