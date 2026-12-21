@@ -9,9 +9,11 @@ const BLANK = '\u200b';
 const ordinary = (n: number): string[] => Array.from({ length: n }, (_, i) => `Quyết định ngoài giới hạn số ${i + 1}.`);
 // Blank decisions up to the last one that can be shown (so that what follows is a line if it is read at all), then the given ones.
 const afterBlanks = (...rest: Array<string | string[]>): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK).concat(...rest);
-const linesOf = (decisions: readonly string[], items: readonly string[] = []): string[] => {
+// The decisions as the minutes hold them: the shown ones are blank but for `shown` (the last ones before the bound), then the decisions past the bound.
+const cutAt = (shown: string[], past: string[]): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 1 - shown.length }, () => BLANK).concat(shown, past);
+const linesOf = (decisions: readonly string[], items: readonly string[] = [], summary = ''): string[] => {
   const bounded = shareCheckBoundDecisions(decisions);
-  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, items }).lines.map((line) => line.text);
+  return shareCheckLines({ summary, decisions: bounded.given, beyond: bounded.beyond, items }).lines.map((line) => line.text);
 };
 
 describe('the decisions the share check reads are bounded and fail closed', () => {
@@ -70,6 +72,29 @@ describe('the decisions the share check reads are bounded and fail closed', () =
   it('keeps a number broken over the last decision (never read) and two action items out of every line', () => {
     const lines = linesOf(afterBlanks('Quyết định trong giới hạn.', ordinary(2), 'Gọi Nam 0901'), ['234 xong', '567 gửi báo giá', 'Gửi báo giá khác']);
     for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
+  });
+
+  it('keeps a triple over the last two shown decisions and the first read-ahead decision out of every line', () => {
+    const lines = linesOf(cutAt(['Gọi Nam số 0901', '234'], ['567', ...ordinary(3)]));
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
+  });
+
+  it('keeps a chain through a held last decision out of every line: the shown one joins the read-ahead on the whole minutes', () => {
+    const lines = linesOf(cutAt(['Gọi Nam 0901', 'mail nam@example.com'], ['234 567', ...ordinary(3)]));
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567|nam@example/u);
+  });
+
+  it('keeps a summary sentence out of every line when it joins the first read-ahead decision and no decision is shown', () => {
+    const lines = linesOf(cutAt([], ['567 xong', ...ordinary(3)]), [], 'Gọi Nam 0901 234.');
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
+  });
+
+  it('keeps the last two shown decisions out of every line when the read-ahead is held and a number runs on through it into a decision never read', () => {
+    // The guard drops the two held addresses, so on the whole minutes the number joins the first shown one (a pair) or both (a triple) with the third decision past the bound, which is not read.
+    const lines = linesOf(cutAt(['Gọi Nam số 0901'], ['mail nam@example.com', 'mail an@example.com', '234 567', ...ordinary(2)]));
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567|example/u);
+    const triple = linesOf(cutAt(['Gọi Nam số 0901', '234'], ['mail nam@example.com', 'mail an@example.com', '567', ...ordinary(2)]));
+    for (const line of triple) expect(line).not.toMatch(/0901|234|567|example/u);
   });
 
   it('gives the guard bounded work on a result of 200000 decisions', () => {

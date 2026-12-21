@@ -172,19 +172,29 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
-  // The decisions were cut (`beyond` is not empty): what the guard cannot see is read as follows (#11293). The last decision shown and its read-ahead (the next non-blank decisions, never lines, never counted) are
-  // guarded on their own, and the last decision shown is held back when it, or any of them, is held: what lies beyond them is not read, and a contact detail could run on through it. The action items then follow
-  // a decision that is not read, so the first two items the guard left are held back as well (a pair or a triple with that decision would be held on the whole minutes).
+  // The decisions were cut (`beyond` is not empty, #11293): the guard cannot see what lies past the bound, so it fails closed, in three steps. A second run reads the summary, the shown decisions and the read-ahead (the
+  // next non-blank decisions, never lines, never counted) in the order of the minutes, with the same options: dev's guard over the first decisions of the minutes. A line is shown only if neither run holds it.
+  // When the second run holds a read-ahead decision, the last two live lines before it (decisions or summary sentences) are held too, since what lies beyond the read-ahead is not read. And the action items follow a
+  // decision that is not read, so the first two live items are held back (a pair or a triple with that decision would be held on the whole minutes).
   const beyond = (source.beyond ?? []).filter((raw) => shareCheckFlat(raw) !== '');
   if (beyond.length > 0) {
-    let lastShown = -1;
-    written.forEach((entry, index) => {
-      if (entry.kind === 'decision') lastShown = index;
-    });
-    if (lastShown >= 0) {
-      const near = [(written[lastShown] as { raw: string }).raw, ...beyond];
-      const nearHeld = factsHeldBack(near, {}, { paragraphs: near.map(() => -1), failClosedNeighbours: near.map(() => false), shown: shareCheckFlat });
-      if (nearHeld.some((flag) => flag === true)) held[lastShown] = true;
+    const firstItem = written.findIndex((entry) => entry.kind === 'item');
+    const core = firstItem < 0 ? written.length : firstItem;
+    const head = written.slice(0, core);
+    const second = factsHeldBack(
+      head.map((entry) => entry.raw).concat(beyond),
+      {},
+      { paragraphs: head.map((entry) => entry.paragraph).concat(beyond.map(() => -1)), failClosedNeighbours: head.map((entry) => entry.kind === 'summary').concat(beyond.map(() => false)), shown: shareCheckFlat },
+    );
+    for (let index = 0; index < core; index += 1) if (second[index] === true) held[index] = true;
+    if (second.slice(core).some((flag) => flag === true)) {
+      let before = 0;
+      for (let index = core - 1; index >= 0 && before < 2; index -= 1) {
+        if (held[index] !== true) {
+          held[index] = true;
+          before += 1;
+        }
+      }
     }
     let itemsHeld = 0;
     written.forEach((entry, index) => {
