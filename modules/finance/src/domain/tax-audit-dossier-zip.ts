@@ -24,6 +24,7 @@ import { money } from '@ludy/l10n-vn';
 import type { CitEvidenceChecklistResult } from './cit-expense-evidence.ts';
 
 export const TAX_AUDIT_DOSSIER_MAX_ENTRIES = 2_000;
+export const TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES = TAX_AUDIT_DOSSIER_MAX_ENTRIES - 100;
 export const TAX_AUDIT_DOSSIER_MAX_RAW_BYTES = 20 * 1024 * 1024;
 export const TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES = 2 * 1024 * 1024;
 export const TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES = 16 * 1024 * 1024;
@@ -40,9 +41,11 @@ export const TAX_AUDIT_DOSSIER_INDEX_HEADER = [
 export const TAX_DOSSIER_MAX_SEGMENT_CHARS = 80;
 const MAX_PATH_CHARS = 180;
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+const INVISIBLE_TEST_RE = new RegExp(INVISIBLE_PATTERN, 'u');
+const LEADING_INVISIBLE_RE = new RegExp(`^(?:${INVISIBLE_PATTERN})+`, 'u');
 const UNSAFE_CHAR_RE = /[<>:"|?*]/g;
 const UNSAFE_CHAR_TEST_RE = /[<>:"|?*]/;
-const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\..*)?)?$/i;
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_MONTH_RE = /^\d{4}-\d{2}$/;
@@ -152,10 +155,55 @@ export function sanitizeTaxDossierZipPath(rawPath: string): string {
     if (remaining <= 8 || prefixSegments.length === 0) {
       joined = guardWindowsReservedSegment(truncatePreserveExt(leaf, MAX_PATH_CHARS));
     } else {
-      const prefix = Array.from(prefixSegments.join('/'))
+      const slicedPrefix = Array.from(prefixSegments.join('/'))
         .slice(0, remaining)
         .join('')
         .replace(/\/+$/g, '');
+      const prefixParts = slicedPrefix.split('/').filter((s) => s.length > 0);
+      if (prefixParts.length > 0) {
+        const tailIdx = prefixParts.length - 1;
+        const tailCleaned = prefixParts[tailIdx]!
+          .trim()
+          .replace(/^\.+|[. ]+$/g, '')
+          .trim();
+        if (!tailCleaned || tailCleaned === '.' || tailCleaned === '..') {
+          prefixParts.pop();
+        } else {
+          let safeTail = guardWindowsReservedSegment(tailCleaned);
+          const rebuiltLen = Array.from(
+            [...prefixParts.slice(0, tailIdx), safeTail, leaf].join('/'),
+          ).length;
+          if (rebuiltLen > MAX_PATH_CHARS) {
+            const overflow = rebuiltLen - MAX_PATH_CHARS;
+            const tailChars = Array.from(safeTail);
+            if (tailChars.length > overflow) {
+              const trimmed = tailChars
+                .slice(0, tailChars.length - overflow)
+                .join('')
+                .replace(/[. ]+$/g, '')
+                .trim();
+              safeTail =
+                trimmed && trimmed !== '.' && trimmed !== '..'
+                  ? guardWindowsReservedSegment(trimmed)
+                  : '';
+            } else {
+              safeTail = '';
+            }
+          }
+          if (
+            !safeTail ||
+            safeTail === '.' ||
+            safeTail === '..' ||
+            Array.from([...prefixParts.slice(0, tailIdx), safeTail, leaf].join('/')).length >
+              MAX_PATH_CHARS
+          ) {
+            prefixParts.pop();
+          } else {
+            prefixParts[tailIdx] = safeTail;
+          }
+        }
+      }
+      const prefix = prefixParts.join('/');
       joined = prefix ? `${prefix}/${leaf}` : leaf;
     }
   }
@@ -168,6 +216,8 @@ export function sanitizeTaxDossierZipPath(rawPath: string): string {
 export function isSafeTaxDossierZipPath(path: string): boolean {
   if (!path || path.startsWith('/') || path.endsWith('/') || path.includes('\\')) return false;
   if (/^[A-Za-z]:/.test(path)) return false;
+  if (Array.from(path).length > MAX_PATH_CHARS) return false;
+  if (INVISIBLE_TEST_RE.test(path)) return false;
   for (const ch of path) {
     const cp = ch.codePointAt(0) ?? 0;
     if (cp <= 0x1f || cp === 0x7f) return false;
@@ -175,14 +225,37 @@ export function isSafeTaxDossierZipPath(path: string): boolean {
   const segments = path.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') return false;
-    if (WINDOWS_RESERVED_RE.test(seg)) return false;
+    if (seg !== seg.trim() || seg.endsWith('.')) return false;
+    const strippedSeg = seg.trim().replace(/[. ]+$/g, '');
+    if (!strippedSeg || strippedSeg === '.' || strippedSeg === '..') return false;
+    if (WINDOWS_RESERVED_RE.test(seg) || WINDOWS_RESERVED_RE.test(strippedSeg)) return false;
     if (UNSAFE_CHAR_TEST_RE.test(seg)) return false;
   }
   return true;
 }
 
+function stripLeadingFormulaMasks(text: string): string {
+  let cur = text;
+  while (cur.length > 0) {
+    const before = cur;
+    let idx = 0;
+    while (idx < cur.length) {
+      const cp = cur.codePointAt(idx) ?? 0;
+      if (cp <= 0x1f || cp === 0x7f || /\s/.test(cur[idx]!)) {
+        idx += cp > 0xffff ? 2 : 1;
+      } else {
+        break;
+      }
+    }
+    cur = cur.slice(idx).replace(LEADING_INVISIBLE_RE, '');
+    if (cur === before) break;
+  }
+  return cur;
+}
+
 /**
- * Neutralizes CSV formula injection (leading =, +, -, @, \t, \r) while preserving ISO dates,
+ * Neutralizes CSV formula injection (leading =, +, -, @, \t, \r, including after leading
+ * ASCII control chars, whitespace, or invisible Unicode chars) while preserving ISO dates,
  * ISO YYYY-MM periods, and signed decimal numbers.
  */
 export function neutralizeCsvCell(raw: string | number | boolean | null | undefined): string {
@@ -193,7 +266,12 @@ export function neutralizeCsvCell(raw: string | number | boolean | null | undefi
     return text;
   }
   const trimmedStart = text.trimStart();
-  if (FORMULA_PREFIX_RE.test(text) || FORMULA_PREFIX_RE.test(trimmedStart)) {
+  const unmasked = stripLeadingFormulaMasks(text);
+  if (
+    FORMULA_PREFIX_RE.test(text) ||
+    FORMULA_PREFIX_RE.test(trimmedStart) ||
+    FORMULA_PREFIX_RE.test(unmasked)
+  ) {
     return `'${text}`;
   }
   return text;
@@ -365,17 +443,60 @@ export function dedupeTaxDossierPath(
   }
   const slash = sanitizedPath.lastIndexOf('/');
   const dir = slash >= 0 ? sanitizedPath.slice(0, slash + 1) : '';
+  const dirLen = Array.from(dir).length;
   const base = slash >= 0 ? sanitizedPath.slice(slash + 1) : sanitizedPath;
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 && dot < base.length - 1 ? base.slice(0, dot) : base;
   const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot) : '';
 
+  const maxBaseForPath = Math.min(TAX_DOSSIER_MAX_SEGMENT_CHARS, MAX_PATH_CHARS - dirLen);
   for (let n = 2; n <= maxEntries + 1; n += 1) {
     const suffix = `-${n}${ext}`;
-    const maxStem = Math.max(1, TAX_DOSSIER_MAX_SEGMENT_CHARS - suffix.length);
-    const clipped = Array.from(stem).slice(0, maxStem).join('');
-    const candidate = `${dir}${guardWindowsReservedSegment(`${clipped}${suffix}`)}`;
-    if (!usedLower.has(candidate.toLowerCase())) {
+    const suffixLen = Array.from(suffix).length;
+    let candidate: string;
+    if (maxBaseForPath > suffixLen) {
+      const maxStem = maxBaseForPath - suffixLen;
+      const clipped = Array.from(stem).slice(0, maxStem).join('').replace(/[. ]+$/g, '') || 'f';
+      let leaf = guardWindowsReservedSegment(`${clipped}${suffix}`);
+      if (Array.from(leaf).length > maxBaseForPath) {
+        const overflow = Array.from(leaf).length - maxBaseForPath;
+        const trimmedStem =
+          Array.from(clipped)
+            .slice(0, Math.max(0, Array.from(clipped).length - overflow))
+            .join('')
+            .replace(/[. ]+$/g, '') || 'f';
+        leaf = `${trimmedStem}${suffix}`;
+      }
+      candidate = `${dir}${leaf}`;
+    } else {
+      const maxLeafChars = Math.min(TAX_DOSSIER_MAX_SEGMENT_CHARS, 64);
+      const leafStemBudget = Math.max(1, maxLeafChars - suffixLen);
+      const clippedStem =
+        Array.from(stem).slice(0, leafStemBudget).join('').replace(/[. ]+$/g, '') || 'f';
+      let safeLeaf = guardWindowsReservedSegment(`${clippedStem}${suffix}`);
+      if (Array.from(safeLeaf).length > maxLeafChars) {
+        const overflow = Array.from(safeLeaf).length - maxLeafChars;
+        const shrunk =
+          Array.from(clippedStem)
+            .slice(0, Math.max(0, Array.from(clippedStem).length - overflow))
+            .join('')
+            .replace(/[. ]+$/g, '') || 'f';
+        safeLeaf = `${shrunk}${suffix}`;
+      }
+      const maxPrefixChars = MAX_PATH_CHARS - Array.from(safeLeaf).length - 1;
+      if (maxPrefixChars <= 8 || !dir) {
+        candidate = safeLeaf;
+      } else {
+        const trimmedPrefix = sanitizeTaxDossierZipPath(
+          Array.from(dir.replace(/\/+$/g, '')).slice(0, maxPrefixChars).join(''),
+        );
+        candidate =
+          trimmedPrefix && Array.from(`${trimmedPrefix}/${safeLeaf}`).length <= MAX_PATH_CHARS
+            ? `${trimmedPrefix}/${safeLeaf}`
+            : safeLeaf;
+      }
+    }
+    if (Array.from(candidate).length <= MAX_PATH_CHARS && !usedLower.has(candidate.toLowerCase())) {
       usedLower.add(candidate.toLowerCase());
       return candidate;
     }
@@ -837,22 +958,15 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
 
   const invoiceRows: Array<Array<string | number>> = [];
   const summaryRows: Array<Array<string | number>> = [];
-  let grandScanned = 0;
-  let grandFlagged = 0;
-  let grandComplete = 0;
-  let grandPending = 0;
-  let grandWaiting = 0;
-  let grandIncomplete = 0;
-  let grandExposure = money(0);
+  const uniqueInvoicesByDocId = new Map<
+    string,
+    CitEvidenceChecklistResult['invoices'][number]
+  >();
+  let rawScannedSum = 0;
+  let duplicateFlaggedOccurrences = 0;
 
   for (const cl of sortedChecklists) {
-    grandScanned += cl.summary.scannedDocumentCount;
-    grandFlagged += cl.summary.flaggedInvoiceCount;
-    grandComplete += cl.summary.completeInvoiceCount;
-    grandPending += cl.summary.pendingReviewInvoiceCount;
-    grandWaiting += cl.summary.waitingClientInvoiceCount;
-    grandIncomplete += cl.summary.incompleteInvoiceCount;
-    grandExposure = grandExposure.plus(money(cl.summary.totalCitExposureVnd));
+    rawScannedSum += cl.summary.scannedDocumentCount;
 
     summaryRows.push([
       cl.month,
@@ -875,6 +989,11 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
         compareCodePoints(a.documentId, b.documentId),
     );
     for (const inv of sortedInvoices) {
+      if (uniqueInvoicesByDocId.has(inv.documentId)) {
+        duplicateFlaggedOccurrences += 1;
+      }
+      uniqueInvoicesByDocId.set(inv.documentId, inv);
+
       const missingKinds = inv.items
         .filter((it) => it.state !== 'uploaded')
         .map((it) => `${it.kind}:${it.state}`)
@@ -899,6 +1018,27 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
     }
   }
 
+  let grandComplete = 0;
+  let grandPending = 0;
+  let grandWaiting = 0;
+  let grandIncomplete = 0;
+  let grandRequired = 0;
+  let grandUploaded = 0;
+  let grandMissing = 0;
+  let grandExposure = money(0);
+  for (const inv of uniqueInvoicesByDocId.values()) {
+    if (inv.status === 'complete') grandComplete += 1;
+    else if (inv.status === 'pending_review') grandPending += 1;
+    else if (inv.status === 'waiting_client') grandWaiting += 1;
+    else grandIncomplete += 1;
+    grandRequired += inv.requiredCount;
+    grandUploaded += inv.uploadedCount;
+    grandMissing += inv.missingCount;
+    grandExposure = grandExposure.plus(money(inv.citExposure));
+  }
+  const grandFlagged = uniqueInvoicesByDocId.size;
+  const grandScanned = Math.max(grandFlagged, rawScannedSum - duplicateFlaggedOccurrences);
+
   summaryRows.push([
     'TOTAL',
     grandScanned,
@@ -907,9 +1047,9 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
     grandPending,
     grandWaiting,
     grandIncomplete,
-    '',
-    '',
-    '',
+    grandRequired,
+    grandUploaded,
+    grandMissing,
     grandExposure.toFixed(),
     sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
   ]);

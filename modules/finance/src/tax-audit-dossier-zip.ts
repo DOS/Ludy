@@ -205,18 +205,37 @@ export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
     throw new Error('ZIP archive truncated: smaller than EOCD header');
   }
   let eocdOffset = -1;
+  let sawEocdSignature = false;
   const searchStart = Math.max(0, buf.length - 65_557);
   for (let i = buf.length - 22; i >= searchStart; i -= 1) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
+      sawEocdSignature = true;
+      const eocdCommentLen = buf.readUInt16LE(i + 20);
+      if (eocdCommentLen === buf.length - (i + 22)) {
+        eocdOffset = i;
+        break;
+      }
     }
   }
   if (eocdOffset < 0) {
-    throw new Error('ZIP EOCD signature not found');
+    throw new Error(
+      sawEocdSignature ? 'ZIP EOCD comment length invalid' : 'ZIP EOCD signature not found',
+    );
   }
 
+  const diskNumber = buf.readUInt16LE(eocdOffset + 4);
+  const cdStartDisk = buf.readUInt16LE(eocdOffset + 6);
+  if (diskNumber !== 0 || cdStartDisk !== 0) {
+    throw new Error('Multi-disk ZIP archives are not supported');
+  }
+  const diskEntries = buf.readUInt16LE(eocdOffset + 8);
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  if (diskEntries !== totalEntries) {
+    throw new Error('ZIP EOCD entry count mismatch');
+  }
+  if (totalEntries > TAX_AUDIT_DOSSIER_MAX_ENTRIES) {
+    throw new Error(`ZIP entry count exceeds maximum of ${TAX_AUDIT_DOSSIER_MAX_ENTRIES}`);
+  }
   const cdSize = buf.readUInt32LE(eocdOffset + 12);
   const cdOffset = buf.readUInt32LE(eocdOffset + 16);
   if (cdOffset + cdSize > eocdOffset) {
@@ -224,11 +243,14 @@ export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
   }
 
   const entries: ParsedZipEntry[] = [];
+  const occupiedRanges: Array<{ start: number; end: number }> = [];
+  let cumulativeRawBytes = 0;
   let cursor = cdOffset;
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > cdOffset + cdSize || buf.readUInt32LE(cursor) !== 0x02014b50) {
       throw new Error(`Invalid central directory header at index ${i}`);
     }
+    const flags = buf.readUInt16LE(cursor + 8);
     const method = buf.readUInt16LE(cursor + 10);
     const expectedCrc = buf.readUInt32LE(cursor + 16);
     const compressedSize = buf.readUInt32LE(cursor + 20);
@@ -240,30 +262,82 @@ export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
       throw new Error(`Central directory entry out of bounds at index ${i}`);
     }
     const localOffset = buf.readUInt32LE(cursor + 42);
-    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    const nameBytes = buf.subarray(cursor + 46, cursor + 46 + nameLen);
+    const name = nameBytes.toString('utf8');
     cursor += 46 + nameLen + extraLen + commentLen;
 
     if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== 0x04034b50) {
       throw new Error(`Invalid local file header for entry ${name}`);
     }
+    const localFlags = buf.readUInt16LE(localOffset + 6);
+    const localMethod = buf.readUInt16LE(localOffset + 8);
+    const localCrc = buf.readUInt32LE(localOffset + 14);
+    const localCompressedSize = buf.readUInt32LE(localOffset + 18);
+    const localUncompressedSize = buf.readUInt32LE(localOffset + 22);
     const localNameLen = buf.readUInt16LE(localOffset + 26);
     const localExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
-    if (dataEnd > cdOffset) {
+    if (dataStart > cdOffset || dataEnd > cdOffset) {
       throw new Error(`Compressed data out of bounds for entry ${name}`);
     }
+
+    const localNameBytes = buf.subarray(localOffset + 30, localOffset + 30 + localNameLen);
+    if (
+      localFlags !== flags ||
+      localMethod !== method ||
+      localCrc !== expectedCrc ||
+      localCompressedSize !== compressedSize ||
+      localUncompressedSize !== uncompressedSize ||
+      localNameLen !== nameLen ||
+      !localNameBytes.equals(nameBytes)
+    ) {
+      throw new Error(`Local file header mismatch for entry ${name}`);
+    }
+
+    let lo = 0;
+    let hi = occupiedRanges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (occupiedRanges[mid]!.start < localOffset) lo = mid + 1;
+      else hi = mid;
+    }
+    if (
+      (lo > 0 && occupiedRanges[lo - 1]!.end > localOffset) ||
+      (lo < occupiedRanges.length && occupiedRanges[lo]!.start < dataEnd)
+    ) {
+      throw new Error(`Overlapping ZIP entry data range for entry ${name}`);
+    }
+    occupiedRanges.splice(lo, 0, { start: localOffset, end: dataEnd });
+
+    const remaining = TAX_AUDIT_DOSSIER_MAX_RAW_BYTES - cumulativeRawBytes;
+    if (uncompressedSize > remaining) {
+      throw new Error(
+        `ZIP archive exceeds maximum uncompressed size of ${TAX_AUDIT_DOSSIER_MAX_RAW_BYTES} bytes`,
+      );
+    }
+
     const compressed = buf.subarray(dataStart, dataEnd);
     let data: Buffer;
     if (method === 0) {
+      if (compressedSize !== uncompressedSize) {
+        throw new Error(`Stored entry size mismatch for ${name}`);
+      }
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = inflateRawSync(compressed, { maxOutputLength: TAX_AUDIT_DOSSIER_MAX_RAW_BYTES });
+      const maxOutputLength = Math.max(1, Math.min(uncompressedSize, remaining));
+      data = inflateRawSync(compressed, { maxOutputLength });
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
     }
     if (data.length !== uncompressedSize) {
       throw new Error(`Uncompressed size mismatch for ${name}`);
+    }
+    cumulativeRawBytes += data.length;
+    if (cumulativeRawBytes > TAX_AUDIT_DOSSIER_MAX_RAW_BYTES) {
+      throw new Error(
+        `ZIP archive exceeds maximum uncompressed size of ${TAX_AUDIT_DOSSIER_MAX_RAW_BYTES} bytes`,
+      );
     }
     const actualCrc = crc32(data) >>> 0;
     if (actualCrc !== expectedCrc) {
@@ -275,6 +349,9 @@ export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
       data,
       crc32Hex: actualCrc.toString(16).padStart(8, '0'),
     });
+  }
+  if (cursor !== cdOffset + cdSize) {
+    throw new Error('ZIP central directory size mismatch');
   }
   return entries;
 }

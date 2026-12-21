@@ -182,6 +182,8 @@ export function resolveBookingTypeCreateInput(params: {
 
 export const zBookingPage = z.strictObject({
   orgName: z.string(),
+  // True when the org uses the Vietnam localization pack or already has an active Zalo OA channel (#11197).
+  znsAvailable: z.boolean().optional(),
   eventType: z.strictObject({
     slug: z.string(),
     title: z.string(),

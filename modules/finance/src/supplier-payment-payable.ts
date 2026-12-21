@@ -13,6 +13,8 @@ import { z } from 'zod';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
+import { canonical } from './domain/money.ts';
 import { allocateAskablePayables, type SupplierPayableCandidate } from './domain/supplier-payable.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedPaymentsByDocument } from './named-receipts.ts';
@@ -77,6 +79,7 @@ export async function assertInvoiceOpenOnPayableLedger(
   ctx: QueryContext,
   params: { legalEntityId: string; keptPartyId: string; documentId: string; excludeProposalId?: string },
 ): Promise<void> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const docId = params.documentId.toLowerCase();
   const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.keptPartyId}::uuid OR pg.duplicate_of = ${params.keptPartyId}::uuid)`;
   const { rows: balRows } = await sql<{ balance: string }>`
@@ -173,12 +176,12 @@ export async function assertInvoiceOpenOnPayableLedger(
     bounded AS (
       SELECT c.*,
              coalesce(
-               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = ${bookCurrency} THEN c.total ELSE 0 END) OVER (
                  ORDER BY c.invoice_date_raw DESC
                  RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                ), 0
              ) - coalesce(
-               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = ${bookCurrency} THEN c.total ELSE 0 END) OVER (
                  PARTITION BY c.invoice_date_raw
                ), 0
              ) AS strictly_newer_vnd_total
@@ -190,10 +193,10 @@ export async function assertInvoiceOpenOnPayableLedger(
         OR b.strictly_newer_vnd_total < ${balance}::numeric
         OR b.id = ${docId}::uuid`.execute(ctx.trx);
 
-  const fxIds = rows.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
-  const vndIds = rows.filter((r) => r.currency.trim().toUpperCase() === 'VND').map((r) => r.id);
+  const fxIds = rows.filter((r) => r.currency.trim().toUpperCase() !== bookCurrency).map((r) => r.id);
+  const bookIds = rows.filter((r) => r.currency.trim().toUpperCase() === bookCurrency).map((r) => r.id);
   const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
-  const namedSettled = await namedPaymentsByDocument(ctx, vndIds);
+  const namedSettled = await namedPaymentsByDocument(ctx, bookIds);
   const askable = allocateAskablePayables(
     rows.map((r) => toCandidate(r, fxSettled, namedSettled)),
     balance,
@@ -208,6 +211,7 @@ export const supplierPaymentPayable = defineQuery({
   input: z.strictObject({}),
   access: MANAGERS,
   handler: async (ctx): Promise<SupplierPayableList> => {
+    const bookCurrency = await orgBookCurrency(ctx);
     const { rows } = await sql<Row>`
       WITH owed AS (
         SELECT l.legal_entity_id,
@@ -308,13 +312,13 @@ export const supplierPaymentPayable = defineQuery({
       bounded AS (
         SELECT c.*,
                coalesce(
-                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = ${bookCurrency} THEN c.total ELSE 0 END) OVER (
                    PARTITION BY c.legal_entity_id, c.kept_party_id
                    ORDER BY c.invoice_date_raw DESC
                    RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                  ), 0
                ) - coalesce(
-                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = ${bookCurrency} THEN c.total ELSE 0 END) OVER (
                    PARTITION BY c.legal_entity_id, c.kept_party_id, c.invoice_date_raw
                  ), 0
                ) AS strictly_newer_vnd_total
@@ -331,10 +335,10 @@ export const supplierPaymentPayable = defineQuery({
        WHERE (b.is_reserved OR b.strictly_newer_vnd_total < b.party_balance)
          AND EXISTS (
            SELECT 1
-             FROM candidates vnd
-            WHERE vnd.legal_entity_id = b.legal_entity_id
-              AND vnd.kept_party_id = b.kept_party_id
-              AND pg_catalog.upper(pg_catalog.btrim(vnd.currency)) = 'VND'
+             FROM candidates book
+            WHERE book.legal_entity_id = b.legal_entity_id
+              AND book.kept_party_id = b.kept_party_id
+              AND pg_catalog.upper(pg_catalog.btrim(book.currency)) = ${bookCurrency}
          )
        ORDER BY b.invoice_date_raw ASC, b.id ASC
        LIMIT ${SUPPLIER_PAYABLE_SCAN_MAX + 1}`.execute(ctx.trx);
@@ -342,10 +346,10 @@ export const supplierPaymentPayable = defineQuery({
     const scanTruncated = rows.length > SUPPLIER_PAYABLE_SCAN_MAX;
     const scanned = rows.slice(0, SUPPLIER_PAYABLE_SCAN_MAX);
 
-    const fxIds = scanned.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
-    const vndIds = scanned.filter((r) => r.currency.trim().toUpperCase() === 'VND').map((r) => r.id);
+    const fxIds = scanned.filter((r) => r.currency.trim().toUpperCase() !== bookCurrency).map((r) => r.id);
+    const bookIds = scanned.filter((r) => r.currency.trim().toUpperCase() === bookCurrency).map((r) => r.id);
     const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
-    const namedSettled = await namedPaymentsByDocument(ctx, vndIds);
+    const namedSettled = await namedPaymentsByDocument(ctx, bookIds);
 
     const byGroup = new Map<string, Row[]>();
     for (const row of scanned) {
@@ -365,7 +369,7 @@ export const supplierPaymentPayable = defineQuery({
         balance,
       );
       for (const row of group) {
-        if (row.currency.trim().toUpperCase() !== 'VND') continue;
+        if (row.currency.trim().toUpperCase() !== bookCurrency) continue;
         if (askable.has(row.id.toLowerCase())) {
           surviving.push(row);
         }
@@ -381,8 +385,8 @@ export const supplierPaymentPayable = defineQuery({
         partyName: (r.party_name ?? '').slice(0, 300),
         invoiceNumber: (r.invoice_number ?? '').slice(0, 100),
         invoiceDate: r.invoice_date,
-        amount: money(r.total).toFixed(),
-        currency: 'VND',
+        amount: canonical(money(r.total)),
+        currency: bookCurrency,
         account: r.accounts === 1 ? 'ready' : r.accounts === 0 ? 'none' : 'many',
         accountChangedOn: r.changed_on,
       })),

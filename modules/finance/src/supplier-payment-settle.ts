@@ -32,10 +32,12 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { bankLineStates, findBankLine, findBankLines, type StoredBankLine } from './bank-match.ts';
+import { minorUnits, orgBookCurrency } from './book-currency.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
+import { canonical } from './domain/money.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
 import { matchesSupplierPaymentMemo } from './supplier-payment-vietqr.ts';
 import { foldVietnamese } from './domain/portal-status.ts';
@@ -43,8 +45,11 @@ import { normalizeTagSegment } from './domain/vietqr-collection.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const SETTLE_ACCOUNT = '331';
-const WHOLE_VND = /^[0-9]{1,15}$/;
 const SUPPLIER_MATCH_CANDIDATES_MAX = 20;
+
+function fitsBookLineAmount(value: DecimalValue, bookCurrency: string): boolean {
+  return value.greaterThan(0) && value.lessThan('1e15') && value.decimalPlaces() <= minorUnits(bookCurrency);
+}
 const SUPPLIER_MATCH_BATCH_ROWS = 1000;
 const VI_FOLD_FROM =
   'àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴèéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄìíịỉĩÌÍỊỈĨòóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮỳýỵỷỹỲÝỴỶỸđĐ';
@@ -93,7 +98,7 @@ const clean = (text: string): string => text.replace(/[\p{Cc}\s]+/gu, ' ').trim(
 const settleDescription = (invoiceNumber: string | null): string => `Thanh toan hoa don ${clean(invoiceNumber ?? '')}`.trim().slice(0, 300);
 
 // Every rule of condition 1 and 2 for a payment and a line, in the order a person would fix them. Used when the settlement is asked for and again when it is approved.
-async function checkSettleable(ctx: CommandContext, p: PaymentRow, line: StoredBankLine): Promise<void> {
+async function checkSettleable(ctx: CommandContext, p: PaymentRow, line: StoredBankLine, bookCurrency: string): Promise<void> {
   if (p.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Khoản chi này không còn ở trạng thái đã duyệt', { paymentId: p.id });
   if (!p.ready) throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, 'Khoản chi này còn trong thời gian giữ 24 giờ', { paymentId: p.id });
   if (!p.account_ok) throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: p.id });
@@ -101,12 +106,21 @@ async function checkSettleable(ctx: CommandContext, p: PaymentRow, line: StoredB
   if (p.export_count === 0 || p.first_exported_at === null) {
     throw new DomainError('SUPPLIER_PAYMENT_NOT_EXPORTED', 409, 'Khoản chi này chưa có file chuyển khoản; hãy xuất file trước khi ghi sổ', { paymentId: p.id });
   }
-  const amount = money(p.amount).toFixed();
-  if (p.currency !== 'VND') throw new DomainError('SUPPLIER_PAYMENT_CURRENCY', 422, 'Chỉ ghi sổ được khoản chi bằng VND từ dòng sao kê', { paymentId: p.id });
+  const amount = canonical(money(p.amount));
+  if (p.currency.trim().toUpperCase() !== bookCurrency) {
+    throw new DomainError(
+      'SUPPLIER_PAYMENT_CURRENCY',
+      422,
+      bookCurrency === 'VND'
+        ? 'Chỉ ghi sổ được khoản chi bằng VND từ dòng sao kê'
+        : `Chỉ ghi sổ được khoản chi bằng ${bookCurrency} từ dòng sao kê`,
+      { paymentId: p.id },
+    );
+  }
   const out = new Decimal(line.amount);
   const problems: string[] = [];
   if (!out.isNegative() || out.isZero()) problems.push('DIRECTION');
-  if (!out.abs().equals(new Decimal(amount)) || !WHOLE_VND.test(amount)) problems.push('AMOUNT');
+  if (!out.abs().equals(new Decimal(amount)) || !fitsBookLineAmount(out.abs(), bookCurrency)) problems.push('AMOUNT');
   if (line.legalEntityId !== p.legal_entity_id) problems.push('ENTITY');
   if (problems.length > 0) {
     throw new DomainError('SUPPLIER_PAYMENT_LINE_MISMATCH', 422, 'Dòng sao kê phải là tiền ra, đúng số tiền và cùng pháp nhân với khoản chi', { paymentId: p.id, problems });
@@ -159,22 +173,23 @@ export const supplierPaymentSettlePrepare = defineCommand({
       .where(sql<string>`pg_catalog.lower(payload->'supplierPayment'->>'paymentId')`, '=', paymentId)
       .executeTakeFirst();
     if (open) throw new DomainError('SUPPLIER_PAYMENT_SETTLE_PENDING', 409, 'Khoản chi này đã có đề xuất ghi sổ đang chờ duyệt', { proposalId: open.id });
+    const bookCurrency = await orgBookCurrency(ctx);
     const line = await findBankLine(ctx, input.bankLineId);
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const payment = await loadPayment(ctx, paymentId);
-    await checkSettleable(ctx, payment, line);
+    await checkSettleable(ctx, payment, line, bookCurrency);
     const draft = await buildVoucherProposal(ctx, {
       type: 'bank_debit',
       date: line.date,
       cashAccount: line.bankAccount,
       partyId: payment.party_id,
       description: settleDescription(payment.invoice_number),
-      lines: [{ account: SETTLE_ACCOUNT, amount: money(payment.amount).toFixed() }],
+      lines: [{ account: SETTLE_ACCOUNT, amount: canonical(money(payment.amount)) }],
       bankLineId: line.id,
       legalEntityId: payment.legal_entity_id,
     });
     const payload = zSupplierPaymentSettleProposal.parse({ ...draft.payload, supplierPayment: { paymentId } });
-    return { kind: VOUCHER_KIND, command: SUPPLIER_PAYMENT_SETTLE_COMMAND, title: voucherTitle(payload), payload };
+    return { kind: VOUCHER_KIND, command: SUPPLIER_PAYMENT_SETTLE_COMMAND, title: voucherTitle(payload, bookCurrency), payload };
   },
 });
 
@@ -189,11 +204,12 @@ export const supplierPaymentSettleRecord = defineCommand({
   target: (input) => ({ type: 'finance.supplier_payment', id: input.payload.supplierPayment.paymentId }),
   handler: async (ctx, { payload }) => {
     if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+    const bookCurrency = await orgBookCurrency(ctx);
     const paymentId = payload.supplierPayment.paymentId.toLowerCase();
     await lockPayment(ctx, paymentId);
     const payment = await loadPayment(ctx, paymentId);
     // The stored proposal is the voucher the preparer builds from the payment, and no other: a row written some other way is refused, so a requester cannot choose a party, an amount or a line.
-    const amount = money(payment.amount).toFixed();
+    const amount = canonical(money(payment.amount));
     const [only] = payload.lines;
     const same =
       payload.type === 'bank_debit' &&
@@ -209,7 +225,7 @@ export const supplierPaymentSettleRecord = defineCommand({
     if (!same) throw new DomainError('SUPPLIER_PAYMENT_SETTLE_MISMATCH', 422, 'Đề xuất ghi sổ không khớp khoản chi đã duyệt; hãy lập lại đề xuất', { paymentId });
     const line = await findBankLine(ctx, payload.bankLineId as string);
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
-    await checkSettleable(ctx, payment, line);
+    await checkSettleable(ctx, payment, line, bookCurrency);
     const recorded = await recordVoucherPayload(ctx, payload, null, paymentId);
     // The payment is paid by this voucher; the guard checks the hold, the account, the invoice, the file and the voucher once more, and a payment that moved since is refused, not forced.
     const moved = await ctx.trx
@@ -233,14 +249,16 @@ export const bankSupplierMatch = defineQuery({
   input: z.object({ bankLineId: zId }),
   access: MANAGERS,
   handler: async (ctx, input): Promise<BankSupplierMatch> => {
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
     const line = await findBankLine(ctx, input.bankLineId);
     if (!line) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const none: BankSupplierMatch = { bankLineId: line.id, date: line.date, candidates: [], ambiguous: false, matchCount: 0 };
     const out = new Decimal(line.amount);
     if (!out.isNegative() || out.isZero()) return none;
     const wanted = out.abs();
-    const wantedText = wanted.toFixed();
-    if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) return none;
+    const wantedText = canonical(wanted);
+    if (!fitsBookLineAmount(wanted, bookCurrency)) return none;
     if (((await bankLineStates(ctx, [line.id])).get(line.id)?.status ?? 'open') !== 'open') return none;
     const foldedDesc = foldVietnamese(line.description).toUpperCase();
     const normalizedDesc = normalizeTagSegment(line.description);
@@ -271,11 +289,11 @@ export const bankSupplierMatch = defineQuery({
               '[^A-Z0-9]+', '', 'g'
             ) AS inv_clean
         ) AS norm
-       WHERE p.org_id = ${ctx.orgId}::uuid AND p.legal_entity_id = ${line.legalEntityId}::uuid AND p.status = 'approved' AND p.currency = 'VND'
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.legal_entity_id = ${line.legalEntityId}::uuid AND p.status = 'approved' AND p.currency = ${bookCurrency}
          AND p.exported_at IS NOT NULL AND p.export_count > 0 AND p.first_exported_at IS NOT NULL
          AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
          AND p.amount = ${wantedText}::numeric
-         AND (p.first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${line.date}::date AND p.amount = trunc(p.amount)
+         AND (p.first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${line.date}::date AND p.amount = pg_catalog.trunc(p.amount, ${scale}::int)
          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
                            AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)
@@ -349,6 +367,8 @@ export const bankSupplierMatches = defineQuery({
     }
     if (orderedUniqueIds.length === 0) return { matches: [] };
 
+    const bookCurrency = await orgBookCurrency(ctx);
+    const scale = minorUnits(bookCurrency);
     const lines = await findBankLines(ctx, orderedUniqueIds);
     const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
     const eligibleLines: Array<{ line: StoredBankLine; wantedText: string }> = [];
@@ -356,8 +376,8 @@ export const bankSupplierMatches = defineQuery({
       const out = new Decimal(line.amount);
       if (!out.isNegative() || out.isZero()) continue;
       const wanted = out.abs();
-      const wantedText = wanted.toFixed();
-      if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) continue;
+      const wantedText = canonical(wanted);
+      if (!fitsBookLineAmount(wanted, bookCurrency)) continue;
       eligibleLines.push({ line, wantedText });
     }
 
@@ -394,12 +414,12 @@ export const bankSupplierMatches = defineQuery({
          WHERE p.org_id = ${ctx.orgId}::uuid
            AND p.legal_entity_id = ANY(${legalEntityIds}::uuid[])
            AND p.status = 'approved'
-           AND p.currency = 'VND'
+           AND p.currency = ${bookCurrency}
            AND p.exported_at IS NOT NULL AND p.export_count > 0 AND p.first_exported_at IS NOT NULL
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
            AND p.amount = ANY(${wantedAmounts}::numeric[])
            AND (p.first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${maxDate}::date
-           AND p.amount = trunc(p.amount)
+           AND p.amount = pg_catalog.trunc(p.amount, ${scale}::int)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
                              AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)

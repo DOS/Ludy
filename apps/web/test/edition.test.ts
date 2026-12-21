@@ -146,6 +146,10 @@ describe('Global English positioning copy (#11157)', () => {
 
     expect(heroAndSummary).toContain('Core Multi-Currency Finance');
     expect(heroAndSummary).toContain('solo founders and small businesses worldwide');
+    expect(heroAndSummary).toContain('Global Mode unlocks all operational apps');
+    expect(heroAndSummary).toContain('non-VND book-currency Finance is rolling out next');
+    expect(heroAndSummary).not.toMatch(/double-entry accounting.*out of the box/i);
+    expect(heroAndSummary).not.toMatch(/USD accounting/i);
     expect(heroAndSummary).not.toMatch(/Vietnam|TT133|Circular 133|General Department of Taxation|MISA SME|01\/GTGT|B01-DNN|Zalo OA|VNPT|Viettel MySign/i);
     expect(heroAndSummary).not.toMatch(/[–—]/);
     expect(heroAndSummary).not.toMatch(/assistant|trợ lý|\bcrove\b/i);
@@ -154,6 +158,8 @@ describe('Global English positioning copy (#11157)', () => {
   it('positions Global Finance page around Core Multi-Currency Finance with no Vietnam-only tax codes and within copy budgets', () => {
     const text = JSON.stringify(accountingGlobalEn);
     expect(text).toContain('Core Multi-Currency Finance');
+    expect(text).toContain('non-VND book-currency Finance is rolling out next');
+    expect(text).not.toMatch(/USD accounting/i);
     expect(text).not.toMatch(/Vietnam|TT133|Circular 133|General Department of Taxation|MISA SME|01\/GTGT|B01-DNN|B02-DNN|911 and 4212/i);
     expect(text).not.toMatch(/[–—]/);
     expect(text).not.toMatch(/assistant|trợ lý|\bcrove\b/i);

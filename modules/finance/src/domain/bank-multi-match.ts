@@ -5,6 +5,7 @@
 // through decimal.js; no JS number ever holds money.
 import { Decimal } from '@ludy/l10n-vn';
 import type { BankMultiMatchProblem } from '@ludy/kernel-contract';
+import { canonical, minorUnits } from './money.ts';
 
 type D = InstanceType<typeof Decimal>;
 
@@ -25,7 +26,7 @@ export interface MultiMatchOpenInvoice extends MultiMatchInvoiceRow {
 
 export interface MultiMatchLine {
   id: string;
-  // Positive, whole dong.
+  // Positive, scaled to the org's book currency minor units.
   amount: string;
 }
 
@@ -61,9 +62,9 @@ export function layOpenInvoices(balance: string, invoices: readonly MultiMatchIn
     if (total.lessThanOrEqualTo(0)) continue;
     const open = Decimal.min(total, left);
     left = left.minus(open);
-    out.push({ ...invoice, open: open.toFixed() });
+    out.push({ ...invoice, open: canonical(open) });
   }
-  return { invoices: out.reverse(), remainingBalance: left.toFixed() };
+  return { invoices: out.reverse(), remainingBalance: canonical(left) };
 }
 
 export function openInvoices(balance: string, invoices: readonly MultiMatchInvoiceRow[]): MultiMatchOpenInvoice[] {
@@ -101,20 +102,26 @@ export interface MultiMatchSuggestion {
 
 // 1-N: one line over the party's open invoices. An exact set of whole invoices when there is one; else the oldest first,
 // the last one in part, and what the invoices do not take is left unallocated.
-export function suggestOneToMany(line: MultiMatchLine, invoices: readonly MultiMatchOpenInvoice[]): MultiMatchSuggestion {
+export function suggestOneToMany(line: MultiMatchLine, invoices: readonly MultiMatchOpenInvoice[], bookCurrency = 'VND'): MultiMatchSuggestion {
+  const scale = minorUnits(bookCurrency.trim().toUpperCase());
   const exact = exactSubset(line.amount, invoices);
-  // Whole dong only: a voucher line holds whole dong.
-  if (exact && exact.every((i) => new Decimal(i.open).isInteger())) return { fit: 'exact', allocations: exact.map((i) => ({ bankLineId: line.id, invoiceId: i.id, amount: i.open })) };
+  // Book currency minor-unit precision only: a voucher line cannot carry finer fractions than the book currency allows.
+  if (exact && exact.every((i) => new Decimal(i.open).decimalPlaces() <= scale)) {
+    return {
+      fit: 'exact',
+      allocations: exact.map((i) => ({ bankLineId: line.id, invoiceId: i.id, amount: canonical(new Decimal(i.open)) })),
+    };
+  }
   let left: D = new Decimal(line.amount);
   const allocations: MultiMatchAllocation[] = [];
   for (const invoice of invoices) {
     if (left.lessThanOrEqualTo(0) || allocations.length === ALLOCATIONS_PER_VOUCHER_MAX) break;
     const take = Decimal.min(left, new Decimal(invoice.open));
-    // Whole dong only: a voucher line holds whole dong.
-    const whole = take.floor();
-    if (whole.lessThanOrEqualTo(0)) continue;
-    allocations.push({ bankLineId: line.id, invoiceId: invoice.id, amount: whole.toFixed(0) });
-    left = left.minus(whole);
+    // Floor to the book currency's minor units so each allocation stays within both the line and the invoice.
+    const stepped = take.toDecimalPlaces(scale, Decimal.ROUND_FLOOR);
+    if (stepped.lessThanOrEqualTo(0)) continue;
+    allocations.push({ bankLineId: line.id, invoiceId: invoice.id, amount: canonical(stepped) });
+    left = left.minus(stepped);
   }
   return { fit: allocations.length === 0 ? 'none' : 'partial', allocations };
 }
@@ -186,7 +193,7 @@ export function fitOf(lines: readonly MultiMatchLine[], invoices: readonly Multi
 export function unallocatedOf(lines: readonly MultiMatchLine[], allocations: readonly MultiMatchAllocation[]): Array<{ bankLineId: string; amount: string }> {
   return lines.map((line) => {
     const used = allocations.filter((a) => a.bankLineId.toLowerCase() === line.id.toLowerCase()).reduce((acc, a) => acc.plus(a.amount), new Decimal(0));
-    return { bankLineId: line.id, amount: Decimal.max(new Decimal(line.amount).minus(used), 0).toFixed(0) };
+    return { bankLineId: line.id, amount: canonical(Decimal.max(new Decimal(line.amount).minus(used), 0)) };
   });
 }
 
@@ -215,9 +222,9 @@ export function voucherLinesFor(
     const invoice = byId.get(a.invoiceId.toLowerCase());
     if (!invoice) continue;
     used = used.plus(a.amount);
-    out.push({ account, amount: new Decimal(a.amount).toFixed(0), memo: `${verb} hóa đơn ${invoice.series}${invoice.number}`.slice(0, 300) });
+    out.push({ account, amount: canonical(new Decimal(a.amount)), memo: `${verb} hóa đơn ${invoice.series}${invoice.number}`.slice(0, 300) });
   }
   const rest = new Decimal(line.amount).minus(used);
-  if (rest.greaterThan(0)) out.push({ account, amount: rest.toFixed(0), memo: inflow ? 'Khách hàng trả trước, chưa gắn hóa đơn' : 'Ứng trước nhà cung cấp, chưa gắn hóa đơn' });
+  if (rest.greaterThan(0)) out.push({ account, amount: canonical(rest), memo: inflow ? 'Khách hàng trả trước, chưa gắn hóa đơn' : 'Ứng trước nhà cung cấp, chưa gắn hóa đơn' });
   return out;
 }

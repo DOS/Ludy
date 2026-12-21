@@ -13,11 +13,16 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 
 export function BookingZnsSetting() {
   const t = useTranslations('booking');
-  const config = useQuery(orpc.crm.bookings.znsConfig.queryOptions({ input: {} }));
   const channels = useQuery(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }));
+  const znsVisible = useZaloZnsVisible({ channels: channels.data });
+  const config = useQuery({
+    ...orpc.crm.bookings.znsConfig.queryOptions({ input: {} }),
+    enabled: znsVisible,
+  });
   const zaloChannels = (channels.data ?? []).filter((c) => c.provider === 'zalo_oa' && c.status === 'active');
 
   const [channelConnectionId, setChannelConnectionId] = useState('');
@@ -75,6 +80,8 @@ export function BookingZnsSetting() {
       monthlyCapVnd: monthlyCapVnd.trim(),
     });
   };
+
+  if (!znsVisible) return null;
 
   const d = config.data;
 
