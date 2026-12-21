@@ -1933,6 +1933,7 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
     const prevWindow = g.window;
     const prevAudioCtx = g.AudioContext;
     const prevMediaRecorder = g.MediaRecorder;
+    const prevNavigatorDesc = Object.getOwnPropertyDescriptor(g, 'navigator');
 
     try {
       let startHandler: ((cfg: { source: string; mode: string; liveNotes: boolean }) => void) | null = null;
@@ -1944,8 +1945,26 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
         createMediaStreamDestination() {
           return { stream: {} };
         }
+        createMediaStreamSource() {
+          return { connect() {} };
+        }
+        createAnalyser() {
+          return { fftSize: 1024, getFloatTimeDomainData() {} };
+        }
         async close() {}
       };
+      Object.defineProperty(g, 'navigator', {
+        value: {
+          mediaDevices: {
+            getUserMedia: async () => ({
+              getAudioTracks: () => [],
+              getTracks: () => [],
+            }),
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
 
       class FakeMediaRecorder {
         state = 'recording';
@@ -1997,7 +2016,7 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
       };
 
       bootCaptureWorker();
-      startHandler!({ source: 'system-audio', mode: 'mic-only', liveNotes: true });
+      startHandler!({ source: 'microphone', mode: 'mic-only', liveNotes: true });
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(events).toContain('bps:64000');
       expect(events).toContain('ready');
@@ -2015,6 +2034,11 @@ describe('PCM 4-byte framing, worker startup cleanup, WASAPI ready handshake & M
       g.window = prevWindow;
       g.AudioContext = prevAudioCtx;
       g.MediaRecorder = prevMediaRecorder;
+      if (prevNavigatorDesc) {
+        Object.defineProperty(g, 'navigator', prevNavigatorDesc);
+      } else {
+        delete g.navigator;
+      }
     }
   });
 });

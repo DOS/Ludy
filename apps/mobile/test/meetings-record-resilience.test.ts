@@ -235,7 +235,7 @@ describe('RecordMeetingScreen resilience wiring and guardrails (#9979)', () => {
     expect(recordSrc).not.toContain('onPress={() => void ctrl.clearCompleted(scope)');
   });
 
-  it('obeys mobile guardrails (zero kernel-contract refs, zero em dashes, zero console logs, zero dispose/liveRegion)', () => {
+  it('obeys mobile guardrails (zero kernel-contract refs, zero em dashes, zero console logs, zero dispose, live-region a11y)', () => {
     const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
     for (const src of [recordSrc, modelSrc]) {
       expect(src).not.toContain(forbiddenContract);
@@ -243,6 +243,6 @@ describe('RecordMeetingScreen resilience wiring and guardrails (#9979)', () => {
       expect(src).not.toMatch(/\bconsole\.(log|info|debug|warn|error|trace)\b/);
     }
     expect(recordSrc).not.toContain('recorder.dispose()');
-    expect(recordSrc).not.toContain('accessibilityLiveRegion');
+    expect(recordSrc).toContain('accessibilityLiveRegion');
   });
 });

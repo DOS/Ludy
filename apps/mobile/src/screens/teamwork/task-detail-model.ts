@@ -283,6 +283,33 @@ export function buildOfflineTaskDetail(
   };
 }
 
+/**
+ * Returns true when a prior task detail write just settled and the currently open task sheet
+ * is still sitting on an offline stub whose initial server load was deferred by the write lock.
+ */
+export function shouldReloadDeferredTaskDetail(input: {
+  scopeActive: boolean;
+  isReadOnly: boolean;
+  writeInFlight: boolean;
+  loadInFlight: boolean;
+  deferredReloadRequested: boolean;
+  selectedTaskId: string | null;
+  detail: Pick<TaskDetailData, 'taskId' | 'fromOfflineCache'> | null;
+}): boolean {
+  if (
+    !input.scopeActive ||
+    input.isReadOnly ||
+    input.writeInFlight ||
+    input.loadInFlight ||
+    !input.deferredReloadRequested ||
+    !input.selectedTaskId ||
+    !input.detail
+  ) {
+    return false;
+  }
+  return input.detail.taskId === input.selectedTaskId && input.detail.fromOfflineCache;
+}
+
 function readNestedErrorCode(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const data = (error as { data?: unknown }).data;

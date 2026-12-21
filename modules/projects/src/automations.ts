@@ -40,6 +40,7 @@ import {
   projectAutomationTriggerConfigProblem,
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
+  zProjectAutomationProposalApproveFields,
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateFields,
   zProjectAutomationProposalDecideFields,
@@ -2435,13 +2436,16 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
           : null
         : existing.reason;
 
+    const existingUpdatedMs = new Date(existing.updated_at).getTime();
+    const nextUpdatedAt = new Date(Math.max(ctx.now.getTime(), existingUpdatedMs + 1));
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_automation_proposal')
       .set({
         title: nextTitle,
         reason: nextReason,
         payload: JSON.stringify(validatedPayload),
-        updated_at: ctx.now,
+        updated_at: nextUpdatedAt,
       })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
@@ -2488,7 +2492,7 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
 
 export const projectAutomationProposalApprove = defineCommand({
   name: 'projects.automation.proposal.approve',
-  input: zProjectAutomationProposalDecideFields,
+  input: zProjectAutomationProposalApproveFields,
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
@@ -2543,6 +2547,16 @@ export const projectAutomationProposalApprove = defineCommand({
         .where('id', '=', existing.id)
         .executeTakeFirst();
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_EXPIRED', 409, 'Đề xuất này đã hết hạn');
+    }
+    if (
+      input.expectedUpdatedAt !== undefined &&
+      toIso(existing.updated_at) !== toIso(input.expectedUpdatedAt)
+    ) {
+      throw new DomainError(
+        'PROJECT_AUTOMATION_PROPOSAL_STALE',
+        409,
+        'Đề xuất tự động hóa vừa được chỉnh sửa sau khi bạn mở; hãy tải lại và kiểm tra phiên bản mới trước khi duyệt',
+      );
     }
 
     const payload = asRecord(existing.payload);

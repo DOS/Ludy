@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The bottom account popover and org switcher (#3579, #4502), end to end: active org context stays visible on the
-// bottom trigger, opening the account popover reveals OrgMenu, multi-org link, segmented theme & language controls,
-// and sign-out. Escape closes layered popups cleanly, and on a phone all controls inside the drawer stay >= 44px.
+// The top-right account popover and org switcher (#3579, #4502, #11001), end to end: active org context stays visible
+// on the trigger, opening the account popover reveals OrgMenu (with no retired /clients link), segmented theme &
+// language controls, and sign-out. Escape closes layered popups cleanly, and on a phone all controls inside the drawer
+// stay >= 44px.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openLedger } from '../lib/finance-nav.ts';
@@ -28,9 +29,9 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await expect(topBar.getByRole('link', { name: 'Thêm tổ chức' })).toHaveCount(0);
   });
 
-  await test.step('opening the account popover shows OrgMenu and multi-org navigation', async () => {
+  await test.step('opening the account popover shows OrgMenu without the retired /clients link', async () => {
     await trigger.click();
-    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toBeVisible();
+    await expect(topBar.getByRole('link', { name: 'Tất cả doanh nghiệp' })).toHaveCount(0);
     const button = orgButton(topBar);
     await expect(button).toHaveAccessibleName('Tổ chức: Công ty Hướng Dương');
     await button.click();

@@ -188,6 +188,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/v1/email/domains': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_domains_list + entitledTo -> opaque 404)' },
   // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): public Client Portal handover/milestone CSAT submission gated in SQL + publicPageAllowed -> opaque 404.
   '/api/projects/portal/csat': { app: 'projects', gate: 'sql', why: '#10803 (Wave 35A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_csat_submit gate org_app_on + entitlement -> opaque 404)' },
+  // #10977 (Projects Wave 36A Step 0): pending Slice 36A-S1 PR moves the three public subcontractor work order routes from 'pending' to 'sql'.
+  '/api/projects/work-order/view': { app: 'projects', gate: 'pending', why: '#10977 (Wave 36A Step 0: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_view gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/work-order/submit': { app: 'projects', gate: 'pending', why: '#10977 (Wave 36A Step 0: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_submit gate org_app_on + entitlement -> opaque 404)' },
+  '/api/projects/work-order/attachment': { app: 'projects', gate: 'pending', why: '#10977 (Wave 36A Step 0: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_preflight_attachment / work_order_public_record_attachment gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

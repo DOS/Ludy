@@ -291,9 +291,12 @@ describe('UpcomingAgenda', () => {
     const rows = html.match(/<tr\b[^>]*data-testid="meeting-upcoming-event"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
     expect(rows).toHaveLength(2);
     // The unrecorded event has the entry, named by its title; the recorded one has it on the page of its meeting.
+    const row0TitleId = /<span id="([^"]+)"[^>]*>Họp với khách A<\/span>/.exec(rows[0] ?? '')?.[1];
+    expect(row0TitleId).toBeTruthy();
     expect(rows[0]).toContain('data-testid="agenda-brief"');
     expect(rows[0]).toContain(en.meetings.brief.show);
-    expect(rows[0]).toMatch(/aria-describedby="upcoming-event-a1"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-describedby="upcoming-event-a1"/);
+    expect(rows[0]).toContain(`aria-describedby="${row0TitleId}"`);
+    expect(rows[0]).toContain('aria-expanded="false"');
     expect(rows[1]).not.toContain('data-testid="agenda-brief"');
     // Closed: the brief itself is not on the page, so the card read nothing.
     expect(html).not.toContain('data-testid="meeting-brief"');
@@ -376,10 +379,12 @@ describe('UpcomingAgenda', () => {
     expect(rows).toHaveLength(3);
 
     // Row 0 (unrecorded, matching prep): renders open prep card with counts, prior meeting link, open actions, and decisions.
+    const prepRowTitleId = /<span id="([^"]+)"[^>]*>Họp với khách A<\/span>/.exec(rows[0] ?? '')?.[1];
+    expect(prepRowTitleId).toBeTruthy();
     expect(rows[0]).toContain('data-testid="meeting-upcoming-prep"');
     expect(rows[0]).toContain('data-testid="meeting-upcoming-prep-toggle"');
     expect(rows[0]).toContain('aria-expanded="true"');
-    expect(rows[0]).toContain('aria-describedby="upcoming-event-a1"');
+    expect(rows[0]).toContain(`aria-describedby="${prepRowTitleId}"`);
     expect(rows[0]).toContain('max-md:min-h-11');
     expect(rows[0]).toContain(en.meetings.brief.title);
     expect(rows[0]).toContain('2 open items');

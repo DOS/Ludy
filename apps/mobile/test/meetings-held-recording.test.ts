@@ -218,7 +218,7 @@ describe('cross-org held metadata privacy and multi-item queue recovery helpers 
     expect(recordSrc.indexOf('meetings.record.consentMethodLabel')).toBeGreaterThan(consentBoxStart);
     expect(recordSrc.indexOf('meetings.record.consentConfirmCheckbox')).toBeGreaterThan(consentBoxStart);
 
-    // Mobile guardrails: zero kernel-contract imports/mentions, zero em/en dashes, zero dispose/liveRegion, zero coworker chat UI.
+    // Mobile guardrails: zero kernel-contract imports/mentions, zero em/en dashes, zero dispose, zero coworker chat UI, live-region banners enabled (#10933).
     const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
     for (const src of [recordSrc, listSrc, modelSrc, uploaderSrc]) {
       expect(src).not.toContain(forbiddenContract);
@@ -226,7 +226,7 @@ describe('cross-org held metadata privacy and multi-item queue recovery helpers 
       expect(src).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty)\b/u);
     }
     expect(recordSrc).not.toContain('recorder.dispose()');
-    expect(recordSrc).not.toContain('accessibilityLiveRegion');
+    expect(recordSrc).toContain('accessibilityLiveRegion');
 
     // VI/EN parity for new i18n keys.
     const newKeys = [

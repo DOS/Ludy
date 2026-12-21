@@ -4,16 +4,18 @@
 // figures using MoneyText, 100% deterministic AI-off fallback, >= 44px mobile touch targets, focusable
 // scroll region, and explicit human confirmation before executing any S1 batch command (never auto-posting).
 import { useMutation } from '@tanstack/react-query';
-import type {
-  ProjectRetainerBatchRolloverTarget,
-  ProjectRetainerBriefRecommendedAction,
-  ProjectRetainerMonthEndBriefAiState,
-  ProjectRetainerMonthEndBriefBottleneckKind,
-  ProjectRetainerMonthEndBriefResult,
-  ProjectRetainerMonthEndBriefRiskCategoryKind,
+import {
+  PROJECT_MILESTONE_VAT_RATES,
+  type ProjectMilestoneVatRate,
+  type ProjectRetainerBatchRolloverTarget,
+  type ProjectRetainerBriefRecommendedAction,
+  type ProjectRetainerMonthEndBriefAiState,
+  type ProjectRetainerMonthEndBriefBottleneckKind,
+  type ProjectRetainerMonthEndBriefResult,
+  type ProjectRetainerMonthEndBriefRiskCategoryKind,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -27,6 +29,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@ludy/ui/components/dialog';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
@@ -115,6 +119,39 @@ function isWriteActionKind(
   return kind === 'propose_billing' || kind === 'rollover_cycle' || kind === 'spawn_sop';
 }
 
+function resolveDefaultVatRate(
+  action: ProjectRetainerBriefRecommendedAction,
+  brief: ProjectRetainerMonthEndBriefResult | null,
+): ProjectMilestoneVatRate {
+  if (action.defaultVatRate) return action.defaultVatRate;
+  if (brief) {
+    if (action.milestoneId) {
+      const byMilestone = brief.collectionBottlenecks.find(
+        (b) => b.milestoneId === action.milestoneId && b.defaultVatRate,
+      );
+      if (byMilestone?.defaultVatRate) return byMilestone.defaultVatRate;
+    }
+    const byProject = brief.collectionBottlenecks.find(
+      (b) => b.projectId === action.projectId && b.defaultVatRate,
+    );
+    if (byProject?.defaultVatRate) return byProject.defaultVatRate;
+  }
+  return '8%';
+}
+
+function resolveRolloverTarget(
+  action: ProjectRetainerBriefRecommendedAction,
+  brief: ProjectRetainerMonthEndBriefResult,
+): ProjectRetainerBatchRolloverTarget {
+  if (action.rolloverTarget) return action.rolloverTarget;
+  const snapshotTarget = brief.rolloverTargetByProject?.[action.projectId];
+  if (snapshotTarget) return snapshotTarget;
+  const hasUnmaterializedCurrent = brief.collectionBottlenecks.some(
+    (b) => b.projectId === action.projectId && !b.milestoneMaterialized,
+  );
+  return hasUnmaterializedCurrent ? 'current_month' : 'next_month';
+}
+
 function ProjectRetainerMonthEndBriefDialogContent({
   slug,
   billingMonth,
@@ -134,10 +171,12 @@ function ProjectRetainerMonthEndBriefDialogContent({
   const requestSeqRef = useRef(0);
   const hasFetchedOnOpenRef = useRef(false);
 
+  const vatSelectId = useId();
   const [brief, setBrief] = useState<ProjectRetainerMonthEndBriefResult | null>(initialBrief);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] =
     useState<ProjectRetainerBriefRecommendedAction | null>(null);
+  const [selectedVatRate, setSelectedVatRate] = useState<ProjectMilestoneVatRate>('8%');
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -216,6 +255,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
           return;
         }
         setPendingAction(null);
+        setSelectedVatRate('8%');
         setActionError(null);
         setActionFeedback(
           t('actionSuccessBilling', {
@@ -330,6 +370,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
       setBrief(null);
       setLoadError(null);
       setPendingAction(null);
+      setSelectedVatRate('8%');
       setActionFeedback(null);
       setActionError(null);
     }
@@ -349,6 +390,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
     setLoadError(null);
     setActionError(null);
     setPendingAction(null);
+    setSelectedVatRate('8%');
     fetchMutation.mutate({ billingMonth, language: locale, refresh: true });
   };
 
@@ -359,19 +401,14 @@ function ProjectRetainerMonthEndBriefDialogContent({
       if (!pendingAction.milestoneId) return;
       billingMutation.mutate({
         milestoneIds: [pendingAction.milestoneId],
-        vatRate: '8%',
+        vatRate: selectedVatRate,
         createPaymentIntent: false,
         idempotencyKey: crypto.randomUUID(),
       });
       return;
     }
     if (pendingAction.kind === 'rollover_cycle') {
-      const hasUnmaterializedCurrent = brief.collectionBottlenecks.some(
-        (b) => b.projectId === pendingAction.projectId && !b.milestoneMaterialized,
-      );
-      const target: ProjectRetainerBatchRolloverTarget = hasUnmaterializedCurrent
-        ? 'current_month'
-        : 'next_month';
+      const target = resolveRolloverTarget(pendingAction, brief);
       rolloverMutation.mutate({
         billingMonth: brief.billingMonth,
         projectIds: [pendingAction.projectId],
@@ -593,9 +630,34 @@ function ProjectRetainerMonthEndBriefDialogContent({
                         {pendingAction.kind === 'propose_billing'
                           ? t('confirmHintBilling')
                           : pendingAction.kind === 'rollover_cycle'
-                            ? t('confirmHintRollover', { month: brief.billingMonth })
+                            ? resolveRolloverTarget(pendingAction, brief) === 'current_month'
+                              ? t('confirmHintRolloverCurrent', { month: brief.billingMonth })
+                              : t('confirmHintRolloverNext', { month: brief.billingMonth })
                             : t('confirmHintSpawn')}
                       </p>
+                      {pendingAction.kind === 'propose_billing' && (
+                        <div className="space-y-1">
+                          <Label htmlFor={vatSelectId} className="text-xs">
+                            {t('vatRateLabel')}
+                          </Label>
+                          <NativeSelect
+                            id={vatSelectId}
+                            value={selectedVatRate}
+                            disabled={isAnyActionPending}
+                            onChange={(e) =>
+                              setSelectedVatRate(e.target.value as ProjectMilestoneVatRate)
+                            }
+                            className="min-h-11 md:min-h-9"
+                            data-testid="retainer-brief-vat-select"
+                          >
+                            {PROJECT_MILESTONE_VAT_RATES.map((rate) => (
+                              <NativeSelectOption key={rate} value={rate}>
+                                {rate}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
                           type="button"
@@ -613,7 +675,10 @@ function ProjectRetainerMonthEndBriefDialogContent({
                           size="sm"
                           className="min-h-11 md:min-h-9"
                           disabled={isAnyActionPending}
-                          onClick={() => setPendingAction(null)}
+                          onClick={() => {
+                            setPendingAction(null);
+                            setSelectedVatRate('8%');
+                          }}
                           data-testid="retainer-brief-action-cancel-btn"
                         >
                           {tc('cancel')}
@@ -655,6 +720,9 @@ function ProjectRetainerMonthEndBriefDialogContent({
                               onClick={() => {
                                 setActionError(null);
                                 setActionFeedback(null);
+                                if (act.kind === 'propose_billing') {
+                                  setSelectedVatRate(resolveDefaultVatRate(act, brief));
+                                }
                                 setPendingAction(act);
                               }}
                               data-testid={`retainer-brief-trigger-${act.kind}-${act.projectId}`}

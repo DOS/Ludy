@@ -73,7 +73,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -549,7 +549,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -565,6 +565,8 @@ import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calen
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
+import { explainWorkingCapital, workingCapitalCommentaryAi } from './finance-working-capital-ai.ts';
+import { explainStatementVariance, statementVarianceAi } from './finance-statement-variance-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -1440,6 +1442,20 @@ export function createRpcHandler(
   const financeSupplierRiskSummaryAi = supplierRiskSummaryAi(
     conversationReader?.supplierRiskSummary
       ? { supplierRiskSummary: conversationReader.supplierRiskSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeWorkingCapitalAi = workingCapitalCommentaryAi(
+    conversationReader?.workingCapitalCommentary
+      ? {
+          workingCapitalCommentary: conversationReader.workingCapitalCommentary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const financeStatementVarianceAi = statementVarianceAi(
+    conversationReader?.statementVarianceCommentary
+      ? { statementVarianceCommentary: conversationReader.statementVarianceCommentary.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -3674,6 +3690,13 @@ export function createRpcHandler(
             );
           }),
         },
+        commission: {
+          statement: {
+            list: os.hr.self.commission.statement.list.handler(
+              hrQuery('hr.self.commission.statement.list'),
+            ),
+          },
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -4084,6 +4107,28 @@ export function createRpcHandler(
             ),
           ),
         ),
+      },
+      commission: {
+        plan: {
+          list: os.hr.commission.plan.list.handler(hrQuery('hr.commission.plan.list')),
+          upsert: os.hr.commission.plan.upsert.handler(hrCommand('hr.commission.plan.upsert')),
+          archive: os.hr.commission.plan.archive.handler(hrCommand('hr.commission.plan.archive')),
+        },
+        statement: {
+          list: os.hr.commission.statement.list.handler(hrQuery('hr.commission.statement.list')),
+          createManual: os.hr.commission.statement.createManual.handler(
+            hrCommand('hr.commission.statement.create_manual'),
+          ),
+          approve: os.hr.commission.statement.approve.handler(
+            hrCommand('hr.commission.statement.approve'),
+          ),
+          reject: os.hr.commission.statement.reject.handler(
+            hrCommand('hr.commission.statement.reject'),
+          ),
+          cancel: os.hr.commission.statement.cancel.handler(
+            hrCommand('hr.commission.statement.cancel'),
+          ),
+        },
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
@@ -5769,6 +5814,7 @@ export function createRpcHandler(
         get: os.crm.deals.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.get', input, { actor, orgId }))),
         byParty: os.crm.deals.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.deals', input, { actor, orgId }))),
         analytics: os.crm.deals.analytics.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.analytics', input, { actor, orgId }))),
+        forecast: os.crm.deals.forecast.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.forecast', input, { actor, orgId }))),
         insights: os.crm.deals.insights.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             summarizePipelineInsightsWithDy(pipelineInsightsCoworker, orgId, actor.userId, input.days === undefined ? 90 : input.days, {
@@ -5784,6 +5830,7 @@ export function createRpcHandler(
         move: os.crm.deals.move.handler(crmCommand('crm.deal.move')),
         delete: os.crm.deals.delete.handler(crmCommand('crm.deal.delete')),
         importCsv: os.crm.deals.importCsv.handler(crmCommand('crm.deal.import_csv')),
+        bulkUpdate: os.crm.deals.bulkUpdate.handler(crmCommand('crm.deal.bulk_update')),
       },
       activities: {
         byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
@@ -8805,6 +8852,29 @@ export function createRpcHandler(
         ),
       ),
     },
+    financeWorkingCapital: {
+      workbench: os.financeWorkingCapital.workbench.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<FinanceWorkingCapitalOut>('finance.working_capital.workbench', input, { actor, orgId }),
+        ),
+      ),
+      commentary: os.financeWorkingCapital.commentary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, asOf, legalEntityId, lang } = input;
+          const workbench = await runtime.query<FinanceWorkingCapitalOut>(
+            'finance.working_capital.workbench',
+            {
+              ...(period !== undefined ? { period } : {}),
+              ...(asOf !== undefined ? { asOf } : {}),
+              ...(legalEntityId !== undefined ? { legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeWorkingCapitalAi);
+          return explainWorkingCapital(ai, orgId, actor.userId, workbench, lang ?? 'vi');
+        }),
+      ),
+    },
     financeMonthEnd: {
       crossAudit: os.financeMonthEnd.crossAudit.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
@@ -10684,6 +10754,28 @@ export function createRpcHandler(
             { actor, orgId },
           );
           return { xml, year: filing.input.year, warnings: filing.warnings, uncovered: filing.uncovered };
+        }),
+      ),
+      statementLineDrilldown: os.ledger.statementLineDrilldown.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.statement.line_drilldown', input, { actor, orgId })),
+      ),
+      statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, legalEntityId, lang } = input;
+          const statements = await runtime.query<FinancialStatements>(
+            'finance.statements.period',
+            { period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeStatementVarianceAi);
+          return explainStatementVariance(
+            ai,
+            orgId,
+            statements.legalEntityId ?? legalEntityId ?? 'default',
+            actor.userId,
+            statements,
+            lang ?? 'vi',
+          );
         }),
       ),
     },

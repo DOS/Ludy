@@ -237,6 +237,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/work-order/view':
+    'public Projects subcontractor work order magic-link view (#10977, Wave 36A Step 0): POST JSON with 43-char 256-bit capability token in x-work-order-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and reads via ludy_projects.work_order_public_view',
+  '/api/projects/work-order/submit':
+    'public Projects subcontractor work order delivery submission (#10977, Wave 36A Step 0): POST JSON with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits and body size cap, and writes exclusively via ludy_projects.work_order_public_submit with tainted = true',
+  '/api/projects/work-order/attachment':
+    'public Projects subcontractor work order deliverable attachment upload (#10977, Wave 36A Step 0): POST upload with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits, preflight quota check via ludy_projects.work_order_public_preflight_attachment, MIME/size validation, and tainted = true metadata recording via ludy_projects.work_order_public_record_attachment',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

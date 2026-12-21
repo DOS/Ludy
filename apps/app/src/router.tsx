@@ -13,6 +13,7 @@ import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setC
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
 import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
+import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -89,7 +90,6 @@ const AiUsagePage = lazyRouteComponent(() => import('./routes/ai-usage.tsx'), 'A
 const AuditPage = lazyRouteComponent(() => import('./routes/audit.tsx'), 'AuditPage');
 const PersonalDataPage = lazyRouteComponent(() => import('./routes/personal-data.tsx'), 'PersonalDataPage');
 const AuthPage = lazyRouteComponent(() => import('./routes/auth.tsx'), 'AuthPage');
-const ClientsPage = lazyRouteComponent(() => import('./routes/clients.tsx'), 'ClientsPage');
 const DocumentsPage = lazyRouteComponent(() => import('./routes/documents.tsx'), 'DocumentsPage');
 const IntakePage = lazyRouteComponent(() => import('./routes/intake.tsx'), 'IntakePage');
 const GuidePage = lazyRouteComponent(() => import('./routes/guide.tsx'), 'GuidePage');
@@ -339,17 +339,23 @@ const indexRoute = createRoute({
       await auth().signOut({ scope: 'local' });
       throw redirect({ to: '/login' });
     });
-    // Active synced org (ADR-0068 Step 3, #8039) lands on its Vy home (#10889); otherwise several orgs land on clients, one on Vy home, none on onboarding.
+    // Active synced org (ADR-0068 Step 3, #8039) or first org lands on its Vy home (#10889, #11001); no orgs lands on onboarding.
     const landing = landingFor(me.orgs, me.activeOrgId);
-    if (landing.to === 'clients') throw redirect({ to: '/clients' });
-    if (landing.to === 'overview') throw redirect({ to: '/$slug/vy', params: { slug: landing.slug } });
-    throw redirect({ to: '/onboarding' });
+    if (landing.to === 'overview') throw redirect({ to: '/$slug/vy', params: { slug: landing.slug }, replace: true });
+    throw redirect({ to: '/onboarding', replace: true });
   },
 });
 
-// Every org of the user with what waits in it and its next VAT deadline (issue #318); the landing page with several
-// orgs, and linked from the sidebar then.
-const clientsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/clients', beforeLoad: requireAuth, component: ClientsPage });
+// Legacy /clients accounting-firm dashboard retired (#11001): redirect cleanly to / so existing links/bookmarks never
+// 404 and no user is ever trapped without a back button.
+const clientsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/clients',
+  beforeLoad: async () => {
+    await requireAuth();
+    throw redirect({ to: '/', replace: true });
+  },
+});
 
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -1449,17 +1455,17 @@ const companyDetailRoute = createRoute({
 // Importing contacts from a CSV (#2229) and companies on their dedicated route (#10659).
 const contactImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts/import', component: ContactImportPage });
 const companyImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies/import', component: CompanyImportPage });
-const DEAL_BOARD_TABS = new Set(['board', 'list', 'next', 'reports']);
-// The org's deals (#2225), with the crm module.
+// The org's deals (#2225, #11029), with the crm module.
 const dealsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'deals',
-  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports'; view?: string } => {
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: DealView; view?: string } => {
     const view = normalizeCrmViewId(search.view);
+    const tab = normalizeDealView(search.tab);
     return {
       ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
       ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
-      ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
+      ...(tab ? { tab } : {}),
       ...(view ? { view } : {}),
     };
   },

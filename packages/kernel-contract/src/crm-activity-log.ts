@@ -20,7 +20,20 @@ export type CrmActivityOutcome = (typeof CRM_ACTIVITY_OUTCOMES)[number];
 export const CRM_TIMELINE_BOOKING_STATUSES = ['confirmed', 'cancelled', 'no_show'] as const;
 export type CrmTimelineBookingStatus = (typeof CRM_TIMELINE_BOOKING_STATUSES)[number];
 
-export const CRM_TIMELINE_FILTERS = ['all', 'meetings_calls', 'notes', 'bookings', 'quotes_chats'] as const;
+export const CRM_TIMELINE_FILTERS = [
+  'all',
+  'emails',
+  'calls',
+  'conversations',
+  'meetings',
+  'notes',
+  'tasks',
+  'events',
+  // Legacy combined filter values kept for API backwards compatibility (#11027).
+  'meetings_calls',
+  'bookings',
+  'quotes_chats',
+] as const;
 export type CrmTimelineFilter = (typeof CRM_TIMELINE_FILTERS)[number];
 
 export const CRM_DEAL_TIMELINE_EVENT_KINDS = [

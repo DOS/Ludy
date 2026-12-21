@@ -360,8 +360,8 @@ describe('capture controller: suggestion, attach only on choice, event refused, 
     expect(pillWindowBounds({ x: 100, y: 50, width: 300, height: 100 }, { warning: 'warn', eventTitle: 'Họp' })).toEqual({
       x: 100,
       y: 50,
-      width: 360,
-      height: 188,
+      width: 300,
+      height: 100,
     });
   });
 

@@ -16,7 +16,6 @@ import {
   CRM_ACTIVITY_OUTCOMES,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
-  CRM_TIMELINE_FILTERS,
   type ActivityAttendee,
   type CrmActivityChannel,
   type CrmActivityCursor,
@@ -43,11 +42,31 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { Empty, ErrorText, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
 
-export type TimelineFilterPill = CrmTimelineFilter | 'tasks';
+export const DEAL_TIMELINE_FILTER_PILLS = [
+  'all',
+  'emails',
+  'calls',
+  'conversations',
+  'meetings',
+  'notes',
+  'tasks',
+  'events',
+] as const satisfies readonly CrmTimelineFilter[];
+export type TimelineFilterPill = (typeof DEAL_TIMELINE_FILTER_PILLS)[number];
 export type PartyActivityFilterPill = 'all' | 'tasks' | 'note' | 'call' | 'meeting';
 
-export const DEAL_TIMELINE_FILTER_PILLS: readonly TimelineFilterPill[] = [...CRM_TIMELINE_FILTERS, 'tasks'];
 export const PARTY_TIMELINE_FILTER_PILLS: readonly PartyActivityFilterPill[] = ['all', 'tasks', 'note', 'call', 'meeting'];
+
+export type DealActivityComposerRequest = {
+  kind: CrmActivityKind | 'task';
+  createNextStepTask?: boolean | undefined;
+  seq: number;
+};
+
+export type DealTimelineFilterRequest = {
+  filter: TimelineFilterPill;
+  seq: number;
+};
 
 export function isTaskPartyActivityItem(item: CrmActivityItem): boolean {
   return item.linkedTaskId !== null || !!item.nextStepText;
@@ -129,10 +148,35 @@ function TimelineFilterIcon({ pill }: { pill: TimelineFilterPill }) {
       </svg>
     );
   }
-  if (pill === 'meetings_calls') {
+  if (pill === 'emails') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <rect x="2" y="4" width="20" height="16" rx="2" />
+        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+      </svg>
+    );
+  }
+  if (pill === 'calls') {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
         <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      </svg>
+    );
+  }
+  if (pill === 'conversations') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+    );
+  }
+  if (pill === 'meetings') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
       </svg>
     );
   }
@@ -146,27 +190,18 @@ function TimelineFilterIcon({ pill }: { pill: TimelineFilterPill }) {
       </svg>
     );
   }
-  if (pill === 'bookings') {
+  if (pill === 'tasks') {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-        <line x1="16" y1="2" x2="16" y2="6" />
-        <line x1="8" y1="2" x2="8" y2="6" />
-        <line x1="3" y1="10" x2="21" y2="10" />
-      </svg>
-    );
-  }
-  if (pill === 'quotes_chats') {
-    return (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        <polyline points="9 11 12 14 22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
       </svg>
     );
   }
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
-      <polyline points="9 11 12 14 22 4" />
-      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
     </svg>
   );
 }
@@ -178,9 +213,11 @@ export type DealActivityTimelineProps =
       partyId: string;
       partyName: string;
       canEdit: boolean;
-      composerRequest?: { kind: CrmActivityKind; seq: number } | null | undefined;
+      composerRequest?: DealActivityComposerRequest | null | undefined;
+      filterRequest?: DealTimelineFilterRequest | null | undefined;
       maxItems?: number | undefined;
       hideFilters?: boolean | undefined;
+      hideHeading?: boolean | undefined;
       onViewAll?: (() => void) | undefined;
     }
   | {
@@ -188,7 +225,7 @@ export type DealActivityTimelineProps =
       partyId: string;
       partyName: string;
       canEdit: boolean;
-      composerRequest?: { kind: CrmActivityKind; seq: number } | null | undefined;
+      composerRequest?: DealActivityComposerRequest | null | undefined;
       filterMode?: PartyActivityFilterPill | undefined;
       maxItems?: number | undefined;
       hideFilters?: boolean | undefined;
@@ -227,7 +264,7 @@ function fromLocalDateTimeInputValue(localValue: string): string | undefined {
   return parsed.toISOString();
 }
 
-function emptyComposer(kind: CrmActivityKind = 'meeting'): ComposerState {
+function emptyComposer(kind: CrmActivityKind = 'meeting', createNextStepTask = false): ComposerState {
   return {
     editingId: null,
     kind,
@@ -240,7 +277,7 @@ function emptyComposer(kind: CrmActivityKind = 'meeting'): ComposerState {
     summary: '',
     nextStepText: '',
     nextStepDueOn: '',
-    createNextStepTask: false,
+    createNextStepTask,
   };
 }
 
@@ -288,6 +325,7 @@ function ActivityComposer({
   onCancel: () => void;
 }) {
   const t = useTranslations('deals.timeline');
+  const tDetail = useTranslations('deals.detail');
   const formId = useId();
   const titleInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<ComposerState>(initial);
@@ -368,6 +406,11 @@ function ActivityComposer({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!draft.title.trim()) return;
+    if (existingLinkedTaskId === null && draft.createNextStepTask && !draft.nextStepText.trim()) {
+      setLocalError(tDetail('taskNextStepRequired'));
+      return;
+    }
+    setLocalError(null);
     save.mutate();
   };
 
@@ -553,10 +596,10 @@ function ActivityComposer({
               value={draft.nextStepText}
               onChange={(e) => {
                 const value = e.target.value;
+                if (localError && value.trim()) setLocalError(null);
                 setDraft((prev) => ({
                   ...prev,
                   nextStepText: value,
-                  createNextStepTask: value.trim() ? prev.createNextStepTask : false,
                 }));
               }}
               placeholder={t('form.nextStepPlaceholder')}
@@ -581,8 +624,11 @@ function ActivityComposer({
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
             <Checkbox
               checked={draft.createNextStepTask}
-              disabled={!canCreateTask}
-              onCheckedChange={(checked) => setDraft((prev) => ({ ...prev, createNextStepTask: checked === true }))}
+              disabled={!canCreateTask && !draft.createNextStepTask}
+              onCheckedChange={(checked) => {
+                setLocalError(null);
+                setDraft((prev) => ({ ...prev, createNextStepTask: checked === true }));
+              }}
               data-testid="activity-create-task-checkbox"
             />
             <span>{t('form.createTaskLabel')}</span>
@@ -853,7 +899,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const t = useTranslations('deals.timeline');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [filterPill, setFilterPill] = useState<TimelineFilterPill>('all');
-  const serverFilter: CrmTimelineFilter = filterPill === 'tasks' ? 'all' : filterPill;
+  const serverFilter: CrmTimelineFilter = filterPill;
   const controlledPartyFilter = props.mode === 'party' ? props.filterMode : undefined;
   const [partyFilter, setPartyFilter] = useState<PartyActivityFilterPill>(controlledPartyFilter ?? 'all');
   const activePartyFilter: PartyActivityFilterPill = controlledPartyFilter ?? partyFilter;
@@ -880,9 +926,11 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const dealLoadGenRef = useRef(0);
   const partyLoadGenRef = useRef(0);
   const handledComposerSeqRef = useRef<number>(0);
+  const handledFilterSeqRef = useRef<number>(0);
 
   const dealId = props.mode === 'deal' ? props.dealId : null;
   const composerRequest = props.composerRequest ?? null;
+  const filterRequest = props.mode === 'deal' ? (props.filterRequest ?? null) : null;
 
   useEffect(() => {
     setComposer(null);
@@ -895,10 +943,18 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
     if (!composerRequest || !props.canEdit || composerRequest.seq <= handledComposerSeqRef.current) return;
     handledComposerSeqRef.current = composerRequest.seq;
     setEditingLinkedTaskId(null);
-    setComposer(emptyComposer(composerRequest.kind));
+    const nextKind: CrmActivityKind = composerRequest.kind === 'task' ? 'note' : composerRequest.kind;
+    const precheckTask = composerRequest.kind === 'task' || composerRequest.createNextStepTask === true;
+    setComposer(emptyComposer(nextKind, precheckTask));
     setComposerKey(`req-${composerRequest.seq}`);
     setAutoFocusComposer(true);
   }, [composerRequest, props.canEdit]);
+
+  useEffect(() => {
+    if (props.mode !== 'deal' || !filterRequest || filterRequest.seq <= handledFilterSeqRef.current) return;
+    handledFilterSeqRef.current = filterRequest.seq;
+    setFilterPill(filterRequest.filter);
+  }, [props.mode, filterRequest]);
 
   const dealTimelineQuery = useQuery({
     ...orpc.crm.deals.timeline.queryOptions({
@@ -959,13 +1015,20 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
 
   const openNewComposer = () => {
     const defaultKind: CrmActivityKind =
-      props.mode === 'party' && (activePartyFilter === 'note' || activePartyFilter === 'call' || activePartyFilter === 'meeting')
-        ? activePartyFilter
-        : 'meeting';
+      props.mode === 'party'
+        ? activePartyFilter === 'note' || activePartyFilter === 'call' || activePartyFilter === 'meeting'
+          ? activePartyFilter
+          : 'meeting'
+        : filterPill === 'calls'
+          ? 'call'
+          : filterPill === 'notes' || filterPill === 'tasks'
+            ? 'note'
+            : 'meeting';
+    const precheckTask = props.mode === 'deal' && filterPill === 'tasks';
     setEditingLinkedTaskId(null);
     setComposerKey('new');
     setAutoFocusComposer(true);
-    setComposer(emptyComposer(defaultKind));
+    setComposer(emptyComposer(defaultKind, precheckTask));
   };
 
   const openEditComposer = (item: CrmActivityItem) => {
@@ -1037,34 +1100,39 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
       seen.add(key);
       items.push(item);
     }
-    const filteredItems = filterPill === 'tasks' ? items.filter(isTaskTimelineItem) : items;
-    const visibleItems = props.maxItems !== undefined ? filteredItems.slice(0, props.maxItems) : filteredItems;
+    const visibleItems = props.maxItems !== undefined ? items.slice(0, props.maxItems) : items;
     const nextCursor = dealPaged ? dealCursor : (firstPage?.nextCursor ?? null);
 
     return (
       <section aria-label={t('heading')} className="space-y-3" data-testid="deal-activity-timeline">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">{t('heading')}</h3>
-          <div className="flex flex-wrap items-center gap-2">
-            {props.onViewAll && (
-              <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={props.onViewAll} data-testid="deal-timeline-view-all">
-                {t('viewAll')}
-              </Button>
+        {(!props.hideHeading || props.onViewAll || (props.canEdit && composer === null)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!props.hideHeading ? (
+              <h3 className="text-sm font-semibold text-foreground">{t('heading')}</h3>
+            ) : (
+              <span />
             )}
-            {props.canEdit && composer === null && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={PHONE_TARGET}
-                onClick={openNewComposer}
-                data-testid="open-activity-composer"
-              >
-                {t('logAction')}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {props.onViewAll && (
+                <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={props.onViewAll} data-testid="deal-timeline-view-all">
+                  {t('viewAll')}
+                </Button>
+              )}
+              {props.canEdit && composer === null && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  onClick={openNewComposer}
+                  data-testid="open-activity-composer"
+                >
+                  {t('logAction')}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {composer && props.canEdit && (
           <ActivityComposer
@@ -1089,22 +1157,30 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
         )}
 
         {!props.hideFilters && (
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('filtersLabel')} data-testid="timeline-filters">
-            {DEAL_TIMELINE_FILTER_PILLS.map((fKey) => (
-              <Button
-                key={fKey}
-                type="button"
-                size="sm"
-                variant={filterPill === fKey ? 'default' : 'outline'}
-                aria-pressed={filterPill === fKey}
-                className={`gap-1.5 rounded-full ${PHONE_TARGET}`}
-                onClick={() => setFilterPill(fKey)}
-                data-testid={`timeline-filter-${fKey}`}
-              >
-                <TimelineFilterIcon pill={fKey} />
-                <span>{t(`filters.${fKey}`)}</span>
-              </Button>
-            ))}
+          <div
+            className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-1"
+            role="group"
+            aria-label={t('filtersLabel')}
+            data-testid="timeline-filters"
+          >
+            {DEAL_TIMELINE_FILTER_PILLS.map((fKey) => {
+              const active = filterPill === fKey;
+              return (
+                <Button
+                  key={fKey}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'ghost'}
+                  aria-pressed={active}
+                  className={`gap-1.5 rounded-md ${PHONE_TARGET}`}
+                  onClick={() => setFilterPill(fKey)}
+                  data-testid={`timeline-filter-${fKey}`}
+                >
+                  <TimelineFilterIcon pill={fKey} />
+                  <span>{t(`filters.${fKey}`)}</span>
+                </Button>
+              );
+            })}
           </div>
         )}
 

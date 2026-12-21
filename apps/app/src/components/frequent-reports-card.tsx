@@ -22,6 +22,18 @@ export interface ReportTargetLinkProps {
 export function ReportTargetLink({ report, slug, className, testId, children }: ReportTargetLinkProps) {
   const params = { slug };
   switch (report.to) {
+    case '/$slug/accounting':
+      return (
+        <Link
+          to="/$slug/accounting"
+          params={params}
+          {...(report.accountingTab ? { hash: report.accountingTab } : {})}
+          className={className}
+          data-testid={testId}
+        >
+          {children}
+        </Link>
+      );
     case '/$slug/documents':
       return (
         <Link to="/$slug/documents" params={params} className={className} data-testid={testId}>

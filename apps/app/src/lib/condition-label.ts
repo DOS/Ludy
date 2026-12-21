@@ -28,6 +28,7 @@ const FIELD_KEY: Record<string, string> = {
   party: 'party',
   amount: 'amount',
   expected_close: 'expectedClose',
+  needs_followup: 'needsFollowUp',
   created: 'created',
   kind: 'kind',
   has_email: 'hasEmail',
@@ -66,6 +67,8 @@ export function conditionText(_scope: ConditionScope, c: FilterCondition, x: Con
       return isText(v) ? chip(c.op, { value: x.date(v) }) : null;
     case 'overdue':
       return chip('overdue');
+    case 'this_month':
+      return chip('thisMonth');
     case 'is_empty':
       return chip('isEmpty');
     case 'is_me':

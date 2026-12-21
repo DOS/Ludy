@@ -121,6 +121,7 @@ import {
   deleteTaskAttachmentOnServer,
   dueYmdToIsoDatetime,
   loadTaskDetailFromServer,
+  shouldReloadDeferredTaskDetail,
   toggleChecklistStep,
   updateTaskChecklistOnServer,
   updateTaskDueOnServer,
@@ -333,6 +334,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [todayIso, setTodayIso] = useState(() => todayIsoInTimeZone(timeZone));
 
   const effectiveOrgId = orgId ?? verifiedOrgId;
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
   const activeScopeRef = useRef({ serverUrl, orgId: effectiveOrgId, orgSlug, userId });
   activeScopeRef.current = { serverUrl, orgId: effectiveOrgId, orgSlug, userId };
   const projectsSnapshotRef = useRef<CachedTeamworkProjectsSnapshot | null>(projectsSnapshot);
@@ -352,6 +355,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
   taskDetailDataRef.current = taskDetailData;
   const taskDetailLoadSeqRef = useRef(0);
+  const deferredTaskDetailReloadRef = useRef(false);
   const taskDetailLoadingRef = useRef(false);
   taskDetailLoadingRef.current = taskDetailLoading;
   const taskDetailRefreshingRef = useRef(false);
@@ -439,6 +443,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
       setTaskDetailData(null);
+      selectedTaskTargetRef.current = null;
+      taskDetailDataRef.current = null;
       setTaskDetailLoading(false);
       setTaskDetailRefreshing(false);
       setTaskDetailError(null);
@@ -451,6 +457,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTaskDetailFeedback(null);
       setSyncingTaskPhotos(false);
       taskDetailLoadSeqRef.current += 1;
+      deferredTaskDetailReloadRef.current = false;
       taskDetailLoadingRef.current = false;
       taskDetailRefreshingRef.current = false;
       taskDetailNeedsMfaRef.current = false;
@@ -1665,7 +1672,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (pendingTimeOps.length > 0 && (transitionedOnline || hasPendingTime)) {
       void runTimeQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
     }
-    const hasPendingPhotos = pendingPhotos.some((item) => item.status === 'queued');
+    const hasPendingPhotos = pendingPhotos.some(
+      (item) => item.status === 'queued' || item.status === 'uploading',
+    );
     if (pendingPhotos.length > 0 && (transitionedOnline || hasPendingPhotos)) {
       void runTaskPhotoDrain({ force: transitionedOnline });
     }
@@ -1775,7 +1784,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (queuedTimeOpsRef.current.some((item) => item.status === 'pending')) {
         void runTimeQueueFlush({ forceRetry: false, showFeedback: false });
       }
-      if (queuedTaskPhotosRef.current.some((item) => item.status === 'queued')) {
+      if (
+        queuedTaskPhotosRef.current.some(
+          (item) => item.status === 'queued' || item.status === 'uploading',
+        )
+      ) {
         void runTaskPhotoDrain({ force: false });
       }
     });
@@ -3370,6 +3383,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict' && outcome.code === 'TIME_ENTRY_HANDOFF_LOCKED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.timesheet.handoffLockedFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -3378,6 +3397,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.managerApprovals.offlineWriteHint')
                   : t('teamwork.managerApprovals.timesheet.actionFailed'),
             });
+            if (outcome.kind === 'conflict') {
+              void managerApprovalsQuery.refetch();
+            }
           }
           return;
         }
@@ -3444,6 +3466,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict' && outcome.code === 'TIME_ENTRY_HANDOFF_LOCKED') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.timesheet.handoffLockedFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -3452,6 +3480,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.managerApprovals.offlineWriteHint')
                   : t('teamwork.managerApprovals.timesheet.actionFailed'),
             });
+            if (outcome.kind === 'conflict') {
+              void managerApprovalsQuery.refetch();
+            }
           }
           return false;
         }
@@ -3655,6 +3686,18 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       const pending = expense.pendingInboxProposal;
       if (!pending) return;
+      if (pending.canApprove === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text:
+            pending.approveReason === 'four_eyes'
+              ? t('teamwork.managerApprovals.expense.voucherFourEyesHint')
+              : pending.approveReason === 'not_eligible'
+                ? t('teamwork.managerApprovals.expense.voucherNotEligibleHint')
+                : t('teamwork.managerApprovals.expense.voucherCannotApproveHint'),
+        });
+        return;
+      }
       if (expense.currency !== 'VND' && !pending.total) {
         setManagerApprovalsFeedback({
           tone: 'warn',
@@ -3724,6 +3767,59 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               tone: 'warn',
               text: t('teamwork.managerApprovals.offlineWriteHint'),
             });
+          } else if (outcome.reason === 'refused' && outcome.code === 'FOUR_EYES_REQUIRED') {
+            managerApprovalMutationSeqRef.current += 1;
+            const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+              pendingInboxProposal: {
+                ...pending,
+                canApprove: false,
+                approveReason: 'four_eyes',
+              },
+            });
+            setManagerApprovalsSnapshot(nextSnap);
+            void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherFourEyesHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            if (outcome.code === 'NOT_ELIGIBLE') {
+              managerApprovalMutationSeqRef.current += 1;
+              const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+                pendingInboxProposal: {
+                  ...pending,
+                  canApprove: false,
+                  approveReason: 'not_eligible',
+                },
+              });
+              setManagerApprovalsSnapshot(nextSnap);
+              void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+            }
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherConflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: 'danger',
@@ -3776,6 +3872,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       const pending = expense.pendingInboxProposal;
       if (!pending) return false;
+      if (pending.canReject === false) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+        });
+        return false;
+      }
       const actionKey = `exp:${expense.id}`;
       const lock = managerApprovalLockRef.current;
       if (!lock.tryAcquire(actionKey)) return false;
@@ -3795,13 +3898,40 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.reason === 'kernel-step-up') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.reason === 'offline') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.offlineWriteHint'),
+            });
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'NOT_ELIGIBLE' ||
+              outcome.code === 'FORBIDDEN' ||
+              outcome.code === 'ROLE_FORBIDDEN')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherNotEligibleHint'),
+            });
+            void managerApprovalsQuery.refetch();
+          } else if (
+            outcome.reason === 'refused' &&
+            (outcome.code === 'STALE_REVISION' ||
+              outcome.code === 'REVISION_MISMATCH' ||
+              outcome.code === 'CONFLICT' ||
+              outcome.code === 'PROPOSAL_DECIDED' ||
+              outcome.code === 'PROPOSAL_ALREADY_DECIDED' ||
+              outcome.code === 'PROPOSAL_EXPIRED')
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.voucherConflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
-              tone: outcome.reason === 'offline' ? 'warn' : 'danger',
-              text:
-                outcome.reason === 'offline'
-                  ? t('teamwork.managerApprovals.offlineWriteHint')
-                  : t('teamwork.managerApprovals.expense.actionFailed'),
+              tone: 'danger',
+              text: t('teamwork.managerApprovals.expense.actionFailed'),
             });
           }
           return false;
@@ -3866,6 +3996,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           crypto: deviceCrypto,
           projectId: proposal.projectId,
           proposalId: proposal.id,
+          expectedUpdatedAt: proposal.updatedAt ?? proposal.createdAt,
           decisionNote,
           onKernelError: (err) => void session.reportKernelError(err),
         });
@@ -3874,6 +4005,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (outcome.kind === 'mfa') {
             setManagerApprovalsNeedsMfa(true);
             setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (outcome.kind === 'conflict') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text:
+                outcome.code === 'PROJECT_AUTOMATION_PROPOSAL_STALE'
+                  ? t('teamwork.managerApprovals.automation.staleConflictFeedback')
+                  : t('teamwork.managerApprovals.automation.conflictFeedback'),
+            });
+            void managerApprovalsQuery.refetch();
           } else {
             setManagerApprovalsFeedback({
               tone: outcome.kind === 'offline' ? 'warn' : 'danger',
@@ -4097,8 +4237,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       options?: { isRefresh?: boolean; preserveFeedback?: boolean; bypassWriteLock?: boolean },
     ) => {
       if (!options?.bypassWriteLock && isTaskDetailWriteInFlight()) {
+        deferredTaskDetailReloadRef.current = true;
         return;
       }
+      deferredTaskDetailReloadRef.current = false;
       const seq = taskDetailLoadSeqRef.current + 1;
       taskDetailLoadSeqRef.current = seq;
       if (!options?.preserveFeedback) {
@@ -4173,6 +4315,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setTaskDetailError(null);
         taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
+        taskDetailDataRef.current = outcome.value;
         setTaskDetailData(outcome.value);
 
         const progress = countChecklistProgress(outcome.value.checklist);
@@ -4213,6 +4356,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const scheduleDeferredTaskDetailReload = useCallback(() => {
+    if (isTaskDetailWriteInFlight() || !isScopeStillActive()) return;
+    const pendingTarget = selectedTaskTargetRef.current;
+    const shouldReload = shouldReloadDeferredTaskDetail({
+      scopeActive: true,
+      isReadOnly: isReadOnlyRef.current,
+      writeInFlight: isTaskDetailWriteInFlight(),
+      loadInFlight: taskDetailLoadingRef.current || taskDetailRefreshingRef.current,
+      deferredReloadRequested: deferredTaskDetailReloadRef.current,
+      selectedTaskId: pendingTarget?.task.id ?? null,
+      detail: taskDetailDataRef.current,
+    });
+    deferredTaskDetailReloadRef.current = false;
+    if (shouldReload && pendingTarget) {
+      void loadSelectedTaskDetail(pendingTarget, { isRefresh: false });
+    }
+  }, [isScopeStillActive, isTaskDetailWriteInFlight, loadSelectedTaskDetail]);
+
   const handleOpenTaskDetail = useCallback(
     (
       projectId: string,
@@ -4221,12 +4382,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       canWrite: boolean,
     ) => {
       const target = { projectId, projectName, task, canWrite };
+      const offlineDetail = buildOfflineTaskDetail(projectId, task);
+      selectedTaskTargetRef.current = target;
+      taskDetailDataRef.current = offlineDetail;
       setSelectedTaskTarget(target);
       setTaskDetailConflict(false);
       setTaskDetailError(null);
       setTaskDetailNeedsMfa(false);
       setTaskDetailFeedback(null);
-      setTaskDetailData(buildOfflineTaskDetail(projectId, task));
+      setTaskDetailData(offlineDetail);
       void loadSelectedTaskDetail(target, { isRefresh: false });
     },
     [loadSelectedTaskDetail],
@@ -4234,6 +4398,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleCloseTaskDetail = useCallback(() => {
     taskDetailLoadSeqRef.current += 1;
+    deferredTaskDetailReloadRef.current = false;
+    selectedTaskTargetRef.current = null;
+    taskDetailDataRef.current = null;
+    taskDetailLoadingRef.current = false;
+    taskDetailRefreshingRef.current = false;
+    taskDetailNeedsMfaRef.current = false;
     setSelectedTaskTarget(null);
     setTaskDetailData(null);
     setTaskDetailLoading(false);
@@ -4318,6 +4488,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskChecklistRef.current = false;
         if (isScopeStillActive()) setSavingTaskChecklist(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4328,6 +4499,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       role,
       isScopeStillActive,
       patchBoardCacheForTask,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4399,6 +4571,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskChecklistRef.current = false;
         if (isScopeStillActive()) setSavingTaskChecklist(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4409,6 +4582,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       role,
       isScopeStillActive,
       patchBoardCacheForTask,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4486,6 +4660,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskDueRef.current = false;
         if (isScopeStillActive()) setSavingTaskDue(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4498,6 +4673,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isScopeStillActive,
       patchBoardCacheForTask,
       locale,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4564,6 +4740,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         savingTaskStatusRef.current = false;
         if (isScopeStillActive()) setSavingTaskStatus(false);
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4575,6 +4752,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isScopeStillActive,
       patchBoardCacheForTask,
       loadSelectedTaskDetail,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 
@@ -4711,6 +4889,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (isScopeStillActive()) {
           setDeletingAttachmentId((curId) => (curId === attachment.id ? null : curId));
         }
+        scheduleDeferredTaskDetailReload();
       }
     },
     [
@@ -4720,6 +4899,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       client,
       role,
       isScopeStillActive,
+      scheduleDeferredTaskDetailReload,
     ],
   );
 

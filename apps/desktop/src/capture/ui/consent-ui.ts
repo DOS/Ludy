@@ -88,6 +88,9 @@ const CONSENT_OPTION_NAME_MAX_CHARS = 80;
 const CONSENT_ERROR_MAX_CHARS = 400;
 const CONSENT_NOTICE_MAX_CHARS = 4000;
 const CONSENT_JOIN_URL_MAX_CHARS = 2048;
+export const MAX_CONSENT_WINDOWS = 64;
+export const MAX_CONSENT_AGENDA_EVENTS = 100;
+export const MAX_CONSENT_LINK_TARGETS = 200;
 const ISO_TIMESTAMP_MAX_CHARS = 64;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60_000;
@@ -691,23 +694,49 @@ export function bootConsentUi(): () => void {
   let lastAutoFilledTitle: string | null = null;
   let summaryTemplateUserChanged = false;
   let submitting = false;
+  let submitSeq = 0;
   let cancelling = false;
   let cancelSeq = 0;
   let refreshSeq = 0;
   let refreshing = false;
   let copySeq = 0;
+  let copying = false;
   let openingMacSettings = false;
   let macSettingsSeq = 0;
   let receivedPushedState = false;
   let strictRevealed = false;
   // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
   const answeredSuggestions = new Set<string>();
+  const priorDescribedBy = new WeakMap<HTMLElement, string | null>();
 
   const toldAtStartOption = Array.from(consentMethod.options ?? []).find((o) => o.value === 'told_at_start') ?? null;
+  const errorBoxId =
+    typeof errorBox.id === 'string' && errorBox.id.trim().length > 0 ? errorBox.id.trim() : 'error-box';
 
   const setFieldInvalid = (el: HTMLElement, invalid: boolean) => {
-    if (invalid) el.setAttribute?.('aria-invalid', 'true');
-    else el.removeAttribute?.('aria-invalid');
+    if (invalid) {
+      el.setAttribute?.('aria-invalid', 'true');
+      const existing = typeof el.getAttribute === 'function' ? el.getAttribute('aria-describedby') : null;
+      if (!priorDescribedBy.has(el)) {
+        priorDescribedBy.set(el, existing);
+      }
+      const tokens = typeof existing === 'string' ? existing.trim().split(/\s+/).filter(Boolean) : [];
+      if (!tokens.includes(errorBoxId)) {
+        tokens.push(errorBoxId);
+      }
+      el.setAttribute?.('aria-describedby', tokens.join(' '));
+    } else {
+      el.removeAttribute?.('aria-invalid');
+      if (priorDescribedBy.has(el)) {
+        const prior = priorDescribedBy.get(el) ?? null;
+        priorDescribedBy.delete(el);
+        if (typeof prior === 'string' && prior.trim().length > 0) {
+          el.setAttribute?.('aria-describedby', prior);
+        } else {
+          el.removeAttribute?.('aria-describedby');
+        }
+      }
+    }
   };
 
   const clearValidationState = () => {
@@ -739,18 +768,31 @@ export function bootConsentUi(): () => void {
     if (!current || !isRecord(current.noticeText)) return;
     const text = Object.hasOwn(current.noticeText, noticeLang) ? current.noticeText[noticeLang] : '';
     noticeText.textContent = typeof text === 'string' ? cleanMultilineNotice(text) : '';
+    noticeText.setAttribute?.('lang', noticeLang);
     langToggle.textContent = noticeLang === 'vi' ? 'English' : 'Tiếng Việt';
   };
 
   const clockOf = (iso: string): string => formatConsentClock(iso);
 
-  const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
+  const chosenAgendaId = (): string | undefined => {
+    const raw = agendaSelect.selectedOptions[0]?.dataset.agendaId;
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  };
 
   const selectedOfferedWindow = (): OfferedWindowView | null => {
     if (!current) return null;
     const pid = parseTargetPid(windowSelect.value);
     if (pid === undefined) return null;
-    return current.windows.find((w) => isRecord(w) && isValidPid(w.pid) && w.pid === pid) ?? null;
+    return (
+      current.windows.find((w) => {
+        if (!isRecord(w) || !isValidPid(w.pid) || w.pid !== pid) return false;
+        const appName = cleanSingleLine(typeof w.appName === 'string' ? w.appName : '', CONSENT_TITLE_MAX_CHARS);
+        const title = cleanSingleLine(typeof w.title === 'string' ? w.title : '', CONSENT_TITLE_MAX_CHARS);
+        return appName.length > 0 || title.length > 0;
+      }) ?? null
+    );
   };
 
   let pendingWindowTitle: string | null = null;
@@ -796,9 +838,17 @@ export function bootConsentUi(): () => void {
         });
     submitBtn.disabled = unloaded || busy || cancelling || blocker !== null;
     submitBtn.textContent = busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
+    if (busy) {
+      form.setAttribute?.('aria-busy', 'true');
+      submitBtn.setAttribute?.('aria-busy', 'true');
+    } else {
+      form.removeAttribute?.('aria-busy');
+      submitBtn.removeAttribute?.('aria-busy');
+    }
     cancelBtn.disabled = busy || cancelling;
     refreshBtn.disabled = busy || cancelling || refreshing;
-    copyBtn.disabled = unloaded || busy || cancelling;
+    langToggle.disabled = unloaded || busy || cancelling;
+    copyBtn.disabled = unloaded || busy || cancelling || copying;
     if (quickTitleBtn) quickTitleBtn.disabled = busy || cancelling;
     if (windowTitleFillBtn) windowTitleFillBtn.disabled = busy || cancelling;
     suggestYes.disabled = busy || cancelling;
@@ -824,11 +874,30 @@ export function bootConsentUi(): () => void {
   // Question block and hint under the drop-down. Nothing is attached here: only the drop-down value is ever sent.
   const renderSuggestion = () => {
     const state = current;
-    const events = Array.isArray(state?.agendaEvents) ? state.agendaEvents : [];
+    if (!state?.agendaEnabled) {
+      suggestTitle.textContent = '';
+      suggestDetail.textContent = '';
+      suggestBox.classList.add('hidden');
+      agendaHint.classList.add('hidden');
+      return;
+    }
+    const events = Array.isArray(state.agendaEvents) ? state.agendaEvents : [];
     const nothingChosen = agendaSelect.value === '';
-    const suggestedId = typeof state?.suggestedEventId === 'string' ? state.suggestedEventId : null;
-    const suggested = suggestedId ? events.find((e) => isRecord(e) && e.id === suggestedId) : undefined;
-    const ask = Boolean(state?.agendaEnabled && suggested && nothingChosen && !answeredSuggestions.has(suggested.id ?? ''));
+    const rawSuggestedId = typeof state.suggestedEventId === 'string' ? state.suggestedEventId.trim() : '';
+    const suggestedId = rawSuggestedId.length > 0 ? rawSuggestedId : null;
+    const hasSuggestedOption =
+      suggestedId !== null && Array.from(agendaSelect.options).some((o) => o.dataset.agendaId === suggestedId);
+    const suggested =
+      hasSuggestedOption && suggestedId
+        ? events.find(
+            (e) =>
+              isRecord(e) &&
+              typeof e.id === 'string' &&
+              e.id.trim() === suggestedId &&
+              cleanSingleLine(typeof e.title === 'string' ? e.title : '', CONSENT_TITLE_MAX_CHARS).length > 0,
+          )
+        : undefined;
+    const ask = Boolean(suggested && suggestedId && nothingChosen && !answeredSuggestions.has(suggestedId));
     if (ask && suggested) {
       suggestTitle.textContent =
         typeof suggested.title === 'string' ? cleanSingleLine(suggested.title, CONSENT_TITLE_MAX_CHARS) : '';
@@ -857,7 +926,7 @@ export function bootConsentUi(): () => void {
     } else {
       suggestBox.classList.add('hidden');
     }
-    if (state?.agendaEnabled && events.length > 0 && nothingChosen && !ask) agendaHint.classList.remove('hidden');
+    if (agendaSelect.options.length > 1 && nothingChosen && !ask) agendaHint.classList.remove('hidden');
     else agendaHint.classList.add('hidden');
   };
 
@@ -871,9 +940,17 @@ export function bootConsentUi(): () => void {
     select: HTMLSelectElement | null,
     items: readonly LinkTargetOptionView[] | undefined,
   ): string | null => {
-    if (!select || select.value === '') return null;
-    const fromState = Array.isArray(items) ? items.find((item) => isRecord(item) && item.id === select.value)?.name : undefined;
-    if (typeof fromState === 'string' && fromState.length > 0) return fromState;
+    if (!select) return null;
+    const chosenId = select.value.trim();
+    if (chosenId === '') return null;
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.id !== 'string' || typeof item.name !== 'string') continue;
+        if (item.id.trim() !== chosenId) continue;
+        const cleaned = cleanSingleLine(item.name, CONSENT_OPTION_NAME_MAX_CHARS);
+        if (cleaned.length > 0) return cleaned;
+      }
+    }
     const fromDom = select.selectedOptions?.[0]?.textContent;
     return fromDom && fromDom !== 'Không chọn' ? fromDom : null;
   };
@@ -915,23 +992,33 @@ export function bootConsentUi(): () => void {
       appliedPreselectId = null;
       lastAutoFilledTitle = null;
       copySeq += 1;
+      copying = false;
       copyStatus.textContent = '';
       copyStatus.classList.remove('is-error');
       copyBtn.removeAttribute?.('aria-busy');
       summaryTemplateUserChanged = false;
       agendaSelect.value = '';
+      clearValidationState();
     }
     current = state;
     const prevWin = windowSelect.value;
     clearSelectOptions(windowSelect);
+    const seenPids = new Set<number>();
+    let renderedWindows = 0;
     for (const w of state.windows) {
+      if (renderedWindows >= MAX_CONSENT_WINDOWS) break;
       if (!isRecord(w) || !isValidPid(w.pid)) continue;
+      if (seenPids.has(w.pid)) continue;
       const appName = cleanSingleLine(typeof w.appName === 'string' ? w.appName : '', CONSENT_TITLE_MAX_CHARS);
       const title = cleanSingleLine(typeof w.title === 'string' ? w.title : '', CONSENT_TITLE_MAX_CHARS);
+      const label = appName && title && title !== appName ? `${appName}: ${title}` : appName || title;
+      if (label.length === 0) continue;
+      seenPids.add(w.pid);
       const opt = doc.createElement('option');
       opt.value = `pid:${w.pid}`;
-      opt.textContent = title && title !== appName ? `${appName}: ${title}` : appName;
+      opt.textContent = label;
       windowSelect.appendChild(opt);
+      renderedWindows += 1;
     }
     const micOpt = doc.createElement('option');
     micOpt.value = 'mic-only';
@@ -996,28 +1083,37 @@ export function bootConsentUi(): () => void {
       noneOpt.textContent = 'Không chọn sự kiện lịch';
       agendaSelect.appendChild(noneOpt);
       const agendaEvents = Array.isArray(state.agendaEvents) ? state.agendaEvents : [];
-      agendaEvents.forEach((ev, idx) => {
-        if (!isRecord(ev)) return;
+      const seenAgendaIds = new Set<string>();
+      let renderedAgendaEvents = 0;
+      for (const ev of agendaEvents) {
+        if (renderedAgendaEvents >= MAX_CONSENT_AGENDA_EVENTS) break;
+        if (!isRecord(ev)) continue;
         const evTitle = typeof ev.title === 'string' ? cleanSingleLine(ev.title, CONSENT_TITLE_MAX_CHARS) : '';
+        if (evTitle.length === 0) continue;
+        let trimmedId: string | undefined;
+        if (ev.id !== undefined) {
+          if (typeof ev.id !== 'string') continue;
+          const cleanedId = ev.id.trim();
+          if (cleanedId.length === 0 || seenAgendaIds.has(cleanedId)) continue;
+          seenAgendaIds.add(cleanedId);
+          trimmedId = cleanedId;
+        }
         const evStartsAt = typeof ev.startsAt === 'string' ? ev.startsAt : '';
         const evEndsAt = typeof ev.endsAt === 'string' ? ev.endsAt : '';
         const opt = doc.createElement('option');
-        opt.value = String(idx);
+        opt.value = String(renderedAgendaEvents);
         const countdown = formatConsentAgendaCountdown(evStartsAt, evEndsAt);
         const startClock = clockOf(evStartsAt);
         const baseLabel = startClock ? `${startClock} - ${evTitle}` : evTitle;
         opt.textContent = countdown ? `${baseLabel} (${countdown.label})` : baseLabel;
         opt.dataset.title = evTitle;
-        if (typeof ev.id === 'string' && ev.id.length > 0) opt.dataset.agendaId = ev.id;
+        if (trimmedId) opt.dataset.agendaId = trimmedId;
         agendaSelect.appendChild(opt);
-      });
+        renderedAgendaEvents += 1;
+      }
       // Apply a Home-selected upcoming event once per id, else keep the person's pick across refreshes by event id.
-      const preselectId =
-        typeof state.preselectedEventId === 'string' &&
-        state.preselectedEventId.length > 0 &&
-        state.preselectedEventId !== appliedPreselectId
-          ? state.preselectedEventId
-          : undefined;
+      const rawPreselect = typeof state.preselectedEventId === 'string' ? state.preselectedEventId.trim() : '';
+      const preselectId = rawPreselect.length > 0 && rawPreselect !== appliedPreselectId ? rawPreselect : undefined;
       const targetAgendaId = preselectId ?? prevAgendaId;
       const kept = targetAgendaId ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === targetAgendaId) : undefined;
       if (kept) {
@@ -1036,6 +1132,8 @@ export function bootConsentUi(): () => void {
         }
       }
     } else {
+      clearSelectOptions(agendaSelect);
+      agendaSelect.value = '';
       agendaWrap.classList.add('hidden');
     }
     renderSuggestion();
@@ -1049,12 +1147,21 @@ export function bootConsentUi(): () => void {
         select: HTMLSelectElement,
         items: readonly LinkTargetOptionView[],
       ): boolean => {
-        const prev = state.clearLinkSelection ? '' : select.value;
+        const prev = state.clearLinkSelection ? '' : select.value.trim();
         clearSelectOptions(select);
-        const validItems = items.filter((item): item is LinkTargetOptionView =>
-          isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string',
-        );
-        if (validItems.length === 0) {
+        const seenIds = new Set<string>();
+        const normalizedItems: Array<{ id: string; label: string }> = [];
+        for (const item of items) {
+          if (normalizedItems.length >= MAX_CONSENT_LINK_TARGETS) break;
+          if (!isRecord(item) || typeof item.id !== 'string' || typeof item.name !== 'string') continue;
+          const trimmedId = item.id.trim();
+          if (trimmedId.length === 0 || seenIds.has(trimmedId)) continue;
+          const cleanedLabel = cleanSingleLine(item.name, CONSENT_OPTION_NAME_MAX_CHARS);
+          if (cleanedLabel.length === 0) continue;
+          seenIds.add(trimmedId);
+          normalizedItems.push({ id: trimmedId, label: cleanedLabel });
+        }
+        if (normalizedItems.length === 0) {
           select.value = '';
           wrap.classList.add('hidden');
           return false;
@@ -1064,13 +1171,13 @@ export function bootConsentUi(): () => void {
         noneOpt.value = '';
         noneOpt.textContent = 'Không chọn';
         select.appendChild(noneOpt);
-        for (const item of validItems) {
+        for (const item of normalizedItems) {
           const opt = doc.createElement('option');
           opt.value = item.id;
-          opt.textContent = cleanSingleLine(item.name, CONSENT_OPTION_NAME_MAX_CHARS);
+          opt.textContent = item.label;
           select.appendChild(opt);
         }
-        select.value = prev && validItems.some((i) => i.id === prev) ? prev : '';
+        select.value = prev && seenIds.has(prev) ? prev : '';
         return true;
       };
       const hasProjects = renderTargetSelect(projectWrap, projectSelect, projects);
@@ -1196,8 +1303,9 @@ export function bootConsentUi(): () => void {
   };
 
   const onSuggestYesClick = () => {
-    if (disposed || submitting || cancelling || current?.busy) return;
-    const id = current?.suggestedEventId;
+    if (disposed || submitting || cancelling || current?.busy || !current?.agendaEnabled) return;
+    const rawId = typeof current.suggestedEventId === 'string' ? current.suggestedEventId.trim() : '';
+    const id = rawId.length > 0 ? rawId : null;
     const option = id ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === id) : undefined;
     if (id) answeredSuggestions.add(id);
     if (option) {
@@ -1211,26 +1319,31 @@ export function bootConsentUi(): () => void {
   };
 
   const onSuggestNoClick = () => {
-    if (disposed || submitting || cancelling || current?.busy) return;
-    if (current?.suggestedEventId) answeredSuggestions.add(current.suggestedEventId);
+    if (disposed || submitting || cancelling || current?.busy || !current?.agendaEnabled) return;
+    const rawId = typeof current.suggestedEventId === 'string' ? current.suggestedEventId.trim() : '';
+    if (rawId.length > 0) answeredSuggestions.add(rawId);
     renderSuggestion();
     agendaSelect.focus?.();
   };
 
   const onLangToggleClick = () => {
-    if (disposed) return;
+    if (disposed || current === null || submitting || cancelling || current.busy) return;
     noticeLang = noticeLang === 'vi' ? 'en' : 'vi';
     copySeq += 1;
+    copying = false;
     copyStatus.textContent = '';
     copyStatus.classList.remove('is-error');
     copyBtn.removeAttribute?.('aria-busy');
     renderNotice();
+    syncStartReadiness();
   };
 
   const onCopyClick = () => {
     if (disposed || current === null || submitting || cancelling || current.busy) return;
     const seq = ++copySeq;
+    copying = true;
     copyBtn.setAttribute?.('aria-busy', 'true');
+    syncStartReadiness();
     void callBridgePromise(() => bridge.consentCopyNotice(noticeLang))
       .then(() => {
         if (disposed || seq !== copySeq) return;
@@ -1247,7 +1360,9 @@ export function bootConsentUi(): () => void {
       })
       .finally(() => {
         if (disposed || seq !== copySeq) return;
+        copying = false;
         copyBtn.removeAttribute?.('aria-busy');
+        syncStartReadiness();
       });
   };
 
@@ -1303,35 +1418,42 @@ export function bootConsentUi(): () => void {
           return;
         }
 
-        const failedCount =
-          (winsResult.status === 'rejected' ? 1 : 0) +
-          (agendaResult.status === 'rejected' ? 1 : 0) +
-          (targetsResult.status === 'rejected' ? 1 : 0);
+        const validWindowsPayload =
+          winsResult.status === 'fulfilled' && Array.isArray(winsResult.value) ? winsResult.value : null;
+        const agendaPayload =
+          agendaResult.status === 'fulfilled' && isRecord(agendaResult.value) ? agendaResult.value : null;
+        const validAgendaPayload =
+          agendaPayload !== null &&
+          Array.isArray(agendaPayload.events) &&
+          (agendaPayload.suggestedId === null || typeof agendaPayload.suggestedId === 'string')
+            ? {
+                events: agendaPayload.events as AgendaEventView[],
+                suggestedId: agendaPayload.suggestedId as string | null,
+              }
+            : null;
+        const validTargetsPayload =
+          typeof refreshLinkTargets === 'function' &&
+          targetsResult.status === 'fulfilled' &&
+          isRecord(targetsResult.value) &&
+          Array.isArray(targetsResult.value.projects) &&
+          Array.isArray(targetsResult.value.parties)
+            ? (targetsResult.value as NonNullable<ConsentView['linkTargets']>)
+            : null;
+        const validTargets = typeof refreshLinkTargets !== 'function' || validTargetsPayload !== null;
 
-        const nextWindows =
-          winsResult.status === 'fulfilled' && Array.isArray(winsResult.value) ? winsResult.value : current.windows;
-        const nextAgendaEvents =
-          agendaResult.status === 'fulfilled' && agendaResult.value && Array.isArray(agendaResult.value.events)
-            ? agendaResult.value.events
-            : current.agendaEvents;
+        const failedCount =
+          (validWindowsPayload !== null ? 0 : 1) +
+          (validAgendaPayload !== null ? 0 : 1) +
+          (validTargets ? 0 : 1);
+
+        const nextWindows = validWindowsPayload !== null ? validWindowsPayload : current.windows;
+        const nextAgendaEvents = validAgendaPayload !== null ? validAgendaPayload.events : current.agendaEvents;
         const nextSuggestedId: string | null =
-          agendaResult.status === 'fulfilled' && agendaResult.value
-            ? agendaResult.value.suggestedId
-            : (current.suggestedEventId ?? null);
-        const nextLinkTargets =
-          targetsResult.status === 'fulfilled' && targetsResult.value !== undefined
-            ? targetsResult.value
-            : current.linkTargets;
+          validAgendaPayload !== null ? validAgendaPayload.suggestedId : (current.suggestedEventId ?? null);
+        const nextLinkTargets = validTargetsPayload !== null ? validTargetsPayload : current.linkTargets;
 
         const fallbackActive = Boolean(current.systemFallbackRequired);
-        const nextError =
-          failedCount > 0
-            ? fallbackActive
-              ? current.error
-              : REFRESH_PARTIAL_ERROR
-            : current.error === REFRESH_PARTIAL_ERROR
-              ? null
-              : current.error;
+        const hadSystemFallbackValidationError = errorBox.textContent === SYSTEM_FALLBACK_REQUIRED_ERROR;
 
         renderState({
           ...current,
@@ -1342,19 +1464,32 @@ export function bootConsentUi(): () => void {
           clearEventSelection: false,
           ...(nextLinkTargets !== undefined ? { linkTargets: nextLinkTargets } : {}),
           clearLinkSelection: false,
-          error: nextError,
+          error: current.error,
         });
-        if (failedCount > 0 && fallbackActive) {
+        if (failedCount > 0) {
+          clearValidationState();
           showError(REFRESH_PARTIAL_ERROR);
+        } else if (
+          fallbackActive &&
+          hadSystemFallbackValidationError &&
+          windowSelect.value !== 'mic-only' &&
+          !fallbackConfirm.checked
+        ) {
+          showError(SYSTEM_FALLBACK_REQUIRED_ERROR);
+        } else {
+          clearValidationState();
         }
       },
     );
   };
 
   const resetPickers = () => {
+    submitSeq += 1;
+    submitting = false;
     refreshSeq += 1;
     refreshing = false;
     copySeq += 1;
+    copying = false;
     copyBtn.removeAttribute?.('aria-busy');
     macSettingsSeq += 1;
     openingMacSettings = false;
@@ -1490,11 +1625,15 @@ export function bootConsentUi(): () => void {
     const submittedConsentAgreed = strict ? consentAgreed.checked : true;
     const targetPid = !isMicOnly ? parseTargetPid(chosen) : undefined;
     // Only an event the person picked (or confirmed with "Đúng") in the drop-down is sent; the suggestion alone never is.
-    const agendaId = chosenAgendaId();
+    const agendaId = current.agendaEnabled ? chosenAgendaId() : undefined;
+    const allowSystemFallback = Boolean(current.systemFallbackRequired) && !isMicOnly && fallbackConfirm.checked;
     const summaryTemplate = summaryTemplateSelect ? normalizeSummaryTemplate(summaryTemplateSelect.value) : DEFAULT_SUMMARY_TEMPLATE;
-    const projectId = projectSelect && projectSelect.value !== '' ? projectSelect.value : undefined;
-    const partyId = partySelect && partySelect.value !== '' ? partySelect.value : undefined;
+    const rawProjectId = projectSelect ? projectSelect.value.trim() : '';
+    const projectId = rawProjectId.length > 0 ? rawProjectId : undefined;
+    const rawPartyId = partySelect ? partySelect.value.trim() : '';
+    const partyId = rawPartyId.length > 0 ? rawPartyId : undefined;
 
+    const seq = ++submitSeq;
     submitting = true;
     refreshSeq += 1;
     refreshing = false;
@@ -1517,10 +1656,10 @@ export function bootConsentUi(): () => void {
           ...(rawJoinUrl ? { joinUrl: rawJoinUrl } : {}),
           ...(projectId ? { projectId } : {}),
           ...(partyId ? { partyId } : {}),
-          ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
+          ...(allowSystemFallback ? { allowSystemFallback: true } : {}),
         }),
       );
-      if (disposed) return;
+      if (disposed || seq !== submitSeq) return;
       if (isRecord(res) && res.ok === true) {
         resetPickers();
       } else if (!(isRecord(res) && res.systemFallbackRequired)) {
@@ -1529,10 +1668,10 @@ export function bootConsentUi(): () => void {
         showError(errText.length > 0 ? errText : 'Không thể bắt đầu ghi cuộc họp.');
       }
     } catch {
-      if (disposed) return;
+      if (disposed || seq !== submitSeq) return;
       showError('Không thể bắt đầu ghi cuộc họp, hãy thử lại.');
     } finally {
-      if (!disposed) {
+      if (!disposed && seq === submitSeq) {
         submitting = false;
         syncStartReadiness();
       }
@@ -1570,10 +1709,12 @@ export function bootConsentUi(): () => void {
     refreshSeq += 1;
     refreshing = false;
     copySeq += 1;
+    copying = false;
     macSettingsSeq += 1;
     openingMacSettings = false;
     cancelSeq += 1;
     cancelling = false;
+    submitSeq += 1;
     submitting = false;
     if (activeDisposersByWindow.get(winObj) === dispose) {
       activeDisposersByWindow.delete(winObj);
@@ -1644,6 +1785,10 @@ export function bootConsentUi(): () => void {
         refreshing = false;
         cancelSeq += 1;
         cancelling = false;
+        if (state.clearEventSelection) {
+          submitSeq += 1;
+          submitting = false;
+        }
         refreshBtn.removeAttribute?.('aria-busy');
         renderState(state);
       });

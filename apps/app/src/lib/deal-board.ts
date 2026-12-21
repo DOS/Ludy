@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The deal board's pure part (#2226): where a card sits once it is dropped, before the server answers.
-import { vietnamToday, type Board, type BoardColumn, type Deal } from '@ludy/kernel-contract';
+import { vietnamToday, type Board, type BoardColumn, type Deal, type SavedViewSort } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import type { DealColumnCalcMode } from './deal-display-prefs.ts';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
 
-// The four ways to look at deals (#3647, #10328). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=reports` holds weekly sales and KPI cards.
+// The four ways to look at deals (#3647, #10328, #11029). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=analytics` (legacy `?tab=reports`) opens the dedicated Deals Analytics & Forecast tab.
 // It is read and written on the address directly: `tab` is a param of other screens too, with other values, which the router's typed search cannot hold at once.
-export const DEAL_VIEWS = ['board', 'list', 'next', 'reports'] as const;
+export const DEAL_VIEWS = ['board', 'list', 'next', 'analytics'] as const;
 export type DealView = (typeof DEAL_VIEWS)[number];
+export type DealOverviewView = Exclude<DealView, 'analytics'>;
+export type DealTopTab = 'overview' | 'analytics';
 export const isDealView = (value: unknown): value is DealView => DEAL_VIEWS.some((v) => v === value);
+
+// Normalizes `?tab=` values, aliasing legacy `?tab=reports` to `analytics` (#11029).
+export function normalizeDealView(value: unknown): DealView | undefined {
+  if (value === 'reports') return 'analytics';
+  return isDealView(value) ? value : undefined;
+}
+
+export const dealTopTabOf = (view: DealView): DealTopTab => (view === 'analytics' ? 'analytics' : 'overview');
 
 // The view the address names, if it names one.
 export function readDealView(search: string): DealView | undefined {
-  const value = new URLSearchParams(search).get('tab');
-  return isDealView(value) ? value : undefined;
+  return normalizeDealView(new URLSearchParams(search).get('tab'));
 }
 
 // The address with the view set, everything else of it kept.
@@ -75,6 +85,79 @@ export function columnForecast(column: Pick<BoardColumn, 'stage' | 'total'>): st
 // the filter leaves, so the forecast follows the filter in use.
 export function boardForecast(board: Board): string {
   return board.columns.reduce((acc, column) => acc.plus(columnForecast(column)), money(0)).toFixed();
+}
+
+// Average deal size in a column (#11028): computed via decimal.js, rounded to whole dong, with safe 0-deal handling.
+export function columnAverage(column: Pick<BoardColumn, 'count' | 'total'>): string {
+  if (column.count <= 0) return '0';
+  return money(column.total).dividedBy(column.count).toDecimalPlaces(0).toFixed();
+}
+
+// Selected per-column Calculate value (#11028): decimal string for monetary modes, whole-count string for `count`.
+export function columnCalcValue(
+  column: Pick<BoardColumn, 'stage' | 'count' | 'total'>,
+  mode: DealColumnCalcMode,
+): string {
+  switch (mode) {
+    case 'total':
+      return money(column.total).toFixed();
+    case 'weighted':
+      return columnForecast(column);
+    case 'count':
+      return String(Math.max(0, Math.trunc(column.count)));
+    case 'average':
+      return columnAverage(column);
+  }
+}
+
+function compareIsoTimestamp(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Within-column Board sorting (#11028): uses Decimal comparison for `amount`, NULLS LAST for `expected_close`,
+// and deterministic `id` ASC tie-breaker matching the server's `sortTerms`. Returns input untouched when unsorted.
+export function sortBoardCards(cards: readonly Deal[], sort: SavedViewSort | null | undefined): readonly Deal[] {
+  if (!sort || cards.length <= 1) return cards;
+  const dir = sort.dir === 'desc' ? -1 : 1;
+  const supported =
+    sort.field === 'amount' ||
+    sort.field === 'expected_close' ||
+    sort.field === 'created' ||
+    sort.field === 'updated' ||
+    sort.field === 'name';
+  if (!supported) return cards;
+
+  return [...cards].sort((a, b) => {
+    let cmp = 0;
+    switch (sort.field) {
+      case 'amount':
+        cmp = money(a.amount).comparedTo(money(b.amount)) * dir;
+        break;
+      case 'expected_close': {
+        if (a.expectedClose === null && b.expectedClose === null) cmp = 0;
+        else if (a.expectedClose === null) return 1;
+        else if (b.expectedClose === null) return -1;
+        else cmp = (a.expectedClose < b.expectedClose ? -1 : a.expectedClose > b.expectedClose ? 1 : 0) * dir;
+        break;
+      }
+      case 'created':
+        cmp = compareIsoTimestamp(a.createdAt, b.createdAt) * dir;
+        break;
+      case 'updated':
+        cmp = compareIsoTimestamp(a.updatedAt, b.updatedAt) * dir;
+        break;
+      case 'name':
+        cmp = a.title.localeCompare(b.title, 'vi') * dir;
+        break;
+    }
+    if (cmp !== 0) return cmp;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 }
 
 export interface Drop {
