@@ -144,6 +144,7 @@ export interface SignWorkerDeps {
   extract: ExtractClient;
   broker?: CredentialBroker | undefined;
   publicUrl?: string | undefined;
+  finalAttempt?: boolean | undefined;
 }
 
 export interface SignCaWorkerDeps extends SignWorkerDeps {
@@ -777,7 +778,11 @@ export async function runSignPdfSealJob(
       const byoSealedBytes = Uint8Array.from(Buffer.from(finalRes.pdfBase64, 'base64'));
       const verifiedDigest = byteRangeSha256Hex(byoSealedBytes, finalRes.byteRange);
       if (verifiedDigest !== digestSha256) {
-        throw new Error('BYO seal ByteRange digest mismatch after CMS embedding');
+        throw new DomainError(
+          'SIGN_SEAL_DIGEST_MISMATCH',
+          422,
+          'BYO seal ByteRange digest mismatch after CMS embedding',
+        );
       }
       if (byoSealedBytes.byteLength > EXTRACT_LIMITS.maxFileBytes) {
         throw new DomainError('SIGN_SEAL_PDF_TOO_LARGE', 422, 'BYO sealed PDF exceeds maximum allowed file size');
@@ -793,15 +798,18 @@ export async function runSignPdfSealJob(
         (error.kind === 'blocked' ||
           error.kind === 'invalid_url' ||
           error.kind === 'dns' ||
-          error.kind === 'redirects');
+          error.kind === 'redirects' ||
+          error.kind === 'too_large');
       const isPermanentCred = error instanceof CredentialError;
-      if (isPermanentDomain || isPermanentEgress || isPermanentCred) {
+      if (isPermanentDomain || isPermanentEgress || isPermanentCred || deps.finalAttempt) {
         const reasonCode =
           error instanceof DomainError
             ? error.code
             : error instanceof EgressError
               ? `EGRESS_${error.kind.toUpperCase()}`
-              : 'CREDENTIAL_OPEN_FAILED';
+              : error instanceof CredentialError
+                ? 'CREDENTIAL_OPEN_FAILED'
+                : 'BYO_TRANSIENT_EXHAUSTED';
         console.warn(
           `[sign-seal] BYO seal skipped (${reasonCode}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
         );

@@ -385,7 +385,7 @@ export async function signDigestWithCscCloudHsm(input: {
   });
 
   if (!response.ok) {
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
       throw new DomainError(
         'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
         422,
@@ -403,7 +403,11 @@ export async function signDigestWithCscCloudHsm(input: {
   const signatures = Array.isArray(json?.signatures) ? json.signatures : [];
   const firstSigB64 = typeof signatures[0] === 'string' ? signatures[0].trim() : '';
   if (!firstSigB64) {
-    throw new DomainError('SIGN_SEAL_CSC_FAILED', 502, 'CSC Cloud HSM response did not include signature bytes');
+    throw new DomainError(
+      'SIGN_SEAL_CSC_INVALID_RESPONSE',
+      422,
+      'CSC Cloud HSM response did not include signature bytes',
+    );
   }
   const sigBytes = new Uint8Array(Buffer.from(firstSigB64, 'base64'));
   const resolved = await resolveCmsOrWrapRawSignature({

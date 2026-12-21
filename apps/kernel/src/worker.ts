@@ -2570,6 +2570,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       async ([job]) => {
         if (!job) return;
         const sealPublicUrl = deps.appUrl ?? deps.publicUrl;
+        const jobMeta = job as { retryCount?: number; retryLimit?: number };
+        const finalAttempt =
+          typeof jobMeta.retryCount === 'number' &&
+          typeof jobMeta.retryLimit === 'number' &&
+          jobMeta.retryCount >= jobMeta.retryLimit;
         const done = await runSignPdfSealJob(
           {
             workerDb: deps.workerDb,
@@ -2577,6 +2582,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             store: deps.store,
             extract: deps.extract,
             broker: deps.channels?.broker,
+            finalAttempt,
             ...(sealPublicUrl ? { publicUrl: sealPublicUrl } : {}),
           },
           job.data,
