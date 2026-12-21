@@ -126,7 +126,13 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
       );
     case '/$slug/stock':
       return (
-        <Link to="/$slug/stock" params={params} className={className} data-testid={testId}>
+        <Link
+          to="/$slug/stock"
+          params={params}
+          {...(report.stockTab ? { hash: report.stockTab } : {})}
+          className={className}
+          data-testid={testId}
+        >
           {children}
         </Link>
       );

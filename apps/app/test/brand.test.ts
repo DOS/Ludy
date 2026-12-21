@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createTranslator } from 'use-intl/core';
 import { COWORKERS, DEFAULT_BRAND, brandCatalog, brandFileName, brandName, setBrandName, withBrand } from '../src/i18n/brand.ts';
 import { LOCALES } from '../src/i18n/locale.ts';
-import { SOURCE_CATALOGS, catalog, translator } from '../src/i18n/runtime.ts';
+import { SOURCE_CATALOGS, catalog, translator, translatorFor } from '../src/i18n/runtime.ts';
 import { crmGuide } from '../src/lib/crm-guide.ts';
 import { quickGuide } from '../src/lib/quick-guide.ts';
 
@@ -135,7 +135,7 @@ describe('brand name (#1040)', () => {
     // Where each coworker is named: the messages of the screens its app owns. The general manager names the work across apps
     // (the AI budget); the system coworker is reserved and hidden, with no message.
     const APP_OF: Record<string, RegExp> = {
-      finance: /^(accountingAdvances\.|auth\.|aiMeter\.features\.(?:finance_tax_calendar_brief|finance_recurring_sales_brief|finance_document_request_assist|hr_offboarding_blocker_explain|hr_contract_conversion_audit|hr_self_payslip_variance_explain|hr_payroll_close_audit|hr_team_manager_coverage_advise)$|commands\.hr\.offboarding\.ai_audit$|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|bank\.feeSettlement\.lyBadge|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|ledger\.|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeMonthEndHub\.|financeCashForecast\.|financeTaxCalendar\.|fixedAssets\.capitalizationGuard\.|hrMy\.(?:coworker|hub|stage6b|stage39b|stage39c|leave|payslips|attendance|overtime|teamManagerConsole)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail|closeHub|attendancePay)\.|hrEmployees\.(?:addendum|assets|certificates|contractConversionHub|documents|offboardingHub|recognitionDiscipline|stage39bExpenses|stage39cCommissions)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|recurringSalesInvoices\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots)\.|stock\.counts\.surplusAiLabel|tingeeCollection\.|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
+      finance: /^(accountingAdvances\.|auth\.|aiMeter\.features\.(?:finance_tax_calendar_brief|finance_recurring_sales_brief|finance_document_request_assist|hr_offboarding_blocker_explain|hr_contract_conversion_audit|hr_self_payslip_variance_explain|hr_payroll_close_audit|hr_team_manager_coverage_advise)$|commands\.hr\.offboarding\.ai_audit$|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|bank\.feeSettlement\.lyBadge|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|ledger\.|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeMonthEndHub\.|financeCashForecast\.|financeTaxCalendar\.|fixedAssets\.capitalizationGuard\.|hrMy\.(?:coworker|hub|stage6b|stage39b|stage39c|leave|payslips|attendance|overtime|teamManagerConsole)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail|closeHub|attendancePay)\.|hrEmployees\.(?:addendum|assets|certificates|contractConversionHub|documents|offboardingHub|recognitionDiscipline|stage39bExpenses|stage39cCommissions)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|recurringSalesInvoices\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots|health)\.|stock\.counts\.surplusAiLabel|tingeeCollection\.|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
       sales: /^(bookings\.|booking\.|conversations\.|commands\.|contacts\.(company|profileSuggestions|enrichment)\.|quotes\.(suggest|dealOffer|orders\.settlement)\.|deals\.(nextSteps\.followup|dyBundle|repStyle|preMeetingBrief|analytics\.insights)\.|reports\.sales\.insights\.|today\.items\.crm\.|meetings\.briefFacts\.research|aiMeter\.features\.(conversations_task_title_suggest|crm_meeting_research|crm_contact_profile_extract|crm_enrichment_prioritize|crm_enrichment_signature|crm_pipeline_insights|crm_company_dossier|crm_dy_bundle)$)/,
       marketing: /^(social\.|ads\.|email\.|conversations\.(?:zaloBroadcast|wake)\.|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
       gm: /^(vyWorkspace\.title|aiMeter\.|hrMy\.coworker\.|messenger\.vyPackager\.|myWork\.calendar\.weekVyPlannerButton$|projectRetainerOps\.brief\.|commands\.notes\.vy\.wiki_sop_audit_inputs$|commands\.projects\.(?:comms\.checkin\.blocker_summary_source|esign_handoff\.vy_draft_source|handover_pack\.(?:vy_client_summary_source|vy_retrospective_source)|messenger\.thread_actions_source|meta_field\.ai_schema_source|portal\.(?:cash_csat_vy_source|feedback\.(?:digest_source|reply_draft_source))|project\.(?:client_delivery_brief_source|crm_kickoff_plan_source)|task\.bulk_triage_source|triage\.(?:thread_extract_source|resolution_draft_source))$|today\.brief\.|today\.weekly\.|commands\.meetings\.(?:open_focus|customer_voice)\.|commands\.meetings\.(?:share_check|project_status)\.|meetings\.catchUp\.|meetings\.followupReplies\.|meetings\.live\.copy\.|meetings\.openActions\.|meetings\.(?:openFocus|customerVoice)\.|meetings\.(?:shareCheck|projectStatus)\.|notes\.(?:docBar\.vyButton$|inspector\.tabs\.vy$|projectKickoff\.|transcriptImport\.|wikiAudit\.|wikiSopAdvisor\.)|projects\.(?:(?:bulkTriageVy|calendar|cashGap|changeOrderVy|clientDeliveryBrief|comms|crmKickoffVy|esignVy|expenseCostAudit|timeBillingAudit|handoverPackVy|metaFields\.vySchema|okrRisk|portal|profitability\.marginAudit|retainerAdvisor|sopAdvisor|triage\.ticketLoop\.(?:vyExtract|resolutionDraft)|weeklyStatus|workToolbar|cycles\.summary|workload)\.|board\.(?:emptyCanvasHint|emptyCanvasVyPropose)$|modals\.quickAddVy$)|sign\.(duplicateTemplate|fieldResponses|prepareStudio|setupWizard|templateStudio)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
@@ -209,5 +209,65 @@ describe('brand name (#1040)', () => {
     }
     setBrandName('  Sổ Xanh & Co  ');
     expect(brandName()).toBe('Sổ Xanh & Co');
+  });
+
+  // #11162: Branded<T> short-circuits plain leaves without `{` while preserving strict key, ICU, rich-tag, and
+  // branded placeholder type checking (enforced by tsc --noEmit -p tsconfig.test.json).
+  it('enforces strict key, ICU placeholder, rich-tag, and branded placeholder types', () => {
+    const sample = {
+      plain: 'Plain label',
+      brandOnly: 'Welcome to {brand}',
+      slugWithArg: '{brandSlug}-report-{org}.xlsx',
+      coworkerWithPlural: '{gm} found {count, plural, one {# item} other {# items}}',
+      richWithBrand: '{brand} <link>open</link>',
+      nested: {
+        withArg: 'Hello {name}',
+      },
+    } as const;
+    const branded = brandCatalog(sample, 'Ludy');
+    const t = createTranslator({ locale: 'en', messages: branded });
+
+    expect(t('plain')).toBe('Plain label');
+    expect(t('brandOnly')).toBe('Welcome to Ludy');
+    expect(t('slugWithArg', { org: 'acme' })).toBe('ludy-report-acme.xlsx');
+    expect(t('coworkerWithPlural', { count: 2 })).toBe(`${COWORKERS.gm} found 2 items`);
+    expect(t('nested.withArg', { name: 'Lan' })).toBe('Hello Lan');
+    expect(t.markup('richWithBrand', { link: (chunks) => `[${chunks}]` })).toBe('Ludy [open]');
+
+    const realT = translatorFor('vi');
+    expect(realT('common.cancel')).toBeTruthy();
+    expect(realT('common.serverUnreachable')).toContain('Ludy');
+    expect(realT('journal.exportFile', { org: 'acme' })).toBe('ludy-but-toan-acme.xlsx');
+
+    // Compile-time checks: never invoked at runtime, strictly verified by tsconfig.test.json.
+    const compileTimeRejections = () => {
+      // @ts-expect-error unknown translation key must fail typecheck
+      t('doesNotExist');
+      // @ts-expect-error plain message must reject unexpected args
+      t('plain', { extra: 'x' });
+      // @ts-expect-error {brand} placeholder is stripped and must not be passed as an ICU arg
+      t('brandOnly', { brand: 'Ludy' });
+      // @ts-expect-error missing required non-branded ICU arg must fail typecheck
+      t('slugWithArg');
+      // @ts-expect-error {brandSlug} placeholder is stripped and must not be passed as an ICU arg
+      t('slugWithArg', { brandSlug: 'ludy', org: 'acme' });
+      // @ts-expect-error missing required plural count arg must fail typecheck
+      t('coworkerWithPlural');
+      // @ts-expect-error coworker placeholder is stripped and must not be passed as an ICU arg
+      t('coworkerWithPlural', { gm: 'Vy', count: 2 });
+      // @ts-expect-error plural count arg must require a number or bigint
+      t('coworkerWithPlural', { count: 'two' });
+      // @ts-expect-error missing required rich tag must fail typecheck
+      t.markup('richWithBrand');
+      // @ts-expect-error missing required nested ICU arg must fail typecheck
+      t('nested.withArg');
+      // @ts-expect-error unknown key on the full app catalog must fail typecheck
+      realT('common.nonExistentKeyForTypeTest');
+      // @ts-expect-error missing required {org} arg on the full app catalog must fail typecheck
+      realT('journal.exportFile');
+      // @ts-expect-error {brand} must not be passed on the full app catalog
+      realT('common.serverUnreachable', { brand: 'Ludy' });
+    };
+    expect(typeof compileTimeRejections).toBe('function');
   });
 });

@@ -93,6 +93,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeCashForecast.get' ||
         path === 'financeMonthClose.get' ||
         path === 'financeMonthClose.explain' ||
+        path === 'financeInventoryHealth.workbench' ||
         (path === 'fixedAssets.capitalizationGuard' && isCapitalizationGuardBaseQuery(query))
       );
     case 'file':
@@ -126,8 +127,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeHomeMoney.get' ||
         // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
         path === 'financeSalesOrders.settlement' ||
-        // Wave 7C-2B (#11011, #11045) working capital workbench and Wave 7A supplier risk / cross-audit read posted entries.
+        // Wave 7C-2B (#11011, #11045) working capital workbench, Wave 8C-2 (#11098) inventory health workbench, and Wave 7A supplier risk / cross-audit read posted entries.
         path === 'financeWorkingCapital.workbench' ||
+        path === 'financeInventoryHealth.workbench' ||
         path === 'financeMonthEnd.supplierRisk' ||
         path === 'financeMonthEnd.crossAudit' ||
         // The cash forecast reads the same entries (cash, receivables, payables), and its explain note follows the forecast facts fingerprint (#10782); the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
@@ -158,6 +160,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeSalesOrders.settlement' ||
         path === 'ledger.statementLineDrilldown' ||
         path === 'financeWorkingCapital.workbench' ||
+        path === 'financeInventoryHealth.workbench' ||
         path === 'financeMonthEnd.supplierRisk' ||
         path === 'financeMonthEnd.crossAudit'
       )

@@ -464,6 +464,8 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
     expect(html).toContain('Chưa có giá vốn');
     expect(html).toContain('href="/demo/payment-reminders"');
     expect(html).toContain('href="/demo/vendors"');
+    expect(html).toContain('data-testid="working-capital-open-inventory-health"');
+    expect(html).toContain('href="/demo/stock#health"');
 
     // NEVER leak raw Postgres UUIDs into rendered HTML
     expect(html).not.toContain(CUSTOMER_A_ID);

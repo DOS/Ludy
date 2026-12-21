@@ -125,6 +125,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_hr.manager_headcount_budget_slots(uuid,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)',
+    { reason: '#11135 (Stage 39D S39D-1 salary-isolated manager headcount budget slots definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
