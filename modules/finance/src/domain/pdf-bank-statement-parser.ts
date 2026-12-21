@@ -1179,10 +1179,10 @@ export function verifyPdfBankRunningBalance(
   const requiredTransitions = openingBalance !== null ? rows.length : Math.max(1, rows.length - 1);
   const hasFullTransitionCoverage = allHaveBalance && checkedTransitions >= requiredTransitions;
 
-  if (checkedTransitions === 0) {
-    warnings.push('No running-balance transitions available to verify continuity');
-  } else if (mismatches.length > 0) {
+  if (mismatches.length > 0) {
     warnings.push(`Detected ${mismatches.length} running-balance mismatch(es); manual review required before posting`);
+  } else if (checkedTransitions === 0) {
+    warnings.push('No running-balance transitions available to verify continuity');
   } else if (!hasFullTransitionCoverage) {
     warnings.push('Running-balance continuity could not be verified across all rows');
   }
