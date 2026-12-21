@@ -1422,6 +1422,16 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
   it('unlocks live DOS Claw Vy chat in CoworkerChatPanel and VyDrawer when relayEnabled is true even if aiMeter.aiOn is false (#11002)', async () => {
     let resolveCoworkers!: (res: Response) => void;
     const requestedUrls: string[] = [];
+    let createdThread: {
+      id: string;
+      coworkerKey: 'gm';
+      externalAgentId: string;
+      externalSessionId: string;
+      title: string;
+      archivedAt: null;
+      createdAt: string;
+      updatedAt: string;
+    } | null = null;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -1433,24 +1443,20 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
         });
       }
       if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
-        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+        return new Response(JSON.stringify({ threads: createdThread ? [createdThread] : [] }), { status: 200 });
       }
       if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            thread: {
-              id: THREAD_GM_ID,
-              coworkerKey: 'gm',
-              externalAgentId: 'ext-gm',
-              externalSessionId: 'sess-claw',
-              title: 'Kiem tra DOS Claw',
-              archivedAt: null,
-              createdAt: '2026-12-01T00:00:00Z',
-              updatedAt: '2026-12-01T00:00:00Z',
-            },
-          }),
-          { status: 201 },
-        );
+        createdThread = {
+          id: THREAD_GM_ID,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-claw',
+          title: 'Kiem tra DOS Claw',
+          archivedAt: null,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:00:00Z',
+        };
+        return new Response(JSON.stringify({ thread: createdThread }), { status: 201 });
       }
       if (url.endsWith(`/threads/${THREAD_GM_ID}/messages`) && method === 'POST') {
         return sseResponse([
@@ -1558,13 +1564,14 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(textContentOf(container)).not.toContain(viMessages.nav.vyDrawer.offlineHint);
 
     await act(async () => {
-      drawerInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+      drawerInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: false, keyCode: 13, bubbles: true, cancelable: true });
     });
 
     await waitUntil(
       () => Boolean(findByTestId(container, 'coworker-message-reply')),
       'VyDrawerBody Enter key submitted message over DOS Claw relay',
     );
+    expect(requestedUrls.some((u) => u.startsWith('POST ') && u.endsWith(`/threads/${THREAD_GM_ID}/messages`))).toBe(true);
     expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('DOS Claw san sang');
   });
 });
