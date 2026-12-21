@@ -34,6 +34,8 @@ export interface BriefFactInput {
   text: string;
   // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text` (given by the code that wrote the line, never found by parsing it). Not sent to the model.
   title?: string | undefined;
+  // For a payable, a receivable, an eSign contract and a confirmed obligation: every piece of `text` a person typed (a name, a title), in the order they sit in `text` (`BriefLine.typed`). Not sent to the model.
+  typed?: readonly string[] | undefined;
 }
 
 export type BriefErrorCode = 'BRIEF_UNPARSABLE' | 'BRIEF_NOTHING' | 'BRIEF_TOO_LONG';
@@ -53,10 +55,11 @@ export class BriefError extends Error {
  * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
  * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
-function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }[]): boolean {
+function figuresHold(sentence: CheckedSentence, facts: readonly { text: string; typed?: readonly string[] | undefined }[]): boolean {
   return briefFiguresPaired(
     sentence.text,
     sentence.cites.map((n) => (facts[n - 1] as { text: string }).text),
+    sentence.cites.map((n) => (facts[n - 1] as { typed?: readonly string[] | undefined }).typed),
   );
 }
 
@@ -71,7 +74,7 @@ function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[]
 }
 
 // `kind` is any string a caller holds (a fact read from JSON has no narrower type): the check knows the kinds it reads and treats every other as a record.
-type BriefCheckedFact = AskLine & { kind?: string | undefined; title?: string | undefined };
+type BriefCheckedFact = AskLine & { kind?: string | undefined; title?: string | undefined; typed?: readonly string[] | undefined };
 
 // A fact the member can see, as the checks read it: the text, its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole), and for an open item, a
 // deal and an eSign contract the title a person typed, on its own: code writes those lines as `<prefix>: <title> (<parts>)` and the parts hold text of other people too (an owner, a due date, a stage), so a title is never

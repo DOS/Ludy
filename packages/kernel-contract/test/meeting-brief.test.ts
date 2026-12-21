@@ -468,3 +468,76 @@ describe('the title a brief line carries', () => {
     for (const line of briefLines(facts())) if (line.kind !== 'item' && line.kind !== 'deal' && line.kind !== 'sign_contract') expect(line.title).toBeUndefined();
   });
 });
+
+describe('the typed pieces a brief line carries (#11333)', () => {
+  const NAME = 'Công ty signed: 2 of 2 và 2 open invoices';
+  const typedFacts = facts({
+    previous: null,
+    decisions: [],
+    items: [],
+    deals: [],
+    customer: { partyId: ID, name: NAME },
+    supplier: {
+      partyId: ID,
+      payableCount: 2,
+      payableTotals: [{ currency: 'VND', amount: '25000000' }],
+      omittedCurrencyCount: 0,
+      oldestPayableDate: '2026-11-01',
+      recentBills: [{ id: ID, number: 'HD-003', date: '2026-11-25', total: '15000000', currency: 'VND', paid: false }],
+    },
+    receivable: {
+      partyId: ID,
+      openCount: 2,
+      overdueCount: 1,
+      openTotals: [{ currency: 'VND', amount: '15000000' }],
+      overdueTotals: [{ currency: 'VND', amount: '10000000' }],
+      omittedCurrencyCount: 0,
+      oldestOverdueDate: '2026-10-15',
+      lastPaidDate: '2026-11-05',
+      recentInvoices: [],
+    },
+    sign: zBriefSign.parse({
+      partyId: ID,
+      contracts: [{ id: ID, title: 'Hợp đồng 1 overdue', status: 'in_progress', signedCount: 1, signerCount: 2, expiresAt: null, completedAt: null }],
+      obligations: [
+        {
+          envelopeId: ID,
+          title: 'Hợp đồng thuê (3 pending obligations)',
+          expiryDate: null,
+          renewalNoticeDate: null,
+          autoRenew: false,
+          contractValue: null,
+          currency: 'VND',
+          pendingCount: 1,
+          overdueCount: 0,
+          pendingItems: [{ id: 'o1', title: 'Nộp (1 overdue) bảo lãnh', dueDate: null, overdue: false }],
+        },
+      ],
+    }),
+  });
+
+  it('lists, for a payable, a receivable, an eSign contract and a confirmed obligation, every piece a person typed, in the order it sits in the text', () => {
+    const lines = briefLines(typedFacts);
+    const typedKinds = ['supplier_payable', 'customer_receivable', 'sign_contract', 'sign_obligation'];
+    expect(lines.filter((l) => typedKinds.includes(l.kind)).map((l) => [l.kind, l.typed])).toEqual([
+      ['supplier_payable', [NAME]],
+      ['customer_receivable', [NAME]],
+      ['sign_contract', [NAME, 'Hợp đồng 1 overdue']],
+      ['sign_obligation', [NAME, 'Hợp đồng thuê (3 pending obligations)', 'Nộp (1 overdue) bảo lãnh']],
+    ]);
+    for (const line of lines) {
+      let at = 0;
+      for (const piece of line.typed ?? []) {
+        const found = line.text.indexOf(piece, at);
+        expect(found, `${line.kind}: ${piece}`).toBeGreaterThanOrEqual(0);
+        at = found + piece.length;
+      }
+    }
+  });
+
+  it('is absent from every other line, and holds no piece for a party the brief does not name', () => {
+    for (const line of briefLines(typedFacts)) if (!['supplier_payable', 'customer_receivable', 'sign_contract', 'sign_obligation'].includes(line.kind)) expect(line.typed).toBeUndefined();
+    const unnamed = briefLines({ ...typedFacts, customer: null }).filter((l) => l.kind === 'customer_receivable' || l.kind === 'sign_contract');
+    expect(unnamed.map((l) => l.typed)).toEqual([[], ['Hợp đồng 1 overdue']]);
+  });
+});

@@ -2852,7 +2852,7 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}) })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}), ...(l.typed !== undefined ? { typed: l.typed } : {}) })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;

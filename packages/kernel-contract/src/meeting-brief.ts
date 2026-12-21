@@ -287,6 +287,9 @@ export interface BriefLine {
   text: string;
   // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the words and parts code wraps around it.
   title?: string;
+  // For the lines that write counts with a fixed grammar (a payable, a receivable, an eSign contract, a confirmed obligation): every piece of `text` a person typed (the party's name, the contract or obligation title, the titles of its pending items), in the order they sit in
+  // `text`, each as it sits there. The count labels of a sentence are read from the words code wrote around these pieces, never from the pieces, so a name or a title that writes "signed: 2 of 2" or "2 open invoices" labels nothing (#11333). Not sent to the model.
+  typed?: string[];
   source: BriefSource;
 }
 
@@ -308,6 +311,11 @@ export const briefItemOwner = (item: { who: string; whoUserId: string | null; as
 /** The day an open item is due, as the page shows it and the model is given it: the live task's due day when it has one (it is what the task says now), else the day said in the meeting. */
 export const briefItemDue = (item: { due: string | null; whenDate: string | null }): string | null => (item.due !== null ? vnDateOf(item.due) : item.whenDate);
 const oneLine = (value: string, max: number): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, max).join('');
+// The piece of a line a person typed, as `oneLine` writes it into the line: none when it is empty or absent (the line writes nothing of it, or writes the empty text).
+const typedPieces = (value: string | null | undefined, max: number): string[] => {
+  const piece = value === null || value === undefined ? '' : oneLine(value, max);
+  return piece === '' ? [] : [piece];
+};
 // A decimal string with the integer part grouped by dots, the way amounts are written here ("15.000.000"); a fraction of zeros is dropped and any other fraction kept as it is. No arithmetic.
 export function groupedAmount(amount: string): string {
   const [whole = '0', fraction = ''] = amount.split('.');
@@ -355,7 +363,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
         ...(facts.supplier.oldestPayableDate !== null ? [`since ${facts.supplier.oldestPayableDate}`] : []),
       ];
-      lines.push({ kind: 'supplier_payable', text: `Supplier payable${who}: ${parts.join('; ')}`, source: supplierSource });
+      lines.push({ kind: 'supplier_payable', text: `Supplier payable${who}: ${parts.join('; ')}`, typed: typedPieces(facts.customer?.name, 100), source: supplierSource });
     }
     for (const bill of facts.supplier.recentBills.slice(0, BRIEF_BILLS_MAX)) {
       const num = oneLine(bill.number, 60);
@@ -387,7 +395,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         ...(facts.receivable.oldestOverdueDate !== null ? [`oldest overdue due: ${facts.receivable.oldestOverdueDate}`] : []),
         ...(facts.receivable.lastPaidDate !== null ? [`last paid: ${facts.receivable.lastPaidDate}`] : []),
       ];
-      lines.push({ kind: 'customer_receivable', text: `Customer receivable${who}: ${parts.join('; ')}`, source: receivableSource });
+      lines.push({ kind: 'customer_receivable', text: `Customer receivable${who}: ${parts.join('; ')}`, typed: typedPieces(facts.customer?.name, 100), source: receivableSource });
     }
     for (const inv of facts.receivable.recentInvoices.slice(0, BRIEF_INVOICES_MAX)) {
       const num = oneLine(inv.number, 60);
@@ -416,6 +424,7 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         kind: 'sign_contract',
         text: `eSign contract${who}: ${title} (${parts.join('; ')})`,
         title,
+        typed: [...typedPieces(facts.customer?.name, 100), ...typedPieces(contract.title, TEXT_CHARS)],
         source: { type: 'envelope', id: contract.id },
       });
     }
@@ -438,13 +447,16 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
           `${obl.pendingCount} pending ${obl.pendingCount === 1 ? 'obligation' : 'obligations'}${obl.overdueCount > 0 ? ` (${obl.overdueCount} overdue)` : ''}`,
         );
       }
+      const typedItems: string[] = [];
       for (const item of obl.pendingItems.slice(0, BRIEF_SIGN_OBLIGATION_ITEMS_MAX)) {
         const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
         parts.push(`${oneLine(item.title, 100)}${due}`);
+        typedItems.push(...typedPieces(item.title, 100));
       }
       lines.push({
         kind: 'sign_obligation',
         text: `Confirmed obligation${who}: ${oneLine(obl.title, TEXT_CHARS)} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        typed: [...typedPieces(facts.customer?.name, 100), ...typedPieces(obl.title, TEXT_CHARS), ...typedItems],
         source: { type: 'envelope', id: obl.envelopeId },
       });
     }
