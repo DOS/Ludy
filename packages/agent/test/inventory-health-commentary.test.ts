@@ -63,6 +63,7 @@ describe('finance.inventory_health_commentary (#11094)', () => {
   it('builds strictly aggregate PII-free prompts with zero SKU/supplier/UUID fields', () => {
     const prompt = inventoryHealthCommentaryPrompt(SAMPLE_FACTS);
     expect(prompt).toContain('glInventoryGrossVnd=180000000');
+    expect(prompt).toContain('glInventoryGrossNegative=no');
     expect(prompt).toContain('dioDays=62.0');
     expect(prompt).toContain('negativeStockSkuCount=2');
     expect(prompt).toContain('unclosedMonthCount=1');
@@ -160,6 +161,22 @@ describe('finance.inventory_health_commentary (#11094)', () => {
     expect(negEn).toContain('negative 1.000.000 VND');
     expect(negEn).toContain('2 negative-stock SKU(s)');
     expect(checkInventoryHealthCommentaryOutput({ ...negNetFacts, language: 'en' }, { summary: negEn }).kind).toBe('summary');
+
+    // Debit-side negative2294Anomaly surfaces even when inventory balances are otherwise clean
+    const anom2294Facts: InventoryHealthCommentaryFacts = {
+      ...emptyFacts,
+      existingProvision2294Vnd: '-250000',
+      negative2294Anomaly: true,
+    };
+    const anomVi = deterministicInventoryHealthCommentaryFallback(anom2294Facts);
+    expect(anomVi).toContain('TK 2294');
+    expect(anomVi).toContain('250.000 VND');
+    expect(checkInventoryHealthCommentaryOutput(anom2294Facts, { summary: anomVi }).kind).toBe('summary');
+
+    const anomEn = deterministicInventoryHealthCommentaryFallback({ ...anom2294Facts, language: 'en' });
+    expect(anomEn).toContain('account 2294');
+    expect(anomEn).toContain('250.000 VND');
+    expect(checkInventoryHealthCommentaryOutput({ ...anom2294Facts, language: 'en' }, { summary: anomEn }).kind).toBe('summary');
   });
 
   it('accepts grounded commentary citing standard TK 156/632/2294/1381 accounts', () => {

@@ -339,6 +339,7 @@ export function deterministicInventoryHealthCommentaryFallback(
     facts.unpricedSkuCount === 0 &&
     facts.unclosedMonthCount === 0 &&
     !facts.glSubledgerMismatch &&
+    !facts.negative2294Anomaly &&
     facts.slowDeadSkuCount === 0 &&
     !isPositiveWholeVnd(facts.waitingShortage1381Vnd);
 
@@ -380,6 +381,11 @@ export function deterministicInventoryHealthCommentaryFallback(
     if (facts.glSubledgerMismatch && normalizeWholeDigits(facts.reconciliationGap156Vnd) !== '0') {
       actions.push(
         `account 156 GL vs sub-ledger gap of ${formatVndInteger(facts.reconciliationGap156Vnd)} VND`,
+      );
+    }
+    if (facts.negative2294Anomaly) {
+      actions.push(
+        `debit-side anomaly on account 2294 of ${formatVndInteger(facts.existingProvision2294Vnd)} VND`,
       );
     }
     if (isPositiveWholeVnd(facts.waitingShortage1381Vnd)) {
@@ -444,6 +450,11 @@ export function deterministicInventoryHealthCommentaryFallback(
       `chênh lệch TK 156 sổ cái và sổ kho ${formatVndInteger(facts.reconciliationGap156Vnd)} VND`,
     );
   }
+  if (facts.negative2294Anomaly) {
+    actions.push(
+      `số dư bất thường bên Nợ TK 2294 (${formatVndInteger(facts.existingProvision2294Vnd)} VND)`,
+    );
+  }
   if (isPositiveWholeVnd(facts.waitingShortage1381Vnd)) {
     actions.push(
       `tài sản thiếu chờ xử lý TK 1381 ${formatVndInteger(facts.waitingShortage1381Vnd)} VND`,
@@ -490,6 +501,7 @@ export function inventoryHealthCommentaryPrompt(facts: InventoryHealthCommentary
     `asOf=${facts.asOf}`,
     `periodDays=${facts.periodDays}`,
     `glInventoryGrossVnd=${normalizeWholeDigits(facts.glInventoryGrossVnd)}`,
+    `glInventoryGrossNegative=${isNegativeAmount(facts.glInventoryGrossVnd) ? 'yes' : 'no'}`,
     `glInventoryNetVnd=${normalizeWholeDigits(facts.glInventoryNetVnd)}`,
     `glInventoryNetNegative=${isNegativeAmount(facts.glInventoryNetVnd) ? 'yes' : 'no'}`,
     `gl156Vnd=${normalizeWholeDigits(facts.gl156Vnd)}`,
