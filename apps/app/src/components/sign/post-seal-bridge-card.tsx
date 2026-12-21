@@ -184,9 +184,8 @@ export function resolvePostSealContractAmount(input: {
   order: Pick<SalesOrderSummary, 'total' | 'currency'> | null;
   pricingTable?: { grandTotal: string; currency: string } | null | undefined;
 }): { amount: string; currency: string } | null {
-  if (input.obligation?.contractValue && input.obligation.currency === 'VND') {
-    return { amount: input.obligation.contractValue, currency: 'VND' };
-  }
+  // Authoritative CRM order/quote amounts take precedence over extracted obligation metadata so
+  // a default-VND obligation never masks a foreign-currency CRM contract.
   if (input.order?.total) {
     return {
       amount: input.order.total,
@@ -1042,6 +1041,8 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const canWinDeal = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'open' && wonStage);
   const canRetryAmountSync = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'won' && shouldOfferAmountSync);
 
+  const protocolCurrencyUnsupported = contractCurrency !== 'VND';
+  const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
   const invoiceButtonDisabled =
     sourceStateLoadingOrMissing ||
     invoiceCurrencyUnsupported ||
@@ -1286,14 +1287,27 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => setProtocolDialogOpen(true)}
+                disabled={protocolCurrencyUnsupported}
+                aria-describedby={protocolCurrencyUnsupported ? protocolCurrencyNoteId : undefined}
+                onClick={() => {
+                  if (!protocolCurrencyUnsupported) setProtocolDialogOpen(true);
+                }}
                 data-testid="post-seal-acceptance-protocol-btn"
               >
                 {tProtocol('openButton')}
               </Button>
             </div>
+            {protocolCurrencyUnsupported ? (
+              <p
+                id={protocolCurrencyNoteId}
+                className="text-warning"
+                data-testid="post-seal-protocol-currency-unsupported-note"
+              >
+                {t('protocolCurrencyUnavailable', { currency: contractCurrency })}
+              </p>
+            ) : null}
             <AcceptanceLiquidationDialog
-              open={protocolDialogOpen}
+              open={protocolDialogOpen && !protocolCurrencyUnsupported}
               onOpenChange={setProtocolDialogOpen}
               slug={slug}
               envelope={envelope}

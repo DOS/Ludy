@@ -21,7 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
-import type { SignDirectIntakeField } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, type SignDirectIntakeField } from '@ludy/kernel-contract';
 import { DirectIntakeEditor } from '../components/sign/direct-intake-editor.tsx';
 import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
 import { SignTemplateTidyPanel } from '../components/sign/sign-template-tidy-panel.tsx';
@@ -1200,11 +1200,9 @@ const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
 const NOOP_QUOTE_ITEMS_CHANGE = (_next: SignQuoteTableRowInput[]) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
-const SIGN_QUOTE_CURRENCY_RE = /^[A-Z]{3}$/;
-
 export function normalizeSignQuoteCurrency(currency: string | null | undefined, fallback = 'VND'): string {
   const trimmed = currency?.trim().toUpperCase();
-  return trimmed && SIGN_QUOTE_CURRENCY_RE.test(trimmed) ? trimmed : fallback;
+  return trimmed && Object.prototype.hasOwnProperty.call(CURRENCY_MINOR_UNITS, trimmed) ? trimmed : fallback;
 }
 
 export function resolvePrefillQuoteCurrency(input: {
@@ -1223,6 +1221,33 @@ export function resolvePrefillQuoteCurrency(input: {
     return normalizeSignQuoteCurrency(input.selectedQuoteCurrency);
   }
   return normalizeSignQuoteCurrency(input.currentCurrency);
+}
+
+export function applyPrefillQuoteTableResult(input: {
+  currentItems: readonly SignQuoteTableRowInput[];
+  currentCurrency: string;
+  nextItems?: readonly SignQuoteTableRowInput[] | undefined;
+  prefillCurrency?: string | null | undefined;
+  selectedSalesOrderCurrency?: string | null | undefined;
+  selectedQuoteCurrency?: string | null | undefined;
+}): { items: SignQuoteTableRowInput[]; currency: string } {
+  // Always update quote rows and quote currency atomically as one unit so existing rows are never
+  // relabelled into a different currency without replacing their line prices.
+  if (!input.nextItems || input.nextItems.length === 0) {
+    return {
+      items: [...input.currentItems],
+      currency: normalizeSignQuoteCurrency(input.currentCurrency),
+    };
+  }
+  return {
+    items: [...input.nextItems],
+    currency: resolvePrefillQuoteCurrency({
+      prefillCurrency: input.prefillCurrency,
+      selectedSalesOrderCurrency: input.selectedSalesOrderCurrency,
+      selectedQuoteCurrency: input.selectedQuoteCurrency,
+      currentCurrency: input.currentCurrency,
+    }),
+  };
 }
 
 export function InstantiateTemplateForm({
@@ -1366,6 +1391,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-contact"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedContactId}
                     onChange={(e) => onChangeSelectedContactId(e.target.value)}
                     data-testid="sign-tpl-crm-contact-select"
@@ -1384,6 +1410,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-quote"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedQuoteId}
                     onChange={(e) => onChangeSelectedQuoteId(e.target.value)}
                     data-testid="sign-tpl-crm-quote-select"
@@ -1401,6 +1428,7 @@ export function InstantiateTemplateForm({
                   <NativeSelect
                     id="sign-tpl-crm-order"
                     className="min-h-11"
+                    disabled={prefillPending}
                     value={selectedSalesOrderId}
                     onChange={(e) => onChangeSelectedSalesOrderId(e.target.value)}
                     data-testid="sign-tpl-crm-order-select"
@@ -1714,6 +1742,7 @@ export function SignTemplatesPage() {
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Instantiate dialog state
+  const instSessionRef = useRef(0);
   const [instOpen, setInstOpen] = useState(false);
   const [instTitle, setInstTitle] = useState('');
   const [instAutoSend, setInstAutoSend] = useState(false);
@@ -2802,44 +2831,49 @@ export function SignTemplatesPage() {
   const prefillMutation = useMutation({
     mutationFn: async (vars: { capturedSlug: string | undefined; mode: 'crm' | 'vy' }) => {
       if (!detail) throw new Error('No template selected');
-      const hasCrmRecord = Boolean(instCrmContactId || instCrmQuoteId || instCrmSalesOrderId);
+      const sessionId = instSessionRef.current;
+      const crmQuoteId = instCrmQuoteId;
+      const crmSalesOrderId = instCrmSalesOrderId;
+      const hasCrmRecord = Boolean(instCrmContactId || crmQuoteId || crmSalesOrderId);
       const trimmedNotes = instPrefillNotes.trim();
       const includeNotes = vars.mode === 'vy' || !hasCrmRecord;
       const res = await signApi.prefillTemplateVariables({
         templateId: detail.template.id,
         ...(instCrmContactId ? { crmContactId: instCrmContactId } : {}),
-        ...(instCrmQuoteId ? { crmQuoteId: instCrmQuoteId } : {}),
-        ...(instCrmSalesOrderId ? { crmSalesOrderId: instCrmSalesOrderId } : {}),
+        ...(crmQuoteId ? { crmQuoteId } : {}),
+        ...(crmSalesOrderId ? { crmSalesOrderId } : {}),
         ...(includeNotes && trimmedNotes ? { notes: trimmedNotes } : {}),
         ...(vars.mode === 'vy' ? { language: locale === 'en' ? 'en' : 'vi' } : {}),
       });
       return {
         res,
         capturedSlug: vars.capturedSlug,
-        crmQuoteId: instCrmQuoteId,
-        crmSalesOrderId: instCrmSalesOrderId,
+        sessionId,
+        crmQuoteId,
+        crmSalesOrderId,
       };
     },
-    onSuccess: ({ res, capturedSlug, crmQuoteId, crmSalesOrderId }) => {
-      if (!isSameActiveOrgContext(capturedSlug)) return;
+    onSuccess: ({ res, capturedSlug, sessionId, crmQuoteId, crmSalesOrderId }) => {
+      if (!isSameActiveOrgContext(capturedSlug) || sessionId !== instSessionRef.current) return;
       setInstMergeValues((prev) => ({ ...prev, ...res.values }));
       if (res.quoteItems && res.quoteItems.length > 0) {
-        setInstQuoteItems(res.quoteItems);
-      }
-      const selectedOrderCurrency = crmSalesOrderId
-        ? crmSalesOrdersQuery.data?.items.find((o) => o.id === crmSalesOrderId)?.currency
-        : undefined;
-      const selectedQuoteCurrency = crmQuoteId
-        ? crmQuotesQuery.data?.items.find((q) => q.id === crmQuoteId)?.currency
-        : undefined;
-      setInstQuoteCurrency((prev) =>
-        resolvePrefillQuoteCurrency({
+        const selectedOrderCurrency = crmSalesOrderId
+          ? crmSalesOrdersQuery.data?.items.find((o) => o.id === crmSalesOrderId)?.currency
+          : undefined;
+        const selectedQuoteCurrency = crmQuoteId
+          ? crmQuotesQuery.data?.items.find((q) => q.id === crmQuoteId)?.currency
+          : undefined;
+        const applied = applyPrefillQuoteTableResult({
+          currentItems: instQuoteItems,
+          currentCurrency: instQuoteCurrency,
+          nextItems: res.quoteItems,
           prefillCurrency: res.quoteTotals?.currency,
           selectedSalesOrderCurrency: selectedOrderCurrency,
           selectedQuoteCurrency,
-          currentCurrency: prev,
-        }),
-      );
+        });
+        setInstQuoteItems(applied.items);
+        setInstQuoteCurrency(applied.currency);
+      }
       setInstPrefillAiSuggested(res.proposedByAi);
       setInstPrefillSummary(res.summary);
       setInstPrefillWarning(res.warning);
@@ -2858,6 +2892,7 @@ export function SignTemplatesPage() {
 
   const openInstantiateDialog = () => {
     if (!detail) return;
+    instSessionRef.current += 1;
     setInstTitle(detail.template.title);
     setInstAutoSend(false);
     setInstError(null);
@@ -4742,7 +4777,13 @@ export function SignTemplatesPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={instOpen} onOpenChange={setInstOpen}>
+      <Dialog
+        open={instOpen}
+        onOpenChange={(next) => {
+          if (!next) instSessionRef.current += 1;
+          setInstOpen(next);
+        }}
+      >
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" closeLabel={common('close')}>
           <DialogHeader>
             <DialogTitle>{instCompleted ? t('mintedLinksTitle') : t('instantiateTitle')}</DialogTitle>
@@ -4840,23 +4881,8 @@ export function SignTemplatesPage() {
               }
               onChangeQuoteItems={setInstQuoteItems}
               onChangeSelectedContactId={setInstCrmContactId}
-              onChangeSelectedQuoteId={(quoteId) => {
-                setInstCrmQuoteId(quoteId);
-                if (!instCrmSalesOrderId) {
-                  const matched = crmQuotesQuery.data?.items.find((q) => q.id === quoteId);
-                  setInstQuoteCurrency(normalizeSignQuoteCurrency(matched?.currency));
-                }
-              }}
-              onChangeSelectedSalesOrderId={(orderId) => {
-                setInstCrmSalesOrderId(orderId);
-                const matchedOrder = crmSalesOrdersQuery.data?.items.find((o) => o.id === orderId);
-                if (matchedOrder?.currency) {
-                  setInstQuoteCurrency(normalizeSignQuoteCurrency(matchedOrder.currency));
-                } else if (!orderId) {
-                  const matchedQuote = crmQuotesQuery.data?.items.find((q) => q.id === instCrmQuoteId);
-                  setInstQuoteCurrency(normalizeSignQuoteCurrency(matchedQuote?.currency));
-                }
-              }}
+              onChangeSelectedQuoteId={setInstCrmQuoteId}
+              onChangeSelectedSalesOrderId={setInstCrmSalesOrderId}
               onChangePrefillNotes={setInstPrefillNotes}
               onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'crm' })}
               onRunVyPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'vy' })}

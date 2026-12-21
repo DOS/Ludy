@@ -131,6 +131,7 @@ const {
 } = await import('../src/components/sign/sign-quote-table-editor.tsx');
 const {
   InstantiateTemplateForm,
+  applyPrefillQuoteTableResult,
   normalizeSignQuoteCurrency,
   resolvePrefillQuoteCurrency,
 } = await import('../src/routes/sign-templates.tsx');
@@ -582,6 +583,7 @@ describe('Slice 13b SignQuoteTableEditor & InstantiateTemplateForm (#6722)', () 
 
     expect(normalizeSignQuoteCurrency(' usd ')).toBe('USD');
     expect(normalizeSignQuoteCurrency('bad')).toBe('VND');
+    expect(normalizeSignQuoteCurrency('ZZZ')).toBe('VND');
     expect(
       resolvePrefillQuoteCurrency({
         prefillCurrency: 'USD',
@@ -604,6 +606,36 @@ describe('Slice 13b SignQuoteTableEditor & InstantiateTemplateForm (#6722)', () 
         currentCurrency: 'VND',
       }),
     ).toBe('USD');
+
+    // Prefill updates rows and currency atomically: switching to a quote/notes prefill with no quoteItems
+    // must NEVER relabel already-populated USD rows as VND.
+    const afterUsdPrefill = applyPrefillQuoteTableResult({
+      currentItems: [createEmptyQuoteRow()],
+      currentCurrency: 'VND',
+      nextItems: usdRows,
+      prefillCurrency: 'USD',
+    });
+    expect(afterUsdPrefill).toEqual({ items: usdRows, currency: 'USD' });
+
+    const afterEmptyVndPrefill = applyPrefillQuoteTableResult({
+      currentItems: afterUsdPrefill.items,
+      currentCurrency: afterUsdPrefill.currency,
+      nextItems: [],
+      prefillCurrency: undefined,
+      selectedQuoteCurrency: 'VND',
+    });
+    expect(afterEmptyVndPrefill).toEqual({ items: usdRows, currency: 'USD' });
+
+    const vndRows: SignQuoteTableRowInput[] = [
+      { description: 'Goi dich vu VN', unit: 'Goi', quantity: '1', unitPrice: '1000000', discountPercent: '0', vatRate: '10' },
+    ];
+    const afterVndPrefill = applyPrefillQuoteTableResult({
+      currentItems: afterUsdPrefill.items,
+      currentCurrency: afterUsdPrefill.currency,
+      nextItems: vndRows,
+      prefillCurrency: 'VND',
+    });
+    expect(afterVndPrefill).toEqual({ items: vndRows, currency: 'VND' });
 
     clientMocks.instantiate.mockResolvedValueOnce({
       envelopeId: '01900000-0000-7000-8000-000000000299',

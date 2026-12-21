@@ -954,9 +954,14 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
     );
     const invBtn = tagByTestId(mismatchHtml, 'button', 'post-seal-create-invoice-btn');
     const currencyNoteId = attrOf(tagByTestId(mismatchHtml, 'p', 'post-seal-currency-unsupported-note'), 'id');
+    const protoBtn = tagByTestId(mismatchHtml, 'button', 'post-seal-acceptance-protocol-btn');
+    const protoNoteId = attrOf(tagByTestId(mismatchHtml, 'p', 'post-seal-protocol-currency-unsupported-note'), 'id');
     expect(invBtn).toMatch(/\sdisabled(=""|\s|>)/);
     expect(currencyNoteId).toMatch(/-currency-unsupported-note$/);
     expect(attrOf(invBtn, 'aria-describedby')).toBe(currencyNoteId);
+    expect(protoBtn).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(protoNoteId).toMatch(/-protocol-currency-unsupported-note$/);
+    expect(attrOf(protoBtn, 'aria-describedby')).toBe(protoNoteId);
     expect(mismatchHtml).toContain('USD');
     expect(mismatchHtml).not.toContain('post-seal-sync-deal-amount-checkbox');
     expect(mismatchHtml).toContain('post-seal-deal-currency-mismatch-note');
@@ -1007,13 +1012,15 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
     );
     expect(tagByTestId(vndHtml, 'button', 'post-seal-create-invoice-btn')).not.toMatch(/\sdisabled(=""|\s|>)/);
     expect(vndHtml).not.toContain('post-seal-currency-unsupported-note');
+    expect(tagByTestId(vndHtml, 'button', 'post-seal-acceptance-protocol-btn')).not.toMatch(/\sdisabled(=""|\s|>)/);
+    expect(vndHtml).not.toContain('post-seal-protocol-currency-unsupported-note');
     expect(vndHtml).toContain('post-seal-sync-deal-amount-checkbox');
     expect(vndHtml).not.toContain('post-seal-deal-currency-mismatch-note');
 
     // i18n parity check for new postSealBridge currency keys (zero em/en dashes).
     const viBridge = (catalog('vi').sign as { postSealBridge: Record<string, string> }).postSealBridge;
     const enBridge = (catalog('en').sign as { postSealBridge: Record<string, string> }).postSealBridge;
-    for (const key of ['currencyInvoiceUnavailable', 'dealAmountCurrencyMismatch'] as const) {
+    for (const key of ['currencyInvoiceUnavailable', 'protocolCurrencyUnavailable', 'dealAmountCurrencyMismatch'] as const) {
       expect(viBridge[key], `vi.${key}`).toBeTruthy();
       expect(enBridge[key], `en.${key}`).toBeTruthy();
       expect(viBridge[key]).not.toMatch(/[\u2013\u2014]/);

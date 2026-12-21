@@ -55816,6 +55816,7 @@ export const en = {
       orderNothingToInvoiceToast: 'No invoiceable order lines remain (discounted or already invoiced).',
       orderInvoiceUnavailable: 'This linked sales order is cancelled and cannot be invoiced.',
       currencyInvoiceUnavailable: 'Vietnamese e-invoices only support VND documents (this record uses {currency}).',
+      protocolCurrencyUnavailable: 'Automated acceptance/liquidation protocols currently only support VND contracts (this record uses {currency}).',
       crmDisabledInvoiceUnavailable:
         'The CRM app is turned off, so the linked quote or sales order cannot be loaded. Turn CRM back on to create the invoice from it.',
       skippedLinesNote: 'Skipped discounted line(s): {lines}.',

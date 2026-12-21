@@ -55840,6 +55840,7 @@ export const vi = {
       orderNothingToInvoiceToast: 'Không còn dòng hàng hợp lệ để lập hóa đơn (đã chiết khấu hoặc đã lập trước đó).',
       orderInvoiceUnavailable: 'Đơn bán liên kết đã bị hủy nên không thể lập hóa đơn.',
       currencyInvoiceUnavailable: 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ chứng từ bằng VND (hồ sơ hiện đang dùng {currency}).',
+      protocolCurrencyUnavailable: 'Biên bản nghiệm thu/thanh lý tự động hiện chỉ hỗ trợ hợp đồng bằng VND (hồ sơ hiện đang dùng {currency}).',
       crmDisabledInvoiceUnavailable:
         'Ứng dụng CRM đang tắt nên không đọc được báo giá hoặc đơn bán liên kết. Hãy bật lại CRM để lập hóa đơn từ đó.',
       skippedLinesNote: 'Đã bỏ qua dòng chiết khấu: {lines}.',
