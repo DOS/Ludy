@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The quoted-phrase check of the member-Vy features that cite lines (#9406): the phrases a sentence puts between quotation marks and whether the cited text holds each of them word for word (case, width and spacing aside).
 // A leaf module: it imports nothing from the member-Vy features, as `cited-lines.ts` and `day-words.ts` do, so that `meeting-summary.ts` (the enhanced notes) can use it without the import cycle through `meeting-grounding.ts`
-// and `meeting-ask.ts`. The code moved here from `meeting-ask.ts` and `meeting-grounding.ts` unchanged, except that `quotesGrounded` now squashes its texts and hands them to `quotesGroundedIn` (so a caller that checks many lines squashes its texts once); both modules keep exporting the old names.
+// and `meeting-ask.ts`. The code moved here from `meeting-ask.ts` and `meeting-grounding.ts` (`withoutQuotedPhrases` included) unchanged, except that `quotesGrounded` now squashes its texts and hands them to `quotesGroundedIn` (so a caller that checks many lines squashes its texts once); both modules keep exporting the old names.
 
 // Case, width and spacing never decide whether a quoted phrase is in a line: NFKC, lower case, one space between words. Linear (a split on whitespace, no backtracking pattern).
 export const squashSpaces = (text: string): string => text.normalize('NFKC').toLowerCase().split(/\s+/u).filter((w) => w !== '').join(' ');
@@ -41,6 +41,26 @@ export function quotedPhrases(text: string): string[] {
     }
   }
   return out;
+}
+
+/** The text with every phrase between quotation marks taken out (a space in its place), marks included, by the same rules as `quotedPhrases`. A mark that never closes quotes nothing and stays. One linear pass. */
+export function withoutQuotedPhrases(text: string): string {
+  const chars = [...text];
+  const kept: string[] = [];
+  let open = -1;
+  let from = 0;
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i] as string;
+    if (open < 0) {
+      if (OPENING.has(c) || TOGGLING.has(c)) open = i;
+    } else if (CLOSING.has(c) || TOGGLING.has(c)) {
+      kept.push(chars.slice(from, open).join(''), ' ');
+      from = i + 1;
+      open = -1;
+    }
+  }
+  kept.push(chars.slice(from).join(''));
+  return kept.join('');
 }
 
 /** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the already squashed texts (`squashSpaces` of each): the caller squashes its texts once. */

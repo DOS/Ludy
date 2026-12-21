@@ -21,7 +21,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { inventsLink, trimMarks } from './link-guard.ts';
-import { quotedPhrases, squashSpaces } from './quoted-phrases.ts';
+import { quotedPhrases, squashSpaces, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -104,7 +104,7 @@ export class AskError extends Error {
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // The quoted-phrase helpers live in quoted-phrases.ts (a leaf module, #9406); the old names stay exported from here.
-export { quotedPhrases, squashSpaces };
+export { quotedPhrases, squashSpaces, withoutQuotedPhrases };
 
 // A contact the scan found that is a way to reach a person (an address or a phone number), not a link.
 const isPerson = isTrustedPersonContact;
