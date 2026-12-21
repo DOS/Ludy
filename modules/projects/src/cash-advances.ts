@@ -2333,6 +2333,9 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     } else if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
       // Foreign-currency settlement without overspend clears TK 141 at the advance's fixed
       // disbursement carrying basis so FX differences are never booked as cash payouts.
+      // Allow at most 1 book-currency minor unit of rounding difference when the caller re-enters
+      // the exact disbursement rate (e.g. 100.01 USD * 25450.5 rounded to whole VND), while still
+      // posting the carrying value.
       const enteredRateDec = money(input.exchangeRate);
       const enteredConverted = batchAppliedDec
         .mul(enteredRateDec)
@@ -2341,7 +2344,8 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         .mul(finAdvanceAmountDec)
         .div(projectAdvanceAmountDec)
         .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
-      if (!enteredConverted.equals(carryingConverted)) {
+      const oneMinorUnit = new Decimal(1).div(new Decimal(10).pow(bookDecimals));
+      if (enteredConverted.minus(carryingConverted).abs().greaterThan(oneMinorUnit)) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_FX_RATE_MISMATCH',
           422,
@@ -2755,11 +2759,21 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
       clearedCount = 1;
     } else {
       const allSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
-      const linked = allSettlements.filter(
-        (s) =>
-          (s.finance_claim_id !== null || s.finance_claim_proposal_id !== null) &&
-          (input.settlementId === undefined || canonicalUuid(s.id) === canonicalUuid(input.settlementId)),
+      const allLinked = allSettlements.filter(
+        (s) => s.finance_claim_id !== null || s.finance_claim_proposal_id !== null,
       );
+      let linked = allLinked;
+      if (input.settlementId !== undefined) {
+        const selected = allLinked.find((s) => canonicalUuid(s.id) === canonicalUuid(input.settlementId!));
+        if (!selected) {
+          linked = [];
+        } else if (selected.finance_claim_id !== null) {
+          // Cancelling a batched Finance claim cancels the entire claim, so expand to all rows sharing it.
+          linked = allLinked.filter((s) => s.finance_claim_id === selected.finance_claim_id);
+        } else {
+          linked = [selected];
+        }
+      }
       if (linked.length === 0) {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_NO_RESETTABLE_CLAIMS',
