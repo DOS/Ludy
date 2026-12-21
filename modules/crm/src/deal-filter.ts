@@ -22,8 +22,48 @@ import { DomainError } from '@ludy/kernel-runtime';
 // The list a view of no sort opens on: the newest first, as the list has always been.
 export const DEAL_DEFAULT_SORT: SavedViewSort = { field: 'created', dir: 'desc' };
 
-// A deal's own stage is open while it is neither Won nor Lost: "overdue" and "due within N days" mean open deals only.
+// A deal's own stage is open while it is neither Won nor Lost: "overdue", "due within N days", and "this month" mean open deals only.
 const OPEN = sql<boolean>`s.kind = 'open'`;
+
+const LOCAL_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+// Calendar month start (inclusive) and next month start (exclusive) for a Vietnam YYYY-MM-DD date.
+export function vietnamMonthBounds(today: string): { start: string; nextStart: string } {
+  const match = LOCAL_DAY.exec(today);
+  if (!match) throw new Error(`deal filter: invalid Vietnam local date ${today}`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) throw new Error(`deal filter: invalid month in ${today}`);
+  const start = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextStart = `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`;
+  return { start, nextStart };
+}
+
+const baseExpectedClose = dateCompare(sql`d.expected_close`, OPEN);
+
+const dealExpectedClose: FieldCondition = (op, value, ctx) => {
+  if (op === 'this_month') {
+    const { start, nextStart } = vietnamMonthBounds(ctx.today);
+    return sql<boolean>`(${OPEN} AND d.expected_close >= ${start}::date AND d.expected_close < ${nextStart}::date)`;
+  }
+  return baseExpectedClose(op, value, ctx);
+};
+
+// Matches deals with an active (open, unsnoozed) deterministic follow-up record in ludy_crm.deal_next_step.
+// Compiled as an EXISTS subquery so both crm.deal.list and crm.deal.board support it without altering kernel queries.
+const dealNeedsFollowUp: FieldCondition = (_op, value) => {
+  const exists = sql<boolean>`EXISTS (
+    SELECT 1
+    FROM ludy_crm.deal_next_step ns
+    WHERE ns.org_id = d.org_id
+      AND ns.deal_id = d.id
+      AND ns.status = 'open'
+      AND (ns.snoozed_until IS NULL OR ns.snoozed_until <= now())
+  )`;
+  return value === true ? exists : sql<boolean>`NOT (${exists})`;
+};
 
 // The condition of each field of the `crm.deal` scope. Search matches the deal's title and its contact's name, so a deal
 // is found by the person or company it is with as well as by what it is called.
@@ -35,7 +75,8 @@ export function dealFields(): Record<string, FieldCondition> {
     owner: memberIs(sql`d.owner_user_id`),
     party: idIs(sql`d.party_id`),
     amount: amountCompare(sql`d.amount`),
-    expected_close: dateCompare(sql`d.expected_close`, OPEN),
+    expected_close: dealExpectedClose,
+    needs_followup: dealNeedsFollowUp,
     created: withinLastDays(sql`d.created_at`),
   };
 }

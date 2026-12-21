@@ -17,6 +17,7 @@ import {
   type CrmHygieneBatchItem,
   type Deal,
   type FilterAst,
+  type SavedViewSort,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -39,7 +40,22 @@ import { DealPartyDuplicate, refreshDeals, type Member } from './deal-form.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
+import {
+  columnCalcValue,
+  columnForecast,
+  dealCloseDeltaDays,
+  isDealOverdue,
+  isEmptyBoard,
+  moveCard,
+  sortBoardCards,
+  type Drop,
+} from '../lib/deal-board.ts';
+import {
+  DEAL_COLUMN_CALC_MODES,
+  DEFAULT_DEAL_DISPLAY_PREFS,
+  type DealCardField,
+  type DealColumnCalcMode,
+} from '../lib/deal-display-prefs.ts';
 import { stageVisualStyle } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -59,6 +75,14 @@ function PlusIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
       <path d="M5 12h14" />
       <path d="M12 5v14" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M4.5 6.5 8 10l3.5-3.5" />
     </svg>
   );
 }
@@ -156,6 +180,7 @@ function Card({
   columns,
   canEdit,
   ownerName,
+  cardFields,
   onDragStart,
   onDragEnd,
   onDragOver,
@@ -169,6 +194,7 @@ function Card({
   columns: readonly BoardColumn[];
   canEdit: boolean;
   ownerName: string | null;
+  cardFields: Readonly<Record<DealCardField, boolean>>;
   onDragStart: () => void;
   onDragEnd: () => void;
   onDragOver: (e: DragEvent<HTMLElement>) => void;
@@ -182,14 +208,18 @@ function Card({
   const overdue = isDealOverdue(deal);
   const deltaDays = deal.stageKind === 'open' ? dealCloseDeltaDays(deal.expectedClose) : null;
   const formattedCloseDate = deal.expectedClose ? formatDate(deal.expectedClose, locale) : null;
-  const step = deal.followUp ? nextStepLine(deal.followUp.reason) : null;
+  const step = cardFields.nextStep && deal.followUp ? nextStepLine(deal.followUp.reason) : null;
   // The mark's long hint is the card's description, not part of its name (the name is its content): the button reads "title, AI-written, customer, amount" and the hint after.
   const hintId = useId();
   const marked = isAiWritten(deal.actorOrigin, deal.tainted);
-  const hasHygieneAlert = Boolean(
-    hygiene?.emailRisk?.suppressed ||
-      (hygiene?.mstRisk && (isMstRiskStatus(hygiene.mstRisk.mstStatus) || hygiene.mstRisk.addressDrifted)),
-  );
+  const showFollowUpBadge = cardFields.nextStep && Boolean(deal.followUp);
+  const showMetaRow = cardFields.owner || (cardFields.closeDate && Boolean(deal.expectedClose && formattedCloseDate));
+  const hasHygieneAlert =
+    cardFields.hygiene &&
+    Boolean(
+      hygiene?.emailRisk?.suppressed ||
+        (hygiene?.mstRisk && (isMstRiskStatus(hygiene.mstRisk.mstStatus) || hygiene.mstRisk.addressDrifted)),
+    );
   const hasExtraFooter = hasHygieneAlert || Boolean(deal.partyDuplicateOf);
 
   return (
@@ -233,10 +263,10 @@ function Card({
           <span data-testid="deal-title" className="block leading-snug font-medium text-foreground">
             {deal.title}
           </span>
-          {(marked || deal.followUp) && (
+          {(marked || showFollowUpBadge) && (
             <span className="flex flex-wrap items-center gap-1">
               <AiWrittenBadge actorOrigin={deal.actorOrigin} tainted={deal.tainted} hintId={hintId} />
-              {deal.followUp && (
+              {showFollowUpBadge && (
                 <Badge variant="warning" data-testid="follow-up-badge">
                   {t('followUp')}
                 </Badge>
@@ -245,56 +275,68 @@ function Card({
           )}
         </div>
 
-        <span className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CompanyAvatar name={deal.partyName} size="xs" />
-          <span className="truncate">{deal.partyName}</span>
-        </span>
-
-        <MoneyText className="mt-2 block text-sm font-semibold text-foreground">{formatMoney(deal.amount, locale, deal.currency)}</MoneyText>
-
-        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
-          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" data-testid="deal-card-owner">
-            {ownerName ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
-                >
-                  {initialsOf(ownerName)}
-                </span>
-                <span className="sr-only">{t('board.owner', { name: ownerName })}</span>
-                <span className="truncate" aria-hidden="true">
-                  {ownerName}
-                </span>
-              </>
-            ) : (
-              <span className="truncate text-subtle-foreground">{t('board.noOwner')}</span>
-            )}
+        {cardFields.party && (
+          <span className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="deal-card-party">
+            <CompanyAvatar name={deal.partyName} size="xs" />
+            <span className="truncate">{deal.partyName}</span>
           </span>
-          {deal.expectedClose && formattedCloseDate && (
-            <time
-              dateTime={deal.expectedClose}
-              data-testid="deal-card-close"
-              aria-label={overdue ? t('board.overdueOn', { date: formattedCloseDate }) : t('board.closeOn', { date: formattedCloseDate })}
-              className={cn(
-                'shrink-0 tabular-nums',
-                overdue
-                  ? 'font-medium text-destructive'
-                  : deal.stageKind === 'open' && deltaDays === 0
-                    ? 'font-medium text-warning'
-                    : 'text-muted-foreground',
-              )}
-            >
-              {deal.stageKind === 'open' && deltaDays !== null
-                ? deltaDays < 0
-                  ? t('board.overdueDays', { days: String(Math.abs(deltaDays)) })
-                  : deltaDays === 0
-                    ? t('board.dueToday')
-                    : t('board.dueInDays', { days: String(deltaDays) })
-                : formattedCloseDate}
-            </time>
-          )}
-        </div>
+        )}
+
+        {cardFields.amount && (
+          <MoneyText data-testid="deal-card-amount" className="mt-2 block text-sm font-semibold text-foreground">
+            {formatMoney(deal.amount, locale, deal.currency)}
+          </MoneyText>
+        )}
+
+        {showMetaRow && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+            {cardFields.owner ? (
+              <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" data-testid="deal-card-owner">
+                {ownerName ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
+                    >
+                      {initialsOf(ownerName)}
+                    </span>
+                    <span className="sr-only">{t('board.owner', { name: ownerName })}</span>
+                    <span className="truncate" aria-hidden="true">
+                      {ownerName}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-subtle-foreground">{t('board.noOwner')}</span>
+                )}
+              </span>
+            ) : (
+              <span />
+            )}
+            {cardFields.closeDate && deal.expectedClose && formattedCloseDate && (
+              <time
+                dateTime={deal.expectedClose}
+                data-testid="deal-card-close"
+                aria-label={overdue ? t('board.overdueOn', { date: formattedCloseDate }) : t('board.closeOn', { date: formattedCloseDate })}
+                className={cn(
+                  'shrink-0 tabular-nums',
+                  overdue
+                    ? 'font-medium text-destructive'
+                    : deal.stageKind === 'open' && deltaDays === 0
+                      ? 'font-medium text-warning'
+                      : 'text-muted-foreground',
+                )}
+              >
+                {deal.stageKind === 'open' && deltaDays !== null
+                  ? deltaDays < 0
+                    ? t('board.overdueDays', { days: String(Math.abs(deltaDays)) })
+                    : deltaDays === 0
+                      ? t('board.dueToday')
+                      : t('board.dueInDays', { days: String(deltaDays) })
+                  : formattedCloseDate}
+              </time>
+            )}
+          </div>
+        )}
 
         {step && deal.followUp && (
           <span className="mt-2 block rounded-md bg-warning/10 px-2 py-1 text-xs text-foreground" data-testid="deal-card-next">
@@ -351,7 +393,7 @@ function Card({
 
       {hasExtraFooter && (
         <div className="space-y-1.5 border-t border-border/50 px-3 py-2">
-          {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
+          {cardFields.hygiene && hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         </div>
       )}
@@ -372,6 +414,10 @@ export function DealBoard({
   canEdit,
   enabled = true,
   filters,
+  sort = null,
+  cardFields,
+  columnCalc,
+  onColumnCalcChange,
   onShowAll,
   onAdd,
   onImportCsv,
@@ -388,12 +434,27 @@ export function DealBoard({
   // Opens a deal's sheet.
   onOpen: (deal: Deal) => void;
   filters?: FilterAst | undefined;
+  // Optional within-column client sort; cross-column stage drags remain enabled while within-column manual reorder pauses.
+  sort?: SavedViewSort | null | undefined;
+  // Visible card field preferences (defaults all visible when omitted).
+  cardFields?: Readonly<Record<DealCardField, boolean>> | undefined;
+  // Selected per-column footer Calculate metric (defaults to 'total').
+  columnCalc?: DealColumnCalcMode | undefined;
+  onColumnCalcChange?: ((mode: DealColumnCalcMode) => void) | undefined;
   // Opens the list of every won or lost deal, not only the last days the board shows (the closed columns' "Xem tất cả").
   onShowAll?: ((kind: 'won' | 'lost') => void) | undefined;
 }) {
   const t = useTranslations('deals');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
+  const [localCalc, setLocalCalc] = useState<DealColumnCalcMode>(columnCalc ?? DEFAULT_DEAL_DISPLAY_PREFS.columnCalc);
+  const activeCalc: DealColumnCalcMode = columnCalc ?? localCalc;
+  const activeCardFields = cardFields ?? DEFAULT_DEAL_DISPLAY_PREFS.cardFields;
+  const isSorted = sort !== null;
+  const handleCalcChange = (next: DealColumnCalcMode) => {
+    setLocalCalc(next);
+    onColumnCalcChange?.(next);
+  };
   // A saved view's filter (K3): the board shows the deals the list shows for it, and its cache entry is the view's own.
   const boardInput = filters ? { filters } : {};
   const boardKey = orpc.crm.deals.board.queryKey({ input: boardInput });
@@ -438,13 +499,17 @@ export function DealBoard({
   );
 
   const columns = board.data?.columns ?? [];
+  const displayedColumns = useMemo(
+    () => (sort ? columns.map((col) => ({ ...col, cards: sortBoardCards(col.cards, sort) })) : columns),
+    [columns, sort],
+  );
   const boardPartyIds = useMemo(
     () => [...new Set(columns.flatMap((col) => col.cards.map((card) => card.partyId)))].slice(0, 100),
     [columns],
   );
   const hygieneBatch = useQuery({
     ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: boardPartyIds } }),
-    enabled: boardPartyIds.length > 0,
+    enabled: activeCardFields.hygiene && boardPartyIds.length > 0,
     retry: false,
     staleTime: 60_000,
   });
@@ -456,21 +521,28 @@ export function DealBoard({
   const place = (deal: Deal, drop: Drop) => {
     const column = columns.find((c) => c.stage.id === drop.stageId);
     if (!column || drop.beforeDealId === deal.id) return;
+    // Manual within-column reorder pauses while an explicit sort is active; cross-column stage drops stay enabled.
+    if (isSorted && deal.stageId === drop.stageId) return;
+    const effectiveDrop: Drop = isSorted ? { stageId: drop.stageId, beforeDealId: null } : drop;
     // Dropped where it already is: nothing to send.
     const cards = column.cards.filter((c) => c.id !== deal.id);
-    const index = drop.beforeDealId ? cards.findIndex((c) => c.id === drop.beforeDealId) : cards.length;
+    const index = effectiveDrop.beforeDealId ? cards.findIndex((c) => c.id === effectiveDrop.beforeDealId) : cards.length;
     const current = column.cards.findIndex((c) => c.id === deal.id);
-    if (deal.stageId === drop.stageId && current === index) return;
+    if (deal.stageId === effectiveDrop.stageId && current === index) return;
     if (column.stage.kind === 'lost' && deal.stageId !== column.stage.id) {
-      setLosing({ deal, drop });
+      setLosing({ deal, drop: effectiveDrop });
       return;
     }
-    send(deal, drop);
+    send(deal, effectiveDrop);
   };
   const onDragOverCard = (e: DragEvent<HTMLElement>, stageId: string, cards: readonly Deal[], card: Deal) => {
     e.preventDefault();
     e.stopPropagation();
     scrollNearEdge(e.clientX);
+    if (isSorted) {
+      if (dragging?.stageId !== stageId) setOver({ stageId, beforeDealId: null });
+      return;
+    }
     const box = e.currentTarget.getBoundingClientRect();
     const after = e.clientY > box.top + box.height / 2;
     const next = after ? cards[cards.findIndex((c) => c.id === card.id) + 1] : card;
@@ -535,14 +607,84 @@ export function DealBoard({
         </DialogContent>
       </Dialog>
       {failure !== null && <ErrorText>{errorMessage(failure)}</ErrorText>}
+      {isSorted && (
+        <p data-testid="deal-board-sort-notice" className="shrink-0 text-xs text-muted-foreground">
+          {t('calc.sortedNotice')}
+        </p>
+      )}
       <div
         ref={scroller}
         className={cn('scroll-fade-x flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2', !dragging && 'snap-x')}
         data-testid="deal-board"
         onDragOver={(e) => scrollNearEdge(e.clientX)}
       >
-        {columns.map((column) => {
+        {displayedColumns.map((column) => {
           const style = stageColumnStyle(column.stage.kind, column.stage.kind === 'open' ? openStageIndex++ : 0);
+          const calcRaw = columnCalcValue(column, activeCalc);
+          const calcTriggerLabel =
+            activeCalc === 'total'
+              ? t('board.totalLabel')
+              : activeCalc === 'weighted'
+                ? t('board.forecastLabel', { probability: String(column.stage.winProbability) })
+                : activeCalc === 'count'
+                  ? t('calc.count')
+                  : t('calc.average');
+          const calcFormatted =
+            activeCalc === 'count' ? (
+              <span className="font-medium text-foreground tabular-nums" data-testid="deal-column-calc-value">
+                {t('calc.countValue', { count: column.count })}
+              </span>
+            ) : (
+              <MoneyText className="font-medium text-foreground" data-testid="deal-column-calc-value">
+                {formatMoney(calcRaw, locale)}
+              </MoneyText>
+            );
+          const calcSelector = (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="deal-column-calc"
+                    data-calc-mode={activeCalc}
+                    aria-label={t('calc.selectFor', { stage: column.stage.name })}
+                    className="-ml-1.5 h-auto gap-1 px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:text-foreground max-md:min-h-11"
+                  />
+                }
+              >
+                <span>{calcTriggerLabel}</span>
+                <ChevronDownIcon className="size-3 shrink-0 opacity-70" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-auto min-w-44">
+                <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{t('calc.title')}</div>
+                <DropdownMenuRadioGroup
+                  aria-label={t('calc.title')}
+                  value={activeCalc}
+                  onValueChange={(nextMode) => {
+                    if (
+                      typeof nextMode === 'string' &&
+                      (DEAL_COLUMN_CALC_MODES as readonly string[]).includes(nextMode)
+                    ) {
+                      handleCalcChange(nextMode as DealColumnCalcMode);
+                    }
+                  }}
+                >
+                  {DEAL_COLUMN_CALC_MODES.map((mode) => (
+                    <DropdownMenuRadioItem
+                      key={mode}
+                      value={mode}
+                      data-testid="deal-calc-option"
+                      data-calc-mode={mode}
+                    >
+                      {t(`calc.${mode}`)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          );
           return (
             <section
               key={column.stage.id}
@@ -557,6 +699,7 @@ export function DealBoard({
               )}
               onDragOver={(e) => {
                 if (!dragging) return;
+                if (isSorted && dragging.stageId === column.stage.id) return;
                 e.preventDefault();
                 setOver({ stageId: column.stage.id, beforeDealId: null });
               }}
@@ -603,8 +746,9 @@ export function DealBoard({
                     columns={columns}
                     canEdit={canEdit}
                     ownerName={ownerNameOf(members, deal)}
+                    cardFields={activeCardFields}
                     dragging={dragging?.id === deal.id}
-                    dropBefore={over?.stageId === column.stage.id && over.beforeDealId === deal.id && dragging?.id !== deal.id}
+                    dropBefore={!isSorted && over?.stageId === column.stage.id && over.beforeDealId === deal.id && dragging?.id !== deal.id}
                     onDragStart={() => setDragging(deal)}
                     onDragEnd={() => {
                       setDragging(null);
@@ -625,20 +769,29 @@ export function DealBoard({
               <footer className="mt-auto shrink-0 space-y-0.5 border-t border-border/60 px-2.5 py-2 text-xs" data-testid="deal-column-footer">
                 {column.stage.kind === 'open' ? (
                   <>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-muted-foreground">{t('board.totalLabel')}</span>
-                      <MoneyText className="font-medium text-foreground">{formatMoney(column.total, locale)}</MoneyText>
+                    <div
+                      className="flex items-center justify-between gap-2 tabular-nums"
+                      data-testid={activeCalc === 'weighted' ? 'deal-column-forecast' : undefined}
+                    >
+                      {calcSelector}
+                      {calcFormatted}
                     </div>
-                    <div className="flex items-baseline justify-between gap-2 text-muted-foreground tabular-nums" data-testid="deal-column-forecast">
-                      <span>{t('board.forecastLabel', { probability: String(column.stage.winProbability) })}</span>
-                      <MoneyText>{formatMoney(columnForecast(column), locale)}</MoneyText>
-                    </div>
+                    {activeCalc === 'total' && (
+                      <div className="flex items-baseline justify-between gap-2 text-muted-foreground tabular-nums" data-testid="deal-column-forecast">
+                        <span>{t('board.forecastLabel', { probability: String(column.stage.winProbability) })}</span>
+                        <MoneyText>{formatMoney(columnForecast(column), locale)}</MoneyText>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-muted-foreground">{t('board.lastDaysShort', { days: String(BOARD_CLOSED_DAYS) })}</span>
-                      <MoneyText className="font-medium text-foreground">{formatMoney(column.total, locale)}</MoneyText>
+                    <div className="flex items-center justify-between gap-2 tabular-nums">
+                      <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
+                        <span className="truncate">{t('board.lastDaysShort', { days: String(BOARD_CLOSED_DAYS) })}</span>
+                        <span aria-hidden="true">·</span>
+                        {calcSelector}
+                      </span>
+                      {calcFormatted}
                     </div>
                     {onShowAll && (
                       <div className="flex justify-end">
