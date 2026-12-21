@@ -218,7 +218,7 @@ function makeDepartment(id: string, name: string): HrDepartmentView {
     legalEntityId: LE_A,
     name,
     code: 'SALES',
-    payFunction: 'selling',
+    payFunction: 'sales',
     managerUserId: USER_MANAGER,
     managerName: 'Lê Hoàng Nam',
     archivedAt: null,

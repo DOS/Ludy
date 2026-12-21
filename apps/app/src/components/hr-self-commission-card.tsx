@@ -186,7 +186,7 @@ export function HrSelfCommissionStatementCard({
     ...orpc.hr.self.commission.statement.list.queryOptions({
       input: {
         ...(validMonth ? { periodMonth: trimmedMonth } : {}),
-        limit: 100,
+        limit: 200,
       },
     }),
     enabled: enabled && dataOverride === undefined && (trimmedMonth === '' || validMonth),

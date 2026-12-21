@@ -1537,6 +1537,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     }),
     ...ONCE,
   });
+  // Unfiltered active employee roster for Approvals tab workbenches so Directory tab filters
+  // never hide employees from commission manual entry or employee-scoped commission plans.
+  const commissionEmployeesQuery = useQuery({
+    ...orpc.hr.payroll.employees.list.queryOptions({
+      input: { status: 'active', limit: 200 },
+    }),
+    enabled: manager && activeTab === 'approvals',
+    ...ONCE,
+  });
   const router = useRouter({ warn: false }) as
     | {
         subscribe?: (eventType: 'onResolved', fn: () => void) => () => void;
@@ -1575,6 +1584,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   });
   const [peekResetSeq, setPeekResetSeq] = useState(0);
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
+  const commissionEmployees: readonly HrEmployeeSummary[] =
+    commissionEmployeesQuery.data ?? allRows;
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
   const rowsRef = useRef<readonly HrEmployeeSummary[]>([]);
   rowsRef.current = rows;
@@ -2240,7 +2251,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               key={`comm-${(org.data?.slug ?? observedSlug) || 'default'}`}
               entities={entities}
               departments={activeDepartments}
-              employees={allRows}
+              employees={commissionEmployees}
               currentUserId={currentUserId}
               currentEmployeeId={currentEmployeeId}
               isSoleOwnerOpc={isSoleOwnerOpc}

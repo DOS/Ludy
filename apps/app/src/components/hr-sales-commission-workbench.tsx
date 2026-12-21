@@ -738,6 +738,12 @@ export function HrSalesCommissionWorkbench({
     setLyBrief(null);
   }, [departmentFilter]);
 
+  // Close open payroll sync confirmation whenever any sub-entity filter changes so users
+  // never confirm an entity-wide sync while looking at filtered totals.
+  useEffect(() => {
+    setSyncConfirmOpen(false);
+  }, [departmentFilter, employeeFilter, statusFilter, lineKindFilter]);
+
   const trimmedMonth = periodMonth.trim();
   const validMonth = MONTH_RE.test(trimmedMonth);
   const hasSubEntityFilters =
@@ -865,17 +871,47 @@ export function HrSalesCommissionWorkbench({
 
   const deterministicFlags = useMemo(() => computeDeterministicCommissionFlags(items), [items]);
 
+  const targetManualEmployeeId = manualEmployeeId || scopedEmployees[0]?.id || '';
+
+  // Dedicated all-period query of approved commission lines for the selected employee when recording
+  // a manual clawback, so cross-month clawbacks (e.g. refunding a prior month's order in apps_off mode)
+  // are never hidden by the table's active periodMonth or status filter.
+  const manualClawbackSourcesQuery = useQuery({
+    ...orpc.hr.commission.statement.list.queryOptions({
+      input: {
+        ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+        employeeId: targetManualEmployeeId,
+        status: 'approved',
+        lineKind: 'commission',
+        limit: 200,
+      },
+    }),
+    enabled:
+      isAdmin &&
+      listOverride === undefined &&
+      manualFormOpen &&
+      manualLineKind === 'clawback' &&
+      targetManualEmployeeId !== '',
+    ...ONCE,
+  });
+
   const approvedPositiveLinesForManualEmployee = useMemo(() => {
-    const empId = manualEmployeeId || scopedEmployees[0]?.id || '';
-    if (!empId) return [];
-    return items.filter(
+    if (!targetManualEmployeeId) return [];
+    const sourcePool =
+      listOverride !== undefined ? items : (manualClawbackSourcesQuery.data?.items ?? items);
+    return sourcePool.filter(
       (l) =>
-        l.employeeId === empId &&
+        l.employeeId === targetManualEmployeeId &&
         l.status === 'approved' &&
         l.lineKind === 'commission' &&
         money(l.commissionAmountVnd).greaterThan(0),
     );
-  }, [items, manualEmployeeId, scopedEmployees]);
+  }, [items, listOverride, manualClawbackSourcesQuery.data?.items, targetManualEmployeeId]);
+
+  const linkedUserByEmployeeId = useMemo(
+    () => new Map(employees.map((e) => [e.id, e.linkedUserId])),
+    [employees],
+  );
 
   const renderDomainError = (err: unknown): string => {
     const key = commissionErrorKey(extractCommissionErrorCode(err));
@@ -2837,7 +2873,13 @@ export function HrSalesCommissionWorkbench({
           {t('checkClawbackBadge', { count: String(deterministicFlags.clawbackOrDuplicateCount) })}
         </Badge>
         <Badge
-          variant={deterministicFlags.marginSpikeFlagged ? 'warning' : 'outline'}
+          variant={
+            (lyBrief?.checks.find((c) => c.code === 'commission_pool_margin_spike')?.severity ===
+              'warn') ||
+            (!lyBrief && deterministicFlags.marginSpikeFlagged)
+              ? 'warning'
+              : 'outline'
+          }
           data-testid="hr-commission-check-margin"
         >
           {t('checkMarginBadge', { pct: deterministicFlags.commissionMarginPct })}
@@ -3024,7 +3066,7 @@ export function HrSalesCommissionWorkbench({
                   )}
                 </div>
 
-                {!syncConfirmOpen ? (
+                {!syncConfirmOpen || hasSubEntityFilters ? (
                   <Button
                     type="button"
                     size="sm"
@@ -3058,7 +3100,13 @@ export function HrSalesCommissionWorkbench({
                       size="sm"
                       className={PHONE_TARGET}
                       loading={syncPayrollMut.isPending}
-                      disabled={isStaleListData || syncPayrollMut.isPending}
+                      disabled={
+                        !validMonth ||
+                        activePeriodLocked ||
+                        hasSubEntityFilters ||
+                        isStaleListData ||
+                        syncPayrollMut.isPending
+                      }
                       onClick={() => syncPayrollMut.mutate()}
                       data-testid="hr-commission-sync-confirm-btn"
                     >
@@ -3162,13 +3210,16 @@ export function HrSalesCommissionWorkbench({
         >
           {items.map((line) => {
             const lineLocked = lockedRunMonths.has(`${line.legalEntityId}:${line.periodMonth}`);
+            const beneficiaryUserId = linkedUserByEmployeeId.get(line.employeeId) ?? null;
             const lineHasOtherDeptManager =
               line.departmentId !== null &&
               departments.some(
                 (d) =>
                   d.id === line.departmentId &&
                   d.managerUserId !== null &&
-                  d.managerUserId !== currentUserId,
+                  d.managerUserId !== currentUserId &&
+                  d.managerUserId !== beneficiaryUserId &&
+                  d.managerUserId !== line.createdBy,
               );
             const effectiveSoleOwnerForLine = isSoleOwnerOpc && !lineHasOtherDeptManager;
             const approveGuard = canApproveCommissionLine(line, {
