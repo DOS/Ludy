@@ -251,7 +251,7 @@ describe('follow-up email send guards (#10008)', () => {
     await m.act(() => click(m.q('[data-testid="followup-repeat"] [role="checkbox"]')));
     expect(m.q('[data-testid="followup-repeat"]')).not.toBeNull();
     expect(m.q('[data-testid="followup-send"]')?.disabled).toBe(false);
-    await m.act(() => setValue(m.q('#followup-subject'), 'Tóm tắt cuộc họp (gửi lại)'));
+    await m.act(() => setValue(m.q('[data-testid="followup-subject"]'), 'Tóm tắt cuộc họp (gửi lại)'));
     expect(m.q('[data-testid="followup-repeat"] [role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
     await m.act(() => click(m.q('[data-testid="followup-send"]')));
     const last = m.sendCalls().at(-1)!.input;
@@ -281,10 +281,10 @@ describe('follow-up email send guards (#10008)', () => {
     const pending = deferred();
     state.queue['meetings.followup.send'] = [{ deferred: pending }];
     await m.act(() => click(m.q('[data-testid="followup-send"]')));
-    expect(m.q('#followup-subject')?.disabled).toBe(true);
-    expect(m.q('#followup-greeting')?.disabled).toBe(true);
-    expect(m.q('#followup-lead')?.disabled).toBe(true);
-    expect(m.q('#followup-closing')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-subject"]')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-greeting"]')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-lead"]')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-closing"]')?.disabled).toBe(true);
     for (const box of (m.q('[data-testid="followup-recipients"]')?.querySelectorAll('[role="checkbox"]') ?? [])) expect(box.disabled).toBe(true);
     expect(m.q(`input[aria-label="${f.addAddress}"]`)?.disabled).toBe(true);
     expect(m.q('[data-testid="followup-add"]')?.disabled).toBe(true);
@@ -306,9 +306,9 @@ describe('follow-up email send guards (#10008)', () => {
     const pending = deferred();
     state.queue['meetings.followup.wording'] = [{ deferred: pending }];
     await m.act(() => click(m.q('[data-testid="followup-wording"]')));
-    expect(m.q('#followup-lead')?.disabled).toBe(true);
-    expect(m.q('#followup-closing')?.disabled).toBe(true);
-    expect(m.q('#followup-subject')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-lead"]')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-closing"]')?.disabled).toBe(true);
+    expect(m.q('[data-testid="followup-subject"]')?.disabled).toBe(true);
     expect(m.q('[data-testid="followup-send"]')?.disabled).toBe(true);
     await m.act(() => click(m.q('[data-testid="followup-wording"]')));
     expect(state.calls.filter((c) => c.route === 'meetings.followup.wording')).toHaveLength(1);
@@ -316,8 +316,8 @@ describe('follow-up email send guards (#10008)', () => {
       pending.resolve({ ai: 'used', words: { lead: 'Vy lead.', closing: 'Vy closing.' } });
       await flush();
     });
-    expect(m.q('#followup-lead')?.disabled).toBe(false);
-    expect(m.q('#followup-lead')?.value).toBe('Vy lead.');
+    expect(m.q('[data-testid="followup-lead"]')?.disabled).toBe(false);
+    expect(m.q('[data-testid="followup-lead"]')?.value).toBe('Vy lead.');
     await act(async () => m.root.unmount());
   });
 

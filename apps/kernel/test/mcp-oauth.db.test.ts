@@ -1293,4 +1293,130 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const grants = listed.body as unknown as Array<{ id: string; coworker: string | null }>;
     expect(grants.find((g) => g.id === grantRow?.id)?.coworker).toBe('marketing');
   });
+
+  it('defaults omitted or blank /oauth/authorize scope to ludy.read (RFC 6749 section 3.3) without granting any write scopes (#11419)', async () => {
+    for (const scopeCase of [
+      { label: 'omitted', scope: undefined },
+      { label: 'blank', scope: '' },
+      { label: 'whitespace', scope: '   ' },
+    ] as const) {
+      const reg = await register(`No-scope MCP client (${scopeCase.label})`);
+      expect(reg.status, JSON.stringify(reg.body)).toBe(201);
+      const clientId = String(reg.body.client_id);
+      const verifier = randomBytes(32).toString('base64url');
+      const params = new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        redirect_uri: reg.redirect,
+        resource,
+        code_challenge: challengeOf(verifier),
+        code_challenge_method: 'S256',
+        state: `st-${scopeCase.label}`,
+      });
+      if (scopeCase.scope !== undefined) params.set('scope', scopeCase.scope);
+      const started = await fetch(`${base}/oauth/authorize?${params}`, { redirect: 'manual' });
+      expect(started.status, scopeCase.label).toBe(303);
+      const interactionLocation = started.headers.get('location') ?? '';
+      expect(interactionLocation, scopeCase.label).toMatch(/^\/oauth\/interaction\/[A-Za-z0-9_-]+$/);
+      const uid = interactionLocation.split('/').pop() as string;
+      const startCookie = cookiesOf(started);
+      const headers = { ...(await asBrowser('owner', null)), cookie: startCookie };
+
+      const detailsResponse = await fetch(`${base}/oauth/interaction/${uid}/details`, { headers });
+      expect(detailsResponse.status, scopeCase.label).toBe(200);
+      expect((await detailsResponse.json()) as Record<string, unknown>, scopeCase.label).toMatchObject({ scopes: ['ludy.read'] });
+
+      const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ decision: 'approve', orgId }),
+      });
+      expect(approved.status, scopeCase.label).toBe(200);
+      const { redirectTo } = (await approved.json()) as { redirectTo?: string };
+      expect(redirectTo, scopeCase.label).toBeTruthy();
+
+      const resumed = await fetch(redirectTo as string, {
+        redirect: 'manual',
+        headers: { cookie: `${startCookie}; ${cookiesOf(approved)}` },
+      });
+      expect(resumed.status, scopeCase.label).toBe(303);
+      const callbackLocation = new URL(resumed.headers.get('location') ?? 'http://none/', base);
+      const code = callbackLocation.searchParams.get('code') ?? '';
+      expect(code, scopeCase.label).not.toBe('');
+
+      const tokenResponse = await fetch(`${base}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: reg.redirect,
+          code_verifier: verifier,
+          client_id: clientId,
+          resource,
+        }).toString(),
+      });
+      expect(tokenResponse.status, scopeCase.label).toBe(200);
+      const tokenBody = (await tokenResponse.json()) as Record<string, unknown>;
+      const access = String(tokenBody.access_token);
+      const parts = access.split('.');
+      expect(parts, scopeCase.label).toHaveLength(3);
+      const header = JSON.parse(Buffer.from(parts[0] as string, 'base64url').toString()) as Record<string, unknown>;
+      expect(header.alg, scopeCase.label).toBe('ES256');
+      expect(claimsOf(access), scopeCase.label).toMatchObject({ scope: 'ludy.read', aud: resource, client_id: clientId, iss: base });
+
+      const grantRow = (await admin((client) => client.query<{ scopes: string[] }>(`SELECT scopes FROM ludy_kernel.agent_grant WHERE client_id = $1`, [clientId]))).rows[0];
+      expect(grantRow?.scopes, scopeCase.label).toEqual(['ludy.read']);
+
+      const about = await mcpModern(access, 'tools/call', { name: 'ludy_about', arguments: {} }, 'ludy_about');
+      expect(about.status, scopeCase.label).toBe(200);
+      expect(about.body?.result?.structuredContent, scopeCase.label).toMatchObject({ clientName: `No-scope MCP client (${scopeCase.label})`, scopes: ['ludy.read'] });
+    }
+  });
+
+  it('does not rewrite explicit unknown or duplicate /oauth/authorize scope parameters (#11419)', async () => {
+    // An explicit unknown scope is never rewritten to `ludy.read`: even after consent, oidc-provider
+    // filters the grant against the requested scope (`ludy.bogus`) and refuses to issue a code.
+    const bogus = await consent('owner', orgId, 'approve', undefined, { scope: 'ludy.bogus' });
+    const bogusResumed = await codeOf(bogus);
+    expect(bogusResumed.code).toBe('');
+    expect(bogusResumed.location.searchParams.get('error')).toBe('access_denied');
+
+    const reg = await register('Duplicate-scope MCP client');
+    expect(reg.status, JSON.stringify(reg.body)).toBe(201);
+    const clientId = String(reg.body.client_id);
+    const verifier = randomBytes(32).toString('base64url');
+    const baseParams = () =>
+      new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        redirect_uri: reg.redirect,
+        resource,
+        code_challenge: challengeOf(verifier),
+        code_challenge_method: 'S256',
+        state: 'st-dup-scope',
+      });
+
+    // Duplicate `scope` parameters (both mixed `?scope=&scope=ludy.bogus` and duplicate blank `?scope=&scope=`)
+    // are never collapsed or rewritten; oidc-provider rejects them up front per RFC 6749 section 3.1.
+    for (const dupValues of [
+      ['', 'ludy.bogus'],
+      ['', ''],
+      [' ', '  '],
+    ] as const) {
+      const dupParams = baseParams();
+      for (const value of dupValues) dupParams.append('scope', value);
+      const dup = await fetch(`${base}/oauth/authorize?${dupParams}`, { redirect: 'manual' });
+      const dupLocation = dup.headers.get('location') ?? '';
+      expect(dupLocation, JSON.stringify(dupValues)).not.toContain('/oauth/interaction/');
+      expect(dupLocation, JSON.stringify(dupValues)).not.toContain('code=');
+      if (dup.status >= 300 && dup.status < 400) {
+        expect(['invalid_request', 'invalid_scope'], JSON.stringify(dupValues)).toContain(new URL(dupLocation, base).searchParams.get('error'));
+      } else {
+        expect(dup.status, JSON.stringify(dupValues)).toBeGreaterThanOrEqual(400);
+        const dupBody = (await dup.json()) as Record<string, unknown>;
+        expect(['invalid_request', 'invalid_scope'], JSON.stringify(dupValues)).toContain(dupBody.error);
+      }
+    }
+  });
 });
