@@ -2434,6 +2434,7 @@ interface AttributionPlanResult {
   financeUnavailable: boolean;
   quotaLoaded: boolean;
   truncated: boolean;
+  currentPeriodTruncated: boolean;
   fallbackMode: HrCommissionFallbackMode;
   fallbackSuggestions: Array<'confirmed_order' | 'manual_batch'>;
   items: ResolvedAttributionLine[];
@@ -2543,6 +2544,25 @@ async function buildCommissionAttributionPlan(
     }
   }
 
+  const activeEmployeeByUserId = new Map<
+    string,
+    { id: string; userId: string; displayName: string; departmentId: string | null }
+  >();
+  const inactiveUserIds = new Set<string>();
+  for (const e of employees) {
+    if (!e.user_id) continue;
+    if (e.erased_at === null && e.status === 'active') {
+      activeEmployeeByUserId.set(e.user_id, {
+        id: e.id,
+        userId: e.user_id,
+        displayName: e.display_name,
+        departmentId: e.department_id,
+      });
+    } else {
+      inactiveUserIds.add(e.user_id);
+    }
+  }
+
   const periodStart = `${periodMonth}-01`;
   // Always read the current period first so prior-month volume never starves current-month orders.
   const currentRes = await fetchCommissionFactsWindow(
@@ -2565,6 +2585,7 @@ async function buildCommissionAttributionPlan(
       financeUnavailable: false,
       quotaLoaded: false,
       truncated: false,
+      currentPeriodTruncated: false,
       ...fb,
       items: [],
       eligibleCount: 0,
@@ -2577,10 +2598,11 @@ async function buildCommissionAttributionPlan(
 
   let priorItems: SalesOrderCommissionFact[] = [];
   let priorTruncated = false;
-  if (usesCollected131) {
+  const linkedOwnerUserIds = [...activeEmployeeByUserId.keys()];
+  if (usesCollected131 && linkedOwnerUserIds.length > 0) {
     // Separate lookback window for late-collected AR 131 receivables: confirmed orders only,
-    // excluding lookback-window attributed orders on the CRM read and skipping any beyond the
-    // 2000-id exclude cap during cursor paging so high-volume SMEs never drop rows.
+    // narrowed to linked active sales employees when <= 500, excluding lookback-window attributed
+    // orders on the CRM read, and skipping any beyond the 2000-id exclude cap during cursor paging.
     const priorRes = await fetchCommissionFactsWindow(
       ctx,
       {
@@ -2588,6 +2610,7 @@ async function buildCommissionAttributionPlan(
         toDate: lookbackEnd,
         issuerEntityId: legalEntityId,
         includeCancelled: false,
+        ...(linkedOwnerUserIds.length <= 500 ? { ownerUserIds: linkedOwnerUserIds } : {}),
         ...(lookbackAttributedRawIds.length > 0
           ? { excludeOrderIds: lookbackAttributedRawIds.slice(0, 2000) }
           : {}),
@@ -2615,26 +2638,8 @@ async function buildCommissionAttributionPlan(
       ? a.orderDate.localeCompare(b.orderDate)
       : a.orderId.localeCompare(b.orderId),
   );
-  const truncated = currentRes.truncated || priorTruncated;
-
-  const activeEmployeeByUserId = new Map<
-    string,
-    { id: string; userId: string; displayName: string; departmentId: string | null }
-  >();
-  const inactiveUserIds = new Set<string>();
-  for (const e of employees) {
-    if (!e.user_id) continue;
-    if (e.erased_at === null && e.status === 'active') {
-      activeEmployeeByUserId.set(e.user_id, {
-        id: e.id,
-        userId: e.user_id,
-        displayName: e.display_name,
-        departmentId: e.department_id,
-      });
-    } else {
-      inactiveUserIds.add(e.user_id);
-    }
-  }
+  const currentPeriodTruncated = currentRes.truncated;
+  const truncated = currentPeriodTruncated || priorTruncated;
 
   const deptIds = [
     ...new Set(
@@ -2687,6 +2692,25 @@ async function buildCommissionAttributionPlan(
     );
   }
 
+  // For prior-month orders paid by periodEnd, verify they were NOT already paid as of
+  // previousMonthEndDate(periodMonth) so an ungenerated/skipped earlier month's already-paid
+  // order never shifts into a later PIT period.
+  const paidPriorMonthOrderIds = !financeUnavailable
+    ? orders
+        .filter(
+          (o) =>
+            o.orderDate < periodStart &&
+            o.status === 'confirmed' &&
+            !alreadyAttributedOrderIds.has(o.orderId.toLowerCase()) &&
+            financeLookup.byOrderId.get(o.orderId.toLowerCase())?.state === 'paid',
+        )
+        .map((o) => o.orderId)
+    : [];
+  const priorEndFinanceLookup =
+    paidPriorMonthOrderIds.length > 0
+      ? await loadFinanceSettlementsForOrders(ctx, paidPriorMonthOrderIds, lookbackEnd)
+      : { available: true, reason: null, byOrderId: new Map<string, SalesOrderSettlementItem>() };
+
   const needsQuota =
     (explicitPlan !== null && explicitPlan.preset_kind === 'quota_attainment') ||
     (explicitPlan === null && activePlans.some((p) => p.preset_kind === 'quota_attainment'));
@@ -2735,16 +2759,21 @@ async function buildCommissionAttributionPlan(
       recognitionBasisOverride ?? planRow?.recognition_basis ?? defaultPreset.recognitionBasis;
 
     // For prior-month orders fetched under the collected_131 lookback window, only include
-    // late-collected AR 131 orders that became paid and have never been attributed yet.
+    // late-collected AR 131 orders that became paid DURING periodMonth (not already paid by
+    // previousMonthEndDate(periodMonth)) and have never been attributed yet.
     if (isPriorMonthOrder) {
       const priorSettlement = !financeUnavailable
         ? financeLookup.byOrderId.get(orderIdLower)
         : undefined;
+      const alreadyPaidBeforePeriod =
+        priorEndFinanceLookup.available &&
+        priorEndFinanceLookup.byOrderId.get(orderIdLower)?.state === 'paid';
       if (
         order.status !== 'confirmed' ||
         recognitionBasis !== 'collected_131' ||
         alreadyAttributedOrderIds.has(orderIdLower) ||
-        priorSettlement?.state !== 'paid'
+        priorSettlement?.state !== 'paid' ||
+        alreadyPaidBeforePeriod
       ) {
         continue;
       }
@@ -2924,6 +2953,7 @@ async function buildCommissionAttributionPlan(
     financeUnavailable,
     quotaLoaded,
     truncated,
+    currentPeriodTruncated,
     ...fb,
     items,
     eligibleCount,
@@ -3031,11 +3061,11 @@ export const commissionStatementGenerate = defineCommand({
       paginateAll: true,
     });
 
-    if (plan.truncated) {
+    if (plan.currentPeriodTruncated) {
       throw new DomainError(
         'HR_COMMISSION_ATTRIBUTION_TRUNCATED',
         422,
-        'Số lượng đơn hàng vượt giới hạn xử lý tự động; hãy lọc theo chính sách hoặc chia nhỏ kỳ tính hoa hồng',
+        'Số lượng đơn hàng trong kỳ vượt giới hạn xử lý tự động; hãy lọc theo chính sách hoặc chia nhỏ kỳ tính hoa hồng',
       );
     }
 
@@ -3498,6 +3528,7 @@ export const commissionClawbackCreate = defineCommand({
         .select([
           'id',
           'legal_entity_id',
+          'period_month',
           'employee_id',
           'plan_id',
           'line_kind',
@@ -3526,6 +3557,9 @@ export const commissionClawbackCreate = defineCommand({
         !money(orig.commission_amount_vnd).greaterThan(ZERO)
       ) {
         throw clawbackSourceInvalid();
+      }
+      if (input.periodMonth < orig.period_month) {
+        throw amountInvalid('Kỳ hoàn trừ không được sớm hơn kỳ hoa hồng gốc');
       }
 
       const existing = await ctx.trx

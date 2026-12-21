@@ -181,6 +181,7 @@ export const zSalesOrderCommissionFactsQuery = z
       .max(CRM_SALES_ORDER_COMMISSION_FACTS_MAX)
       .optional(),
     excludeOrderIds: z.array(z.uuid()).max(2000).optional(),
+    ownerUserIds: z.array(z.uuid()).min(1).max(500).optional(),
     cursor: z
       .strictObject({
         orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),

@@ -1857,6 +1857,28 @@ export const lineInputsSet = defineCommand({
       ...(offboardingLeavePayout !== undefined ? { offboardingLeavePayout } : {}),
       ...(offboardingSeverance !== undefined ? { offboardingSeverance } : {}),
     });
+    if (kpiCommissionFromEntries === false) {
+      // Synced Stage 39C commission statements are immutable once stamped with payroll_run_id;
+      // refuse manual kpiCommission overrides on an employee with synced statements so payroll
+      // can never silently diverge from synced statements or corrupt Art. 102 carryovers.
+      const syncedCommission = await ctx.trx
+        .selectFrom('ludy_hr.commission_statement_line')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', run.legal_entity_id)
+        .where('employee_id', '=', line.employee_id)
+        .where('payroll_run_id', '=', run.id)
+        .where('status', '=', 'approved')
+        .limit(1)
+        .executeTakeFirst();
+      if (syncedCommission) {
+        throw new DomainError(
+          'HR_COMMISSION_PAYROLL_NOT_SYNCED',
+          409,
+          'Nhân viên đã có dòng hoa hồng đồng bộ vào bảng lương này; hãy lập dòng điều chỉnh hoa hồng và đồng bộ lại thay vì ghi đè thủ công KPI/hoa hồng',
+        );
+      }
+    }
     const f = figuresOf(person, nextInputs, run.month, run.working_days);
     await updatePayLine(ctx, line.id, person.terms.id, nextInputs, f);
     const adjustmentKindsToClear: ('retro_pay' | 'offset_deduction')[] = [];
@@ -3036,7 +3058,13 @@ export async function syncDraftPayrollCommissionsForRun(
     const isManualKpiOverride =
       existing.kpiCommissionFromEntries === false ||
       (existing.kpiCommissionFromEntries == null && !money(existing.kpiCommission ?? '0').isZero());
-    if (isManualKpiOverride) continue;
+    if (isManualKpiOverride) {
+      throw new DomainError(
+        'HR_COMMISSION_PAYROLL_NOT_SYNCED',
+        409,
+        'Dòng lương nháp đang có giá trị hoa hồng nhập thủ công; hãy đặt lại về tự động trước khi đồng bộ hoa hồng',
+      );
+    }
 
     const approvedKpi = kpiByEmployee.get(empId);
     const targetKpi = approvedKpi?.kpiCommission ?? '0';

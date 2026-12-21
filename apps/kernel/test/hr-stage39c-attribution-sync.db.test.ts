@@ -861,6 +861,19 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       '5000000',
     );
 
+    // Post-sync manual kpiCommission override on a line with synced Stage 39C statements MUST fail
+    // with 409 HR_COMMISSION_PAYROLL_NOT_SYNCED so payroll never silently diverges from synced statements.
+    await expect(
+      o.exec(o.owner, 'hr.payroll.line.set', {
+        runId: octRun.runId,
+        lineId: lineAfter1.id,
+        inputs: {
+          ...lineAfter1.inputs,
+          kpiCommission: '1234567',
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_PAYROLL_NOT_SYNCED' });
+
     // Department cost summary does not double count synced commission.
     const deptCost = await o.query<HrDepartmentCostResult>(
       o.owner,
@@ -902,6 +915,14 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
       },
     );
     await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: novComm.lineId });
+
+    // Clawback in a period earlier than the original commission line (2026-09 < 2026-10) MUST fail 422.
+    await expect(
+      o.exec(o.owner, 'hr.commission.clawback.create', {
+        periodMonth: '2026-09',
+        items: [{ sourceLineId: octLineId, refundRatioPct: '100' }],
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'HR_COMMISSION_AMOUNT_INVALID' });
 
     const cbCreate = await o.exec<HrCommissionClawbackCreateResult>(
       o.owner,

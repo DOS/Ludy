@@ -1105,6 +1105,10 @@ export const salesOrderCommissionFacts = defineQuery({
       const uniqueExclude = [...new Set(input.excludeOrderIds)];
       q = q.where('o.id', 'not in', uniqueExclude);
     }
+    if (input.ownerUserIds && input.ownerUserIds.length > 0) {
+      const uniqueOwners = [...new Set(input.ownerUserIds)];
+      q = q.where(sql<boolean>`coalesce(d.owner_user_id, o.created_by) = ANY(${sql.val(uniqueOwners)}::uuid[])`);
+    }
     if (input.cursor) {
       const { orderDate: cursorDate, orderId: cursorId } = input.cursor;
       q = q.where((eb) =>
