@@ -854,6 +854,24 @@ export const signManifest = defineModule({
         'updated_at',
       ]),
       template_approver: SIGN_TEMPLATE_APPROVER_TABLE,
+      template_catalog_source: columns(
+        [
+          'org_id',
+          'id',
+          'name',
+          'base_url',
+          'enabled',
+          'credential_key_id',
+          'credential_hint',
+          'created_by',
+          'updated_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          credential_ciphertext: 'sensitive',
+        },
+      ),
       template_direct_link: columns(
         [
           'org_id',
@@ -975,6 +993,7 @@ export const signManifest = defineModule({
     { type: 'sign.playbook_check', table: 'playbook_check', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.playbook_rule', table: 'playbook_rule', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.template', table: 'template', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.template_catalog_source', table: 'template_catalog_source', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.webhook', table: 'webhook', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.webhook_delivery', table: 'webhook_delivery', legalEntityScoped: false, audit: 'command' },
   ],
