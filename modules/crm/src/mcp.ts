@@ -108,7 +108,7 @@ export interface McpDeal {
   partyName: string;
   title: string;
   amount: string;
-  currency: 'VND';
+  currency: string;
   stageId: string;
   stageKind: 'open' | 'won' | 'lost';
   expectedClose: string | null;
@@ -142,7 +142,7 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     partyName: plainLine(d.partyName, TEXT_MAX),
     title: plainLine(d.title, TEXT_MAX),
     amount: d.amount,
-    currency: 'VND',
+    currency: d.currency,
     stageId: d.stageId,
     stageKind: d.stageKind,
     expectedClose: d.expectedClose,
@@ -397,7 +397,7 @@ export interface McpSalesOrderSummary {
   subtotal: string;
   vatAmount: string;
   total: string;
-  currency: 'VND';
+  currency: string;
   lineCount: number;
   deliverableLineCount: number;
   deliveredLineCount: number;

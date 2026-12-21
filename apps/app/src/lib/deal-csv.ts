@@ -58,7 +58,6 @@ const FIELD_ALIASES: Record<DealImportField, readonly string[]> = {
   ],
   amount: [
     'gia tri',
-    'gia tri vnd',
     'so tien',
     'doanh thu',
     'doanh thu du kien',
@@ -142,13 +141,27 @@ const FIELD_ALIASES: Record<DealImportField, readonly string[]> = {
   ],
 };
 
+const AMOUNT_CURRENCY_SPECIFIC_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  VND: ['gia tri vnd', 'amount vnd'],
+  USD: ['gia tri usd', 'amount usd', 'value usd'],
+};
+
 // Maps each CSV header column to a DealImportField (first matching column wins).
 // If no column explicitly matches `title`, a bare `name` / `ten` column falls back to `title`.
-export function guessDealMapping(header: readonly string[]): (DealImportField | null)[] {
+export function guessDealMapping(header: readonly string[], baseCurrency = 'VND'): (DealImportField | null)[] {
+  const targetCurrency = baseCurrency.toUpperCase();
+  const amountAliases = [
+    ...FIELD_ALIASES.amount,
+    ...(AMOUNT_CURRENCY_SPECIFIC_ALIASES[targetCurrency] ?? []),
+  ];
   const folded = header.map(foldHeader);
   const taken = new Set<DealImportField>();
   const mapping: (DealImportField | null)[] = folded.map((h) => {
-    const field = DEAL_IMPORT_FIELDS.find((f) => !taken.has(f) && FIELD_ALIASES[f].includes(h));
+    const field = DEAL_IMPORT_FIELDS.find((f) => {
+      if (taken.has(f)) return false;
+      const aliases = f === 'amount' ? amountAliases : FIELD_ALIASES[f];
+      return aliases.includes(h);
+    });
     if (field) {
       taken.add(field);
       return field;
@@ -173,17 +186,45 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-// Normalizes user-formatted VND/decimal strings ("15.000.000", "15,000,000", "15000000.50", "15.000.000 đ",
-// "15,000,000 VND") into canonical decimal strings matching zDealAmount. Returns '0' for blank, or null if invalid.
-export function normalizeDealAmount(raw: string): string | null {
+const CURRENCY_MARKER_RE = /^(us\$|s\$|a\$|c\$|vnđ|vnd|₫|đ|\$|€|£|¥|₩|฿|[a-z]{3})(?=\s|\d)/i;
+const CURRENCY_SUFFIX_RE = /(?<=\s|\d)(us\$|s\$|a\$|c\$|vnđ|vnd|₫|đ|\$|€|£|¥|₩|฿|[a-z]{3})$/i;
+
+function markerMatchesCurrency(marker: string, targetCurrency: string): boolean {
+  const token = marker.toUpperCase();
+  if (token === targetCurrency) return true;
+  if (token === 'VNĐ' || token === '₫' || token === 'Đ') return targetCurrency === 'VND';
+  if (token === 'US$') return targetCurrency === 'USD';
+  if (token === '$') return ['USD', 'SGD', 'AUD', 'CAD', 'HKD', 'NZD', 'MXN'].includes(targetCurrency);
+  if (token === 'S$') return targetCurrency === 'SGD';
+  if (token === 'A$') return targetCurrency === 'AUD';
+  if (token === 'C$') return targetCurrency === 'CAD';
+  if (token === '€') return targetCurrency === 'EUR';
+  if (token === '£') return targetCurrency === 'GBP';
+  if (token === '¥') return targetCurrency === 'JPY' || targetCurrency === 'CNY';
+  if (token === '₩') return targetCurrency === 'KRW';
+  if (token === '฿') return targetCurrency === 'THB';
+  return false;
+}
+
+// Normalizes user-formatted currency/decimal strings ("15.000.000", "15,000,000", "1,250.50", "$1,250.50",
+// "15.000.000 đ", "USD 1250") into canonical decimal strings matching zDealAmount. Rejects explicit currency
+// markers that disagree with the org's baseCurrency so foreign-currency rows are never silently imported as baseCurrency.
+export function normalizeDealAmount(raw: string, baseCurrency = 'VND'): string | null {
   const trimmed = oneLine(raw);
   if (trimmed === '') return '0';
 
-  // Strip optional trailing/leading VND currency markers.
-  let cleaned = trimmed
-    .replace(/^(?:vnd|vnđ|₫)\s*/i, '')
-    .replace(/\s*(?:vnd|vnđ|₫|đ)$/i, '')
-    .trim();
+  const targetCurrency = baseCurrency.toUpperCase();
+  let cleaned = trimmed;
+  const prefixMatch = CURRENCY_MARKER_RE.exec(cleaned);
+  if (prefixMatch?.[1]) {
+    if (!markerMatchesCurrency(prefixMatch[1], targetCurrency)) return null;
+    cleaned = cleaned.slice(prefixMatch[0].length).trim();
+  }
+  const suffixMatch = CURRENCY_SUFFIX_RE.exec(cleaned);
+  if (suffixMatch?.[1]) {
+    if (!markerMatchesCurrency(suffixMatch[1], targetCurrency)) return null;
+    cleaned = cleaned.slice(0, cleaned.length - suffixMatch[0].length).trim();
+  }
 
   if (cleaned === '' || cleaned.startsWith('-') || /[^0-9.,\s]/.test(cleaned)) return null;
   // Remove spaces used as thousand separators.
@@ -269,7 +310,7 @@ export type DealCsvParseResult =
   | { ok: true; parsed: ParsedCsv; mapping: (DealImportField | null)[] }
   | { ok: false; error: DealCsvFileError; rowCount?: number };
 
-export function parseDealCsvFile(text: string, byteLength: number): DealCsvParseResult {
+export function parseDealCsvFile(text: string, byteLength: number, baseCurrency = 'VND'): DealCsvParseResult {
   if (byteLength > DEAL_IMPORT_MAX_BYTES) return { ok: false, error: 'FILE_TOO_LARGE' };
   if (text.includes('\u0000')) return { ok: false, error: 'INVALID_FILE' };
   const parsed = parseContactCsv(text);
@@ -278,7 +319,7 @@ export function parseDealCsvFile(text: string, byteLength: number): DealCsvParse
   if (parsed.rows.length > DEAL_IMPORT_MAX_ROWS) {
     return { ok: false, error: 'TOO_MANY_ROWS', rowCount: parsed.rows.length };
   }
-  return { ok: true, parsed, mapping: guessDealMapping(parsed.header) };
+  return { ok: true, parsed, mapping: guessDealMapping(parsed.header, baseCurrency) };
 }
 
 export interface DealCsvPreviewRow {
@@ -333,6 +374,7 @@ export function previewDealCsvRows(
   rows: readonly string[][],
   mapping: readonly (DealImportField | null)[],
   stages: readonly PipelineStage[],
+  baseCurrency = 'VND',
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
   const indexOf = (field: DealImportField): number => mapping.indexOf(field);
@@ -358,7 +400,7 @@ export function previewDealCsvRows(
     const contactPhone = oneLine(pick(cells, 'contactPhone'));
     const ownerName = oneLine(pick(cells, 'ownerName'));
 
-    const normalizedAmount = normalizeDealAmount(rawAmount);
+    const normalizedAmount = normalizeDealAmount(rawAmount, baseCurrency);
     const normalizedClose = normalizeDealCloseDate(rawClose);
     const { stageName: resolvedStageName, stageFallback } = resolveStage(rawStage);
 

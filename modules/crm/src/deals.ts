@@ -48,6 +48,7 @@ import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 import { dealHasQuotes } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -175,7 +176,7 @@ export function view(r: Row, canDelete: boolean): Deal {
     partyName: r.party_name,
     title: r.title,
     amount: r.amount,
-    currency: 'VND',
+    currency: r.currency,
     stageId: r.stage_id,
     stageKind: r.stage_kind as DealStageKind,
     expectedClose: day(r.expected_close),
@@ -375,6 +376,9 @@ export const dealCreate = defineCommand({
     const stage = input.stageId ? stages.find((s) => s.id === input.stageId) : stages.find((s) => s.kind === 'open');
     if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
     if (stage.kind !== 'open') throw new DomainError('DEAL_STAGE_CLOSED', 422, 'Cơ hội mới chỉ tạo ở một giai đoạn đang mở');
+    const currency = input.currency !== undefined
+      ? await assertSupportedCurrency(ctx, input.currency)
+      : await loadOrgBaseCurrency(ctx);
     const sortKey = await keyFor(ctx, stage.id, null, null, null);
     const row = await ctx.trx
       .insertInto('ludy_crm.deal')
@@ -383,6 +387,7 @@ export const dealCreate = defineCommand({
         party_id: input.partyId,
         title,
         amount: input.amount,
+        currency,
         stage_id: stage.id,
         sort_key: sortKey,
         expected_close: input.expectedClose,
@@ -406,7 +411,7 @@ export const dealCreate = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
-    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, ...(referredByPartyId ? { referredByPartyId } : {}) });
+    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
   },
@@ -812,7 +817,11 @@ export const dealCreateFromLead = defineCommand({
     const stage = stages.find((s) => s.kind === 'open');
     if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn đang mở');
 
-    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['created_by', 'base_currency'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
     const channel = !tenant?.created_by
       ? await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
@@ -823,6 +832,7 @@ export const dealCreateFromLead = defineCommand({
       : undefined;
     const createdBy = tenant?.created_by ?? channel?.connected_by;
     if (!createdBy) throw new DomainError('ORG_CREATOR_MISSING', 409, 'Không xác định được người tạo cơ hội');
+    const currency = tenant?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
     const rawTitle = input.formName ? oneLine(input.formName).slice(0, 200) : '';
     const title = rawTitle !== '' ? rawTitle : LEAD_DEAL_DEFAULT_TITLE;
@@ -834,6 +844,7 @@ export const dealCreateFromLead = defineCommand({
         party_id: input.partyId,
         title,
         amount: '0',
+        currency,
         stage_id: stage.id,
         sort_key: sortKey,
         expected_close: null,
