@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkDigest } from '../../src/member-vy/meetings-digest.ts';
 import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
+import { briefFiguresPaired } from '../../src/member-vy/brief-figure-pairing.ts';
 
 const FACTS = [
   { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)' },
@@ -22,6 +23,43 @@ const CHANGED: ReadonlyArray<readonly [text: string, cites: number[]]> = [
   ['Công ty Bột Sạch còn 3 hóa đơn, 3 trên 3 chưa trả.', [3]],
   ['Hợp đồng cung cấp bơ sáu tháng có 1 trên 1 người đã ký.', [1]],
 ];
+
+// The one-to-one rule only ever drops more: a sentence that was dropped before it must still be dropped when another fact holds its figures one to one (the facts that write the figures as a set decide the leader).
+const THREE = [
+  { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)' },
+  { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 3 of 4; expires: 2026-12-20)' },
+  { text: 'Open item: Gửi 2 bản ký cuối (not given to anyone yet); done 2 of 2; due 2026-12-10' },
+];
+const UNHELD: ReadonlyArray<readonly [text: string, facts: ReadonlyArray<{ text: string }>]> = [
+  ['Sữa: 2 trên 2.', THREE],
+  // the leader of the sentence does not write the figure; the open item without a name writes it twice
+  [
+    'Bơ: 2 trên 2, hạn 10/12.',
+    [
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (in progress; signed: 1 of 1; expires: 2026-12-05)' },
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 1 of 2; expires: 2026-12-05)' },
+      { text: 'Open item: Gửi bản ký cuối cho kế toán (not given to anyone yet); done 2 of 2; due 2026-12-10' },
+    ],
+  ],
+];
+
+describe('a sentence that dev dropped stays dropped when a fact holds its figures one to one', () => {
+  it('drops them through the brief and the digest', () => {
+    for (const [text, facts] of UNHELD) {
+      const cites = facts.map((_, i) => i + 1);
+      expect(checkBrief(reply(text, cites), facts).sentences, `brief: ${text}`).toEqual([]);
+      expect(checkDigest(reply(text, cites), facts).sentences, `digest: ${text}`).toEqual([]);
+    }
+  });
+
+  it('counts the figures of a long cited text once: a fact of 200000 figures takes well under a second', () => {
+    const fact = `Decision: ${'1 '.repeat(200_000)}done 2 of 2`;
+    const started = performance.now();
+    expect(briefFiguresPaired('Đã xong 2 trên 2.', [fact])).toBe(true);
+    expect(briefFiguresPaired('Đã xong 3 trên 2.', [fact])).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
 
 describe('the brief and the digest hold a count to a figure of its own in the cited fact', () => {
   it('drops a sentence that writes a figure more often than the cited fact does', () => {
