@@ -523,7 +523,7 @@ describe('meetings-list hardening (#11152)', () => {
     const rows: MeetingListItem[] = [
       {
         ...meeting({ id: '00000000-0000-4000-8000-000000000001' }),
-        labels: ['  Khách   Hoa\tSen  ', '\u200B\u202E', 'Họp\u202E tuần'],
+        labels: ['  Khách   Hoa\tSen  ', '\u200B\u202E', 'Họp\u202E\ntuần'],
         links: [
           { kind: 'party', id: ` ${VALID_PARTY} `, name: '  Công ty\u202E\u0000\uD800 Hoa\t\nSen  ' },
           { kind: 'party', id: 'not-a-uuid', name: 'Invalid ID Party' },
@@ -558,6 +558,7 @@ describe('meetings-list hardening (#11152)', () => {
     expect(
       filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: '  báo\u202E\u0000 giá\uD800  ' }, 'started_desc').map((m) => m.id),
     ).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: 'báo\r\ngiá' }, 'started_desc').map((m) => m.id)).toEqual([rows[0]!.id]);
     expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, search: 'internal' }, 'started_desc').map((m) => m.id)).toEqual([rows[0]!.id]);
   });
 

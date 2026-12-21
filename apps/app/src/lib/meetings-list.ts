@@ -139,7 +139,7 @@ function idKey(id: unknown): string {
 
 function normalizeLabelFilter(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return cleanLabelText(stripUnsafeChars(raw.replace(/\t/g, ' ')));
+  return cleanLabelText(stripUnsafeChars(raw.replace(/[\t\r\n]+/g, ' ')));
 }
 
 function sanitizeChoiceName(raw: unknown): string {
@@ -217,8 +217,8 @@ function sanitizeUuidParam(raw: string | null | undefined): string {
 
 function sanitizeSearchParam(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  // Strip C0/C1 controls, invisible/bidi controls and lone surrogates so pasted or malformed URLs cannot inject invisible or reordered text.
-  const out = stripUnsafeChars(raw);
+  // Replace whitespace controls before stripping C0/C1/invisible/bidi/lone-surrogate characters so pasted multi-line queries keep word spacing.
+  const out = stripUnsafeChars(raw.replace(/[\t\r\n]+/g, ' '));
   // Cut by code points, never inside a surrogate pair.
   return Array.from(out.trim()).slice(0, SEARCH_QUERY_MAX_CHARS).join('').trim();
 }
