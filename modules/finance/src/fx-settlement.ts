@@ -138,11 +138,12 @@ export async function loadOpenForeignInvoices(
     search?: string | undefined;
     beforeDate?: string | undefined;
     limit?: number | undefined;
+    bookCurrency?: string | undefined;
   },
 ): Promise<Array<OpenForeignInvoice & { partyGroupId: string }>> {
   const { legalEntityId, direction, partyIds, documentIds, invoiceNumbers, search, beforeDate, limit = 100 } = options;
   if (partyIds && partyIds.length === 0 && !documentIds?.length && !invoiceNumbers?.length) return [];
-  const bookCurrency = await orgBookCurrency(ctx);
+  const bookCurrency = options.bookCurrency ?? (await orgBookCurrency(ctx));
 
   const normalizedNumber = sql`CASE WHEN pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(d.invoice_number, '[[:space:]]+', '', 'g')) END`;
   const partyMatch = sql<boolean>`coalesce(p.duplicate_of, p.id) IN (SELECT coalesce(x.duplicate_of, x.id) FROM ludy_kernel.party x WHERE x.org_id = ${ctx.orgId}::uuid AND x.id = ANY(${sql.val([...(partyIds ?? [])])}::uuid[]))`;
@@ -467,7 +468,7 @@ export async function resolveFxSettlements(
   const bookCurrency = await orgBookCurrency(ctx);
   const direction = isInflow(params.type) ? 'sale' : 'purchase';
   const docIds = [...new Set(requests.flatMap((r) => (r ? [r.documentId.toLowerCase()] : [])))].sort();
-  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1 });
+  const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1, bookCurrency });
   const byId = new Map(docs.map((d) => [d.documentId.toLowerCase(), d]));
   const accountPrefix = direction === 'sale' ? '131' : '331';
   const { rows: postedEntries } = await sql<{ source_id: string; entry_date: string; account_code: string | null }>`

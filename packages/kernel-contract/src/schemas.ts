@@ -2208,6 +2208,7 @@ const zStatementsVarianceInline = z.object({
 });
 export const zFinancialStatements = z.object({
   legalEntityId: zId.optional(),
+  currency: zBaseCurrency.optional(),
   period: zLedgerPeriodRange,
   regime: z.enum(['tt133', 'tt99']).optional(),
   mixedCharts: z.boolean().optional(),

@@ -68,14 +68,14 @@ export function roundToCurrency(value: DecimalValue, currency: string): DecimalV
 
 // Smallest representable unit of the currency as a decimal string (10^-minorUnits: '1' for VND/JPY/KRW, '0.01' for USD/EUR, '0.001' for KWD/BHD, '0.0001' for CLF).
 export function minorUnitStep(currency: string): Money {
-  const units = minorUnits(currency);
+  const units = minorUnits(currency.trim().toUpperCase());
   return new Decimal(10).pow(-units).toFixed();
 }
 
 // Rounds a decimal string or Decimal value half-up to the currency's ISO 4217 minor units, returning canonical text.
 export function roundBookAmount(val: string | DecimalValue, currency: string): Money {
   const d = typeof val === 'string' ? money(val) : val;
-  return canonical(roundToCurrency(d, currency));
+  return canonical(roundToCurrency(d, currency.trim().toUpperCase()));
 }
 
 // quantity x unit price, kept exact, then rounded once to the currency (3 x 33,333.33333333 VND = 100,000).

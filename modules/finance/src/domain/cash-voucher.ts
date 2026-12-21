@@ -157,16 +157,17 @@ export function voucherEntryDescription(code: string, voucher: { description: st
   return `${code} ${voucher.description}${party}`.slice(0, 500);
 }
 
-// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". The integer part is
-// grouped by dots; no number yet (it is given when the proposal is approved).
+// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". For VND, the integer part is
+// grouped by dots; for non-VND currencies, thousands use commas and decimals use dots (so "1,234 KWD" and "1.234 KWD" stay distinct).
 export function voucherTitle(
   voucher: Pick<CashVoucherProposal, 'type' | 'total' | 'description'> & { party: { name: string } | null },
   bookCurrency = 'VND',
 ): string {
-  const [intPart = '0', decPart] = voucher.total.split('.');
-  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
   const currency = bookCurrency.trim().toUpperCase();
+  const [intPart = '0', decPart] = voucher.total.split('.');
+  const thousandsSep = currency === 'VND' ? '.' : ',';
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
   const unit = currency === 'VND' ? 'đ' : currency;
   const party = voucher.party ? ` (${voucher.party.name})` : '';
   return `${VOUCHER_LABELS[voucher.type]} ${amount} ${unit}: ${voucher.description}${party}`.slice(0, 300);

@@ -5,10 +5,10 @@
 import { z } from 'zod';
 import { zMonth } from './journal-voucher.ts';
 import { MARKETPLACE_SETTLEMENT_MAX_LINES, MARKETPLACE_SETTLEMENT_MAX_MONTHS, zId, zJournalVoucherLine, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
+import { STOCK_SUGGEST_LINES_MAX, zStockAiState, zStockFactor } from './stock.ts';
 
 // Vietnam marketplace settlements, payouts and fee clearings (Shopee, Lazada, TikTok Shop) are whole VND.
 const zWholeDong = z.string().regex(/^\d{1,15}$/, 'whole dong');
-import { STOCK_SUGGEST_LINES_MAX, zStockAiState, zStockFactor } from './stock.ts';
 
 export const MARKETPLACE_PLATFORM_KEYS = ['shopee', 'tiktok_shop', 'lazada'] as const;
 export const MARKETPLACE_STAGE_KEYS = ['placed', 'shipped', 'completed', 'cancelled', 'returned', 'unknown'] as const;

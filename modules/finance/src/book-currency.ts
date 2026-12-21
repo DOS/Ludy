@@ -22,6 +22,14 @@ export interface OrgLocale {
   countryCode: string;
 }
 
+function checkedBookCurrency(raw: string | null | undefined): string {
+  const currency = (raw ?? 'VND').trim().toUpperCase();
+  if (!(currency in CURRENCY_MINOR_UNITS)) {
+    throw new DomainError('UNSUPPORTED_CURRENCY', 422, `Đồng tiền ghi sổ ${currency} chưa được hỗ trợ`, { currency });
+  }
+  return currency;
+}
+
 /** Reads the org's immutable base_currency, localization_pack, and country_code from ludy_kernel.tenant. */
 export async function orgLocale(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<OrgLocale> {
   const row = await ctx.trx
@@ -30,7 +38,7 @@ export async function orgLocale(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promi
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
   return {
-    baseCurrency: (row?.base_currency ?? 'VND').trim().toUpperCase(),
+    baseCurrency: checkedBookCurrency(row?.base_currency),
     localizationPack: (row?.localization_pack ?? 'vn').trim().toLowerCase(),
     countryCode: (row?.country_code ?? 'VN').trim().toUpperCase(),
   };
@@ -43,7 +51,7 @@ export async function orgBookCurrency(ctx: Pick<QueryContext, 'trx' | 'orgId'>):
     .select('base_currency')
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  return (row?.base_currency ?? 'VND').trim().toUpperCase();
+  return checkedBookCurrency(row?.base_currency);
 }
 
 /**

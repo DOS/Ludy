@@ -43,7 +43,7 @@ export function checkRate(rate: string): DecimalValue {
 }
 
 export function toBookAmount(amount: Money, rate: DecimalValue, bookCurrency: string = BOOK_CURRENCY): DecimalValue {
-  return roundToCurrency(money(amount).times(rate), bookCurrency);
+  return roundToCurrency(money(amount).times(rate), bookCurrency.trim().toUpperCase());
 }
 
 export function toDong(amount: Money, rate: DecimalValue): DecimalValue {

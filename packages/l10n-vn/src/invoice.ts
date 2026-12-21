@@ -400,6 +400,7 @@ export function checkInvoice(
   // foreign-currency invoice is booked in VND after conversion, which rounds to the dong.
   if (rounding.applied) {
     const { firstFraction, difference, lineNo } = rounding.applied;
+    const isVnd = book === 'VND';
     checks.push(
       lineNo === null
         ? {
@@ -407,23 +408,30 @@ export function checkInvoice(
             status: 'warn',
             code: 'amount_scale.rounded_even',
             params: { amount: firstFraction },
-            message: `Hóa đơn có số tiền lẻ dưới một đồng (${firstFraction}); đã làm tròn từng dòng về đồng, tổng các dòng vẫn khớp tiền trước thuế`,
+            message: isVnd
+              ? `Hóa đơn có số tiền lẻ dưới một đồng (${firstFraction}); đã làm tròn từng dòng về đồng, tổng các dòng vẫn khớp tiền trước thuế`
+              : `Hóa đơn có số tiền vượt quá độ chính xác của ${book} (${firstFraction}); đã làm tròn từng dòng theo ${book}, tổng các dòng vẫn khớp tiền trước thuế`,
           }
         : {
             id: 'amount_scale',
             status: 'warn',
             code: 'amount_scale.rounded',
             params: { amount: firstFraction, difference, line: String(lineNo) },
-            message: `Hóa đơn có số tiền lẻ dưới một đồng (${firstFraction}); đã làm tròn từng dòng về đồng, dòng ${lineNo} được điều chỉnh ${difference} đồng để khớp tiền trước thuế`,
+            message: isVnd
+              ? `Hóa đơn có số tiền lẻ dưới một đồng (${firstFraction}); đã làm tròn từng dòng về đồng, dòng ${lineNo} được điều chỉnh ${difference} đồng để khớp tiền trước thuế`
+              : `Hóa đơn có số tiền vượt quá độ chính xác của ${book} (${firstFraction}); đã làm tròn từng dòng theo ${book}, dòng ${lineNo} được điều chỉnh ${difference} ${book} để khớp tiền trước thuế`,
           },
     );
   } else if (rounding.refused !== null) {
+    const isVnd = book === 'VND';
     checks.push({
       id: 'amount_scale',
       status: 'fail',
       code: 'amount_scale.fraction',
       params: { amount: rounding.refused },
-      message: `Hóa đơn có số tiền lẻ dưới một đồng (${rounding.refused}) mà không tự làm tròn về đồng được; hãy xin người bán điều chỉnh hóa đơn`,
+      message: isVnd
+        ? `Hóa đơn có số tiền lẻ dưới một đồng (${rounding.refused}) mà không tự làm tròn về đồng được; hãy xin người bán điều chỉnh hóa đơn`
+        : `Hóa đơn có số tiền vượt quá độ chính xác của ${book} (${rounding.refused}) mà không tự làm tròn theo ${book} được; hãy xin người bán điều chỉnh hóa đơn`,
     });
   }
 

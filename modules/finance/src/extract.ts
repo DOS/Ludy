@@ -573,9 +573,12 @@ async function readInvoice(
 // table the proposal cannot hold (a rate longer than a line's, an amount out of range) is left out rather than failing
 // the extraction; the VAT working then estimates the split from the lines, as for a PDF.
 // The invoice in the org's book currency when it is in another currency with its own exchange rate (#918, #11182), else null.
+// Note: Vietnamese e-invoice XML <TGia> is always VND per foreign unit, so only auto-apply it for VND books;
+// non-VND books leave the invoice unconverted so the approver enters the rate into the org's book currency.
 function bookedInVnd(invoice: ParsedInvoice, bookCurrency: string = BOOK_CURRENCY): { invoice: ParsedInvoice; foreign: ForeignAmounts } | null {
   const book = bookCurrency.trim().toUpperCase();
   if (invoice.currency.trim().toUpperCase() === book) return null;
+  if (book !== BOOK_CURRENCY) return null;
   const rate = invoiceExchangeRate(invoice);
   if (!rate) return null;
   // A discount line carries a positive amount that counts negatively (lineContribution): it is converted by what it

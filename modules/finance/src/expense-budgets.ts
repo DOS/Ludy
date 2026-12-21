@@ -138,9 +138,9 @@ export const financeExpenseBudgetSetCommand = defineCommand({
   handler: async (ctx, input: FinanceExpenseBudgetSetInput): Promise<FinanceExpenseBudgetSaved> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
     const [entity, bookCurrency] = await Promise.all([
-    resolveLegalEntity(ctx, input.legalEntityId),
-    orgBookCurrency(ctx),
-  ]);
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
     await lockEntity(ctx, entity);
 
     const existing = await ctx.trx

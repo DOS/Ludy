@@ -4,11 +4,15 @@
 // and AMOUNT_SCALE fractional-dong rejection). All money arithmetic uses decimal.js (@ludy/l10n-vn).
 import { describe, expect, it } from 'vitest';
 import {
+  CURRENCY_MINOR_UNITS as CONTRACT_CURRENCY_MINOR_UNITS,
   zAdvanceRequestProposalPayload,
   zEmployeeAdvanceView,
+  zFinancialStatements,
   zFxRevaluationInput,
   zInboxAdvanceRequestPreview,
   zJournalAmount,
+  zOpeningBalancePreview,
+  zOpeningInvoiceReplace,
   zRecurringSalesInvoiceCreateInput,
   zRecurringSalesInvoiceUpdateInput,
   zVoucherAmount,
@@ -16,6 +20,7 @@ import {
 import { DomainError } from '@ludy/kernel-runtime';
 import { checkInvoice, money, roundInvoiceToBookCurrency, sum, type ParsedInvoice } from '@ludy/l10n-vn';
 import {
+  CURRENCY_MINOR_UNITS,
   assertBookAmount,
   minorUnitStep,
   orgBookCurrency,
@@ -216,6 +221,44 @@ describe('broadened contract Zod schemas (#11182)', () => {
     };
     expect(zRecurringSalesInvoiceCreateInput.safeParse(recurringBase).success).toBe(true);
     expect(zRecurringSalesInvoiceUpdateInput.safeParse({ id: UUID_1, ...recurringBase }).success).toBe(true);
+
+    // Every contract-supported base currency is covered by finance's CURRENCY_MINOR_UNITS map.
+    for (const [code, units] of Object.entries(CONTRACT_CURRENCY_MINOR_UNITS)) {
+      expect(CURRENCY_MINOR_UNITS[code], code).toBe(units);
+    }
+
+    // Opening balance preview totals & opening invoice replace accept fractional book amounts up to 4 decimals.
+    expect(
+      zOpeningBalancePreview.safeParse({
+        asOf: '2026-01-01',
+        rows: [],
+        totals: { debit: '1250.75', credit: '1250.75', difference: '0' },
+        errors: [],
+        openingEntry: null,
+        firstEntryDate: null,
+        lines: 2,
+        invoices: 0,
+        ok: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      zOpeningInvoiceReplace.safeParse({
+        partyId: UUID_1,
+        accountCode: '131',
+        invoices: [{ invoiceNumber: 'INV-1', issueDate: '2025-12-20', dueDate: '2026-01-20', amount: '125.50' }],
+      }).success,
+    ).toBe(true);
+
+    // Financial statements contract preserves currency over oRPC.
+    const parsedStatements = zFinancialStatements.safeParse({
+      currency: 'USD',
+      period: { from: '2026-01-01', to: '2026-03-31', label: 'Q1 2026' },
+      b01: { asOf: '2026-03-31', lines: [], unmapped: [], balanced: true },
+      b02: { from: '2026-01-01', to: '2026-03-31', lines: [], unmapped: [] },
+      comparison: { startOfYear: null, lastYear: null, previous: null },
+    });
+    expect(parsedStatements.success).toBe(true);
+    if (parsedStatements.success) expect(parsedStatements.data.currency).toBe('USD');
   });
 });
 
@@ -301,7 +344,18 @@ describe('core FX conversion, settlement, rate hub, and revaluation across curre
     expect(toBookAmount('100', money('154.555'), 'JPY').toFixed()).toBe('15456');
     expect(toDong('100.5', money('25450.5')).toFixed()).toBe('2557775');
 
-    const { invoice, foreign } = convertInvoice(
+    interface TestLine {
+      amount: string;
+      unitPrice: string | null;
+    }
+    interface TestInvoice {
+      currency: string;
+      subtotal: string;
+      vatTotal: string;
+      total: string;
+      lines: TestLine[];
+    }
+    const { invoice, foreign } = convertInvoice<TestLine, TestInvoice>(
       {
         currency: 'EUR',
         subtotal: '100',
@@ -580,12 +634,12 @@ describe('depreciation, provisions, budgets, variance, stock & print across curr
           partyName: 'Cust',
           series: 'INV',
           number: '1',
-          issueDate: '2025-01-01',
+          date: '2025-01-01',
           dueDate: '2025-01-31',
           amountDue: '100.33',
           daysOverdue: 200,
           monthsOverdue: 7,
-          band: '6_to_12m',
+          band: 'months_6_to_12',
         },
       ],
       [],
@@ -752,10 +806,12 @@ describe('depreciation, provisions, budgets, variance, stock & print across curr
     expect(vndHealth.cogsHealth.unpostedProvisionalCogsVnd).toBe('12');
   });
 
-  it('formats voucher titles cleanly with decimal totals and passes non-VND currency through voucher print lines', () => {
+  it('formats voucher titles cleanly with unambiguous separators and passes non-VND currency through voucher print lines', () => {
     expect(voucherTitle({ type: 'cash_payment', total: '1500000', description: 'Tra tien', party: null }, 'VND')).toBe('Phiếu chi 1.500.000 đ: Tra tien');
-    expect(voucherTitle({ type: 'bank_debit', total: '1234.56', description: 'SaaS bill', party: null }, 'USD')).toBe('Giấy báo Nợ 1.234.56 USD: SaaS bill');
-    expect(journalVoucherTitle({ total: '1234.56', description: 'Accrual' }, 'USD')).toBe('Phiếu kế toán 1.234.56 USD: Accrual');
+    expect(voucherTitle({ type: 'bank_debit', total: '1234.56', description: 'SaaS bill', party: null }, 'USD')).toBe('Giấy báo Nợ 1,234.56 USD: SaaS bill');
+    expect(voucherTitle({ type: 'bank_debit', total: '1234', description: 'Whole KWD', party: null }, 'KWD')).toBe('Giấy báo Nợ 1,234 KWD: Whole KWD');
+    expect(voucherTitle({ type: 'bank_debit', total: '1.234', description: 'Fils KWD', party: null }, 'KWD')).toBe('Giấy báo Nợ 1.234 KWD: Fils KWD');
+    expect(journalVoucherTitle({ total: '1234.56', description: 'Accrual' }, 'USD')).toBe('Phiếu kế toán 1,234.56 USD: Accrual');
 
     const printLines = buildVoucherPrintLinesFromJournal(
       [
