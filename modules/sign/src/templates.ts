@@ -23,8 +23,10 @@ import {
   zSignTemplateDocumentRemoveInput,
   zSignTemplateDocumentReorderInput,
   zSignTemplateFieldsSetInput,
+  zSignTemplateInstallStarterCommandInput,
   zSignTemplateInstantiateInput,
   zSignTemplateListInput,
+  zSignTemplateListStartersInput,
   zSignTemplateRolesSetInput,
   zSignSharedSummary,
   zSignTemplateUpdateInput,
@@ -97,6 +99,11 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   zSignInspectPageDimensions,
   type IssuedSigningLink, type SignCommandList, type SignQueryList } from './shared.ts';
 import { computeSignQuoteTable } from './quote-table.ts';
+import {
+  getVnSmeStarterTemplate,
+  listVnSmeStarterTemplates,
+  renderVnSmeStarterPdf,
+} from './starter-templates.ts';
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
 
@@ -5671,8 +5678,278 @@ const docxMergePayload = defineQuery({
 });
 
 
+export const templateListStarters = defineQuery({
+  name: 'sign.template.list_starters',
+  input: zSignTemplateListStartersInput,
+  access: SIGN_READERS,
+  handler: async (ctx, input) => {
+    assertUserQuery(ctx);
+    return {
+      items: listVnSmeStarterTemplates(input.category),
+    };
+  },
+});
+
+export const templateInstallStarter = defineCommand({
+  name: 'sign.template.install_starter',
+  input: zSignTemplateInstallStarterCommandInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SIGN_WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'template', [
+      'org_id',
+      'title',
+      'description',
+      'routing_mode',
+      'allow_delegation',
+      'subject',
+      'message',
+      'expires_in_hours',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'share_summary_with_signers',
+      'shared_summary_json',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
+      'approval_mode',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_document', [
+      'org_id',
+      'template_id',
+      'doc_index',
+      'title',
+      'file_id',
+      'storage_key',
+      'generation',
+      'source_sha256',
+      'source_docx_file_id',
+      'source_docx_storage_key',
+      'source_docx_generation',
+      'source_docx_sha256',
+      'merge_variables_json',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_role', [
+      'org_id',
+      'template_id',
+      'role_key',
+      'signer_role',
+      'role_label',
+      'routing_order',
+      'delivery_mode',
+      'require_email_otp',
+      'fixed_user_id',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_field', [
+      'org_id',
+      'template_id',
+      'template_role_id',
+      'doc_index',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'font_size_pt',
+      'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
+      'validation_json',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input) => {
+    const userId = userIdOf(ctx);
+    const starter = getVnSmeStarterTemplate(input.key);
+    const file = await requireSignSourceFile(ctx, input.sourceFileId);
+    await assertNonConfidentialTemplateFile(
+      ctx,
+      file.id,
+      'Confidential HR contract or meeting minutes documents cannot be used as starter template sources',
+    );
+
+    const rendered = renderVnSmeStarterPdf(input.key, input.variableValues ?? {}, {
+      title: input.title,
+    });
+    const reused = await findPassedInspectForFile(ctx, file);
+    const inspectStatus: 'pending' | 'passed' = reused ? 'passed' : 'pending';
+    const desiredStatus = input.status ?? 'draft';
+
+    const serializeJson = (v: unknown): string | null =>
+      v === null || v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v);
+
+    const tpl = await ctx.trx
+      .insertInto('ludy_sign.template')
+      .values({
+        org_id: ctx.orgId,
+        title: rendered.title,
+        description: starter.description,
+        routing_mode: 'parallel',
+        approval_mode: 'sequential',
+        allow_delegation: false,
+        subject: null,
+        message: null,
+        expires_in_hours: null,
+        source_file_id: file.id,
+        source_storage_key: file.storage_key,
+        source_generation: file.generation,
+        source_sha256: file.sha256,
+        source_docx_file_id: null,
+        source_docx_storage_key: null,
+        source_docx_generation: null,
+        source_docx_sha256: null,
+        merge_variables_json: '[]',
+        inspect_status: inspectStatus,
+        page_count: reused ? reused.pageCount : null,
+        page_dimensions_json: reused ? serializeJson(reused.pageDimensionsJson) : null,
+        detected_tags_json: reused ? serializeJson(reused.detectedTagsJson) : null,
+        share_summary_with_signers: false,
+        shared_summary_json: null,
+        status: desiredStatus,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_sign.template_document')
+      .values({
+        org_id: ctx.orgId,
+        template_id: tpl.id,
+        doc_index: 1,
+        title: rendered.title,
+        file_id: file.id,
+        storage_key: file.storage_key,
+        generation: file.generation,
+        source_sha256: file.sha256,
+        source_docx_file_id: null,
+        source_docx_storage_key: null,
+        source_docx_generation: null,
+        source_docx_sha256: null,
+        merge_variables_json: '[]',
+        inspect_status: inspectStatus,
+        page_count: reused ? reused.pageCount : null,
+        page_dimensions_json: reused ? serializeJson(reused.pageDimensionsJson) : null,
+        detected_tags_json: reused ? serializeJson(reused.detectedTagsJson) : null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+
+    const insertedRoles = await ctx.trx
+      .insertInto('ludy_sign.template_role')
+      .values(
+        starter.roles.map((r, idx) => ({
+          org_id: ctx.orgId,
+          template_id: tpl.id,
+          role_key: r.roleKey,
+          signer_role: 'signer' as const,
+          role_label: r.roleLabel,
+          routing_order: idx + 1,
+          delivery_mode: 'link' as const,
+          require_email_otp: false,
+          fixed_user_id: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })),
+      )
+      .returning(['id', 'role_key'])
+      .execute();
+
+    const roleIdByKey = new Map(insertedRoles.map((r) => [r.role_key, r.id]));
+
+    await ctx.trx
+      .insertInto('ludy_sign.template_field')
+      .values(
+        rendered.preplacedFields.map((f) => {
+          const templateRoleId = roleIdByKey.get(f.roleKey);
+          if (!templateRoleId) {
+            throw new DomainError('SIGN_INVALID_ROLE', 422, `Missing starter template role ${f.roleKey}`);
+          }
+          return {
+            org_id: ctx.orgId,
+            template_id: tpl.id,
+            template_role_id: templateRoleId,
+            doc_index: 1,
+            field_type: f.fieldType,
+            page_number: f.pageNumber,
+            x_norm: formatSignMicroNorm(toSignMicroNorm(f.xNorm)),
+            y_norm: formatSignMicroNorm(toSignMicroNorm(f.yNorm)),
+            w_norm: formatSignMicroNorm(toSignMicroNorm(f.wNorm)),
+            h_norm: formatSignMicroNorm(toSignMicroNorm(f.hNorm)),
+            label: f.label,
+            required: f.required,
+            font_size_pt: f.fontSizePt ?? null,
+            options_json: null,
+            field_key: null,
+            condition_json: null,
+            formula_json: null,
+            validation_json: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          };
+        }),
+      )
+      .execute();
+
+    if (inspectStatus === 'pending') {
+      await ctx.emit('sign.template.inspect_queued', { templateId: tpl.id });
+    }
+    ctx.audit({
+      templateId: tpl.id,
+      starterKey: starter.key,
+      sourceFileId: file.id,
+      rolesCount: insertedRoles.length,
+      fieldsCount: rendered.preplacedFields.length,
+    });
+
+    return {
+      templateId: tpl.id,
+      starterKey: starter.key,
+      title: rendered.title,
+      sourceFileId: file.id,
+      version: tpl.version,
+      rolesCount: insertedRoles.length,
+      fieldsCount: rendered.preplacedFields.length,
+      pageCount: rendered.pageCount,
+      variableCount: starter.variables.length,
+      blankVariables: rendered.blankVariables,
+      blankClauses: rendered.blankClauses,
+    };
+  },
+});
+
 export const signTemplateCommands: SignCommandList = [
   templateCreate,
+  templateInstallStarter,
   templateInspectComplete,
   templateUpdate,
   templateSharedSummarySet,
@@ -5690,6 +5967,7 @@ export const signTemplateCommands: SignCommandList = [
 
 export const signTemplateQueries: SignQueryList = [
   templateList,
+  templateListStarters,
   templateGet,
   templateInspectJobData,
   docxMergePayload,

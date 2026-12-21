@@ -176,6 +176,20 @@ export {
   type SignVaultPlaybookFindingInput,
 } from './vault.ts';
 export {
+  VN_SME_STARTER_TEMPLATES,
+  getVnSmeStarterTemplate,
+  inspectVnSmeStarterBlanks,
+  listVnSmeStarterTemplates,
+  neutralizeStarterText,
+  renderVnSmeStarterPdf,
+  type RenderedVnSmeStarterPdf,
+  type VnSmeStarterBlankCheck,
+  type VnSmeStarterClause,
+  type VnSmeStarterDefinition,
+  type VnSmeStarterPreplacedField,
+  type VnSmeStarterRole,
+} from './starter-templates.ts';
+export {
   signTemplateCommands,
   signTemplateQueries,
   type SignTemplateInspectJobData,
