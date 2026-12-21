@@ -245,7 +245,10 @@ function safePreviewHref(raw: string | null | undefined): string | null {
   }
 }
 
-export function buildSandboxedStepPreviewHtml(step: Pick<StepDraft, 'subject' | 'preheader' | 'blocks' | 'locale'>): string {
+export function buildSandboxedStepPreviewHtml(
+  step: Pick<StepDraft, 'subject' | 'preheader' | 'blocks' | 'locale'>,
+  options?: { qcLabelEnabled?: boolean },
+): string {
   const parts: string[] = [];
   for (const b of step.blocks) {
     if (b.type === 'heading') {
@@ -273,7 +276,11 @@ export function buildSandboxedStepPreviewHtml(step: Pick<StepDraft, 'subject' | 
     step.locale === 'en'
       ? 'You received this email because you subscribed to this topic. Unsubscribe anytime.'
       : 'Bạn nhận được thư này vì đã đăng ký chủ đề tương ứng. Bạn có thể hủy đăng ký bất kỳ lúc nào.';
-  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:CanvasText;background:Canvas;"><div style="font-size:12px;color:GrayText;margin-bottom:8px;"><strong>[QC] ${escapeHtml(step.subject)}</strong>${step.preheader ? ` | ${escapeHtml(step.preheader)}` : ''}</div><hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:0 0 14px;" />${parts.join('')}<hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:18px 0 10px;" /><p style="margin:0;font-size:11px;color:GrayText;">${escapeHtml(footerNote)}</p></body></html>`;
+  const showQcPrefix = options?.qcLabelEnabled ?? true;
+  const trimmedSubject = step.subject.trim();
+  const displaySubject =
+    showQcPrefix && !/^\[qc\]\s*/i.test(trimmedSubject) ? `[QC] ${step.subject}` : step.subject;
+  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:CanvasText;background:Canvas;"><div style="font-size:12px;color:GrayText;margin-bottom:8px;"><strong>${escapeHtml(displaySubject)}</strong>${step.preheader ? ` | ${escapeHtml(step.preheader)}` : ''}</div><hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:0 0 14px;" />${parts.join('')}<hr style="border:0;border-top:1px solid currentColor;opacity:0.2;margin:18px 0 10px;" /><p style="margin:0;font-size:11px;color:GrayText;">${escapeHtml(footerNote)}</p></body></html>`;
 }
 
 function formatDelayLabel(delayHours: number, t: ReturnType<typeof useTranslations<'email.sequences'>>): string {
@@ -422,6 +429,7 @@ export function EmailSequencesPanel({
     setUtmError(null);
     setAiDrafted(false);
     setAiGoal('');
+    setAiLang(effectivePack === 'global' ? 'en' : 'vi');
     setSteps(defaultSequenceSteps(effectivePack));
     setActiveStepIdx(0);
     setSheetOpen(true);
@@ -473,7 +481,7 @@ export function EmailSequencesPanel({
         id: nextStepId(),
         stepOrder: nextOrder,
         delayHours: 72,
-        locale: steps[steps.length - 1]?.locale ?? 'vi',
+        locale: steps[steps.length - 1]?.locale ?? (effectivePack === 'global' ? 'en' : 'vi'),
         subject: t('newStepDefaultSubject', { step: String(nextOrder) }),
         preheader: '',
         blocks: [{ type: 'text', text: t('newStepDefaultBody') }],
@@ -1262,7 +1270,7 @@ export function EmailSequencesPanel({
                       <iframe
                         aria-label={t('previewHeading')}
                         sandbox=""
-                        srcDoc={buildSandboxedStepPreviewHtml(activeStep)}
+                        srcDoc={buildSandboxedStepPreviewHtml(activeStep, { qcLabelEnabled })}
                         className="h-52 w-full rounded-md border border-border bg-card"
                         data-testid="email-sequence-step-preview"
                       />

@@ -811,6 +811,7 @@ export const emailTemplatePreviewHtml = defineQuery({
           utm: utmParams,
           localizationPack: orgLocale.localizationPack,
           countryCode: orgLocale.countryCode,
+          legalAddress: orgLocale.address,
           publicUrl: resolvedPublicUrl,
         },
       );
@@ -862,6 +863,7 @@ export const emailTemplatePreviewHtml = defineQuery({
       {
         localizationPack: orgLocale.localizationPack,
         countryCode: orgLocale.countryCode,
+        legalAddress: orgLocale.address,
         publicUrl: resolvedPublicUrl,
       },
     );

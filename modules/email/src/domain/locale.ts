@@ -81,6 +81,27 @@ function isLudyBrandPublicUrl(raw: string): boolean {
   }
 }
 
+function adaptLudyBrandUrlForPack(raw: string, pack: LocalizationPack): string {
+  try {
+    const parsed = new URL(raw);
+    const h = parsed.hostname.toLowerCase();
+    if (pack === 'global') {
+      if (h === 'ludy.vn') {
+        parsed.hostname = 'ludy.so';
+      } else if (h.endsWith('.ludy.vn')) {
+        parsed.hostname = `${h.slice(0, -'.ludy.vn'.length)}.ludy.so`;
+      }
+    } else if (h === 'ludy.so') {
+      parsed.hostname = 'ludy.vn';
+    } else if (h.endsWith('.ludy.so')) {
+      parsed.hostname = `${h.slice(0, -'.ludy.so'.length)}.ludy.vn`;
+    }
+    return trimTrailingSlashes(parsed.toString());
+  } catch {
+    return defaultPublicUrlForPack(pack);
+  }
+}
+
 function isValidHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
@@ -96,7 +117,10 @@ export function resolveEmailDefaultPublicUrl(options?: {
   localizationPack?: LocalizationPack | null | undefined;
 }): string {
   const explicit = options?.explicitPublicUrl?.trim();
-  if (explicit && isValidHttpUrl(explicit)) {
+  if (explicit && isValidHttpUrl(explicit) && !isLocalPublicUrl(explicit)) {
+    if (options?.localizationPack && isLudyBrandPublicUrl(explicit)) {
+      return adaptLudyBrandUrlForPack(explicit, options.localizationPack);
+    }
     return trimTrailingSlashes(explicit);
   }
 

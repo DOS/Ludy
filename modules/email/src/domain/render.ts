@@ -8,6 +8,7 @@ export interface RenderEmailTemplateOptions {
   readonly substitute?: boolean | undefined;
   readonly localizationPack?: LocalizationPack | undefined;
   readonly countryCode?: string | null | undefined;
+  readonly legalAddress?: string | null | undefined;
   readonly publicUrl?: string | null | undefined;
 }
 
@@ -287,6 +288,7 @@ export function defaultMarketingFooterContext(
   options?: {
     localizationPack?: LocalizationPack | undefined;
     countryCode?: string | null | undefined;
+    legalAddress?: string | null | undefined;
     publicUrl?: string | null | undefined;
   },
 ): MarketingFooterContext {
@@ -296,7 +298,7 @@ export function defaultMarketingFooterContext(
   });
   return {
     legalName: orgName,
-    legalAddress: defaultLegalAddressForPack(options?.localizationPack, locale, options?.countryCode),
+    legalAddress: options?.legalAddress?.trim() || defaultLegalAddressForPack(options?.localizationPack, locale, options?.countryCode),
     topicReason:
       fields.topic_name && fields.topic_name.trim()
         ? locale === 'vi'
@@ -332,6 +334,7 @@ export function renderEmailTemplate(
           defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields, {
             localizationPack: options?.localizationPack,
             countryCode: options?.countryCode,
+            legalAddress: options?.legalAddress,
             publicUrl: options?.publicUrl,
           }))
       : undefined;

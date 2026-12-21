@@ -3856,6 +3856,7 @@ export const emailCampaignRenderContext = defineQuery({
           utm: utmParams,
           localizationPack: orgLocale.localizationPack,
           countryCode: orgLocale.countryCode,
+          legalAddress: orgLocale.address,
           publicUrl: resolvedPublicUrl,
         },
       );

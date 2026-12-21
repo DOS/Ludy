@@ -41,10 +41,28 @@ import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 const refreshTemplates = () => queryClient.invalidateQueries({ queryKey: orpc.email.templates.key() });
 
-const DEFAULT_NEW_BLOCKS: EmailBlock[] = [
+const DEFAULT_NEW_BLOCKS_VI: EmailBlock[] = [
   { type: 'heading', level: 2, text: 'Tiêu đề thông báo cho {{org_name}}' },
   { type: 'text', text: 'Nội dung thư gửi từ {{brand_name}}.' },
 ];
+
+const DEFAULT_NEW_BLOCKS_EN: EmailBlock[] = [
+  { type: 'heading', level: 2, text: 'Update from {{org_name}}' },
+  { type: 'text', text: 'Message sent via {{brand_name}}.' },
+];
+
+function defaultNewTemplateContent(locale: EmailTemplateLocale): { subject: string; blocks: EmailBlock[] } {
+  if (locale === 'en') {
+    return {
+      subject: 'Invitation to join {{org_name}} on {{brand_name}}',
+      blocks: DEFAULT_NEW_BLOCKS_EN.map((block) => ({ ...block })),
+    };
+  }
+  return {
+    subject: 'Lời mời tham gia {{org_name}} trên {{brand_name}}',
+    blocks: DEFAULT_NEW_BLOCKS_VI.map((block) => ({ ...block })),
+  };
+}
 
 type StarterCategoryFilter = 'all' | EmailStarterTemplateCategory;
 
@@ -274,16 +292,18 @@ export function EmailTemplatesPanel({
   };
 
   const startNewTemplate = () => {
+    const initialLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : appLocale;
+    const defaults = defaultNewTemplateContent(initialLocale);
     setEditingId(null);
     setKind('transactional');
     setTransactionalMode('slot');
     setSlot('kernel.member.invite');
     setApiSlug('');
-    setLocale(appLocale);
+    setLocale(initialLocale);
     setName('');
-    setSubject('Lời mời tham gia {{org_name}} trên {{brand_name}}');
+    setSubject(defaults.subject);
     setPreheader('');
-    setBlocks([...DEFAULT_NEW_BLOCKS]);
+    setBlocks(defaults.blocks);
     setSavedSnapshot(null);
     resetComposerPreview();
     setEditorOpen(true);

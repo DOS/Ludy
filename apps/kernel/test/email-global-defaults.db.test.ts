@@ -257,10 +257,11 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
       expect(JSON.stringify(s.blocks)).toContain('https://ludy.vn');
     }
 
-    // 2. Builtin preview HTML without explicit publicUrl uses USD + ludy.so for global and VND + ludy.vn for VN.
+    // 2. Builtin preview HTML uses USD + ludy.so for global and VND + ludy.vn for VN,
+    // including when the kernel passes its Ludy Cloud APP_URL (https://app.ludy.vn).
     const globalPreview = await api.query<{ subject: string; html: string; text: string }>(
       'email.template.preview_html',
-      { target: { source: 'builtin', slot: 'finance.invoice.due', locale: 'en' }, brandName: 'Ludy' },
+      { target: { source: 'builtin', slot: 'finance.payment_reminder', locale: 'en' }, brandName: 'Ludy' },
       { actor: asUser(ownerId), orgId: globalOrg.orgId },
     );
     expect(globalPreview.html).toContain('$1,250');
@@ -268,9 +269,21 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
     expect(globalPreview.html).not.toContain('https://ludy.vn');
     expect(globalPreview.html).not.toContain('VND');
 
+    const globalCloudPreview = await api.query<{ subject: string; html: string; text: string }>(
+      'email.template.preview_html',
+      {
+        target: { source: 'builtin', slot: 'finance.payment_reminder', locale: 'en' },
+        brandName: 'Ludy',
+        publicUrl: 'https://app.ludy.vn',
+      },
+      { actor: asUser(ownerId), orgId: globalOrg.orgId },
+    );
+    expect(globalCloudPreview.html).toContain('https://app.ludy.so/finance');
+    expect(globalCloudPreview.html).not.toContain('ludy.vn');
+
     const vnPreview = await api.query<{ subject: string; html: string; text: string }>(
       'email.template.preview_html',
-      { target: { source: 'builtin', slot: 'finance.invoice.due', locale: 'vi' }, brandName: 'Ludy' },
+      { target: { source: 'builtin', slot: 'finance.payment_reminder', locale: 'vi' }, brandName: 'Ludy' },
       { actor: asUser(ownerId), orgId: vnOrg.orgId },
     );
     expect(vnPreview.html).toContain('12.500.000 VND');
@@ -344,6 +357,21 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
     expect(globalRendered.html).toContain('Hủy đăng ký / Unsubscribe');
     expect(globalRendered.html).not.toContain('https://ludy.vn');
     expect(globalRendered.html).not.toContain('Vietnam');
+
+    // Ludy Cloud APP_URL (https://app.ludy.vn) passed by mail-queue adapts to https://app.ludy.so for global orgs.
+    const globalCloudRendered = await worker.query<CampaignRenderContextResult>(
+      'email.campaign.render_context',
+      {
+        campaignId: globalCampaign.id,
+        contactPointId: globalContact.id,
+        topicId: globalTopic.id,
+        publicUrl: 'https://app.ludy.vn',
+      },
+      { actor: SYSTEM, orgId: globalOrg.orgId },
+    );
+    expect(globalCloudRendered.sendable).toBe(true);
+    expect(globalCloudRendered.html).toContain('https://app.ludy.so');
+    expect(globalCloudRendered.html).not.toContain('ludy.vn');
 
     // VN campaign gets [QC] prefix and ludy.vn fallback when publicUrl is omitted.
     const vnTopic = await api.execute<EmailTopic>(
@@ -442,6 +470,21 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
     expect(seqRendered.html).toContain('https://ludy.so');
     expect(seqRendered.html).toContain('United States');
     expect(seqRendered.html).toContain('Hủy đăng ký / Unsubscribe');
+
+    const seqCloudRendered = await worker.query<CampaignRenderContextResult>(
+      'email.sequence.render_context',
+      {
+        sequenceId: activeSeq.id,
+        stepId: activeSeq.steps[0]!.id,
+        contactPointId: globalContact.id,
+        topicId: globalTopic.id,
+        publicUrl: 'https://app.ludy.vn',
+      },
+      { actor: SYSTEM, orgId: globalOrg.orgId },
+    );
+    expect(seqCloudRendered.sendable).toBe(true);
+    expect(seqCloudRendered.html).toContain('https://app.ludy.so');
+    expect(seqCloudRendered.html).not.toContain('ludy.vn');
 
     // 5. Self-hosted custom PUBLIC_URL overrides Ludy brand defaults cleanly.
     configureEmail({ publicUrl: 'https://mail.selfhost.example' });

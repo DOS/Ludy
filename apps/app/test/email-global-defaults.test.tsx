@@ -22,12 +22,14 @@ vi.mock('../src/lib/api.ts', () => ({
   isTrustedEmailPreviewUrl: () => false,
   orpc: {},
   queryClient: {},
+  takeOrgLeftNotice: () => null,
 }));
 
 const { EmailSafeBlockPreview, makeDefaultEmailBlock, resolvePreviewCopy } = await import(
   '../src/components/email-block-composer.tsx'
 );
 const { defaultCampaignBlocks } = await import('../src/components/email-campaigns-panel.tsx');
+const { buildSandboxedStepPreviewHtml } = await import('../src/components/email-sequences-panel.tsx');
 const { EmailUtmSection } = await import('../src/components/email-utm-section.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -149,5 +151,20 @@ describe('Email Global Mode UI defaults (#11195)', () => {
       />,
     );
     expect(htmlVnUtm).toContain('https://ludy.vn/promo?utm_source=ludy_email');
+  });
+
+  it('omits [QC] prefix in sequence step preview when qcLabelEnabled is false', () => {
+    const step = {
+      subject: 'Welcome to Acme',
+      preheader: 'Day 0',
+      locale: 'en' as const,
+      blocks: [{ type: 'text' as const, text: 'Hello {{recipient_name}}' }],
+    };
+    const globalHtml = buildSandboxedStepPreviewHtml(step, { qcLabelEnabled: false });
+    expect(globalHtml).toContain('<strong>Welcome to Acme</strong>');
+    expect(globalHtml).not.toContain('[QC]');
+
+    const vnHtml = buildSandboxedStepPreviewHtml(step, { qcLabelEnabled: true });
+    expect(vnHtml).toContain('<strong>[QC] Welcome to Acme</strong>');
   });
 });
