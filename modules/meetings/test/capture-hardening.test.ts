@@ -240,6 +240,10 @@ describe('meetings.capture.heartbeat', () => {
     expect(await codeOf(heartbeat(harness({ meeting: expired }, member()).ctx))).toBe('MEETING_NOT_FOUND');
     // The day before the retention date (Vietnam time) the meeting is still reachable.
     expect(await heartbeat(harness({ meeting: expired, beatOpen: true }, member(), new Date('2026-12-19T10:00:00Z')).ctx)).toEqual({ open: true });
+    // The recorder's end is still taken past retention, so the capture closes at once instead of lingering as lost.
+    const ending = harness({ meeting: expired, endedRows: 1 }, member());
+    expect(await heartbeat(ending.ctx, true)).toEqual({ open: false });
+    expect(ending.audits).toEqual([{ meetingId: MEETING_ID, ended: true }]);
   });
 
   it('keeps the recorder and token fences', async () => {

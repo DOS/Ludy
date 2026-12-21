@@ -110,7 +110,7 @@ function isMeetingTextExpired(textDay: string | null, now: Date): boolean {
  * Who may send a capture's heartbeat or take its event off: the recorder, through the token that created it when it is an extension one. The meeting row is read under a row lock, so an end or a detach is
  * ordered with the meeting's own writes, and a meeting whose text is past retention is answered as gone.
  */
-async function lockOwnCapturedMeeting(ctx: CommandContext, meetingId: string, recorderOnly: string): Promise<void> {
+async function lockOwnCapturedMeeting(ctx: CommandContext, meetingId: string, recorderOnly: string, endOnly = false): Promise<void> {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
@@ -119,7 +119,8 @@ async function lockOwnCapturedMeeting(ctx: CommandContext, meetingId: string, re
     .where('id', '=', meetingId)
     .forUpdate()
     .executeTakeFirst();
-  if (!meeting || isMeetingTextExpired(meeting.text_day, clockNow(ctx))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  // The recorder's last word (end) is still taken past retention: it only closes the capture, reads no text, and leaves no capture open for 90 seconds.
+  if (!meeting || (!endOnly && isMeetingTextExpired(meeting.text_day, clockNow(ctx)))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   if (meeting.recorder_user_id !== ctx.actor.userId) throw new DomainError('FORBIDDEN', 403, recorderOnly);
   // An extension token reaches only the meetings it created: any other is answered as one that does not exist.
   if (ctx.actor.extension && meeting.extension_token_id !== ctx.actor.extension.tokenId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
@@ -225,7 +226,7 @@ export const meetingCaptureHeartbeat = defineCommand({
   extension: { scope: 'meetings' },
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<CaptureHeartbeatDone> => {
-    await lockOwnCapturedMeeting(ctx, input.meetingId, 'Only the meeting recorder may send its heartbeat');
+    await lockOwnCapturedMeeting(ctx, input.meetingId, 'Only the meeting recorder may send its heartbeat', input.end === true);
     if (input.end === true) {
       const ended = await endCapture(ctx, input.meetingId, 'stopped');
       ctx.audit({ meetingId: input.meetingId, ended });
