@@ -1,8 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// URL ?tab= persistence and ?seg= deep-link precedence helpers for MeetingDetailPage (#9221).
+// URL ?tab= persistence and ?seg= deep-link precedence helpers for MeetingDetailPage (#9221, hardened in #10935).
 
 export const MEETING_DETAIL_TABS = ['summary', 'transcript', 'followup', 'settings'] as const;
 export type MeetingDetailTab = (typeof MEETING_DETAIL_TABS)[number];
+
+const UNSAFE_URL_CHARS_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu;
+
+function cleanQueryToken(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return value.replace(UNSAFE_URL_CHARS_RE, '').trim();
+}
+
+function sanitizePathname(raw: unknown): string {
+  if (typeof raw !== 'string') return '/';
+  const cleaned = raw.replace(UNSAFE_URL_CHARS_RE, '').trim();
+  if (cleaned === '') return '/';
+  const withoutQueryOrHash = (cleaned.split(/[?#]/, 1)[0] ?? '').trim();
+  if (withoutQueryOrHash === '') return '/';
+  // Collapse leading slashes/backslashes (e.g. //evil.com/x or /\evil.com/x) into a single leading slash so the
+  // resulting relative URL can never be interpreted as protocol-relative.
+  const strippedLeading = withoutQueryOrHash.replace(/^[/\\]+/, '');
+  return `/${strippedLeading}`;
+}
+
+function sanitizeHash(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const cleaned = raw.replace(UNSAFE_URL_CHARS_RE, '').trim();
+  if (cleaned === '' || cleaned === '#') return '';
+  return cleaned.startsWith('#') ? cleaned : `#${cleaned}`;
+}
 
 /** True when `value` is a valid tab key on the Meeting Detail screen. */
 export function isMeetingDetailTab(value: string | null | undefined): value is MeetingDetailTab {
@@ -11,13 +37,14 @@ export function isMeetingDetailTab(value: string | null | undefined): value is M
 
 /**
  * Resolves the active Meeting Detail tab from URL query params while preserving `?seg=` deep-link precedence:
- * explicit `?tab=` always wins; otherwise a present `?seg=` opens `'transcript'`; otherwise `'summary'`.
+ * explicit `?tab=` always wins; otherwise a present non-blank `?seg=` opens `'transcript'`; otherwise `'summary'`.
  */
 export function parseMeetingDetailTab(search: string | null | undefined, seg?: string | null): MeetingDetailTab {
-  const params = new URLSearchParams(search ?? '');
-  const explicitTab = params.get('tab');
+  const safeSearch = typeof search === 'string' ? search : '';
+  const params = new URLSearchParams(safeSearch);
+  const explicitTab = cleanQueryToken(params.get('tab'));
   if (isMeetingDetailTab(explicitTab)) return explicitTab;
-  if (params.get('seg') || seg) return 'transcript';
+  if (cleanQueryToken(params.get('seg')) !== '' || cleanQueryToken(seg) !== '') return 'transcript';
   return 'summary';
 }
 
@@ -26,28 +53,50 @@ export function buildMeetingDetailTabUrl(
   location: { pathname: string; search?: string | undefined; hash?: string | undefined },
   tab: MeetingDetailTab,
 ): string {
-  const params = new URLSearchParams(location.search ?? '');
-  const hasSeg = Boolean(params.get('seg'));
-  if (tab === 'summary' && !hasSeg) {
+  const safeLocation = location && typeof location === 'object' ? location : null;
+  const rawSearch: unknown = safeLocation ? safeLocation.search : '';
+  const safeSearch = typeof rawSearch === 'string' ? rawSearch : '';
+  const params = new URLSearchParams(safeSearch);
+  const safeTab: MeetingDetailTab = isMeetingDetailTab(tab) ? tab : 'summary';
+  const hasSeg = cleanQueryToken(params.get('seg')) !== '';
+  if (safeTab === 'summary' && !hasSeg) {
     params.delete('tab');
   } else {
-    params.set('tab', tab);
+    params.set('tab', safeTab);
   }
+  const pathname = sanitizePathname(safeLocation?.pathname);
   const query = params.toString();
-  const hash = location.hash ?? '';
-  return `${location.pathname}${query ? `?${query}` : ''}${hash}`;
+  const hash = sanitizeHash(safeLocation?.hash);
+  return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
 
 /** Syncs the active Meeting Detail tab into `window.location` via `history.replaceState` without adding history entries. */
 export function syncMeetingDetailTabUrl(tab: MeetingDetailTab): void {
-  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  if (typeof window === 'undefined') return;
   try {
-    const current = `${window.location.pathname}${window.location.search ?? ''}${window.location.hash ?? ''}`;
-    const next = buildMeetingDetailTabUrl(window.location, tab);
+    const loc = window.location;
+    const hist = window.history;
+    if (!loc || !hist) return;
+    const replaceState = hist.replaceState;
+    if (typeof replaceState !== 'function') return;
+    const rawPathname: unknown = loc.pathname;
+    const rawSearch: unknown = loc.search;
+    const rawHash: unknown = loc.hash;
+    const pathname = typeof rawPathname === 'string' ? rawPathname : '';
+    const search = typeof rawSearch === 'string' ? rawSearch : '';
+    const hash = typeof rawHash === 'string' ? rawHash : '';
+    const current = `${pathname}${search}${hash}`;
+    const next = buildMeetingDetailTabUrl({ pathname, search, hash }, tab);
     if (next !== current) {
-      window.history.replaceState(window.history.state ?? null, '', next);
+      let historyState: unknown = null;
+      try {
+        historyState = hist.state ?? null;
+      } catch {
+        historyState = null;
+      }
+      replaceState.call(hist, historyState, '', next);
     }
   } catch {
-    // Ignore history API restrictions in sandboxed environments.
+    // Ignore history or location API restrictions in sandboxed environments.
   }
 }

@@ -32,6 +32,7 @@ export type CashForecastNotIncluded = z.infer<typeof zCashForecastNotIncluded>;
 // derived_tax: an estimated tax outflow derived from the books (VAT payable or provisional CIT) on its statutory due date (#6773).
 // recurring_expense: an active recurring fixed-expense template occurrence projected within the horizon (#10610).
 // payroll_estimate: a monthly payroll and statutory insurance outflow derived from the latest posted payroll in ludy_finance (#10610).
+// project_inflow: an opt-in unbilled project milestone or projected retainer inflow read through the projects contract query (#10863).
 export const CASH_FORECAST_ITEM_KINDS = [
   'receipt',
   'payable',
@@ -42,6 +43,7 @@ export const CASH_FORECAST_ITEM_KINDS = [
   'derived_tax',
   'recurring_expense',
   'payroll_estimate',
+  'project_inflow',
 ] as const;
 export const zCashForecastItemKind = z.enum(CASH_FORECAST_ITEM_KINDS);
 export type CashForecastItemKind = z.infer<typeof zCashForecastItemKind>;
@@ -137,6 +139,51 @@ export const zCashForecastCashDipAlert = z.object({
 });
 export type CashForecastCashDipAlert = z.infer<typeof zCashForecastCashDipAlert>;
 
+export const CASH_FORECAST_PROJECT_INFLOW_CONFIDENCE_TIERS = ['high', 'medium', 'projected'] as const;
+export const zCashForecastProjectInflowConfidence = z.enum(CASH_FORECAST_PROJECT_INFLOW_CONFIDENCE_TIERS);
+export type CashForecastProjectInflowConfidence = z.infer<typeof zCashForecastProjectInflowConfidence>;
+
+export const CASH_FORECAST_PROJECT_INFLOW_SOURCE_KINDS = [
+  'accepted_unbilled',
+  'invoice_proposed',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'scheduled_milestone',
+  'projected_retainer',
+] as const;
+export const zCashForecastProjectInflowSourceKind = z.enum(CASH_FORECAST_PROJECT_INFLOW_SOURCE_KINDS);
+export type CashForecastProjectInflowSourceKind = z.infer<typeof zCashForecastProjectInflowSourceKind>;
+
+// PII-free project inflow item inside Finance Cash Forecast (#10863): carries zero project, milestone, or client names.
+export const zCashForecastProjectInflowItem = z.object({
+  expectedDate: zLocalDate,
+  amount: zMoney,
+  confidence: zCashForecastProjectInflowConfidence,
+  sourceKind: zCashForecastProjectInflowSourceKind,
+  periodKey: z.string().max(32).nullable(),
+});
+export type CashForecastProjectInflowItem = z.infer<typeof zCashForecastProjectInflowItem>;
+
+export const zCashForecastProjectInflowsSummary = z.object({
+  available: z.boolean(),
+  currency: z.string().min(3).max(8).optional(),
+  total30: zMoney,
+  total60: zMoney,
+  total90: zMoney,
+  byConfidence: z.object({
+    high: zMoney,
+    medium: zMoney,
+    projected: zMoney,
+  }),
+  itemCount: z.number().int().nonnegative(),
+  excludedAlreadyInvoicedCount: z.number().int().nonnegative(),
+  otherCurrenciesCount: z.number().int().nonnegative(),
+  orgScopedNote: z.literal(true),
+  truncated: z.boolean(),
+  items: z.array(zCashForecastProjectInflowItem),
+});
+export type CashForecastProjectInflowsSummary = z.infer<typeof zCashForecastProjectInflowsSummary>;
+
 // asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out. It lies between these days: past the year 9999 a date has no four-digit text and the forecast's own day series (addDays)
 // would answer odd dates, and no books reach so far (the same bounds as the dates of an entered item below).
 const CASH_FORECAST_AS_OF_FIRST_DAY = '2000-01-01';
@@ -146,6 +193,7 @@ export const zFinanceCashForecastInput = z.object({
   asOf: zForecastAsOf.optional(),
   legalEntityId: zId.optional(),
   includeTaxEstimates: z.boolean().optional(),
+  includeProjectInflows: z.boolean().optional(),
 });
 export type FinanceCashForecastInput = z.infer<typeof zFinanceCashForecastInput>;
 
@@ -181,6 +229,10 @@ export const zCashForecast = z.object({
   payrollEstimate: zCashForecastPayrollEstimate.optional(),
   // Deterministic 30-day cash-dip alert when projected cash falls short within 30 days (#10610); null when projected cash stays non-negative across days 0..30.
   cashDipAlert: zCashForecastCashDipAlert.nullable().optional(),
+  // Whether opt-in unbilled project milestone & retainer inflows were included (false by default, #10863).
+  includeProjectInflows: z.boolean().optional(),
+  // PII-free summary of unbilled project inflows read via projects.cash_forecast.upcoming_inflows when opted in (#10863).
+  projectInflows: zCashForecastProjectInflowsSummary.optional(),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
   truncated: z.boolean(),
 });

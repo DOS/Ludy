@@ -114,7 +114,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthClose.explain' ||
         // The year-end checklist reads the same entries (balances, depreciation, the closing entry, the lock).
         path === 'financeYearEnd.get' ||
-        path === 'financeYearEnd.explain'
+        path === 'financeYearEnd.explain' ||
+        // Circular 45 capitalization guard scans posted expense lines and reclassification entries (#10817).
+        path === 'fixedAssets.capitalizationGuard'
       )
         return true;
       if (path === 'journal.get') return inputId(query) === id;

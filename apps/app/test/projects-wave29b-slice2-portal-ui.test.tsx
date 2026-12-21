@@ -579,6 +579,10 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
             hideCrove: false,
           },
           wikiNotebookId: null,
+          showPaymentStrip: false,
+          paymentBankAccountId: null,
+          showRetainerStatement: false,
+          allowHandoverCsat: false,
           allowedEmails: null,
           allowClientFeedback: true,
           showDueDate: true,
@@ -751,7 +755,15 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
           projectVisibility: 'org',
           sourceType: 'projects.intake_form',
           sourceId: null,
+          sourceChannel: 'portal',
+          sourceMessageId: null,
+          sourceContactLabel: null,
           sourceLabel: 'Biểu mẫu khách hàng',
+          slaDueAt: null,
+          clientNotifiedAt: null,
+          clientNotifiedBy: null,
+          linkedTask: null,
+          readyToNotifyClient: false,
           status: 'pending',
           priority: 'high',
           title: 'Khách yêu cầu bổ sung trang báo giá',
@@ -777,7 +789,15 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
           projectVisibility: 'org',
           sourceType: 'manual',
           sourceId: null,
+          sourceChannel: 'manual',
+          sourceMessageId: null,
+          sourceContactLabel: null,
           sourceLabel: null,
+          slaDueAt: null,
+          clientNotifiedAt: null,
+          clientNotifiedBy: null,
+          linkedTask: null,
+          readyToNotifyClient: false,
           status: 'pending',
           priority: 'low',
           title: 'Mục nhập thủ công nội bộ',
@@ -813,12 +833,24 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
       ['orpc', 'projects', 'triage', 'list', { projectId: PROJECT_1, statuses: ['pending'], limit: 100 }],
       data,
     );
+    qc.setQueryData(
+      [
+        'orpc',
+        'projects',
+        'triage',
+        'list',
+        { projectId: PROJECT_1, statuses: ['pending'], sourceChannels: ['portal'], limit: 100 },
+      ],
+      {
+        ...data,
+        items: data.items.filter((item) => item.sourceChannel === 'portal'),
+      },
+    );
 
     const allHtml = renderWithIntl('vi', <ProjectTriagePanel orgSlug="demo-org" projectId={PROJECT_1} />, qc);
-    expect(allHtml).toContain('triage-source-filter-pills');
-    expect(allHtml).toContain('triage-source-filter-intake');
-    expect(allHtml).toContain('Biểu mẫu tiếp nhận');
-    expect(allHtml).toContain('triage-source-intake-count');
+    expect(allHtml).toContain('triage-channel-filter-chips');
+    expect(allHtml).toContain('triage-channel-filter-portal');
+    expect(allHtml).toContain('Cổng khách hàng');
     expect(allHtml).toContain(`triage-item-row-${TRIAGE_INTAKE}`);
     expect(allHtml).toContain(`triage-item-row-${TRIAGE_MANUAL}`);
 

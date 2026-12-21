@@ -10,15 +10,49 @@
 // - The audit row holds ids, the format, counts and the consent choice; never a line, a label or a title.
 import { CONSENT_NOTICE_VERSION } from './manifest.ts';
 import { TranscriptFileError, parseTranscriptFile, zMeetingTranscriptAttach, zMeetingTranscriptFileImport, type MeetingLanguage, type ParsedTranscriptFile, type TranscriptFileErrorCode } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { lockMeetingMedia, meetingImportState } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
+import { dayText, vnDay } from './retention.ts';
 import { TRANSCRIBE_FEATURE } from './transcribe-run.ts';
-import { ROLES, lockMeeting, openMeeting, replaceDraft } from './transcript.ts';
+import { ROLES, replaceDraft } from './transcript.ts';
 
 const UNTITLED: Record<MeetingLanguage, string> = { vi: 'Cuộc họp từ tệp chép lời', en: 'Meeting from a transcript file' };
 const DEFAULT_SPEAKER: Record<MeetingLanguage, string> = { vi: 'Người nói', en: 'Speaker' };
+
+export const TRANSCRIPT_DURATION_MAX_SECONDS = 86_400;
+export const MEETING_TITLE_MAX_CODE_POINTS = 200;
+
+const FIVE_MINUTES_MS = 5 * 60 * 1000;
+const TEN_YEARS_MS = 10 * 366 * 24 * 3600 * 1000;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const INLINE_BREAK_WS_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+// Strip Unicode control (\p{Cc}), format/bidi/zero-width (\p{Cf}), tag chars (U+E0000..U+E007F), and U+034F (CGJ, kept outside [...] for lint).
+const UNSAFE_TITLE_RE = /(?:[\p{Cc}\p{Cf}\u{e0000}-\u{e007f}]|\u034f)+/gu;
+const COMBINING_MARK_RE = /^\p{M}$/u;
+
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const attachRecorderOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới thêm được tệp chép lời cho nó');
+
+function isValidClockDate(value: Date): boolean {
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidClockDate(ctx.now) ? ctx.now : new Date();
+}
+
+/** Resolves a stored or supplied language code to a supported `MeetingLanguage`, falling back safely to `'vi'`. */
+export function resolveMeetingLanguage(raw: unknown): MeetingLanguage {
+  return raw === 'en' ? 'en' : 'vi';
+}
 
 // What the person reads for each way a file is refused: the code is TRANSCRIPT_FILE_INVALID for all of them, the reason (and the file's line, never its text) is in the details. The app parses the file with the same parser
 // before it sends it and words each reason itself; these are the server's own words for a caller that did not.
@@ -36,6 +70,130 @@ const REFUSAL: Record<TranscriptFileErrorCode, string> = {
   NO_CUES: 'Không tìm thấy dòng chép lời nào trong tệp',
 };
 
+/**
+ * Computes the bounded whole-second duration of parsed transcript segments without stack-unsafe spreads.
+ * Refuses non-finite or negative `endSeconds` (fail-closed as TRANSCRIPT_FILE_INVALID / TIMING), guards empty
+ * segment lists as 0, and clamps the rounded-up integer duration to `[0, 86_400]` before PostgreSQL `::int` casts.
+ */
+export function boundedTranscriptSeconds(segments: ReadonlyArray<{ endSeconds: number }>): number {
+  if (segments.length === 0) return 0;
+  let maxEnd = 0;
+  for (const segment of segments) {
+    const end = segment.endSeconds;
+    if (typeof end !== 'number' || !Number.isFinite(end) || end < 0) {
+      throw new DomainError('TRANSCRIPT_FILE_INVALID', 422, REFUSAL.TIMING, { reason: 'TIMING' });
+    }
+    if (end > maxEnd) maxEnd = end;
+  }
+  const rounded = Math.ceil(maxEnd);
+  if (!Number.isFinite(rounded) || rounded <= 0) return 0;
+  return rounded > TRANSCRIPT_DURATION_MAX_SECONDS ? TRANSCRIPT_DURATION_MAX_SECONDS : rounded;
+}
+
+/**
+ * Resolves and validates the meeting start instant for a transcript file import against `now`.
+ * When `rawStartedAt` is omitted, backdates by `seconds` from `now` so the meeting ends at `now` with its true duration.
+ * Fails closed with `TRANSCRIPT_FILE_DATE` (422) on Invalid Date (NaN), future (> now + 5m), or > 10 years in the past.
+ */
+export function resolveImportStartedAt(rawStartedAt: string | undefined, seconds: number, now: Date): Date {
+  const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? Math.min(TRANSCRIPT_DURATION_MAX_SECONDS, Math.ceil(seconds)) : 0;
+  const startedAt = rawStartedAt === undefined ? new Date(now.getTime() - safeSeconds * 1000) : new Date(rawStartedAt);
+  const startedMs = startedAt.getTime();
+  const nowMs = now.getTime();
+  if (!Number.isFinite(startedMs) || !Number.isFinite(nowMs) || startedMs > nowMs + FIVE_MINUTES_MS || startedMs < nowMs - TEN_YEARS_MS) {
+    throw new DomainError('TRANSCRIPT_FILE_DATE', 422, 'Ngày của cuộc họp không được ở tương lai hoặc quá 10 năm trước');
+  }
+  return startedAt;
+}
+
+/**
+ * Clips an already-normalized string to at most `maxCodePoints` valid Unicode code points without splitting
+ * surrogate pairs or detaching trailing combining marks (`\p{M}`) from their base character.
+ */
+export function clipTitleCodePoints(text: string, maxCodePoints = MEETING_TITLE_MAX_CODE_POINTS): string {
+  if (maxCodePoints <= 0 || text === '') return '';
+  const points = Array.from(text);
+  if (points.length <= maxCodePoints) return text;
+  let end = maxCodePoints;
+  const nextPoint = points[end];
+  if (nextPoint !== undefined && COMBINING_MARK_RE.test(nextPoint)) {
+    while (end > 0 && COMBINING_MARK_RE.test(points[end - 1] ?? '')) end -= 1;
+    if (end > 0) end -= 1;
+  }
+  return points.slice(0, end).join('').trimEnd();
+}
+
+/**
+ * Sanitizes an imported meeting title: strips lone UTF-16 surrogates, control/format/bidi/zero-width/tag chars,
+ * collapses whitespace, composes Vietnamese NFD to NFC, clips by valid Unicode code points (<= 200) without
+ * splitting surrogate pairs or combining marks, and falls back to `UNTITLED[language]` when empty.
+ */
+export function sanitizeTranscriptTitle(raw: string | undefined, language: MeetingLanguage): string {
+  const fallback = UNTITLED[language] ?? UNTITLED.vi;
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(INLINE_BREAK_WS_RE, ' ')
+    .replace(UNSAFE_TITLE_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  const clipped = clipTitleCodePoints(cleaned, MEETING_TITLE_MAX_CODE_POINTS);
+  return clipped === '' ? fallback : clipped;
+}
+
+function isMeetingTextExpired(textDay: string | null, today: string): boolean {
+  return textDay !== null && dayText(textDay) <= today;
+}
+
+async function readAttachMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  today: string,
+): Promise<{ id: string; recorder_user_id: string }> {
+  const meeting = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || isMeetingTextExpired(meeting.text_day, today)) throw notFound();
+  return { id: meeting.id, recorder_user_id: meeting.recorder_user_id };
+}
+
+// Acquires the meeting row FOR NO KEY UPDATE after lockMeetingMedia, re-verifying retention against `today`
+// and recorder ownership under the lock so concurrent deletes, retention updates, language changes, and
+// recorder transfers serialize without TOCTOU. When meeting_update RLS yields 0 rows, re-reads unlocked to
+// distinguish a non-recorder on a readable unexpired meeting (403 FORBIDDEN) from a missing/expired one (404).
+async function lockAttachMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  today: string,
+): Promise<{ id: string; recorder_user_id: string; language: MeetingLanguage }> {
+  const locked = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', 'language', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!locked) {
+    const readable = await readAttachMeeting(trx, orgId, meetingId, today);
+    if (readable.recorder_user_id !== userId) throw attachRecorderOnly();
+    throw notFound();
+  }
+  if (isMeetingTextExpired(locked.text_day, today)) throw notFound();
+  if (locked.recorder_user_id !== userId) throw attachRecorderOnly();
+  return {
+    id: locked.id,
+    recorder_user_id: locked.recorder_user_id,
+    language: resolveMeetingLanguage(locked.language),
+  };
+}
+
 // The parser's refusals, worded for the person: the code is TRANSCRIPT_FILE_INVALID for all of them, the reason and the file's line (never its text) in the details.
 function parseOrRefuse(format: Parameters<typeof parseTranscriptFile>[0], text: string, language: MeetingLanguage): ParsedTranscriptFile {
   try {
@@ -45,8 +203,6 @@ function parseOrRefuse(format: Parameters<typeof parseTranscriptFile>[0], text: 
     throw error;
   }
 }
-
-const TEN_YEARS_MS = 10 * 366 * 24 * 3600 * 1000;
 
 export const meetingImportTranscriptFile = defineCommand({
   name: 'meetings.import.transcript_file',
@@ -58,23 +214,22 @@ export const meetingImportTranscriptFile = defineCommand({
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới nhập được tệp chép lời');
     const userId = ctx.actor.userId;
-    const parsed = parseOrRefuse(input.format, input.text, input.language);
+    const now = clockNow(ctx);
+    const language = resolveMeetingLanguage(input.language);
+    const parsed = parseOrRefuse(input.format, input.text, language);
     // When the caller gives no start time (such as the new-meeting form), the call just finished now and began `seconds` ago so its length is kept without ending in the future.
-    const seconds = Math.ceil(Math.max(...parsed.segments.map((s) => s.endSeconds)));
-    const startedAt = input.startedAt === undefined ? new Date(ctx.now.getTime() - seconds * 1000) : new Date(input.startedAt);
-    if (startedAt.getTime() > ctx.now.getTime() + 5 * 60 * 1000 || startedAt.getTime() < ctx.now.getTime() - TEN_YEARS_MS) {
-      throw new DomainError('TRANSCRIPT_FILE_DATE', 422, 'Ngày của cuộc họp không được ở tương lai hoặc quá 10 năm trước');
-    }
-    const title = (input.title ?? UNTITLED[input.language]).slice(0, 200);
+    const seconds = boundedTranscriptSeconds(parsed.segments);
+    const startedAt = resolveImportStartedAt(input.startedAt, seconds, now);
+    const title = sanitizeTranscriptTitle(input.title, language);
     const consentNoticeVersion = input.consentNoticeVersion ?? CONSENT_NOTICE_VERSION;
     const meetingId = await createMeetingRow(ctx, {
       userId,
       title,
-      language: input.language,
+      language,
       visibility: input.visibility,
       startedAt,
       // The periods of keeping the text are counted from now, as for every import.
-      retentionFrom: ctx.now,
+      retentionFrom: now,
       lengthSeconds: null,
       keepVideo: false,
       liveNotes: false,
@@ -89,7 +244,7 @@ export const meetingImportTranscriptFile = defineCommand({
     await replaceDraft(ctx, meetingId, parsed.segments, { tainted: true, source: 'file' });
     await sql`
       UPDATE ludy_meetings.meeting
-      SET ended_at = GREATEST(started_at, LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz)), updated_at = ${ctx.now}::timestamptz
+      SET ended_at = GREATEST(started_at, LEAST(started_at + (${seconds}::int * interval '1 second'), ${now}::timestamptz)), updated_at = ${now}::timestamptz
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${meetingId}::uuid AND ended_at IS NULL AND started_at IS NOT NULL`.execute(ctx.trx);
     ctx.audit({
       meetingId,
@@ -122,15 +277,16 @@ export const meetingTranscriptAttachFile = defineCommand({
     // A person, as the import is: an agent or an MCP grant acting for one is refused.
     if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thêm được tệp chép lời');
     const userId = ctx.actor.userId;
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi cuộc họp mới thêm được tệp chép lời cho nó');
-    const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select('language').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirst();
-    if (!row) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    const parsed = parseOrRefuse(input.format, input.text, row.language as MeetingLanguage);
-    // The same lock as every writer of a meeting's media, taken before the checks below: a transcription start or a late upload that races with this either commits first and is seen here, or waits for it.
+    const now = clockNow(ctx);
+    const today = vnDay(now);
+    // Lightweight ctx.now-based pre-check so non-readers, non-recorders, and expired meetings fail closed before acquiring the advisory lock.
+    const preCheck = await readAttachMeeting(ctx.trx, ctx.orgId, input.meetingId, today);
+    if (preCheck.recorder_user_id !== userId) throw attachRecorderOnly();
+    // The same lock as every writer of a meeting's media, taken before the locked meeting read and checks below: a transcription start or a late upload that races with this either commits first and is seen here, or waits for it.
     await lockMeetingMedia(ctx, input.meetingId);
-    // The meeting row next (the order of a publish, a chapters save and the personal-data erasure); `replaceDraft` takes it again, which is the same lock.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // The meeting row next (the order of a publish, a chapters save and the personal-data erasure), re-verifying retention, ownership, and language under FOR NO KEY UPDATE; `replaceDraft` re-takes this same lock.
+    const locked = await lockAttachMeeting(ctx.trx, ctx.orgId, input.meetingId, userId, today);
+    const parsed = parseOrRefuse(input.format, input.text, locked.language);
     const lines = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).limit(1).executeTakeFirst();
     if (lines) throw new DomainError('TRANSCRIPT_EXISTS', 409, 'Cuộc họp này đã có bản chép lời; tệp không thay thế nó');
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: TRANSCRIBE_FEATURE, subjectId: input.meetingId });
@@ -152,7 +308,7 @@ export const meetingTranscriptAttachFile = defineCommand({
     // A capture still being heard from (the heartbeat is every 30 seconds, and the capture is over after 90 without one) is a recording in progress: its own text is not replaced by a file.
     const capturing = await sql<{ one: number }>`
       SELECT 1 AS one FROM ludy_meetings.capture_session
-       WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds'
+       WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND ended_at IS NULL AND last_seen_at >= ${now}::timestamptz - interval '90 seconds'
        LIMIT 1`.execute(ctx.trx);
     if (capturing.rows.length > 0) throw new DomainError('MEETING_IN_PROGRESS', 409, 'Cuộc họp này đang được ghi; hãy thêm tệp sau khi ghi xong');
     await replaceDraft(ctx, input.meetingId, parsed.segments, { tainted: true, source: 'file' });

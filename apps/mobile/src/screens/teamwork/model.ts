@@ -48,7 +48,7 @@ export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>
 export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
 export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
 
-export type TeamworkSubTab = 'my-work' | 'projects' | 'sop' | 'alerts' | 'quick-capture';
+export type TeamworkSubTab = 'my-work' | 'projects' | 'approvals' | 'sop' | 'alerts' | 'quick-capture';
 export type MyWorkSectionKey = CachedTodoDueGroup;
 
 export const MAX_PORTAL_ALERT_PROJECTS = 6;
@@ -182,6 +182,8 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.timeUnbilledStale': 'teamwork.alerts.today.timeUnbilledStale',
   'projects.changeOrdersPendingClient': 'teamwork.alerts.today.changeOrdersPendingClient',
   'projects.esignUnsignedOverdue': 'teamwork.alerts.today.esignUnsignedOverdue',
+  'projects.portalCsatRecoveryNeeded': 'teamwork.alerts.today.portalCsatRecoveryNeeded',
+  'projects.triageReadyToNotify': 'teamwork.alerts.today.triageReadyToNotify',
   'projects.more': 'teamwork.alerts.today.more',
 };
 

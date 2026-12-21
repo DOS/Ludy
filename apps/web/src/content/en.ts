@@ -271,10 +271,10 @@ export const en: Dictionary = {
       },
       {
         key: 'teamwork' as const, name: 'Ludy Teamwork', shortLabel: 'Teamwork', coworker: N.gm,
-        short: 'My work, team projects, shared notes and meeting briefs.',
+        short: 'Projects, client portal, SOP wiki, margins and meetings.',
         bullets: [
-          'Keep personal tasks, team projects, and shared notes in one calm space.',
-          `Capture meetings and let ${N.gm} turn discussions into clear action items.`
+          'Run projects, private tasks, client portals, SOP wikis, eSigned change orders and live margins.',
+          `Capture record-linked notes, A4 meeting minutes, mobile timers and ${N.gm} 30-second catch-ups.`
         ]
       },
       {

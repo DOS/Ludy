@@ -89,19 +89,19 @@ describe('OrgMenu', () => {
 });
 
 describe('switchOrg', () => {
-  it('closes the phone drawer, then opens the picked org\'s overview', () => {
+  it('closes the phone drawer, then opens the picked org\'s Vy home (#10889)', () => {
     const calls: string[] = [];
     const navigate = vi.fn((to: unknown) => {
       calls.push(`navigate ${JSON.stringify(to)}`);
     });
     switchOrg(navigate, () => calls.push('onNavigate'), 'hoa-sen');
-    expect(calls).toEqual(['onNavigate', `navigate ${JSON.stringify({ to: '/$slug/overview', params: { slug: 'hoa-sen' } })}`]);
+    expect(calls).toEqual(['onNavigate', `navigate ${JSON.stringify({ to: '/$slug/vy', params: { slug: 'hoa-sen' } })}`]);
   });
 
   it('navigates without a drawer to close', () => {
     const navigate = vi.fn();
     switchOrg(navigate, undefined, 'dos');
-    expect(navigate).toHaveBeenCalledWith({ to: '/$slug/overview', params: { slug: 'dos' } });
+    expect(navigate).toHaveBeenCalledWith({ to: '/$slug/vy', params: { slug: 'dos' } });
   });
 });
 

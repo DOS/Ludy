@@ -56,6 +56,7 @@ export interface ProjectCatchupSlotContext {
   projectId: string;
   projectName: string;
   isOfflineOrReadOnly: boolean;
+  canManage?: boolean | undefined;
 }
 
 export interface ProjectsPulseViewProps {
@@ -697,6 +698,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     projectId: selectedProjectId,
                     projectName: headerName,
                     isOfflineOrReadOnly,
+                    canManage: headerCanManage,
                   })
                 : null}
             </View>
@@ -707,6 +709,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                 projectId: selectedProjectId,
                 projectName: headerName,
                 isOfflineOrReadOnly,
+                canManage: headerCanManage,
               })
             : null}
         </View>

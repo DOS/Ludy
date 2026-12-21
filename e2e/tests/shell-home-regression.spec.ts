@@ -646,9 +646,9 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
       await gotoChecked(memberPage, inviteLink, memberCsp, 'member onboarding');
       await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
-      await expect(memberPage.getByTestId('home-customize-btn')).toBeEnabled();
-      await expect(memberPage.getByTestId('overview-modular-blocks')).toBeVisible();
+      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/vy$`));
+      await expect(memberPage.getByTestId('vy-workspace-page')).toBeVisible();
+      await expect(memberPage.getByTestId('vy-today-brief-card')).toBeVisible();
       await memberPage.waitForLoadState('networkidle');
 
       // Attach listener after invite acceptance settles so InvitePage's invalidated invites.peek (409 INVITE_USED)

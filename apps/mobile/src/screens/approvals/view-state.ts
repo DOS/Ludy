@@ -257,6 +257,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
     en: '{count} project eSign envelope(s) have been awaiting signature for over 3 days',
   },
+  'projects.portalCsatRecoveryNeeded': {
+    vi: '{count} đánh giá hài lòng trên cổng khách hàng dưới 4 sao cần xử lý khắc phục',
+    en: '{count} client portal CSAT rating(s) at 3 stars or below need recovery follow-up',
+  },
+  'projects.triageReadyToNotify': {
+    vi: '{count} yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
+    en: '{count} client conversation request(s) finished work and are ready to report back to the client',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

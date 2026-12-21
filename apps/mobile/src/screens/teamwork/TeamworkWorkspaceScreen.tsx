@@ -5,16 +5,18 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, Text, View } from 'react-native';
 import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
 import type { CapturedReceiptAsset } from '../../platform/media.ts';
 import {
   clientFor,
   session,
+  stepUp,
   t,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
   teamworkSopCache,
@@ -29,7 +31,7 @@ import {
   Title,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { createIdempotencyKey, formatDateShort, type Locale } from '../approvals/format.ts';
+import { createIdempotencyKey, formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import type {
   CachedMyWorkSnapshot,
@@ -58,6 +60,29 @@ import {
   type TeamworkSubTab,
 } from './model.ts';
 import { MyWorkMobileView, type TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import { ManagerApprovalsView } from './ManagerApprovalsView.tsx';
+import type {
+  CachedAutomationProposal,
+  CachedManagerApprovalExpense,
+  CachedManagerApprovalsSnapshot,
+} from './manager-approvals-cache.ts';
+import {
+  approveAutomationProposalOnServer,
+  approveExpenseFinanceVoucherOnServer,
+  canAccessManagerApprovals,
+  countManagerApprovalItems,
+  createManagerApprovalActionLock,
+  decideTimesheetsOnServer,
+  loadManagerApprovalsFromServer,
+  patchExpenseInSnapshot,
+  proposeExpenseFinanceVoucherOnServer,
+  rejectAutomationProposalOnServer,
+  rejectExpenseFinanceVoucherOnServer,
+  removeAutomationFromSnapshot,
+  removeExpenseFromSnapshot,
+  removeTimesheetsFromSnapshot,
+  resetExpenseRejectedProposalOnServer,
+} from './manager-approvals-model.ts';
 import { ProjectsAlertsView } from './ProjectsAlertsView.tsx';
 import {
   ProjectsPulseView,
@@ -157,6 +182,13 @@ import {
 } from './sop-model.ts';
 import { VyCatchupCard } from './VyCatchupCard.tsx';
 import { VyDailyBriefCard } from './VyDailyBriefCard.tsx';
+import { VyEodWrapupCard } from './VyEodWrapupCard.tsx';
+import { ShareLinkSheet, type ShareLinkSheetTarget } from './ShareLinkSheet.tsx';
+import {
+  applyTaskDueUpdatedToMyWorkSnapshot,
+  extractTimesheetEodSummary,
+} from './eod-wrapup-model.ts';
+import { canShareOrgDoc, canSharePortalLink } from './share-links-model.ts';
 
 export interface TeamworkWorkspaceScreenProps {
   serverUrl: string;
@@ -225,6 +257,18 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [projectsSnapshot, setProjectsSnapshot] = useState<CachedTeamworkProjectsSnapshot | null>(
     null,
   );
+  const [managerApprovalsSnapshot, setManagerApprovalsSnapshot] =
+    useState<CachedManagerApprovalsSnapshot | null>(null);
+  const managerApprovalsSnapshotRef = useRef<CachedManagerApprovalsSnapshot | null>(null);
+  managerApprovalsSnapshotRef.current = managerApprovalsSnapshot;
+  const [managerApprovalsBusyKeys, setManagerApprovalsBusyKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [managerApprovalsFeedback, setManagerApprovalsFeedback] =
+    useState<TeamworkFeedbackBanner | null>(null);
+  const [managerApprovalsNeedsMfa, setManagerApprovalsNeedsMfa] = useState(false);
+  const managerApprovalLockRef = useRef(createManagerApprovalActionLock());
+  const managerApprovalMutationSeqRef = useRef(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [sopSnapshot, setSopSnapshot] = useState<CachedTeamworkSopSnapshot | null>(null);
   const [selectedSopNoteId, setSelectedSopNoteId] = useState<string | null>(null);
@@ -257,6 +301,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
+  const [shareSheetTarget, setShareSheetTarget] = useState<ShareLinkSheetTarget | null>(null);
   const [activeTimer, setActiveTimer] = useState<PersistedActiveTimer | null>(null);
   const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
   const [queuedTaskPhotos, setQueuedTaskPhotos] = useState<QueuedTaskPhotoItem[]>([]);
@@ -361,8 +406,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setCachedSnapshot(null);
     setCachedAlerts(null);
     setProjectsSnapshot(null);
+    setManagerApprovalsSnapshot(null);
     setSopSnapshot(null);
     if (tenantChanged) {
+      setManagerApprovalsBusyKeys(new Set());
+      setManagerApprovalsFeedback(null);
+      setManagerApprovalsNeedsMfa(false);
+      managerApprovalLockRef.current = createManagerApprovalActionLock();
+      managerApprovalMutationSeqRef.current += 1;
       setSelectedProjectId(null);
       setSelectedSopNoteId(null);
       acknowledgingSopSeqRef.current += 1;
@@ -383,6 +434,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
+      setShareSheetTarget(null);
       setTimerConflict(null);
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
@@ -432,6 +484,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         let loadedSnapshot: CachedMyWorkSnapshot | null = null;
         let loadedAlerts: CachedProjectAlertsSnapshot | null = null;
         let loadedProjects: CachedTeamworkProjectsSnapshot | null = null;
+        let loadedManagerApprovals: CachedManagerApprovalsSnapshot | null = null;
         let loadedSop: CachedTeamworkSopSnapshot | null = null;
         if (resolvedOrg) {
           loadedSnapshot = await teamworkCache.load({
@@ -449,6 +502,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             orgId: resolvedOrg,
             userId,
           });
+          if (canAccessManagerApprovals({ role, projects: loadedProjects?.projects })) {
+            loadedManagerApprovals = await teamworkManagerApprovalsCache.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              userId,
+            });
+          }
           loadedSop = await teamworkSopCache.load({
             serverUrl,
             orgId: resolvedOrg,
@@ -463,9 +523,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             orgSlug,
             userId,
           );
+          if (canAccessManagerApprovals({ role, projects: loadedProjects?.projects })) {
+            loadedManagerApprovals = await teamworkManagerApprovalsCache.loadByVerifiedSlug(
+              serverUrl,
+              orgSlug,
+              userId,
+            );
+          }
           loadedSop = await teamworkSopCache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
           if (!resolvedOrg && loadedProjects?.orgId) {
             resolvedOrg = loadedProjects.orgId;
+          }
+          if (!resolvedOrg && loadedManagerApprovals?.orgId) {
+            resolvedOrg = loadedManagerApprovals.orgId;
           }
           if (!resolvedOrg && loadedSop?.orgId) {
             resolvedOrg = loadedSop.orgId;
@@ -502,6 +572,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setCachedSnapshot(loadedSnapshot);
         setCachedAlerts(loadedAlerts);
         setProjectsSnapshot(loadedProjects);
+        setManagerApprovalsSnapshot(loadedManagerApprovals);
         setSopSnapshot((prev) => {
           if (!loadedSop) return prev;
           if (!prev) return loadedSop;
@@ -535,7 +606,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [allowed, serverUrl, orgId, orgSlug, userId]);
+  }, [allowed, serverUrl, orgId, orgSlug, userId, role]);
 
   // Apply deep links (/my-work, /projects, /notes).
   useEffect(() => {
@@ -543,6 +614,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const resolved = resolveTeamworkDeepLink(initialTeamworkRoute, orgSlug);
     if (resolved) {
       setTimeLogOpen(false);
+      setShareSheetTarget(null);
       setSubTab(resolved.subTab);
       if (resolved.subTab === 'projects') {
         setSelectedProjectId(resolved.projectId);
@@ -580,6 +652,43 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     () => ['teamwork', 'projectsPulse', serverUrl, orgId ?? '', orgSlug, userId ?? '', role] as const,
     [serverUrl, orgId, orgSlug, userId, role],
   );
+
+  const managerApprovalsQueryKey = useMemo(
+    () =>
+      ['teamwork', 'managerApprovals', serverUrl, orgId ?? '', orgSlug, userId ?? '', role] as const,
+    [serverUrl, orgId, orgSlug, userId, role],
+  );
+
+  const canSeeManagerApprovals = useMemo(
+    () => canAccessManagerApprovals({ role, projects: projectsSnapshot?.projects }),
+    [role, projectsSnapshot?.projects],
+  );
+
+  useEffect(() => {
+    if (canSeeManagerApprovals) return;
+    if (subTab === 'approvals') {
+      setSubTab('my-work');
+    }
+    if (managerApprovalsSnapshotRef.current !== null) {
+      setManagerApprovalsSnapshot(null);
+    }
+    if (!hydratingLocal && effectiveOrgId && userId && (!canUseTeamwork(role) || projectsSnapshot !== null)) {
+      void teamworkManagerApprovalsCache.clearScope({
+        serverUrl,
+        orgId: effectiveOrgId,
+        userId,
+      });
+    }
+  }, [
+    canSeeManagerApprovals,
+    subTab,
+    hydratingLocal,
+    effectiveOrgId,
+    userId,
+    role,
+    projectsSnapshot,
+    serverUrl,
+  ]);
 
   const projectBoardQueryKey = useMemo(
     () =>
@@ -769,7 +878,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const projectsListQuery = useQuery({
     queryKey: projectsListQueryKey,
     enabled: Boolean(
-      allowed && !isReadOnly && orgId && userId && (subTab === 'projects' || timeLogOpen),
+      allowed &&
+        !isReadOnly &&
+        orgId &&
+        userId &&
+        (subTab === 'projects' || timeLogOpen || !isOrgManagerRole(role)),
     ),
     retry: false,
     queryFn: async () => {
@@ -885,6 +998,66 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
+  const managerApprovalsQuery = useQuery({
+    queryKey: managerApprovalsQueryKey,
+    enabled: Boolean(
+      allowed &&
+        canSeeManagerApprovals &&
+        !isReadOnly &&
+        orgId &&
+        userId &&
+        subTab === 'approvals',
+    ),
+    retry: false,
+    queryFn: async () => {
+      if (!orgId || !userId || !canSeeManagerApprovals) {
+        return { ok: false as const, kind: 'forbidden' as const, code: 'FORBIDDEN', message: null };
+      }
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      const seqAtStart = managerApprovalMutationSeqRef.current;
+      const outcome = await loadManagerApprovalsFromServer({
+        client,
+        role,
+        serverUrl,
+        orgId,
+        orgSlug,
+        userId,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!outcome.ok) {
+        if (
+          outcome.kind === 'auth' ||
+          outcome.kind === 'forbidden' ||
+          outcome.kind === 'module-disabled'
+        ) {
+          void teamworkManagerApprovalsCache.clearScope({ serverUrl, orgId, userId });
+          if (isScopeStillActive()) {
+            setManagerApprovalsSnapshot(null);
+          }
+        }
+        if (outcome.kind === 'mfa' && isScopeStillActive()) {
+          setManagerApprovalsNeedsMfa(true);
+        }
+        return outcome;
+      }
+      if (isScopeStillActive() && managerApprovalMutationSeqRef.current === seqAtStart) {
+        setManagerApprovalsNeedsMfa(false);
+        setManagerApprovalsSnapshot(outcome.value);
+        if (!outcome.partial) {
+          const { v: _version, ...withoutVersion } = outcome.value;
+          try {
+            await teamworkManagerApprovalsCache.save(withoutVersion, {
+              expectedEpoch: startEpoch,
+            });
+          } catch {
+            // Cache persistence is best-effort and must never hide fresh manager approvals.
+          }
+        }
+      }
+      return outcome;
+    },
+  });
+
   const weeklyTimesheetQuery = useQuery({
     queryKey: weeklyTimesheetQueryKey,
     enabled: Boolean(allowed && !isReadOnly && orgId && userId),
@@ -989,6 +1162,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               reviewDueOn: fresh.reviewDueOn,
               reviewOverdue: fresh.reviewOverdue,
               pinned: fresh.pinned,
+              notebookId: fresh.notebookId !== undefined ? fresh.notebookId : (doc.notebookId ?? null),
+              mine: fresh.mine !== undefined ? fresh.mine : doc.mine,
             };
           }),
           projectCatchups: prev?.projectCatchups ?? [],
@@ -1234,7 +1409,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         localTimer.serverEntryId === serverTimer.serverEntryId &&
         localTimer.projectId === serverTimer.projectId &&
         localTimer.taskId === serverTimer.taskId &&
-        localTimer.startedAt === serverTimer.startedAt;
+        localTimer.startedAt === serverTimer.startedAt &&
+        localTimer.billable === serverTimer.billable &&
+        localTimer.note === serverTimer.note;
       if (alreadyMatches) return;
       const nextTimer: PersistedActiveTimer = {
         origin: 'server',
@@ -1583,6 +1760,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
         }
       }
+      if (subTab === 'approvals' && canSeeManagerApprovals) {
+        void qc.invalidateQueries({ queryKey: managerApprovalsQueryKey });
+      }
       if (subTab === 'sop') {
         void qc.invalidateQueries({ queryKey: sopListQueryKey });
         if (selectedSopNoteId) {
@@ -1616,6 +1796,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     activeTimerProbePrefix,
     projectsListQueryKey,
     projectBoardQueryKey,
+    managerApprovalsQueryKey,
+    canSeeManagerApprovals,
     sopListQueryKey,
     sopDocQueryKey,
     subTab,
@@ -1652,6 +1834,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           });
         }
       }
+      setManagerApprovalsNeedsMfa(false);
       await Promise.all([
         myWorkQuery.refetch(),
         alertsQuery.refetch(),
@@ -1665,6 +1848,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                 preserveFeedback: hadTaskDetailMfa,
               }),
             ]
+          : []),
+        ...(subTab === 'approvals' && canSeeManagerApprovals
+          ? [managerApprovalsQuery.refetch()]
           : []),
         ...(subTab === 'sop' ? [sopListQuery.refetch()] : []),
         ...(subTab === 'sop' && selectedSopNoteId ? [sopDocQuery.refetch()] : []),
@@ -1731,6 +1917,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           : t('teamwork.feedback.completed', { title: todo.title }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setCompletingTodoId(null);
     }
@@ -1865,6 +2052,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setReschedulingTodoId(null);
     }
@@ -2238,6 +2426,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleOpenTimeLog = useCallback(
     (target?: TimeLogTarget) => {
+      setShareSheetTarget(null);
       setTimeLogTarget(target ?? null);
       setTimeFeedback(null);
       setTimerConflict(null);
@@ -2820,8 +3009,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleDiscardQueuedTimeOp(opId: string) {
-    if (!queueScope) return;
+    if (!queueScope || syncingTimeQueue) return;
     const discardedOp = queuedTimeOpsRef.current.find((op) => op.id === opId);
+    if (!discardedOp || discardedOp.status === 'syncing') return;
     const startEpoch = teamworkTimeQueue.epoch();
     const nextState = await teamworkTimeQueue.removeOp(queueScope, opId, {
       expectedEpoch: startEpoch,
@@ -2830,7 +3020,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!isScopeStillActive()) return;
     setActiveTimer(nextState.activeTimer);
     setQueuedTimeOps(nextState.items);
-    if (discardedOp?.kind === 'stop-timer' && !isReadOnly) {
+    const wasRemoved = !nextState.items.some((op) => op.id === opId);
+    if (wasRemoved && discardedOp.kind === 'stop-timer' && !isReadOnly) {
       void weeklyTimesheetQuery.refetch();
       void activeTimerProbeQuery.refetch();
     }
@@ -3030,6 +3221,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!weeklyOutcome || !weeklyOutcome.ok) return null;
     return summarizeWeeklyTimesheetPulse(weeklyOutcome.value, todayIso, locale);
   }, [weeklyOutcome, todayIso, locale]);
+  const eodTimesheetSummary = useMemo(
+    () => extractTimesheetEodSummary(weeklyOutcome?.ok ? weeklyOutcome.value : null, todayIso),
+    [weeklyOutcome, todayIso],
+  );
   const timeLogProjects = useMemo<TimeLogProjectOption[]>(() => {
     const projectMap = new Map<
       string,
@@ -3111,6 +3306,691 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   );
   const projectsOfflineOrReadOnly = isReadOnly || projectsServerOffline;
   const isOrgManager = isOrgManagerRole(role);
+  const managerApprovalsOutcome = managerApprovalsQuery.data;
+  const managerApprovalsOfflineOrReadOnly = Boolean(
+    isReadOnly ||
+      (managerApprovalsOutcome &&
+        !managerApprovalsOutcome.ok &&
+        managerApprovalsOutcome.kind === 'offline'),
+  );
+  const managerApprovalCounts = useMemo(
+    () => countManagerApprovalItems(managerApprovalsSnapshot),
+    [managerApprovalsSnapshot],
+  );
+
+  const persistManagerApprovalsSnapshot = useCallback(
+    async (next: CachedManagerApprovalsSnapshot | null, expectedEpoch: number) => {
+      if (!next) return;
+      const { v: _version, ...withoutVersion } = next;
+      try {
+        await teamworkManagerApprovalsCache.save(withoutVersion, { expectedEpoch });
+      } catch {
+        // Best-effort encrypted cache sync.
+      }
+    },
+    [],
+  );
+
+  const setManagerBusyKey = useCallback((key: string, busy: boolean) => {
+    setManagerApprovalsBusyKeys((prev) => {
+      const next = new Set(prev);
+      if (busy) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleApproveTimesheets = useCallback(
+    async (entryIds: readonly string[], actionKey: string) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await decideTimesheetsOnServer({
+          client,
+          crypto: deviceCrypto,
+          entryIds,
+          decision: 'approve',
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.timesheet.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeTimesheetsFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          outcome.value.entryIds,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.timesheet.approvedFeedback', {
+            count: String(outcome.value.updatedCount),
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleRejectTimesheets = useCallback(
+    async (entryIds: readonly string[], note: string, actionKey: string): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await decideTimesheetsOnServer({
+          client,
+          crypto: deviceCrypto,
+          entryIds,
+          decision: 'reject_to_draft',
+          note,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.timesheet.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeTimesheetsFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          outcome.value.entryIds,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.timesheet.rejectedFeedback', {
+            count: String(outcome.value.updatedCount),
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleProposeExpenseVoucher = useCallback(
+    async (expense: CachedManagerApprovalExpense, options?: { exchangeRate?: string }) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `exp:${expense.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await proposeExpenseFinanceVoucherOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: expense.projectId,
+          expenseId: expense.id,
+          ...(options?.exchangeRate ? { exchangeRate: options.exchangeRate } : {}),
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.expense.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+          voucherHandoffStatus: 'proposed',
+          financeVoucherProposalId: outcome.value.proposalId,
+          effectiveVoucherStatus: 'pending',
+          proposalStatus: 'pending',
+          canResetProposal: false,
+        });
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.expense.proposedFeedback', { title: expense.title }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleResetExpenseProposal = useCallback(
+    async (expense: CachedManagerApprovalExpense) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `exp:${expense.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await resetExpenseRejectedProposalOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: expense.projectId,
+          expenseId: expense.id,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.expense.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+          voucherHandoffStatus: 'none',
+          financeVoucherProposalId: null,
+          effectiveVoucherStatus: 'none',
+          proposalStatus: null,
+          proposalDecisionNote: null,
+          canResetProposal: false,
+          pendingInboxProposal: null,
+        });
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.expense.resetFeedback', { title: expense.title }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleApproveExpenseVoucher = useCallback(
+    async (expense: CachedManagerApprovalExpense) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const pending = expense.pendingInboxProposal;
+      if (!pending) return;
+      if (expense.currency !== 'VND' && !pending.total) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+            revision: String(pending.revision),
+          }),
+        });
+        return;
+      }
+      const actionKey = `exp:${expense.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const originalAmountFormatted = formatMoney(expense.amount, expense.currency, locale);
+        const vndAmountFormatted = pending.total ? formatMoney(pending.total, 'VND', locale) : null;
+        const prompt =
+          expense.currency !== 'VND' && vndAmountFormatted
+            ? t('teamwork.managerApprovals.expense.approveVoucherPromptFx', {
+                revision: String(pending.revision),
+                title: expense.title,
+                vndAmount: vndAmountFormatted,
+                originalAmount: originalAmountFormatted,
+              })
+            : t('teamwork.managerApprovals.expense.approveVoucherPrompt', {
+                revision: String(pending.revision),
+                title: expense.title,
+                amount: vndAmountFormatted ?? originalAmountFormatted,
+              });
+        const outcome = await approveExpenseFinanceVoucherOnServer({
+          client,
+          stepUp,
+          crypto: deviceCrypto,
+          proposalId: pending.id,
+          revision: pending.revision,
+          prompt,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (
+            outcome.reason === 'biometric' ||
+            outcome.reason === 'server-mfa-cancelled'
+          ) {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.expense.stepUpCancelled'),
+            });
+          } else if (outcome.reason === 'server-mfa-account-mismatch') {
+            setManagerApprovalsFeedback({
+              tone: 'danger',
+              text: t('stepUp.accountMismatch'),
+            });
+          } else if (outcome.reason === 'server-mfa-failed') {
+            setManagerApprovalsFeedback({
+              tone: 'danger',
+              text: t('stepUp.mfaFailed'),
+            });
+          } else if (outcome.reason === 'offline') {
+            setManagerApprovalsFeedback({
+              tone: 'warn',
+              text: t('teamwork.managerApprovals.offlineWriteHint'),
+            });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: 'danger',
+              text: t('teamwork.managerApprovals.expense.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeExpenseFromSnapshot(managerApprovalsSnapshotRef.current, expense.id);
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.expense.voucherApprovedFeedback', {
+            title: expense.title,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      locale,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleRejectExpenseVoucher = useCallback(
+    async (expense: CachedManagerApprovalExpense, reason?: string): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const pending = expense.pendingInboxProposal;
+      if (!pending) return false;
+      const actionKey = `exp:${expense.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await rejectExpenseFinanceVoucherOnServer({
+          client,
+          proposalId: pending.id,
+          reason,
+          isOffline: managerApprovalsOfflineOrReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.reason === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.reason === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.expense.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
+          effectiveVoucherStatus: 'rejected',
+          proposalStatus: 'rejected',
+          proposalDecisionNote: reason ?? null,
+          canResetProposal: true,
+          pendingInboxProposal: null,
+        });
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.expense.voucherRejectedFeedback', {
+            title: expense.title,
+          }),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleApproveAutomation = useCallback(
+    async (proposal: CachedAutomationProposal, decisionNote?: string) => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return;
+      }
+      const actionKey = `auto:${proposal.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await approveAutomationProposalOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: proposal.projectId,
+          proposalId: proposal.id,
+          decisionNote,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.automation.actionFailed'),
+            });
+          }
+          return;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeAutomationFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          proposal.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.automation.approvedFeedback'),
+        });
+        void managerApprovalsQuery.refetch();
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
+
+  const handleRejectAutomation = useCallback(
+    async (proposal: CachedAutomationProposal, decisionNote?: string): Promise<boolean> => {
+      if (isReadOnly || managerApprovalsOfflineOrReadOnly || !orgId || !userId) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.offlineWriteHint'),
+        });
+        return false;
+      }
+      const actionKey = `auto:${proposal.id}`;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
+      setManagerBusyKey(actionKey, true);
+      setManagerApprovalsFeedback(null);
+      const startEpoch = teamworkManagerApprovalsCache.epoch();
+      try {
+        const outcome = await rejectAutomationProposalOnServer({
+          client,
+          crypto: deviceCrypto,
+          projectId: proposal.projectId,
+          proposalId: proposal.id,
+          decisionNote,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return false;
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            setManagerApprovalsNeedsMfa(true);
+            setManagerApprovalsFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else {
+            setManagerApprovalsFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.managerApprovals.offlineWriteHint')
+                  : t('teamwork.managerApprovals.automation.actionFailed'),
+            });
+          }
+          return false;
+        }
+        managerApprovalMutationSeqRef.current += 1;
+        setManagerApprovalsNeedsMfa(false);
+        const nextSnap = removeAutomationFromSnapshot(
+          managerApprovalsSnapshotRef.current,
+          proposal.id,
+        );
+        setManagerApprovalsSnapshot(nextSnap);
+        void persistManagerApprovalsSnapshot(nextSnap, startEpoch);
+        setManagerApprovalsFeedback({
+          tone: 'info',
+          text: t('teamwork.managerApprovals.automation.rejectedFeedback'),
+        });
+        void managerApprovalsQuery.refetch();
+        return true;
+      } finally {
+        lock.release(actionKey);
+        if (isScopeStillActive()) {
+          setManagerBusyKey(actionKey, false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      managerApprovalsOfflineOrReadOnly,
+      orgId,
+      userId,
+      setManagerBusyKey,
+      client,
+      isScopeStillActive,
+      persistManagerApprovalsSnapshot,
+      managerApprovalsQuery,
+    ],
+  );
   const selectedProjectBoard = useMemo(() => {
     if (!selectedProjectId) return null;
     const cached = projectsSnapshot?.boards.find((b) => b.projectId === selectedProjectId);
@@ -3950,6 +4830,118 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const resolvedHeaderActionSlot = useCallback(
+    (context: ProjectCatchupSlotContext) => {
+      if (renderHeaderActionSlot) {
+        return renderHeaderActionSlot(context);
+      }
+      if (!allowed || !context.projectName) return null;
+      if (!canSharePortalLink({ canManage: context.canManage, role })) return null;
+      return (
+        <SecondaryButton
+          label={t('teamwork.share.portalTrigger')}
+          accessibilityLabel={t('teamwork.share.portalTriggerA11y', {
+            name: context.projectName,
+          })}
+          onPress={() => {
+            setTimeLogOpen(false);
+            setShareSheetTarget({
+              mode: 'portal',
+              projectId: context.projectId,
+              projectName: context.projectName,
+              canManage: Boolean(context.canManage),
+            });
+          }}
+        />
+      );
+    },
+    [renderHeaderActionSlot, allowed, role],
+  );
+
+  const handleEodItemRolledOver = useCallback(
+    (event: { kind: 'todo' | 'task'; id: string; dueOn: string; dueIso: string | null }) => {
+      const startEpoch = teamworkCache.epoch();
+      const prevSnap = cachedSnapshotRef.current;
+      if (prevSnap) {
+        const nextSnap =
+          event.kind === 'todo'
+            ? applyTodoRescheduledToSnapshot(prevSnap, event.id, event.dueOn, todayIso)
+            : event.dueIso
+              ? applyTaskDueUpdatedToMyWorkSnapshot(
+                  prevSnap,
+                  event.id,
+                  event.dueIso,
+                  event.dueOn,
+                  todayIso,
+                )
+              : null;
+        if (nextSnap) {
+          setCachedSnapshot(nextSnap);
+          const { v: _version, ...withoutVersion } = nextSnap;
+          void teamworkCache
+            .save(withoutVersion, { expectedEpoch: startEpoch })
+            .catch(() => undefined);
+        }
+      }
+      if (!isReadOnly) {
+        void myWorkQuery.refetch();
+        if (event.kind === 'task' && selectedProjectId) {
+          void projectBoardQuery.refetch();
+        }
+      }
+    },
+    [todayIso, isReadOnly, myWorkQuery, selectedProjectId, projectBoardQuery],
+  );
+
+  const handleEodTimesheetSubmitted = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+  }, [qc, weeklyTimesheetQueryKey]);
+
+  const resolvedEodWrapupSlot = useMemo(() => {
+    if (!allowed) return null;
+    return (
+      <VyEodWrapupCard
+        serverUrl={serverUrl}
+        orgId={effectiveOrgId}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        timeZone={timeZone}
+        todayIso={todayIso}
+        isActiveTab={isActiveTab && subTab === 'my-work'}
+        isOfflineOrReadOnly={isOfflineOrReadOnly}
+        notesModuleDisabled={myWorkNotesModuleDisabled}
+        myWorkSnapshot={cachedSnapshot}
+        timesheetSummary={eodTimesheetSummary}
+        pendingTimeCount={queuedTimeOps.length}
+        isTimerRunning={activeTimer !== null || eodTimesheetSummary.hasRunningTimer}
+        onItemRolledOver={handleEodItemRolledOver}
+        onTimesheetSubmitted={handleEodTimesheetSubmitted}
+      />
+    );
+  }, [
+    allowed,
+    serverUrl,
+    effectiveOrgId,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    timeZone,
+    todayIso,
+    isActiveTab,
+    subTab,
+    isOfflineOrReadOnly,
+    myWorkNotesModuleDisabled,
+    cachedSnapshot,
+    eodTimesheetSummary,
+    queuedTimeOps.length,
+    activeTimer,
+    handleEodItemRolledOver,
+    handleEodTimesheetSubmitted,
+  ]);
+
   const grouped = useMemo(
     () =>
       groupMyWorkItems({
@@ -4011,6 +5003,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
                   onPress={() => {
                     setTimeLogOpen(false);
+                    setShareSheetTarget(null);
                     setCaptureDefaultKind('todo');
                     setSubTab('quick-capture');
                   }}
@@ -4025,21 +5018,41 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.myWork')}
-              selected={!timeLogOpen && subTab === 'my-work'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'my-work'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('my-work');
               }}
             />
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.projects')}
-              selected={!timeLogOpen && subTab === 'projects'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'projects'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('projects');
               }}
             />
+            {canSeeManagerApprovals ? (
+              <ChoiceChip
+                accessibilityRole="tab"
+                label={
+                  managerApprovalCounts.total > 0
+                    ? t('teamwork.tabs.approvalsBadge', {
+                        count: String(managerApprovalCounts.total),
+                      })
+                    : t('teamwork.tabs.approvals')
+                }
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'approvals'}
+                onPress={() => {
+                  setTimeLogOpen(false);
+                  setShareSheetTarget(null);
+                  setSubTab('approvals');
+                }}
+              />
+            ) : null}
             {!notesModuleDisabled ? (
               <ChoiceChip
                 accessibilityRole="tab"
@@ -4048,9 +5061,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                     ? t('teamwork.tabs.sopBadge', { count: String(unackedSopCount) })
                     : t('teamwork.tabs.sop')
                 }
-                selected={!timeLogOpen && subTab === 'sop'}
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'sop'}
                 onPress={() => {
                   setTimeLogOpen(false);
+                  setShareSheetTarget(null);
                   setSubTab('sop');
                 }}
               />
@@ -4062,9 +5076,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.tabs.alertsBadge', { count: String(alertCount) })
                   : t('teamwork.tabs.alerts')
               }
-              selected={!timeLogOpen && subTab === 'alerts'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'alerts'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('alerts');
               }}
             />
@@ -4076,9 +5091,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                     ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
                     : t('teamwork.tabs.quickCapture')
                 }
-                selected={!timeLogOpen && subTab === 'quick-capture'}
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'quick-capture'}
                 onPress={() => {
                   setTimeLogOpen(false);
+                  setShareSheetTarget(null);
                   setSubTab('quick-capture');
                 }}
               />
@@ -4087,7 +5103,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         ) : null}
       </View>
 
-      {!orgAccessBlocked && activeTimer && !timeLogOpen ? (
+      {!orgAccessBlocked && activeTimer && !timeLogOpen && !shareSheetTarget ? (
         <RunningTimerBanner
           activeTimer={activeTimer}
           stopping={stoppingTimer}
@@ -4103,7 +5119,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         />
       ) : null}
 
-      {!orgAccessBlocked && timeLogOpen ? (
+      {!orgAccessBlocked && shareSheetTarget ? (
+        <ShareLinkSheet
+          serverUrl={serverUrl}
+          orgId={effectiveOrgId}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isOfflineOrReadOnly={isOfflineOrReadOnly}
+          target={shareSheetTarget}
+          onClose={() => setShareSheetTarget(null)}
+        />
+      ) : !orgAccessBlocked && timeLogOpen ? (
         <QuickTimeLogSheet
           locale={locale}
           todayIso={todayIso}
@@ -4139,7 +5167,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       (orgAccessBlocked ||
         subTab === 'my-work' ||
         (subTab === 'quick-capture' && notesModuleDisabled)) ? (
-        <View style={[styles.scrollContent, { flex: 1 }]}>
+        <ScrollView
+          style={styles.scrollContainer}
+          contentContainerStyle={styles.scrollContent}
+        >
           <Banner tone="danger">
             <Body tone="danger">
               {blockingError.kind === 'mfa'
@@ -4171,7 +5202,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               ) : null}
             </View>
           </Banner>
-        </View>
+          {blockingError.kind === 'module-disabled' && subTab === 'my-work'
+            ? resolvedEodWrapupSlot
+            : null}
+        </ScrollView>
       ) : subTab === 'projects' ? (
         !isReadOnly &&
         ((projectsOutcome && !projectsOutcome.ok && projectsOutcome.kind === 'module-disabled') ||
@@ -4350,7 +5384,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             feedback={projectsFeedback}
             dailyBriefSlot={resolvedDailyBriefSlot}
             renderProjectCatchupSlot={resolvedProjectCatchupSlot}
-            renderHeaderActionSlot={renderHeaderActionSlot}
+            renderHeaderActionSlot={resolvedHeaderActionSlot}
             pendingPhotoCountByTaskId={pendingPhotoCountByTaskId}
             onRefresh={() => {
               if (!isReadOnly) {
@@ -4392,6 +5426,134 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             }
             onExpandTaskComments={(taskId) => void handleExpandTaskComments(taskId)}
             onSubmitTaskComment={handleSubmitTaskComment}
+          />
+        )
+      ) : subTab === 'approvals' && canSeeManagerApprovals ? (
+        !isReadOnly &&
+        managerApprovalsOutcome &&
+        !managerApprovalsOutcome.ok &&
+        managerApprovalsOutcome.kind === 'module-disabled' ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="info">
+              <Body>{t('teamwork.managerApprovals.moduleOff')}</Body>
+              <View style={styles.actionsRow}>
+                {onOpenApprovals ? (
+                  <PrimaryButton
+                    label={t('teamwork.managerApprovals.openFullApprovals')}
+                    accessibilityLabel={t('teamwork.managerApprovals.openFullApprovalsA11y')}
+                    onPress={onOpenApprovals}
+                  />
+                ) : null}
+                <SecondaryButton
+                  label={t('teamwork.alerts.backToMyWork')}
+                  onPress={() => setSubTab('my-work')}
+                />
+              </View>
+            </Banner>
+          </View>
+        ) : !isReadOnly &&
+          managerApprovalsOutcome &&
+          !managerApprovalsOutcome.ok &&
+          managerApprovalsOutcome.kind !== 'offline' &&
+          (managerApprovalsOutcome.kind === 'mfa' ||
+            managerApprovalsOutcome.kind === 'auth' ||
+            managerApprovalsOutcome.kind === 'forbidden' ||
+            !managerApprovalsSnapshot) ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="danger">
+              <Body tone="danger">
+                {managerApprovalsOutcome.kind === 'mfa'
+                  ? t('teamwork.error.mfa')
+                  : managerApprovalsOutcome.kind === 'forbidden'
+                    ? t('teamwork.error.forbidden')
+                    : managerApprovalsOutcome.kind === 'auth'
+                      ? t('teamwork.error.auth')
+                      : t('teamwork.managerApprovals.errorGeneric')}
+              </Body>
+              {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+              <View style={styles.actionsRow}>
+                {managerApprovalsOutcome.kind === 'mfa' ? (
+                  <PrimaryButton
+                    label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                    busy={verifyingMfa}
+                    onPress={() => void handleVerifyMfa()}
+                  />
+                ) : (
+                  <PrimaryButton
+                    label={t('teamwork.refresh')}
+                    onPress={() => void managerApprovalsQuery.refetch()}
+                  />
+                )}
+                {canSwitchOrg ? (
+                  <SecondaryButton label={t('account.switchOrg')} onPress={onSwitchOrg} />
+                ) : null}
+              </View>
+            </Banner>
+          </View>
+        ) : (hydratingLocal || (!isReadOnly && managerApprovalsQuery.isPending)) &&
+          !managerApprovalsSnapshot ? (
+          <View style={[styles.scrollContent, { alignItems: 'center', paddingTop: 32 }]}>
+            <ActivityIndicator accessibilityLabel={t('teamwork.managerApprovals.loading')} />
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.managerApprovals.loading')}
+            </Text>
+          </View>
+        ) : managerApprovalsOfflineOrReadOnly && !managerApprovalsSnapshot ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="warn">
+              <Body tone="warning">{t('teamwork.managerApprovals.offlineNoCache')}</Body>
+              <View style={styles.actionsRow}>
+                {onOpenApprovals ? (
+                  <PrimaryButton
+                    label={t('teamwork.managerApprovals.openFullApprovals')}
+                    accessibilityLabel={t('teamwork.managerApprovals.openFullApprovalsA11y')}
+                    onPress={onOpenApprovals}
+                  />
+                ) : null}
+                {!isReadOnly ? (
+                  <SecondaryButton
+                    label={t('teamwork.refresh')}
+                    onPress={() => void managerApprovalsQuery.refetch()}
+                  />
+                ) : null}
+              </View>
+            </Banner>
+          </View>
+        ) : (
+          <ManagerApprovalsView
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}`}
+            locale={locale}
+            snapshot={managerApprovalsSnapshot}
+            refreshing={managerApprovalsQuery.isRefetching}
+            isOfflineOrReadOnly={managerApprovalsOfflineOrReadOnly}
+            busyKeys={managerApprovalsBusyKeys}
+            feedback={managerApprovalsFeedback}
+            needsMfa={managerApprovalsNeedsMfa}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onRefresh={() => {
+              if (!isReadOnly) {
+                void managerApprovalsQuery.refetch();
+              }
+            }}
+            onOpenApprovals={onOpenApprovals}
+            onApproveTimesheets={(entryIds, actionKey) =>
+              void handleApproveTimesheets(entryIds, actionKey)
+            }
+            onRejectTimesheets={(entryIds, note, actionKey) =>
+              handleRejectTimesheets(entryIds, note, actionKey)
+            }
+            onProposeExpenseVoucher={(expense, options) =>
+              void handleProposeExpenseVoucher(expense, options)
+            }
+            onResetExpenseProposal={(expense) => void handleResetExpenseProposal(expense)}
+            onApproveExpenseVoucher={(expense) => void handleApproveExpenseVoucher(expense)}
+            onRejectExpenseVoucher={(expense, reason) =>
+              handleRejectExpenseVoucher(expense, reason)
+            }
+            onApproveAutomation={(proposal, note) => void handleApproveAutomation(proposal, note)}
+            onRejectAutomation={(proposal, note) => handleRejectAutomation(proposal, note)}
           />
         )
       ) : subTab === 'sop' ? (
@@ -4512,6 +5674,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             refreshing={selectedSopNoteId ? sopDocQuery.isRefetching : sopListQuery.isRefetching}
             isOfflineOrReadOnly={sopOfflineOrReadOnly}
             feedback={sopFeedback}
+            headerActionSlot={
+              selectedSopDoc && canShareOrgDoc({ doc: selectedSopDoc, role }) ? (
+                <SecondaryButton
+                  label={t('teamwork.share.docTrigger')}
+                  accessibilityLabel={t('teamwork.share.docTriggerA11y', {
+                    title: selectedSopDoc.title,
+                  })}
+                  onPress={() => {
+                    setTimeLogOpen(false);
+                    setShareSheetTarget({
+                      mode: 'doc',
+                      doc: selectedSopDoc,
+                    });
+                  }}
+                />
+              ) : null
+            }
             catchupSlot={
               selectedSopDoc ? (
                 <VyCatchupCard
@@ -4729,6 +5908,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           acknowledgingSopKey={acknowledgingSopKey}
           feedback={myWorkFeedback}
           dailyBriefSlot={resolvedDailyBriefSlot}
+          eodWrapupSlot={resolvedEodWrapupSlot}
           onRefresh={() => {
             setTodayIso(todayIsoInTimeZone(timeZone));
             if (!isReadOnly) {
@@ -4745,6 +5925,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
           onOpenQuickCapture={() => {
             setTimeLogOpen(false);
+            setShareSheetTarget(null);
             setCaptureDefaultKind('todo');
             setSubTab('quick-capture');
           }}

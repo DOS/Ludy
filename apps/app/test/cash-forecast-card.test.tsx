@@ -9,7 +9,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { EXPENSE_BUDGET_CATEGORIES, type CashForecast, type CashForecastExplanation } from '@ludy/kernel-contract';
+import { EXPENSE_BUDGET_CATEGORIES, type CashForecast, type CashForecastExplanation, type ProjectCashForecastUpcomingInflowsResult } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -58,6 +58,7 @@ vi.mock('../src/lib/api.ts', () => {
 const { CashForecastView, EXPLAIN_TRANSIENT_RETRY_MS, cashForecastExplainFingerprint, cashForecastExplainRetryMs } = await import(
   '../src/components/cash-forecast-card.tsx'
 );
+const { ProjectCashInflowsPanelView } = await import('../src/components/projects/project-cash-inflows-panel.tsx');
 const { cashLine } = await import('../src/components/cash-forecast-line.tsx');
 const { hintMatches } = await import('../src/lib/stream.ts');
 
@@ -583,5 +584,222 @@ describe('CashForecastView', () => {
     const srcPath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/cash-forecast-card.tsx');
     const src = readFileSync(srcPath, 'utf8');
     expect(src).not.toMatch(/Hỏi Ly|Ask Ly/i);
+  });
+
+  it('renders Wave 35D Slice 2 opt-in project inflows toggle, confidence breakdown, excluded counter, org-scoped note, and Projects Cash View with VI/EN parity (#10863)', () => {
+    expect(Object.keys(viMessages.financeCashForecast.projectInflows).sort()).toEqual(
+      Object.keys(en.financeCashForecast.projectInflows).sort(),
+    );
+    expect(Object.keys(viMessages.financeCashForecast.projectInflows.confidence).sort()).toEqual(
+      Object.keys(en.financeCashForecast.projectInflows.confidence).sort(),
+    );
+    expect(Object.keys(viMessages.projectCashInflows).sort()).toEqual(Object.keys(en.projectCashInflows).sort());
+    expect(Object.keys(viMessages.projectCashInflows.confidence).sort()).toEqual(
+      Object.keys(en.projectCashInflows.confidence).sort(),
+    );
+    expect(Object.keys(viMessages.projectCashInflows.sourceKind).sort()).toEqual(
+      Object.keys(en.projectCashInflows.sourceKind).sort(),
+    );
+
+    // Default card without Projects enabled hides the opt-in project inflows section completely.
+    expect(card(FORECAST)).not.toContain('cash-forecast-project-inflows');
+
+    const withProjectInflows: CashForecast = {
+      ...FORECAST,
+      includeProjectInflows: true,
+      projectInflows: {
+        available: true,
+        total30: '12000000',
+        total60: '27000000',
+        total90: '47000000',
+        byConfidence: { high: '12000000', medium: '15000000', projected: '20000000' },
+        itemCount: 3,
+        excludedAlreadyInvoicedCount: 2,
+        otherCurrenciesCount: 1,
+        orgScopedNote: true,
+        truncated: false,
+        items: [
+          { expectedDate: '2026-12-15', amount: '12000000', confidence: 'high', sourceKind: 'accepted_unbilled', periodKey: null },
+        ],
+      },
+    };
+    const htmlVi = card(withProjectInflows, null, 'vi');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-toggle"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-breakdown"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-excluded"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-other-currencies"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-org-scope"');
+    expect(htmlVi).toMatch(/47[.,]000[.,]000/);
+
+    // USD book currency formats project inflows in USD (not default VND).
+    const usdHtml = card(
+      {
+        ...FORECAST,
+        includeProjectInflows: true,
+        projectInflows: {
+          available: true,
+          currency: 'USD',
+          total30: '1500.5',
+          total60: '1500.5',
+          total90: '1500.5',
+          byConfidence: { high: '1500.5', medium: '0', projected: '0' },
+          itemCount: 1,
+          excludedAlreadyInvoicedCount: 0,
+          otherCurrenciesCount: 0,
+          orgScopedNote: true,
+          truncated: false,
+          items: [
+            { expectedDate: '2026-12-15', amount: '1500.5', confidence: 'high', sourceKind: 'accepted_unbilled', periodKey: null },
+          ],
+        },
+      },
+      null,
+      'en',
+    );
+    expect(usdHtml).toContain('$1,500.50');
+
+    const unavailableHtml = card(
+      {
+        ...FORECAST,
+        includeProjectInflows: true,
+        projectInflows: {
+          available: false,
+          total30: '0',
+          total60: '0',
+          total90: '0',
+          byConfidence: { high: '0', medium: '0', projected: '0' },
+          itemCount: 0,
+          excludedAlreadyInvoicedCount: 0,
+          otherCurrenciesCount: 0,
+          orgScopedNote: true,
+          truncated: false,
+          items: [],
+        },
+      },
+      null,
+      'en',
+    );
+    expect(unavailableHtml).toContain('data-testid="cash-forecast-project-inflows-unavailable"');
+
+    // Projects Cash Inflows panel SSR test
+    const panelData: ProjectCashForecastUpcomingInflowsResult = {
+      asOf: '2026-12-10',
+      horizonDays: 90,
+      currency: null,
+      canManageAny: true,
+      buckets: [
+        {
+          currency: 'VND',
+          d30: { total: '10000000', high: '10000000', medium: '0', projected: '0', itemCount: 1 },
+          d60: { total: '30000000', high: '10000000', medium: '0', projected: '20000000', itemCount: 2 },
+          d90: { total: '30000000', high: '10000000', medium: '0', projected: '20000000', itemCount: 2 },
+        },
+      ],
+      items: [
+        {
+          id: '0195a1b2-c3d4-7000-8000-000000000201',
+          expectedDate: '2026-12-20',
+          amount: '10000000',
+          currency: 'VND',
+          confidence: 'high',
+          sourceKind: 'accepted_unbilled',
+          periodKey: null,
+          projectId: '0195a1b2-c3d4-7000-8000-000000000101',
+          milestoneId: '0195a1b2-c3d4-7000-8000-000000000201',
+          projectName: 'Website Redesign',
+          milestoneName: 'Phase 1 Signoff',
+          clientName: 'Acme Corp',
+        },
+      ],
+      excludedAlreadyInvoicedCount: 2,
+      excludedAlreadyInvoicedAmount: '25000000',
+      excludedAlreadyInvoicedByCurrency: [{ currency: 'VND', count: 2, amount: '25000000' }],
+      otherCurrenciesCount: 0,
+      truncated: false,
+    };
+    const qc = new QueryClient();
+    const panelHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={panelData}
+            horizonDays={90}
+            currency=""
+            financeAppEnabled={true}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-panel"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-excluded"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-finance-link"');
+    expect(panelHtml).toContain('/acme/accounting');
+    expect(panelHtml).toContain('Website Redesign');
+    expect(panelHtml).toContain('Phase 1 Signoff');
+    expect(panelHtml).toContain('min-h-11');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d30"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d60"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d90"');
+
+    // Selecting horizonDays: 30 hides 60-day and 90-day bucket cards so truncated sums are never mislabeled.
+    const panel30Html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, horizonDays: 30 }}
+            horizonDays={30}
+            currency=""
+            financeAppEnabled={false}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(panel30Html).toContain('data-testid="project-cash-inflows-bucket-VND-d30"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-bucket-VND-d60"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-bucket-VND-d90"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-finance-link"');
+
+    // Redacted notice for non-managers vs empty state for managers with 0 items.
+    const redactedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, canManageAny: false, buckets: [], items: [], excludedAlreadyInvoicedCount: 0 }}
+            horizonDays={90}
+            currency=""
+            financeAppEnabled={true}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(redactedHtml).toContain('data-testid="project-cash-inflows-redacted"');
+
+    const managerEmptyHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, canManageAny: true, buckets: [], items: [], excludedAlreadyInvoicedCount: 0 }}
+            horizonDays={90}
+            currency=""
+            financeAppEnabled={true}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(managerEmptyHtml).not.toContain('data-testid="project-cash-inflows-redacted"');
+    expect(managerEmptyHtml).toContain(en.projectCashInflows.emptyTitle);
   });
 });

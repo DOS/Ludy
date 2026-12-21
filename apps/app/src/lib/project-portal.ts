@@ -2,11 +2,14 @@
 // Client-side fetch and helper utilities for Projects Client Portals (#5893 Slice 1, #5894 Slice 2, #6305, ADR-0062).
 // Tokens travel strictly in POST JSON bodies with signed session header support (for split-origin app.ludy.vn -> api.ludy.vn) and Referrer-Policy: no-referrer.
 import type { CSSProperties } from 'react';
+import { Decimal, money } from '@ludy/l10n-vn';
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
   PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
   PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX,
+  PROJECT_PORTAL_CSAT_AUTHOR_MAX,
+  PROJECT_PORTAL_CSAT_NOTE_MAX,
   PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
   PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN,
   PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX,
@@ -37,6 +40,8 @@ import {
   zProjectPortalBrandLogo,
   zProjectPortalChangeOrderDecideInput,
   zProjectPortalChangeOrderDecideResult,
+  zProjectPortalCsatSubmitInput,
+  zProjectPortalCsatSubmitResult,
   zProjectPortalDocumentRequestUploadResult,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
@@ -50,9 +55,11 @@ import {
   type ProjectIntakeCustomQuestionType,
   type ProjectIntakePublicSubmitInput,
   type ProjectIntakePublicView,
+  type ProjectPortalCsatTargetKind,
   type ProjectPortalFeedbackSubmitInput,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicChangeOrder,
+  type ProjectPortalPublicCsatRating,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
@@ -1437,4 +1444,171 @@ export async function decidePortalChangeOrder(
     return { kind: 'validationError', message: 'Invalid change order decision response' };
   }
   return { kind: 'ok', changeOrder: parsed.data.changeOrder };
+}
+
+/**
+ * Returns a safe https:// URL string for external payment links on the public portal,
+ * rejecting http:, javascript:, data:, relative, or malformed URLs.
+ */
+export function safePortalHttpsUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts a decimal-string money amount into a canonical clipboard transfer amount
+ * without JS floating-point math. VND returns an integer string (e.g. '15000000');
+ * non-VND returns a 2-decimal string (e.g. '125.50').
+ */
+export function canonicalPortalCopyAmount(rawAmount: string, currency: string): string {
+  try {
+    const dec = money(rawAmount);
+    if (!dec.isFinite() || dec.lessThanOrEqualTo(0)) return '0';
+    if (currency.trim().toUpperCase() === 'VND') {
+      return dec.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+    }
+    return dec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+  } catch {
+    return '0';
+  }
+}
+
+export type ProjectPortalCsatSubmitActionResult =
+  | { kind: 'ok'; rating: ProjectPortalPublicCsatRating }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'disabled' }
+  | { kind: 'alreadySubmitted'; code?: string; message: string }
+  | { kind: 'limitReached'; code?: string; message: string }
+  | { kind: 'rateLimited' }
+  | { kind: 'validationError'; code?: string; message: string };
+
+/**
+ * Submits a client handover/milestone/project CSAT rating on the public Client Portal.
+ * Security contract (Wave 35A S1/S2):
+ * - POST /api/projects/portal/csat
+ * - Portal token travels ONLY in x-portal-token header (never in URL query or JSON body).
+ * - Optional OTP session travels in x-ludy-portal-session header.
+ * - allowTestimonialUse is forced false whenever rating <= 3.
+ * - Referrer-Policy: no-referrer.
+ */
+export async function submitProjectPortalCsat(
+  input: {
+    token: string;
+    targetKind: ProjectPortalCsatTargetKind;
+    targetId: string;
+    rating: number;
+    authorName: string;
+    note?: string | null | undefined;
+    allowTestimonialUse?: boolean | undefined;
+    sessionToken?: string | null | undefined;
+  },
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalCsatSubmitActionResult> {
+  const token = input.token.trim();
+  const targetId = input.targetId.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !PORTAL_DOC_REQUEST_UUID_RE.test(targetId)) {
+    return { kind: 'invalidLink' };
+  }
+
+  if (!Number.isInteger(input.rating) || input.rating < 1 || input.rating > 5) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid CSAT rating' };
+  }
+
+  const trimmedAuthor = input.authorName.trim();
+  if (!trimmedAuthor || trimmedAuthor.length > PROJECT_PORTAL_CSAT_AUTHOR_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid author name' };
+  }
+
+  const trimmedNote = (input.note ?? '').trim();
+  if (trimmedNote.length > PROJECT_PORTAL_CSAT_NOTE_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'CSAT note is too long' };
+  }
+
+  const allowTestimonialUse = input.rating >= 4 ? Boolean(input.allowTestimonialUse) : false;
+
+  const parsedPayload = zProjectPortalCsatSubmitInput.safeParse({
+    targetKind: input.targetKind,
+    targetId,
+    rating: input.rating,
+    authorName: trimmedAuthor,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    allowTestimonialUse,
+  });
+  if (!parsedPayload.success) {
+    return {
+      kind: 'validationError',
+      code: 'VALIDATION',
+      message: parsedPayload.error.issues[0]?.message ?? 'Invalid CSAT input',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    [PORTAL_TOKEN_HEADER]: token,
+  };
+  const resolvedSessionToken = (input.sessionToken ?? '').trim() || loadPortalSessionToken(token);
+  if (resolvedSessionToken) {
+    headers[PORTAL_SESSION_HEADER] = resolvedSessionToken;
+  }
+
+  const res = await doFetch(apiUrl('/api/projects/portal/csat'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(parsedPayload.data),
+    referrerPolicy: 'no-referrer',
+  });
+
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 403) {
+    return { kind: 'disabled' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 409) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'alreadySubmitted',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Rating already submitted',
+    };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (res.status === 400 || res.status === 422) {
+    const err = await readErrorField(res);
+    if (err.code === 'CSAT_LIMIT_REACHED') {
+      return {
+        kind: 'limitReached',
+        code: err.code,
+        message: err.message ?? 'Rating limit reached',
+      };
+    }
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid CSAT rating',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectPortalCsatSubmitResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid CSAT response' };
+  }
+  return { kind: 'ok', rating: parsed.data.rating };
 }

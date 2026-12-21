@@ -10,6 +10,7 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AiMeter,
+  CapitalizationGuardReport,
   FinanceMonthEndSummaryOut,
   ManagerialPnlOut,
   MonthClose,
@@ -30,7 +31,9 @@ import {
 } from '../src/lib/month-end-hub.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
-const recordedQueries = vi.hoisted(() => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown }>);
+const recordedQueries = vi.hoisted(
+  () => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown; input?: unknown }>,
+);
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
@@ -41,6 +44,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
         queryKey: options.queryKey,
         enabled: options.enabled,
         refetchInterval: options.refetchInterval,
+        input: (options.meta as { input?: unknown } | undefined)?.input,
       });
       return actual.useQuery(options, clientArg);
     },
@@ -54,10 +58,11 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return () => ({
+          return (opts?: { input?: unknown }) => ({
             queryKey: path,
             queryFn: () => Promise.reject(new Error('not fetched')),
             retryOnMount: false,
+            meta: opts?.input !== undefined ? { input: opts.input } : undefined,
           });
         }
         if (prop === 'key') return () => path;
@@ -314,6 +319,7 @@ async function renderHub(opts: {
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
+  capGuard?: CapitalizationGuardReport | null;
   today?: Date | undefined;
 }): Promise<string> {
   recordedQueries.length = 0;
@@ -328,6 +334,9 @@ async function renderHub(opts: {
   }
   if (opts.summary) {
     cache.current.setQueryData(['financeMonthEnd', 'summary'], opts.summary);
+  }
+  if (opts.capGuard) {
+    cache.current.setQueryData(['fixedAssets', 'capitalizationGuard'], opts.capGuard);
   }
 
   const locale = opts.locale ?? 'vi';
@@ -643,5 +652,64 @@ describe('MonthEndHubView rendering', () => {
     expect(resolveMonthEndHubMonth('?month=2026-13')).toBeNull();
     expect(resolveMonthEndHubMonth('?month=not-a-month')).toBeNull();
     expect(resolveMonthEndHubMonth('')).toBeNull();
+  });
+
+  it('surfaces compact TT45 capitalization guard alert badge with includeAi:false and Fixed Assets deep-link (#10817)', async () => {
+    const capGuard: CapitalizationGuardReport = {
+      legalEntityId: ENTITY_ID,
+      regime: 'tt99',
+      chartVersion: 'tt99-v1',
+      fromDate: '2026-10-01',
+      toDate: '2026-10-31',
+      thresholds: { tscdMinVnd: '30000000', prepaidMinVnd: '10000000', prepaidMaxVnd: '29999999' },
+      summary: {
+        totalCandidates: 2,
+        tscdCount: 1,
+        prepaidCount: 1,
+        totalAtRiskVnd: '63000000',
+        tscdExposureVnd: '45000000',
+        prepaidExposureVnd: '18000000',
+        truncated: false,
+      },
+      ai: 'off',
+      fallback: true,
+      candidates: [],
+    };
+    const html = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      capGuard,
+    });
+    expect(html).toContain('data-testid="month-end-cap-guard-alert"');
+    expect(html).toContain('data-testid="month-end-cap-guard-link"');
+    expect(html).toContain('href="/demo/fixed-assets?period=2026-10#capitalization-guard"');
+    expect(html).toMatch(/63[.,\s]000[.,\s]000/);
+
+    const capQuery = recordedQueries.find(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'fixedAssets' && q.queryKey[1] === 'capitalizationGuard',
+    );
+    expect(capQuery?.enabled).toBe(true);
+    expect((capQuery?.input as { includeAi?: boolean; period?: string } | undefined)?.includeAi).toBe(false);
+    expect((capQuery?.input as { includeAi?: boolean; period?: string } | undefined)?.period).toBe('2026-10');
+
+    // Hidden cleanly when 0 candidates exist.
+    const cleanHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      capGuard: {
+        ...capGuard,
+        summary: {
+          totalCandidates: 0,
+          tscdCount: 0,
+          prepaidCount: 0,
+          totalAtRiskVnd: '0',
+          tscdExposureVnd: '0',
+          prepaidExposureVnd: '0',
+          truncated: false,
+        },
+      },
+    });
+    expect(cleanHtml).not.toContain('data-testid="month-end-cap-guard-alert"');
   });
 });

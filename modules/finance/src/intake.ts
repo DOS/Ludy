@@ -15,10 +15,12 @@ import {
   MAX_UPLOAD_BYTES,
   zDocumentDirection,
   zId,
+  zIntakeApproveBatchInput,
   zIntakeExtractedPreview,
   zIntakeRuleMatchKind,
   zIntakeRuleTargetKind,
 } from '@ludy/kernel-contract';
+import { validateBatchSpotCheck, type BatchSpotCheckAuditRecord } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -649,10 +651,7 @@ export const approveIntakeBatch = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  input: z.object({
-    batchId: zId,
-    itemIds: z.array(zId).min(1).max(INTAKE_APPROVE_BATCH_MAX).optional(),
-  }),
+  input: zIntakeApproveBatchInput,
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const batch = await ctx.trx
@@ -723,6 +722,20 @@ export const approveIntakeBatch = defineCommand({
       );
     }
 
+    let validatedSpotCheck: BatchSpotCheckAuditRecord | null = null;
+    if (input.spotCheck) {
+      const check = validateBatchSpotCheck(
+        input.spotCheck,
+        cleanItems.map((row) => row.id),
+      );
+      if (!check.ok) {
+        throw new DomainError('INTAKE_SPOT_CHECK_INVALID', 400, check.messageVi, {
+          reason: check.code,
+        });
+      }
+      validatedSpotCheck = check.audit;
+    }
+
     const now = new Date();
     const approvedIds: string[] = [];
     const routedCommands: Record<string, string> = {};
@@ -786,6 +799,14 @@ export const approveIntakeBatch = defineCommand({
       batch_id: batch.id,
       approved_count: approvedIds.length,
       batch_completed: batchCompleted,
+      ...(validatedSpotCheck
+        ? {
+            spotCheckedIds: validatedSpotCheck.spotCheckedIds,
+            spotCheckSampleSize: validatedSpotCheck.spotCheckSampleSize,
+            spotCheckTotalCount: validatedSpotCheck.spotCheckTotalCount,
+            spotCheckSampleRate: validatedSpotCheck.spotCheckSampleRate,
+          }
+        : {}),
     });
 
     return {

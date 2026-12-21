@@ -2066,7 +2066,16 @@ export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] a
 export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
 export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
 export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
-export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
+export const EMAIL_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type EmailDmarcPolicy = (typeof EMAIL_DMARC_POLICIES)[number];
+export type EmailSenderDomainTable = Refine<
+  G.EmailSenderDomainTable,
+  {
+    status: Generated<EmailSenderDomainStatus>;
+    check_error: EmailSenderDomainCheckError | null;
+    dmarc_policy: EmailDmarcPolicy | null;
+  }
+>;
 // The email module (#542, email plan 3.6 and 3.12): topics, append-only consent events, derived subscriptions, and hosted signup forms.
 export const EMAIL_CONSENT_ACTIONS = ['opt_in', 'confirm', 'opt_out'] as const;
 export type EmailConsentAction = (typeof EMAIL_CONSENT_ACTIONS)[number];
@@ -2197,7 +2206,10 @@ export type EmailCampaignRecipientTable = Refine<
 >;
 export type EmailMarketingSettingTable = Refine<
   G.EmailMarketingSettingTable,
-  { guard_pause_reason: EmailGuardPauseReason | null }
+  {
+    guard_pause_reason: EmailGuardPauseReason | null;
+    api_guard_pause_reason: ColumnType<EmailGuardPauseReason | null, EmailGuardPauseReason | null, G.NotGranted>;
+  }
 >;
 export type AdsAdInvoiceTable = Refine<G.AdsAdInvoiceTable, { invoice_type: Generated<AdInvoiceType> }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
@@ -3553,6 +3565,20 @@ export type ProjectsPortalFeedbackTable = Refine<
   }
 >;
 
+export const PORTAL_CSAT_TARGET_KINDS = ['project', 'milestone', 'handover_pack'] as const;
+export type PortalCsatTargetKind = (typeof PORTAL_CSAT_TARGET_KINDS)[number];
+
+export const PORTAL_CSAT_RECOVERY_STATUSES = ['none', 'needs_recovery', 'acknowledged', 'resolved'] as const;
+export type PortalCsatRecoveryStatus = (typeof PORTAL_CSAT_RECOVERY_STATUSES)[number];
+
+export type ProjectsPortalCsatRatingTable = Refine<
+  G.ProjectsPortalCsatRatingTable,
+  {
+    target_kind: PortalCsatTargetKind;
+    recovery_status: Generated<PortalCsatRecoveryStatus>;
+  }
+>;
+
 export const PORTAL_DOCUMENT_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
 export type PortalDocumentRequestStatus = (typeof PORTAL_DOCUMENT_REQUEST_STATUSES)[number];
 
@@ -3633,6 +3659,9 @@ export type ProjectsRoadmapSignalTable = Refine<
 
 export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
+
+export const PROJECT_TRIAGE_SOURCE_CHANNELS = ['zalo', 'messenger', 'email', 'whatsapp', 'portal', 'manual', 'other'] as const;
+export type ProjectTriageSourceChannel = (typeof PROJECT_TRIAGE_SOURCE_CHANNELS)[number];
 
 export const PROJECT_TRIAGE_STATUSES = ['pending', 'snoozed', 'accepted', 'merged', 'declined'] as const;
 export type ProjectTriageStatus = (typeof PROJECT_TRIAGE_STATUSES)[number];
@@ -3806,6 +3835,7 @@ export type ProjectsProjectTriageItemTable = Refine<
   G.ProjectsProjectTriageItemTable,
   {
     source_type: ProjectTriageSourceType;
+    source_channel: Generated<ProjectTriageSourceChannel>;
     status: Generated<ProjectTriageStatus>;
     priority: Generated<ProjectTriagePriority>;
   }
@@ -4493,6 +4523,7 @@ type Refined = Tables<{
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;

@@ -2,6 +2,7 @@
 // What the deployment tells the module once at boot (apps/kernel/src/kernel.ts), as the meetings module is told its switches: the sending
 // provider's SPF include (MAIL_SPF_INCLUDE) and the default sender address (SMTP_FROM), which marketing never uses and transactional mail
 // uses when the org has no verified domain.
+import type { EmailMailProvider } from '@ludy/kernel-contract';
 import { setSpfInclude } from './domain.ts';
 
 let deploymentFrom: string | null = null;
@@ -9,6 +10,7 @@ let webhookComplaintsSupported = false;
 let currentBrandName = 'Ludy';
 let currentDefaultMonthlySendCap = 10_000;
 let currentRequireVerifiedApiDomain = false;
+let currentMailProvider: EmailMailProvider = 'log';
 
 export function configureEmail(settings: {
   spfInclude?: string | null | undefined;
@@ -17,6 +19,7 @@ export function configureEmail(settings: {
   brandName?: string | undefined;
   defaultMonthlySendCap?: number | undefined;
   requireVerifiedApiDomain?: boolean | undefined;
+  mailProvider?: EmailMailProvider | undefined;
 }): void {
   if (settings.spfInclude !== undefined) {
     setSpfInclude(settings.spfInclude);
@@ -40,6 +43,9 @@ export function configureEmail(settings: {
   if (settings.requireVerifiedApiDomain !== undefined) {
     currentRequireVerifiedApiDomain = settings.requireVerifiedApiDomain;
   }
+  if (settings.mailProvider !== undefined) {
+    currentMailProvider = settings.mailProvider;
+  }
 }
 
 export const deploymentSender = (): string | null => deploymentFrom;
@@ -47,3 +53,4 @@ export const complaintsSupported = (): boolean => webhookComplaintsSupported;
 export const deploymentBrandName = (): string => currentBrandName;
 export const defaultMonthlySendCap = (): number => currentDefaultMonthlySendCap;
 export const apiRequiresVerifiedDomain = (): boolean => currentRequireVerifiedApiDomain;
+export const configuredMailProvider = (): EmailMailProvider => currentMailProvider;

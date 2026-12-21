@@ -4,10 +4,17 @@ import { teamworkEn } from '../../content/teamwork-en';
 import { teamworkVi } from '../../content/teamwork-vi';
 import { vi } from '../../content/vi';
 import { AppPage } from './app-page';
-import { MeetingsVisual, MyWorkVisual, ShareVisual, TeamworkHero, WorkplaceVisual } from './teamwork-visuals';
+import {
+  ChangeOrderEsignVisual,
+  MobileTeamworkVisual,
+  NotesMeetingsVisual,
+  ProfitabilityUtilizationVisual,
+  ProjectsPortalWikiVisual,
+  TeamworkHero,
+} from './teamwork-visuals';
 
-// The Ludy Cộng tác page (/cong-tac) in either language: the shared app page with this app's copy, its hero picture
-// and one visual per group of features. The group ids are those of the copy.
+// The Ludy Cộng tác page (/cong-tac and /en/teamwork): shared app layout with refreshed Wave 15-34 copy,
+// pure-RSC hero picture and one visual per feature group keyed by the group ids in the copy.
 export function TeamworkPage({ lang }: { lang: 'vi' | 'en' }) {
   const dict = lang === 'vi' ? vi : en;
   const copy = lang === 'vi' ? teamworkVi : teamworkEn;
@@ -18,10 +25,11 @@ export function TeamworkPage({ lang }: { lang: 'vi' | 'en' }) {
       copy={copy}
       hero={<TeamworkHero {...props} />}
       visuals={{
-        [copy.groups.items[0]!.id]: <MyWorkVisual {...props} />,
-        [copy.groups.items[1]!.id]: <ShareVisual {...props} />,
-        [copy.groups.items[2]!.id]: <WorkplaceVisual {...props} />,
-        [copy.groups.items[3]!.id]: <MeetingsVisual {...props} />,
+        [copy.groups.items[0]!.id]: <ProjectsPortalWikiVisual {...props} />,
+        [copy.groups.items[1]!.id]: <ChangeOrderEsignVisual {...props} />,
+        [copy.groups.items[2]!.id]: <ProfitabilityUtilizationVisual {...props} />,
+        [copy.groups.items[3]!.id]: <MobileTeamworkVisual {...props} />,
+        [copy.groups.items[4]!.id]: <NotesMeetingsVisual {...props} />,
       }}
     />
   );

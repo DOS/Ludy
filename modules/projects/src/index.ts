@@ -143,6 +143,13 @@ import {
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
 import {
+  projectRetainerMonthEndBriefInputs,
+  projectRetainerOpsCommands,
+  projectRetainerOpsQueries,
+  type ProjectRetainerMonthEndBriefInputs,
+} from './retainer-ops.ts';
+export { projectRetainerMonthEndBriefInputs, type ProjectRetainerMonthEndBriefInputs };
+import {
   projectChangeOrderApply,
   projectChangeOrderCancel,
   projectChangeOrderCommands,
@@ -189,6 +196,20 @@ export {
   projectEsignHandoffDraftQueries,
   projectEsignHandoffVyDraftSource,
   type ProjectEsignHandoffVyDraftSource,
+};
+import {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
+} from './portal-cash-csat-draft.ts';
+export {
+  projectPortalCashCsatDraftQueries,
+  projectPortalCashCsatVySource,
+  type ProjectPortalCashCsatPaymentSource,
+  type ProjectPortalCashCsatTargetSource,
+  type ProjectPortalCashCsatVySource,
 };
 import {
   projectHandoverPackApprove,
@@ -272,12 +293,20 @@ import {
   type PartyProjectProgressInput,
 } from './party-summary.ts';
 import {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+} from './retainer-cash-inflows.ts';
+import {
   projectClientDeliveryBriefQueries,
   projectClientDeliveryBriefSource,
   type ProjectClientDeliveryBriefMilestoneItem,
   type ProjectClientDeliveryBriefProjectItem,
   type ProjectClientDeliveryBriefSource,
 } from './client-delivery-brief.ts';
+export {
+  projectRetainerCashInflowQueries,
+  projectsCashForecastUpcomingInflows,
+};
 export {
   projectClientDeliveryBriefQueries,
   projectClientDeliveryBriefSource,
@@ -727,16 +756,23 @@ import { roadmapMcpQueries } from './roadmap-mcp.ts';
 import {
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCommands,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageQueries,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
@@ -749,15 +785,22 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
 };
 export {
@@ -1103,6 +1146,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectExpenseCommands,
   ...projectExpenseFinanceHandoffCommands,
   ...projectRetainerCommands,
+  ...projectRetainerOpsCommands,
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
@@ -1175,6 +1219,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectExpenseFinanceHandoffQueries,
   ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
+  ...projectRetainerOpsQueries,
+  ...projectRetainerCashInflowQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,
@@ -1186,4 +1232,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectChangeOrderDraftQueries,
   ...projectEsignHandoffDraftQueries,
   ...projectClientDeliveryBriefQueries,
+  ...projectPortalCashCsatDraftQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

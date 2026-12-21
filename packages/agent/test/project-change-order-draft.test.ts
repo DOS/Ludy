@@ -406,4 +406,26 @@ describe('Wave 33B S3 @Vy Scope Creep Detector & Change-Order Drafter (#10549)',
       }),
     ).rejects.toThrow(AiMeterMissingError);
   });
+
+  it('explains blank amount delta accurately when hourly rate exists but net billable overrun is zero (#10590)', () => {
+    const baseMetrics = {
+      ...makeInput().metrics,
+      groundedHourlyRate: '600000.00',
+      groundedSuggestedAmountDelta: null,
+      groundedMaxAmountDelta: null,
+    };
+    const viDet = buildDeterministicProjectChangeOrderDraft(
+      makeInput({ locale: 'vi', metrics: baseMetrics }),
+    );
+    expect(viDet.draft?.suggestedAmountDelta).toBeNull();
+    expect(viDet.draft?.description).toContain('phụ lục đã áp dụng');
+    expect(viDet.draft?.description).not.toContain('Chưa có đơn giá giờ tính phí cấu hình');
+
+    const enDet = buildDeterministicProjectChangeOrderDraft(
+      makeInput({ locale: 'en', metrics: baseMetrics }),
+    );
+    expect(enDet.draft?.suggestedAmountDelta).toBeNull();
+    expect(enDet.draft?.description).toContain('applied change orders');
+    expect(enDet.draft?.description).not.toContain('No explicit billable hourly rate');
+  });
 });

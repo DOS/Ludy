@@ -31,7 +31,7 @@ export function AppRail({
   badges,
   appDots,
   onNavigate,
-  canUseVy,
+  canUseVy: _canUseVy,
   gmName,
 }: AppRailProps) {
   const t = useTranslations('nav');
@@ -42,8 +42,17 @@ export function AppRail({
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
   const encodedSlug = encodeURIComponent(slug);
-  const isVyCurrent = isVyWorkspacePath(pathname);
+  const isHomeOrOverview =
+    currentAppId === null &&
+    (pathname === `/${slug}` ||
+      pathname === `/${encodedSlug}` ||
+      pathname === `/${slug}/` ||
+      pathname === `/${encodedSlug}/` ||
+      pathname === `/${slug}/overview` ||
+      pathname === `/${encodedSlug}/overview`);
+  const isVyCurrent = isVyWorkspacePath(pathname) || isHomeOrOverview;
   const settingsSelected = currentAppId === null && isSettingsPath(pathname);
+  const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
 
@@ -97,42 +106,39 @@ export function AppRail({
           isDrawer ? 'items-center' : isCollapsed ? 'items-center px-1 py-2' : 'p-2',
         )}
       >
-        {canUseVy && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Link
-                  to="/$slug/vy"
-                  params={{ slug }}
-                  data-testid="rail-vy-link"
-                  aria-current={isVyCurrent ? 'page' : undefined}
-                  aria-label={gmName}
-                  onClick={onNavigate}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to="/$slug/vy"
+                params={{ slug }}
+                data-testid="rail-vy-link"
+                aria-current={isVyCurrent ? 'page' : undefined}
+                aria-label={gmName}
+                onClick={onNavigate}
+                className={cn(
+                  'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                  itemSizeClass,
+                  isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
+                )}
+              >
+                <NavIcon
+                  name="appAi"
                   className={cn(
-                    'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                    itemSizeClass,
-                    isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
+                    'size-5 shrink-0 transition-colors motion-reduce:transition-none',
+                    isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
                   )}
-                >
-                  <NavIcon
-                    name="appAi"
-                    className={cn(
-                      'size-5 shrink-0 transition-colors motion-reduce:transition-none',
-                      isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
-                    )}
-                  />
-                  {!isCollapsed && <span className="truncate text-sm font-medium">{gmName}</span>}
-                </Link>
-              }
-            />
-            {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
-          </Tooltip>
-        )}
+                />
+                {!isCollapsed && <span className="truncate text-sm font-medium">{gmName}</span>}
+              </Link>
+            }
+          />
+          {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
+        </Tooltip>
 
-        {TOP_ITEMS.map((item) => {
+        {topItems.map((item) => {
           const resolvedPath = item.to.replace('/$slug', `/${slug}`);
-          const isSelected =
-            currentAppId === null && (pathname === resolvedPath || (item.to.endsWith('/overview') && pathname === `/${slug}`));
+          const isSelected = currentAppId === null && pathname === resolvedPath;
           const label = t(item.label);
           return (
             <Tooltip key={item.to}>

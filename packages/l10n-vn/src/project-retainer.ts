@@ -7,11 +7,122 @@ export type ProjectRetainerCadence = 'monthly' | 'quarterly';
 export type ProjectRetainerRolloverMode = 'none' | 'carry_unused';
 export type ProjectRetainerBurnStatus = 'none' | 'healthy' | 'warning_80' | 'over_100';
 export type ProjectRetainerRenewalStatus = 'none' | 'upcoming_30' | 'urgent_7' | 'expired';
+export type RetainerMonthEndHealthStatus =
+  | 'over_serviced'
+  | 'near_cap'
+  | 'under_utilized_churn_risk'
+  | 'healthy'
+  | 'unmaterialized';
 
 export const PROJECT_RETAINER_WARN_THRESHOLD_PCT = '80';
 export const PROJECT_RETAINER_OVER_THRESHOLD_PCT = '100';
+export const PROJECT_RETAINER_UNDER_UTILIZED_ELAPSED_RATIO = '0.6';
+export const PROJECT_RETAINER_UNDER_UTILIZED_BURN_PCT = '40';
 export const PROJECT_RETAINER_RENEWAL_UPCOMING_DAYS = 30;
 export const PROJECT_RETAINER_RENEWAL_URGENT_DAYS = 7;
+
+export const PROJECT_CASH_INFLOW_HORIZONS = [30, 60, 90] as const;
+export type ProjectCashInflowHorizonDays = (typeof PROJECT_CASH_INFLOW_HORIZONS)[number];
+
+export const PROJECT_CASH_INFLOW_CONFIDENCE_TIERS = ['high', 'medium', 'projected'] as const;
+export type ProjectCashInflowConfidence = (typeof PROJECT_CASH_INFLOW_CONFIDENCE_TIERS)[number];
+
+export const PROJECT_CASH_INFLOW_SOURCE_KINDS = [
+  'accepted_unbilled',
+  'invoice_proposed',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'scheduled_milestone',
+  'projected_retainer',
+] as const;
+export type ProjectCashInflowSourceKind = (typeof PROJECT_CASH_INFLOW_SOURCE_KINDS)[number];
+
+export interface MilestoneInvoicedExclusionInput {
+  billingStatus?: string | null | undefined;
+  financeDraftId?: string | null | undefined;
+  billedAmount?: string | null | undefined;
+}
+
+export interface ExistingRetainerCycleRef {
+  periodKey?: string | null | undefined;
+  startOn?: string | null | undefined;
+  endOn?: string | null | undefined;
+}
+
+export interface ProjectRetainerCycleProjectionInput {
+  asOf: string;
+  horizonDays: ProjectCashInflowHorizonDays;
+  cadence: ProjectRetainerCadence;
+  feeAmount: string | null | undefined;
+  renewalOn?: string | null | undefined;
+  existingCycles?: readonly ExistingRetainerCycleRef[] | undefined;
+}
+
+export interface ProjectedRetainerCycleItem {
+  periodKey: string;
+  startOn: string;
+  endOn: string;
+  expectedDate: string;
+  amount: string;
+}
+
+export interface ProjectCashInflowBucketItem {
+  id: string;
+  expectedDate: string;
+  amount: string;
+  currency: string;
+  confidence: ProjectCashInflowConfidence;
+}
+
+export interface ProjectCashInflowHorizonBucket {
+  total: string;
+  high: string;
+  medium: string;
+  projected: string;
+  itemCount: number;
+}
+
+export interface ProjectCashInflowCurrencyBuckets {
+  currency: string;
+  d30: ProjectCashInflowHorizonBucket;
+  d60: ProjectCashInflowHorizonBucket;
+  d90: ProjectCashInflowHorizonBucket;
+}
+
+export interface RetainerBillingMonthWindow {
+  billingMonth: string;
+  startOn: string;
+  endOn: string;
+  nextBillingMonth: string;
+  nextMonthStartOn: string;
+  windowStartIso: string;
+  windowEndExclusiveIso: string;
+  totalDays: number;
+  elapsedDays: number;
+  elapsedRatio: string;
+  elapsedPct: string;
+}
+
+export interface RetainerMonthEndHealthInput {
+  milestoneMaterialized: boolean;
+  hoursCap: string | null | undefined;
+  carryInHours?: string | null | undefined;
+  usedBillableHours: string | null | undefined;
+  rolloverMode: ProjectRetainerRolloverMode;
+  rolloverCapHours?: string | null | undefined;
+  elapsedMonthRatio?: string | null | undefined;
+  netMarginAmount?: string | null | undefined;
+  netMarginPct?: string | null | undefined;
+}
+
+export interface RetainerMonthEndHealthResult {
+  healthStatus: RetainerMonthEndHealthStatus;
+  effectiveCapHours: string | null;
+  burnPct: string | null;
+  unusedHours: string;
+  overageHours: string;
+  projectedCarryOutHours: string;
+}
 
 export interface RetainerPeriodWindow {
   cadence: ProjectRetainerCadence;
@@ -61,7 +172,10 @@ const SIXTY = new Decimal(60);
 const HUNDRED = new Decimal(100);
 const WARN_PCT = new Decimal(PROJECT_RETAINER_WARN_THRESHOLD_PCT);
 const OVER_PCT = new Decimal(PROJECT_RETAINER_OVER_THRESHOLD_PCT);
+const UNDER_UTILIZED_ELAPSED_RATIO_DEC = new Decimal(PROJECT_RETAINER_UNDER_UTILIZED_ELAPSED_RATIO);
+const UNDER_UTILIZED_BURN_PCT_DEC = new Decimal(PROJECT_RETAINER_UNDER_UTILIZED_BURN_PCT);
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const BILLING_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const MS_PER_DAY = 86_400_000;
 
 function pad2(n: number): string {
@@ -273,4 +387,389 @@ export function computeRetainerCycleBurnSummary(input: RetainerCycleBurnInput): 
     daysUntilRenewal: renewal.daysUntilRenewal,
     renewalStatus: renewal.renewalStatus,
   };
+}
+
+function parseOptionalSignedDecimal(value: string | null | undefined, label: string): DecimalValue | null {
+  if (value === null || value === undefined || value.trim() === '') return null;
+  const parsed = money(value);
+  if (!parsed.isFinite()) {
+    throw new Error(`${label} must be finite: ${value}`);
+  }
+  return parsed;
+}
+
+/**
+ * Resolves the exact Vietnam (+07:00) calendar window for a billing month (`YYYY-MM`),
+ * including inclusive `[startOn, endOn]`, `nextBillingMonth`, and deterministic decimal.js
+ * elapsed-month ratio relative to `todayVn` (or 1.0000 when `todayVn` is omitted).
+ */
+export function resolveBillingMonthWindow(
+  billingMonth: string,
+  todayVn?: string | null,
+): RetainerBillingMonthWindow {
+  const m = BILLING_MONTH_RE.exec(billingMonth.trim());
+  if (!m) {
+    throw new Error(`retainer billingMonth must be YYYY-MM: ${billingMonth}`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const totalDays = daysInCalendarMonth(year, month);
+  const normalizedMonth = `${pad4(year)}-${pad2(month)}`;
+  const startOn = `${normalizedMonth}-01`;
+  const endOn = `${normalizedMonth}-${pad2(totalDays)}`;
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextBillingMonth = `${pad4(nextYear)}-${pad2(nextMonth)}`;
+  const nextMonthStartOn = `${nextBillingMonth}-01`;
+
+  let elapsedDays = totalDays;
+  if (todayVn !== undefined && todayVn !== null && todayVn.trim() !== '') {
+    const todayParsed = parseIsoCalendarDate(todayVn);
+    const todayIso = `${pad4(todayParsed.year)}-${pad2(todayParsed.month)}-${pad2(todayParsed.day)}`;
+    if (todayIso < startOn) {
+      elapsedDays = 0;
+    } else if (todayIso >= endOn) {
+      elapsedDays = totalDays;
+    } else {
+      elapsedDays = todayParsed.day;
+    }
+  }
+
+  const totalDaysDec = new Decimal(totalDays);
+  const elapsedDaysDec = new Decimal(elapsedDays);
+  const elapsedRatio = elapsedDaysDec.div(totalDaysDec).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+  const elapsedPct = elapsedDaysDec.mul(HUNDRED).div(totalDaysDec).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+
+  return {
+    billingMonth: normalizedMonth,
+    startOn,
+    endOn,
+    nextBillingMonth,
+    nextMonthStartOn,
+    windowStartIso: `${startOn}T00:00:00+07:00`,
+    windowEndExclusiveIso: `${nextMonthStartOn}T00:00:00+07:00`,
+    totalDays,
+    elapsedDays,
+    elapsedRatio,
+    elapsedPct,
+  };
+}
+
+/**
+ * Deterministic decimal.js retainer month-end health classifier (Wave 35D Slice 1, Refs #10802):
+ * - unmaterialized: cycle milestone has not been materialized yet
+ * - over_serviced: burn > 100% or negative net margin
+ * - near_cap: 80% <= burn <= 100%
+ * - under_utilized_churn_risk: elapsedMonthRatio >= 0.60 (60%) and burn < 40%
+ * - healthy: all other materialized states
+ * Also returns unusedHours, overageHours, and projectedCarryOutHours respecting rollover rules.
+ */
+export function classifyRetainerMonthEndHealth(
+  input: RetainerMonthEndHealthInput,
+): RetainerMonthEndHealthResult {
+  const hoursCapRaw = parseOptionalNonNegativeHours(input.hoursCap, 'hoursCap');
+  const hoursCapDec =
+    hoursCapRaw !== null && hoursCapRaw.greaterThan(ZERO)
+      ? hoursCapRaw.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : null;
+  const carryInDec = (parseOptionalNonNegativeHours(input.carryInHours, 'carryInHours') ?? ZERO).toDecimalPlaces(
+    2,
+    Decimal.ROUND_HALF_UP,
+  );
+  const usedDec = (
+    parseOptionalNonNegativeHours(input.usedBillableHours, 'usedBillableHours') ?? ZERO
+  ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+  let effectiveCapHours: string | null = null;
+  let burnRaw: DecimalValue | null = null;
+  let burnPct: string | null = null;
+  let unusedHours = '0.00';
+  let overageHours = '0.00';
+  let projectedCarryOutHours = '0.00';
+
+  if (hoursCapDec !== null) {
+    const effectiveCapDec = hoursCapDec.plus(carryInDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    effectiveCapHours = effectiveCapDec.toFixed(2);
+    if (effectiveCapDec.greaterThan(usedDec)) {
+      const unusedRounded = effectiveCapDec.minus(usedDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      unusedHours = (unusedRounded.isZero() ? ZERO : unusedRounded).toFixed(2);
+    } else if (usedDec.greaterThan(effectiveCapDec)) {
+      const overageRounded = usedDec.minus(effectiveCapDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      overageHours = (overageRounded.isZero() ? ZERO : overageRounded).toFixed(2);
+    }
+    burnRaw = usedDec.mul(HUNDRED).div(effectiveCapDec);
+    burnPct = burnRaw.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+    projectedCarryOutHours = computeRetainerCarryInHours({
+      rolloverMode: input.rolloverMode,
+      previousEffectiveCapHours: effectiveCapHours,
+      previousUsedHours: usedDec.toFixed(2),
+      rolloverCapHours: input.rolloverCapHours,
+    });
+  }
+
+  const elapsedRatioDec = parseOptionalNonNegativeHours(input.elapsedMonthRatio, 'elapsedMonthRatio');
+  const netMarginAmountDec = parseOptionalSignedDecimal(input.netMarginAmount, 'netMarginAmount');
+  const netMarginPctDec = parseOptionalSignedDecimal(input.netMarginPct, 'netMarginPct');
+  const hasNegativeMargin =
+    (netMarginAmountDec !== null && netMarginAmountDec.isNegative()) ||
+    (netMarginAmountDec === null && netMarginPctDec !== null && netMarginPctDec.isNegative());
+
+  let healthStatus: RetainerMonthEndHealthStatus;
+  if (!input.milestoneMaterialized) {
+    healthStatus = 'unmaterialized';
+  } else if ((burnRaw !== null && burnRaw.greaterThan(OVER_PCT)) || hasNegativeMargin) {
+    healthStatus = 'over_serviced';
+  } else if (burnRaw !== null && burnRaw.greaterThanOrEqualTo(WARN_PCT) && burnRaw.lessThanOrEqualTo(OVER_PCT)) {
+    healthStatus = 'near_cap';
+  } else if (
+    burnRaw !== null &&
+    elapsedRatioDec !== null &&
+    elapsedRatioDec.greaterThanOrEqualTo(UNDER_UTILIZED_ELAPSED_RATIO_DEC) &&
+    burnRaw.lessThan(UNDER_UTILIZED_BURN_PCT_DEC)
+  ) {
+    healthStatus = 'under_utilized_churn_risk';
+  } else {
+    healthStatus = 'healthy';
+  }
+
+  return {
+    healthStatus,
+    effectiveCapHours,
+    burnPct,
+    unusedHours,
+    overageHours,
+    projectedCarryOutHours,
+  };
+}
+
+const ALREADY_INVOICED_BILLING_STATUSES = new Set(['invoiced', 'partially_collected', 'collected']);
+const CURRENCY_ORDER: Record<string, number> = { VND: 0, USD: 1, EUR: 2 };
+const MAX_PROJECTION_CYCLE_STEPS = 12;
+
+export function canonicalProjectCashAmount(value: DecimalValue): string {
+  const rounded = value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  return rounded.isZero() ? '0' : rounded.toFixed();
+}
+
+export function addProjectCalendarDaysIso(isoDate: string, deltaDays: number): string {
+  const parsed = parseIsoCalendarDate(isoDate);
+  const dt = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + Math.trunc(deltaDays)));
+  return `${pad4(dt.getUTCFullYear())}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function diffProjectCalendarDaysIso(fromIso: string, toIso: string): number {
+  const fromParsed = parseIsoCalendarDate(fromIso);
+  const toParsed = parseIsoCalendarDate(toIso);
+  return Math.round((toParsed.utcMs - fromParsed.utcMs) / MS_PER_DAY);
+}
+
+/**
+ * Strict double-count exclusion rule (Wave 35D Slice 2, Refs #10863):
+ * Once a milestone is invoiced, partially collected, collected, linked to a Finance invoice draft,
+ * or carries billedAmount > 0, Finance AR 131 owns that receivable and Projects cash inflow bridge
+ * must exclude it.
+ */
+export function isMilestoneExcludedAsAlreadyInvoiced(input: MilestoneInvoicedExclusionInput): boolean {
+  const status = input.billingStatus?.trim() ?? '';
+  if (ALREADY_INVOICED_BILLING_STATUSES.has(status)) return true;
+  if (typeof input.financeDraftId === 'string' && input.financeDraftId.trim().length > 0) return true;
+  if (input.billedAmount !== null && input.billedAmount !== undefined && input.billedAmount.trim() !== '') {
+    try {
+      if (money(input.billedAmount).greaterThan(ZERO)) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies an unbilled milestone into its cash inflow confidence tier and source kind.
+ */
+export function classifyMilestoneCashInflowConfidence(
+  billingStatus: string | null | undefined,
+  options?: { hasPendingInvoiceProposal?: boolean | undefined },
+): {
+  confidence: 'high' | 'medium';
+  sourceKind: Exclude<ProjectCashInflowSourceKind, 'projected_retainer'>;
+} {
+  const status = billingStatus?.trim() ?? '';
+  if (status === 'invoice_proposed' || options?.hasPendingInvoiceProposal === true) {
+    return { confidence: 'high', sourceKind: 'invoice_proposed' };
+  }
+  if (status === 'accepted') {
+    return { confidence: 'high', sourceKind: 'accepted_unbilled' };
+  }
+  if (status === 'ready_for_acceptance') {
+    return { confidence: 'medium', sourceKind: 'ready_for_acceptance' };
+  }
+  if (status === 'acceptance_sent') {
+    return { confidence: 'medium', sourceKind: 'acceptance_sent' };
+  }
+  return { confidence: 'medium', sourceKind: 'scheduled_milestone' };
+}
+
+function normalizeOptionalIsoDate(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
+  const parsed = parseIsoCalendarDate(raw);
+  return `${pad4(parsed.year)}-${pad2(parsed.month)}-${pad2(parsed.day)}`;
+}
+
+/**
+ * Projects upcoming unmaterialized retainer cycles whose expected date (period end) falls in
+ * [asOf, asOf + horizonDays], respecting retainer_renewal_on and deduplicating against any
+ * existing materialized cycle by periodKey or overlapping [startOn, endOn] window.
+ */
+export function projectUpcomingRetainerCycles(
+  input: ProjectRetainerCycleProjectionInput,
+): ProjectedRetainerCycleItem[] {
+  const asOfNorm = normalizeOptionalIsoDate(input.asOf);
+  if (asOfNorm === null) return [];
+  if (input.feeAmount === null || input.feeAmount === undefined || input.feeAmount.trim() === '') return [];
+
+  let feeDec: DecimalValue;
+  try {
+    feeDec = money(input.feeAmount);
+  } catch {
+    return [];
+  }
+  if (!feeDec.isFinite() || feeDec.lessThanOrEqualTo(ZERO)) return [];
+
+  const horizonEnd = addProjectCalendarDaysIso(asOfNorm, input.horizonDays);
+  const renewalOnNorm = normalizeOptionalIsoDate(input.renewalOn);
+  // Contract already expired before asOf: never project future cycles even mid-period.
+  if (renewalOnNorm !== null && renewalOnNorm < asOfNorm) return [];
+  const formattedAmount = canonicalProjectCashAmount(feeDec);
+
+  const existingKeys = new Set<string>();
+  const existingRanges: Array<{ startOn: string; endOn: string }> = [];
+  for (const ref of input.existingCycles ?? []) {
+    const key = ref.periodKey?.trim();
+    if (key) existingKeys.add(key);
+    const startNorm = normalizeOptionalIsoDate(ref.startOn);
+    const endNorm = normalizeOptionalIsoDate(ref.endOn);
+    if (startNorm !== null && endNorm !== null) {
+      existingRanges.push(
+        startNorm <= endNorm ? { startOn: startNorm, endOn: endNorm } : { startOn: endNorm, endOn: startNorm },
+      );
+    }
+  }
+
+  const results: ProjectedRetainerCycleItem[] = [];
+  let cursorWindow = resolveRetainerPeriodWindow(asOfNorm, input.cadence);
+  for (let step = 0; step < MAX_PROJECTION_CYCLE_STEPS; step += 1) {
+    if (renewalOnNorm !== null && cursorWindow.startOn > renewalOnNorm) {
+      break;
+    }
+    if (cursorWindow.endOn > horizonEnd) {
+      break;
+    }
+    if (cursorWindow.endOn >= asOfNorm) {
+      const overlapsExisting =
+        existingKeys.has(cursorWindow.periodKey) ||
+        existingRanges.some(
+          (range) => range.startOn <= cursorWindow.endOn && range.endOn >= cursorWindow.startOn,
+        );
+      if (!overlapsExisting) {
+        results.push({
+          periodKey: cursorWindow.periodKey,
+          startOn: cursorWindow.startOn,
+          endOn: cursorWindow.endOn,
+          expectedDate: cursorWindow.endOn,
+          amount: formattedAmount,
+        });
+      }
+    }
+    cursorWindow = resolveRetainerPeriodWindow(cursorWindow.nextCycleOn, input.cadence);
+  }
+  return results;
+}
+
+interface MutableHorizonBucket {
+  total: DecimalValue;
+  high: DecimalValue;
+  medium: DecimalValue;
+  projected: DecimalValue;
+  itemCount: number;
+}
+
+function emptyMutableBucket(): MutableHorizonBucket {
+  return { total: ZERO, high: ZERO, medium: ZERO, projected: ZERO, itemCount: 0 };
+}
+
+function addToMutableBucket(
+  bucket: MutableHorizonBucket,
+  amount: DecimalValue,
+  confidence: ProjectCashInflowConfidence,
+): void {
+  bucket.total = bucket.total.plus(amount);
+  if (confidence === 'high') bucket.high = bucket.high.plus(amount);
+  else if (confidence === 'medium') bucket.medium = bucket.medium.plus(amount);
+  else bucket.projected = bucket.projected.plus(amount);
+  bucket.itemCount += 1;
+}
+
+function finalizeHorizonBucket(bucket: MutableHorizonBucket): ProjectCashInflowHorizonBucket {
+  return {
+    total: canonicalProjectCashAmount(bucket.total),
+    high: canonicalProjectCashAmount(bucket.high),
+    medium: canonicalProjectCashAmount(bucket.medium),
+    projected: canonicalProjectCashAmount(bucket.projected),
+    itemCount: bucket.itemCount,
+  };
+}
+
+/**
+ * Aggregates project cash inflow items into cumulative 30/60/90-day buckets per currency
+ * using strictly decimal.js arithmetic (never mixing currencies).
+ */
+export function aggregateProjectCashInflowBuckets(input: {
+  asOf: string;
+  items: readonly ProjectCashInflowBucketItem[];
+}): ProjectCashInflowCurrencyBuckets[] {
+  const asOfNorm = normalizeOptionalIsoDate(input.asOf);
+  if (asOfNorm === null) return [];
+
+  const byCurrency = new Map<
+    string,
+    { d30: MutableHorizonBucket; d60: MutableHorizonBucket; d90: MutableHorizonBucket }
+  >();
+
+  for (const item of input.items) {
+    const dateNorm = normalizeOptionalIsoDate(item.expectedDate);
+    if (dateNorm === null) continue;
+    const offset = diffProjectCalendarDaysIso(asOfNorm, dateNorm);
+    if (offset < 0 || offset > 90) continue;
+
+    let amountDec: DecimalValue;
+    try {
+      amountDec = money(item.amount);
+    } catch {
+      continue;
+    }
+    if (!amountDec.isFinite() || amountDec.lessThanOrEqualTo(ZERO)) continue;
+
+    const currency = item.currency.trim().toUpperCase();
+    let entry = byCurrency.get(currency);
+    if (!entry) {
+      entry = { d30: emptyMutableBucket(), d60: emptyMutableBucket(), d90: emptyMutableBucket() };
+      byCurrency.set(currency, entry);
+    }
+    if (offset <= 30) addToMutableBucket(entry.d30, amountDec, item.confidence);
+    if (offset <= 60) addToMutableBucket(entry.d60, amountDec, item.confidence);
+    addToMutableBucket(entry.d90, amountDec, item.confidence);
+  }
+
+  return [...byCurrency.entries()]
+    .sort(([a], [b]) => {
+      const ra = CURRENCY_ORDER[a] ?? 99;
+      const rb = CURRENCY_ORDER[b] ?? 99;
+      return ra !== rb ? ra - rb : a.localeCompare(b);
+    })
+    .map(([currency, entry]) => ({
+      currency,
+      d30: finalizeHorizonBucket(entry.d30),
+      d60: finalizeHorizonBucket(entry.d60),
+      d90: finalizeHorizonBucket(entry.d90),
+    }));
 }

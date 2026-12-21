@@ -56,6 +56,7 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.coworker_provision_stuck',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
+  'email.api_guard_paused',
   'email.domain_failing',
   // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
   'finance.bank_number_changed',
@@ -301,6 +302,7 @@ export function notificationTarget(item: {
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
     case 'email.guard_paused':
+    case 'email.api_guard_paused':
     case 'email.domain_failing':
       return { to: 'email' };
     case 'crm.zns_cap_reached':
@@ -401,7 +403,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
 const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
-const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.domain_failing']);
+const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.api_guard_paused', 'email.domain_failing']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */

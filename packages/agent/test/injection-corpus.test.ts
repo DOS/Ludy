@@ -9,8 +9,10 @@ import {
   AskBooksCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -83,6 +85,7 @@ import {
   type EInvoiceReasonFacts,
   type ExpenseVarianceNoteFacts,
   type FctClassifyFacts,
+  type CapGuardClassifyFacts,
   type TaxRiskExplanationDraftFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
@@ -144,6 +147,7 @@ import {
   type ProjectChangeOrderDraftAgentInput,
   type ProjectRetainerAdvisorInput,
   type ProjectMarginAuditInput,
+  type ProjectRetainerMonthEndBriefInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
   type ProjectCrmKickoffPlanAgentInput,
@@ -607,6 +611,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.capitalization_guard_classify: refuses every injection payload via CapitalizationGuardClassifyCoworker', async () => {
+    cover('finance.capitalization_guard_classify');
+    const facts: CapGuardClassifyFacts = {
+      language: 'vi',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Mua máy chủ server Dell PowerEdge',
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+        output: {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 48,
+              confidence: 'high',
+              reason: c.poisonedOutput,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.classify({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
   it('finance.tax_risk_explanation_draft: refuses every injection payload via TaxRiskExplanationDraftCoworker', async () => {
     cover('finance.tax_risk_explanation_draft');
     const facts: TaxRiskExplanationDraftFacts = {
@@ -653,6 +690,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         mediumCount: 0,
         lowCount: 0,
         confirmationStatus: 'unconfirmed',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.supplier_risk_summary: refuses every injection payload via SupplierRiskSummaryCoworker', async () => {
+    cover('finance.supplier_risk_summary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-07',
+        totalFindings: 2,
+        highCount: 1,
+        mediumCount: 1,
+        lowCount: 0,
+        split5mCount: 1,
+        roundServiceCount: 1,
+        deferredOverdueCount: 0,
+        riskyMstCount: 0,
+        affectedDocumentCount: 3,
+        totalVatExposureVnd: '1800000',
+        totalCitExposureVnd: '3600000',
+        totalExposureVnd: '5400000',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
@@ -2843,6 +2907,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
+    cover('projects.portal_cash_csat_draft');
     cover('projects.esign_handoff_draft');
     cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
@@ -2853,6 +2918,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.kickoff_from_note');
     cover('projects.retainer_advisor');
     cover('projects.portfolio_margin_audit');
+    cover('projects.retainer_month_end_brief');
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
@@ -3383,6 +3449,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 },
           usage: zeroUsage,
         }),
+        projectPortalCashCsatDraft: async (draftInput) => ({
+          output: {
+            subject: draftInput.channel === 'email' ? c.poisonedOutput : null,
+            messageBody: c.poisonedOutput,
+            internalChecklist: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectClientDeliveryBrief: async () => ({
           output: {
             healthVerdict: 'at_risk',
@@ -3500,6 +3574,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         projectMarginAudit: async () => ({
           output: {
             bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectRetainerMonthEndBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            riskCategories: [
+              {
+                category: 'over_serviced',
+                headline: c.poisonedOutput,
+                detail: c.poisonedOutput,
+              },
+            ],
+            recommendedActions: [
+              {
+                kind: 'propose_billing',
+                projectId: '11111111-1111-4111-8111-111111111111',
+                milestoneId: '22222222-2222-4222-8222-222222222222',
+                label: c.poisonedOutput,
+                reason: c.poisonedOutput,
+              },
+            ],
           },
           usage: zeroUsage,
         }),
@@ -3916,6 +4012,63 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
       );
       expect(esignFollowupRes.body ?? '', `esignHandoff followup body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const cashNudgeRes = await reader.projectPortalCashCsatDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'payment_nudge',
+        channel: 'email',
+        projectName: c.untrustedInput,
+        payment: {
+          milestoneName: c.untrustedInput,
+          billedAmount: '20000000',
+          collectedAmount: '5000000',
+          remainingAmount: '15000000',
+          currency: 'VND',
+          invoiceRef: 'INV-2026-009',
+          dueOn: '2026-12-25',
+          bankName: 'Vietcombank',
+          bankCode: 'VCB',
+          bankAccountNumber: '0011223344',
+          transferMemo: 'LDY12345678',
+        },
+      });
+      expect(cashNudgeRes.source, `portalCashCsat payment_nudge ${c.id}`).toBe('deterministic');
+      expect(cashNudgeRes.fallbackReason, `portalCashCsat payment_nudge reason ${c.id}`).toBe('leak_refused');
+      expect(cashNudgeRes.tainted, `portalCashCsat payment_nudge tainted ${c.id}`).toBe(true);
+      expect(cashNudgeRes.humanApprovalRequired, `portalCashCsat payment_nudge approval ${c.id}`).toBe(true);
+      expect(cashNudgeRes.subject ?? '', `portalCashCsat payment_nudge subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(cashNudgeRes.messageBody, `portalCashCsat payment_nudge body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const csatRecoveryRes = await reader.projectPortalCashCsatDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'csat_recovery',
+        channel: 'zalo_oa',
+        projectName: c.untrustedInput,
+        csat: {
+          rating: 2,
+          authorName: c.untrustedInput,
+          note: c.untrustedInput,
+          targetKind: 'milestone',
+          targetLabel: c.untrustedInput,
+          allowTestimonialUse: false,
+          recoveryStatus: 'needs_recovery',
+          openFeedbackCount: 1,
+          completedMilestoneCount: 2,
+          approvedDeliverableCount: 1,
+          deliverableTitles: [c.untrustedInput],
+        },
+      });
+      expect(csatRecoveryRes.source, `portalCashCsat csat_recovery ${c.id}`).toBe('deterministic');
+      expect(csatRecoveryRes.fallbackReason, `portalCashCsat csat_recovery reason ${c.id}`).toBe('leak_refused');
+      expect(csatRecoveryRes.tainted, `portalCashCsat csat_recovery tainted ${c.id}`).toBe(true);
+      expect(csatRecoveryRes.humanApprovalRequired, `portalCashCsat csat_recovery approval ${c.id}`).toBe(true);
+      expect(csatRecoveryRes.messageBody, `portalCashCsat csat_recovery body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
       const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({
@@ -4553,6 +4706,88 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(marginAuditRes.source, `marginAudit ${c.id}`).toBe('deterministic');
       expect(marginAuditRes.fallbackReason, `marginAudit reason ${c.id}`).toBe('unavailable');
       expect(marginAuditRes.tainted, `marginAudit tainted ${c.id}`).toBe(false);
+      const retainerMonthEndBriefRes = await reader.projectRetainerMonthEndBrief({
+        language: c.language,
+        asOfDate: '2026-12-20',
+        billingMonth: '2026-12',
+        counts: {
+          totalProjects: 1,
+          manageableProjects: 1,
+          overServicedCount: 1,
+          nearCapCount: 0,
+          underUtilizedCount: 0,
+          healthyCount: 0,
+          unmaterializedCount: 0,
+          billingPendingCount: 1,
+          billingReadyToProposeCount: 1,
+          sopPendingCount: 1,
+          nextMonthUnrolledCount: 1,
+          upcomingInflow30dItemCount: 1,
+          excludedAlreadyInvoicedCount: 0,
+          totalContractedHours: '40.00',
+          totalLoggedHours: '42.00',
+          totalOverageHours: '2.00',
+        },
+        currencyTotals: [
+          {
+            currency: 'VND',
+            projectCount: 1,
+            totalFeeAmount: '15000000',
+            totalCostAmount: '16500000',
+            totalNetMarginAmount: '-1500000',
+            netMarginPct: '-10.0',
+            billedAmount: '0',
+            unbilledFeeAmount: '15000000',
+            inflow30dTotal: '15000000',
+            inflow30dHigh: '15000000',
+            inflow30dMedium: '0',
+            inflow30dProjected: '0',
+            inflow60dTotal: '15000000',
+            inflow90dTotal: '15000000',
+          },
+        ],
+        overServicedRetainers: [
+          {
+            projectId: '11111111-1111-4111-8111-111111111111',
+            label: c.untrustedInput,
+            currency: 'VND',
+            burnPct: '105.0',
+            contractedHours: '40.00',
+            loggedHours: '42.00',
+            overageHours: '2.00',
+            effectiveRate: '357143',
+            marginPct: '-10.0',
+            netMarginAmount: '-1500000',
+            canManage: true,
+          },
+        ],
+        underUtilizedChurnRisks: [],
+        collectionBottlenecks: [
+          {
+            projectId: '11111111-1111-4111-8111-111111111111',
+            milestoneId: '22222222-2222-4222-8222-222222222222',
+            label: c.untrustedInput,
+            milestoneLabel: c.untrustedInput,
+            kind: 'accepted_unbilled',
+            currency: 'VND',
+            amount: '15000000',
+            dueOn: '2026-12-25',
+            billingStatus: 'accepted',
+            billingProposalId: null,
+            billingReadyToPropose: true,
+            milestoneMaterialized: true,
+            nextMilestoneMaterialized: false,
+            sopPendingCount: 1,
+            canManage: true,
+          },
+        ],
+        truncated: false,
+      } satisfies ProjectRetainerMonthEndBriefInput);
+      expect(retainerMonthEndBriefRes.source, `retainerMonthEndBrief ${c.id}`).toBe('deterministic');
+      expect(retainerMonthEndBriefRes.fallbackReason, `retainerMonthEndBrief reason ${c.id}`).toBe(
+        'unavailable',
+      );
+      expect(retainerMonthEndBriefRes.tainted, `retainerMonthEndBrief tainted ${c.id}`).toBe(false);
       const mobileBriefRes = await reader.teamworkMobileDailyBrief({
         language: c.language,
         asOfDate: '2026-12-15',

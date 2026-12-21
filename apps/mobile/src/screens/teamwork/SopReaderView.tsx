@@ -59,6 +59,7 @@ export interface SopReaderViewProps {
   refreshing: boolean;
   isOfflineOrReadOnly: boolean;
   feedback: TeamworkFeedbackBanner | null;
+  headerActionSlot?: ReactNode | undefined;
   catchupSlot?: ReactNode | undefined;
   onRefresh: () => void;
   onSelectNote: (noteId: string) => void;
@@ -84,6 +85,7 @@ export function SopReaderView(props: SopReaderViewProps) {
     refreshing,
     isOfflineOrReadOnly,
     feedback,
+    headerActionSlot,
     catchupSlot,
     onRefresh,
     onSelectNote,
@@ -534,6 +536,8 @@ export function SopReaderView(props: SopReaderViewProps) {
                   </Text>
                 ) : null}
               </View>
+
+              {headerActionSlot ? <View style={styles.actionsRow}>{headerActionSlot}</View> : null}
 
               {showAckButton ? (
                 <View style={{ gap: 6, paddingTop: 4 }}>

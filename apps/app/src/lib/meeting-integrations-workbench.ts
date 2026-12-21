@@ -21,6 +21,125 @@ export const WEBHOOK_ALWAYS_SENT_COUNT = 5;
 // Matches NOTICE_WAIT_POLL_MS in meeting-bot.tsx (15 minutes from claim while unconfirmed).
 export const BOT_NOTICE_WAIT_POLL_MS = 15 * 60_000;
 
+const UNSAFE_INVISIBLE_RE = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VIETNAMESE_BCP47_RE = /^vi(?:[-_]|$)/i;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+const MAX_ISO_TIMESTAMP_CHARS = 64;
+const MINUTE_MS = 60_000;
+const FORBIDDEN_MAP_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeArray<T>(value: readonly T[] | null | undefined): readonly T[] {
+  return Array.isArray(value) ? (value as readonly T[]) : [];
+}
+
+function scrubInvisible(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(UNSAFE_INVISIBLE_RE, '').trim();
+}
+
+function canonicalizeId(value: unknown): string {
+  const cleaned = scrubInvisible(value);
+  if (cleaned === '') return '';
+  return UUID_RE.test(cleaned) ? cleaned.toLowerCase() : cleaned;
+}
+
+function isSafeMapKey(key: string): boolean {
+  return key !== '' && !FORBIDDEN_MAP_KEYS.has(key);
+}
+
+function setOwnProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function sanitizeFailureMap(failures: ImportClaimFailureMap | null | undefined): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  if (!failures || typeof failures !== 'object' || Array.isArray(failures)) return next;
+  for (const key of Object.keys(failures)) {
+    const cleanKey = canonicalizeId(key);
+    if (!isSafeMapKey(cleanKey)) continue;
+    setOwnProp(next, cleanKey, failures[key]);
+  }
+  return next;
+}
+
+function canonicalIdSet(values: Iterable<unknown> | null | undefined): Set<string> {
+  const result = new Set<string>();
+  if (
+    values == null ||
+    typeof values !== 'object' ||
+    !(Symbol.iterator in values) ||
+    typeof (values as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function'
+  ) {
+    return result;
+  }
+  for (const raw of values as Iterable<unknown>) {
+    const cleanId = canonicalizeId(raw);
+    if (isSafeMapKey(cleanId)) result.add(cleanId);
+  }
+  return result;
+}
+
+function isVietnameseLocale(locale: unknown): boolean {
+  if (typeof locale !== 'string') return false;
+  return VIETNAMESE_BCP47_RE.test(scrubInvisible(locale));
+}
+
+function safeIsMounted(isMounted: () => boolean): boolean {
+  if (typeof isMounted !== 'function') return false;
+  try {
+    return isMounted() === true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidGregorianDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 100 || month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay =
+    month === 2 ? (isLeap ? 29 : 28) : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+  return day <= maxDay;
+}
+
+function parseStrictIsoTimestamp(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_ISO_TIMESTAMP_CHARS) return null;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidGregorianDate(year, month, day)) return null;
+
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMs;
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
 export interface WebhookPayloadFieldCount {
   selectedOptional: number;
   totalOptional: number;
@@ -31,7 +150,7 @@ export interface WebhookPayloadFieldCount {
 
 /** Normalizes and counts webhook payload fields in canonical contract order. */
 export function countWebhookPayloadFields(fields: readonly MeetingHookField[]): WebhookPayloadFieldCount {
-  const picked = new Set<MeetingHookField>(fields);
+  const picked = new Set<MeetingHookField>(safeArray(fields));
   const normalized = MEETING_HOOK_FIELDS.filter((field) => picked.has(field));
   return {
     selectedOptional: normalized.length,
@@ -51,7 +170,7 @@ export function buildWebhookSamplePayload(
   locale: string = 'en',
 ): MeetingHookEvent {
   const { normalized } = countWebhookPayloadFields(fields);
-  const isVi = locale.toLowerCase().startsWith('vi');
+  const isVi = isVietnameseLocale(locale);
   const data: Extract<MeetingHookEvent, { type: 'meeting.result_published' }>['data'] = {
     meeting_id: '00000000-0000-7000-8000-000000000003',
     published_at: '2026-12-01T09:00:00Z',
@@ -106,8 +225,8 @@ export function resolveWebhookPausePayload(
   view: Pick<MeetingHookView, 'url' | 'fields'>,
 ): { url: string; fields: MeetingHookField[]; enabled: false } {
   return {
-    url: view.url.trim(),
-    fields: [...countWebhookPayloadFields(view.fields).normalized],
+    url: scrubInvisible(view?.url),
+    fields: [...countWebhookPayloadFields(view?.fields ?? []).normalized],
     enabled: false,
   };
 }
@@ -124,24 +243,36 @@ export interface PlatformConnectionHealth {
 export function summarizePlatformConnections(
   rows: readonly Pick<MeetingPlatformConnectionView, 'id' | 'status' | 'statusReason'>[],
 ): PlatformConnectionHealth {
+  const list = safeArray(rows);
   let active = 0;
   let expired = 0;
   let hasIssues = false;
   const activeConnectionIds: string[] = [];
+  const seenActiveIds = new Set<string>();
 
-  for (const row of rows) {
+  for (const row of list) {
+    if (!row || typeof row !== 'object') {
+      hasIssues = true;
+      continue;
+    }
     if (row.status === 'expired') {
       expired += 1;
       hasIssues = true;
-    } else {
+    } else if (row.status === 'active') {
       active += 1;
-      activeConnectionIds.push(row.id);
-      if (row.statusReason !== null) hasIssues = true;
+      const cleanId = canonicalizeId(row.id);
+      if (cleanId !== '' && !seenActiveIds.has(cleanId)) {
+        seenActiveIds.add(cleanId);
+        activeConnectionIds.push(cleanId);
+      }
+      if (scrubInvisible(row.statusReason) !== '') hasIssues = true;
+    } else {
+      hasIssues = true;
     }
   }
 
   return {
-    total: rows.length,
+    total: list.length,
     active,
     expired,
     activeConnectionIds,
@@ -166,7 +297,14 @@ export async function refreshActiveConnectionsSequentially(
   refreshOne: (connectionId: string) => Promise<unknown>,
   isMounted: () => boolean,
 ): Promise<BatchRefreshSummary> {
-  const uniqueIds = [...new Set(connectionIds.filter((id) => id.trim() !== ''))];
+  const seen = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (const rawId of safeArray(connectionIds)) {
+    const cleanId = canonicalizeId(rawId);
+    if (cleanId === '' || seen.has(cleanId)) continue;
+    seen.add(cleanId);
+    uniqueIds.push(cleanId);
+  }
   let attempted = 0;
   let succeeded = 0;
   let failed = 0;
@@ -175,7 +313,7 @@ export async function refreshActiveConnectionsSequentially(
   let aborted = false;
 
   for (const id of uniqueIds) {
-    if (!isMounted()) {
+    if (!safeIsMounted(isMounted)) {
       aborted = true;
       break;
     }
@@ -190,7 +328,7 @@ export async function refreshActiveConnectionsSequentially(
         firstError = error ?? new Error('Refresh failed');
       }
     }
-    if (!isMounted()) {
+    if (!safeIsMounted(isMounted)) {
       aborted = true;
       break;
     }
@@ -208,12 +346,21 @@ export function isNoticeWaitPollLapsed(
   now: number = Date.now(),
   noticeWaitPollMs: number = BOT_NOTICE_WAIT_POLL_MS,
 ): boolean {
+  if (!status || typeof status !== 'object') return false;
   const session = status.session;
-  if (!status.enabled || !session) return false;
-  if (session.status !== 'claimed' || session.captureOpen || session.noticeConfirmedAt !== null) return false;
-  if (session.claimedAt === null) return false;
-  const claimedAt = Date.parse(session.claimedAt);
-  return Number.isFinite(claimedAt) && now - claimedAt >= noticeWaitPollMs;
+  if (!status.enabled || !session || typeof session !== 'object') return false;
+  if (session.status !== 'claimed' || session.captureOpen) return false;
+  const hasNoticeConfirmed =
+    typeof session.noticeConfirmedAt === 'string'
+      ? scrubInvisible(session.noticeConfirmedAt) !== ''
+      : session.noticeConfirmedAt != null;
+  if (hasNoticeConfirmed) return false;
+  if (typeof now !== 'number' || !Number.isFinite(now)) return false;
+  if (typeof noticeWaitPollMs !== 'number' || !Number.isFinite(noticeWaitPollMs) || noticeWaitPollMs < 0) {
+    return false;
+  }
+  const claimedAt = parseStrictIsoTimestamp(session.claimedAt);
+  return claimedAt !== null && now - claimedAt >= noticeWaitPollMs;
 }
 
 export type ImportClaimFailureMap = Readonly<Record<string, unknown>>;
@@ -224,7 +371,11 @@ export function setRecordingClaimFailure(
   recordingId: string,
   error: unknown,
 ): Record<string, unknown> {
-  return { ...failures, [recordingId]: error };
+  const next = sanitizeFailureMap(failures);
+  const cleanId = canonicalizeId(recordingId);
+  if (!isSafeMapKey(cleanId)) return next;
+  setOwnProp(next, cleanId, error);
+  return next;
 }
 
 /** Clears a single recording's claim failure while preserving all sibling recording errors. */
@@ -232,11 +383,10 @@ export function clearRecordingClaimFailure(
   failures: ImportClaimFailureMap,
   recordingId: string,
 ): Record<string, unknown> {
-  if (!Object.hasOwn(failures, recordingId)) return { ...failures };
-  const next: Record<string, unknown> = {};
-  for (const [id, err] of Object.entries(failures)) {
-    if (id !== recordingId) next[id] = err;
-  }
+  const next = sanitizeFailureMap(failures);
+  const cleanId = canonicalizeId(recordingId);
+  if (!isSafeMapKey(cleanId) || !Object.hasOwn(next, cleanId)) return next;
+  delete next[cleanId];
   return next;
 }
 
@@ -248,14 +398,20 @@ export function pruneRecordingClaimFailures(
   failures: ImportClaimFailureMap,
   rows: readonly Pick<MeetingPlatformRecordingView, 'id' | 'status'>[] | undefined,
 ): Record<string, unknown> {
-  if (rows === undefined) return { ...failures };
+  const sanitized = sanitizeFailureMap(failures);
+  if (rows === undefined) return sanitized;
+  const seenRowIds = new Set<string>();
   const stagedIds = new Set<string>();
-  for (const row of rows) {
-    if (row.status === 'staged') stagedIds.add(row.id);
+  for (const row of safeArray(rows)) {
+    if (!row || typeof row !== 'object') continue;
+    const cleanId = canonicalizeId(row.id);
+    if (!isSafeMapKey(cleanId) || seenRowIds.has(cleanId)) continue;
+    seenRowIds.add(cleanId);
+    if (row.status === 'staged') stagedIds.add(cleanId);
   }
   const next: Record<string, unknown> = {};
-  for (const [id, err] of Object.entries(failures)) {
-    if (stagedIds.has(id)) next[id] = err;
+  for (const [id, err] of Object.entries(sanitized)) {
+    if (stagedIds.has(id)) setOwnProp(next, id, err);
   }
   return next;
 }
@@ -277,23 +433,31 @@ export function planImportClaimRetry(
   failures: ImportClaimFailureMap,
   succeeded: ReadonlySet<string> = new Set(),
 ): ImportClaimRetryPlan {
-  const claimingSet = new Set(claiming);
+  const sanitizedFailures = sanitizeFailureMap(failures);
+  const triedSet = canonicalIdSet(tried);
+  const claimingSet = canonicalIdSet(claiming);
+  const succeededSet = canonicalIdSet(succeeded);
+  const seenRowIds = new Set<string>();
   const retryIds: string[] = [];
 
-  for (const row of rows ?? []) {
-    if (row.status !== 'staged' || row.meetingId === null) continue;
-    if (claimingSet.has(row.id)) continue;
-    const isFailed = Object.hasOwn(failures, row.id);
-    const isUnclaimedTried = tried.has(row.id) && !succeeded.has(row.id);
+  for (const row of safeArray(rows)) {
+    if (!row || typeof row !== 'object') continue;
+    const cleanId = canonicalizeId(row.id);
+    if (!isSafeMapKey(cleanId) || seenRowIds.has(cleanId)) continue;
+    seenRowIds.add(cleanId);
+    if (row.status !== 'staged' || scrubInvisible(row.meetingId) === '') continue;
+    if (claimingSet.has(cleanId)) continue;
+    const isFailed = Object.hasOwn(sanitizedFailures, cleanId);
+    const isUnclaimedTried = triedSet.has(cleanId) && !succeededSet.has(cleanId);
     if (isFailed || isUnclaimedTried) {
-      retryIds.push(row.id);
+      retryIds.push(cleanId);
     }
   }
 
   const retrySet = new Set(retryIds);
   const nextFailures: Record<string, unknown> = {};
-  for (const [id, err] of Object.entries(failures)) {
-    if (!retrySet.has(id)) nextFailures[id] = err;
+  for (const [id, err] of Object.entries(sanitizedFailures)) {
+    if (!retrySet.has(id)) setOwnProp(nextFailures, id, err);
   }
 
   return { retryIds, nextFailures };
@@ -311,17 +475,43 @@ export function summarizeImportClaimState(
   claiming: readonly string[],
   failures: ImportClaimFailureMap,
 ): ImportClaimSummary {
-  const claimingSet = new Set(claiming);
+  const claimingSet = canonicalIdSet(claiming);
+  const sanitizedFailures = sanitizeFailureMap(failures);
+
+  if (rows === undefined) {
+    let failedCount = 0;
+    for (const id of Object.keys(sanitizedFailures)) {
+      if (!claimingSet.has(id)) failedCount += 1;
+    }
+    return {
+      claimingCount: claimingSet.size,
+      waitingCount: 0,
+      failedCount,
+    };
+  }
+
+  const seenRowIds = new Set<string>();
+  let claimingCount = 0;
   let waitingCount = 0;
-  for (const row of rows ?? []) {
-    if (row.status === 'staged' && !claimingSet.has(row.id) && !Object.hasOwn(failures, row.id)) {
+  let failedCount = 0;
+  for (const row of safeArray(rows)) {
+    if (!row || typeof row !== 'object') continue;
+    const cleanId = canonicalizeId(row.id);
+    if (!isSafeMapKey(cleanId) || seenRowIds.has(cleanId)) continue;
+    seenRowIds.add(cleanId);
+    if (row.status !== 'staged') continue;
+    if (claimingSet.has(cleanId)) {
+      claimingCount += 1;
+    } else if (Object.hasOwn(sanitizedFailures, cleanId)) {
+      failedCount += 1;
+    } else {
       waitingCount += 1;
     }
   }
   return {
-    claimingCount: claimingSet.size,
+    claimingCount,
     waitingCount,
-    failedCount: Object.keys(failures).length,
+    failedCount,
   };
 }
 
@@ -330,16 +520,26 @@ export function summarizeImportClaimState(
  * with `document.execCommand('copy')` when the Clipboard API is unavailable or denied.
  */
 export async function copyIntegrationText(text: string, env?: CopyEnv): Promise<boolean> {
-  if (text.trim() === '') return false;
+  if (typeof text !== 'string' || scrubInvisible(text) === '') return false;
   if (env) return copyText(text, env);
-  const clipboard =
-    typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
-      ? navigator.clipboard
-      : undefined;
+  let clipboard: CopyEnv['clipboard'];
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      clipboard = navigator.clipboard;
+    }
+  } catch {
+    clipboard = undefined;
+  }
   const execCopy =
     typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body
       ? () => {
-          const prevActive = document.activeElement as { focus?: () => void } | null;
+          const prevActive = document.activeElement as {
+            focus?: (options?: { preventScroll?: boolean }) => void;
+          } | null;
           const area = document.createElement('textarea');
           area.value = text;
           area.setAttribute('readonly', '');
@@ -350,13 +550,24 @@ export async function copyIntegrationText(text: string, env?: CopyEnv): Promise<
           area.style.top = '0';
           document.body.appendChild(area);
           try {
-            if (typeof area.focus === 'function') area.focus();
+            if (typeof area.focus === 'function') area.focus({ preventScroll: true });
             if (typeof area.select === 'function') area.select();
-            return typeof document.execCommand === 'function' && document.execCommand('copy');
+            if (typeof area.setSelectionRange === 'function') {
+              area.setSelectionRange(0, area.value.length);
+            }
+            return typeof document.execCommand === 'function' && document.execCommand('copy') === true;
           } finally {
-            document.body.removeChild(area);
+            try {
+              area.parentNode?.removeChild(area);
+            } catch {
+              // Ignore if the fallback textarea was already detached during copy.
+            }
             if (prevActive && typeof prevActive.focus === 'function') {
-              prevActive.focus();
+              try {
+                prevActive.focus({ preventScroll: true });
+              } catch {
+                // Detached or unfocusable prior element must never mask a successful copy.
+              }
             }
           }
         }

@@ -10,6 +10,8 @@ import {
   zOrgApiKeyListResult,
   zOrgApiKeyRecord,
   zOrgApiKeyRevokeInput,
+  zOrgApiKeyRotateInput,
+  zOrgApiKeyRotateResult,
 } from './org-api-keys.ts';
 import {
   zChannelConnection,
@@ -255,6 +257,7 @@ export const coreContractParts = {
     apiKeys: {
       list: oc.input(zOrgApiKeyListInput).output(zOrgApiKeyListResult),
       create: oc.input(zOrgApiKeyCreateInput).output(zOrgApiKeyCreateResult),
+      rotate: oc.input(zOrgApiKeyRotateInput).output(zOrgApiKeyRotateResult),
       revoke: oc.input(zOrgApiKeyRevokeInput).output(zOrgApiKeyRecord),
     },
   },

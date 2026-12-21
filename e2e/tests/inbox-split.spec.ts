@@ -24,7 +24,7 @@ test('on a wide screen the pending list stays beside the proposal, and approving
   await signInNewUser(page, newEmail('inbox-split'));
   const slug = await createOrg(page, 'Công ty Màn hình rộng');
   // A new org opens on the overview (#3225); the uploads are on the Inbox.
-  await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
   await page.locator('input[type=file]').setInputFiles([invoice(4101), invoice(4102)]);
   await expect(page.getByRole('main').getByRole('link', { name: SELLER })).toHaveCount(2, { timeout: 90_000 });
 
@@ -59,7 +59,7 @@ test('at xl (1280px), the Inbox shows inline split preview, switches rows, appro
   await page.setViewportSize({ width: 1280, height: 800 });
   await signInNewUser(page, newEmail('inbox-inline-split'));
   const slug = await createOrg(page, 'Công ty Tách màn hình');
-  await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+  await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
   await page.locator('input[type=file]').setInputFiles([invoice(4201), invoice(4202)]);
   const links = page.getByRole('main').getByRole('link', { name: SELLER });
   await expect(links).toHaveCount(2, { timeout: 90_000 });

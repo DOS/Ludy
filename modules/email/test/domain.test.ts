@@ -38,6 +38,7 @@ const good: DomainEvaluation = {
   spfOk: true,
   dkimOk: true,
   dmarcPresent: true,
+  dmarcPolicy: 'none',
   unavailable: false,
   txtChecked: true,
   spfChecked: true,

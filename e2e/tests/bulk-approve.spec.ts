@@ -28,7 +28,7 @@ test('review shortcuts, then approve several proposals under one step-up', async
     await signUp(page, email);
     await createOrg(page, 'Công ty Duyệt hàng loạt');
     // A new org opens on the overview (#3225); the uploads are on the Inbox.
-    await page.goto(page.url().replace(/\/overview$/, '/inbox'));
+    await page.goto(page.url().replace(/\/(?:overview|vy)$/, '/inbox'));
     await expect(page.getByRole('heading', { name: 'Chứng từ chờ duyệt' })).toBeVisible();
     await page.locator('input[type=file]').setInputFiles(NUMBERS.map(invoice));
     // The worker reads each XML and raises its proposal; the Inbox polls every few seconds.

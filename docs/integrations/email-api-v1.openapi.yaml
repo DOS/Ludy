@@ -1,0 +1,1779 @@
+openapi: 3.1.0
+info:
+  title: Ludy External Email API
+  version: 1.2.0
+  summary: Scoped transactional Email REST API and signed outbound delivery webhooks
+  description: |
+    External Email API v1.2 for transactional email sending, delivery status lookup,
+    published template and sender domain discovery, CRM contact upsert, consent subscriptions,
+    static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.
+    See docs/integrations/email-api.md for complete developer recipes and security semantics.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+
+servers:
+  - url: '{baseUrl}'
+    description: Configurable Ludy deployment origin (cloud or self-hosted)
+    variables:
+      baseUrl:
+        default: https://api.example.com
+        description: Base URL of your Ludy API server without a trailing slash
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Transactional
+    description: Send transactional emails and inspect delivery state
+  - name: Discovery
+    description: Read published API templates and verified sender domains
+  - name: Contacts
+    description: Upsert contacts, record consent subscriptions, manage list audiences, and enroll sequences
+  - name: Webhooks
+    description: Outbound HMAC-SHA256 signed delivery events
+
+paths:
+  /api/v1/email/send:
+    post:
+      tags:
+        - Transactional
+      operationId: sendTransactionalEmail
+      summary: Queue a transactional email
+      description: |
+        Requires scope `email:send` and a required `Idempotency-Key` header.
+        Accepts either a published transactional template (`templateSlug` or `templateId`)
+        or inline structured content (`subject` plus `text` or `blocks`). Raw HTML is forbidden.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailSendRequest'
+      responses:
+        '202':
+          description: Message accepted and queued (or suppressed if recipient is on the suppression list)
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailSendResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/messages/{id}:
+    get:
+      tags:
+        - Transactional
+      operationId: getEmailMessage
+      summary: Get transactional email message status
+      description: |
+        Requires scope `email:read`. Returns delivery status, attempt count, error code,
+        and ordered mail events for a message sent via `/api/v1/email/send`.
+      parameters:
+        - $ref: '#/components/parameters/MessageIdParam'
+      responses:
+        '200':
+          description: Message delivery details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailMessageDetailResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/templates:
+    get:
+      tags:
+        - Discovery
+      operationId: listEmailTemplates
+      summary: List published transactional API templates
+      description: Requires scope `email:read`. Lists published, non-archived transactional templates with an `apiSlug`.
+      parameters:
+        - name: slug
+          in: query
+          required: false
+          description: Filter by exact template API slug
+          schema:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9_-]{1,63}$'
+        - name: locale
+          in: query
+          required: false
+          description: Filter by template locale
+          schema:
+            $ref: '#/components/schemas/EmailTemplateLocale'
+        - name: limit
+          in: query
+          required: false
+          description: Maximum templates to return (1 to 50, default 25)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 25
+        - name: offset
+          in: query
+          required: false
+          description: Pagination offset (0 to 500, default 0)
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 500
+            default: 0
+      responses:
+        '200':
+          description: Paginated list of published API templates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailTemplatesListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/templates/{id}:
+    get:
+      tags:
+        - Discovery
+      operationId: getEmailTemplate
+      summary: Get one published transactional API template
+      description: Requires scope `email:read`. Returns the published snapshot including blocks, plain text, variables, and content SHA-256.
+      parameters:
+        - $ref: '#/components/parameters/TemplateIdParam'
+      responses:
+        '200':
+          description: Published template snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailTemplateDetailResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/domains:
+    get:
+      tags:
+        - Discovery
+      operationId: listEmailDomains
+      summary: List sender domains and verification readiness
+      description: Requires scope `email:read`. Lists organization sender domains, DNS readiness flags, default verified domain, and whether verified domains are required.
+      responses:
+        '200':
+          description: Sender domain readiness summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailDomainsListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/contacts/upsert:
+    post:
+      tags:
+        - Contacts
+      operationId: upsertEmailContact
+      summary: Upsert a CRM contact and normalized email contact point
+      description: Requires scope `email:contacts`. Creates or matches a CRM party and normalized email contact point.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailContactUpsertRequest'
+      responses:
+        '200':
+          description: Existing contact matched or updated
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailContactUpsertResponse'
+        '201':
+          description: New contact created
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailContactUpsertResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/subscriptions:
+    post:
+      tags:
+        - Contacts
+      operationId: recordEmailSubscription
+      summary: Record email topic opt-in or opt-out consent
+      description: |
+        Requires scope `email:contacts`. Records attested `api` opt-in, queues `double_opt_in`
+        confirmation email (`202`), or processes `opt_out`. Refuses erased, complained, or suppressed addresses (`409`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailSubscriptionRequest'
+      responses:
+        '200':
+          description: Subscription updated immediately
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailSubscriptionResponse'
+        '202':
+          description: Double opt-in confirmation email queued
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailSubscriptionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/audiences/{id}/members:
+    post:
+      tags:
+        - Contacts
+      operationId: addAudienceMembers
+      summary: Add contacts to a static list audience
+      description: Requires scope `email:contacts`. Adds 1 to 100 email contact point UUIDs to a static `list` audience.
+      parameters:
+        - $ref: '#/components/parameters/AudienceIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailAudienceMembersRequest'
+      responses:
+        '200':
+          description: Audience membership updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailAudienceMembersResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags:
+        - Contacts
+      operationId: removeAudienceMembers
+      summary: Remove contacts from a static list audience
+      description: Requires scope `email:contacts`. Removes 1 to 100 email contact point UUIDs from a static `list` audience.
+      parameters:
+        - $ref: '#/components/parameters/AudienceIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailAudienceMembersRequest'
+      responses:
+        '200':
+          description: Audience membership updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailAudienceMembersResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/email/sequences/{id}/enroll:
+    post:
+      tags:
+        - Contacts
+      operationId: enrollSequenceContact
+      summary: Enroll a subscribed contact into an approved active sequence
+      description: |
+        Requires scope `email:contacts`. Sequence must be human-approved, active, and have steps.
+        Contact must have an active subscription to the sequence topic and must not be suppressed.
+      parameters:
+        - $ref: '#/components/parameters/SequenceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailSequenceEnrollRequest'
+      responses:
+        '200':
+          description: Contact was already actively enrolled in this sequence
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailSequenceEnrollResponse'
+        '201':
+          description: Contact enrolled into the sequence
+          headers:
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailSequenceEnrollResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+webhooks:
+  email.delivered:
+    post:
+      tags:
+        - Webhooks
+      security: []
+      summary: Transactional API email delivered
+      description: Signed with HMAC-SHA256 using `Ludy-Timestamp`, `Ludy-Signature`, and `Ludy-Event-Id`.
+      parameters:
+        - $ref: '#/components/parameters/LudyEventIdHeader'
+        - $ref: '#/components/parameters/LudyTimestampHeader'
+        - $ref: '#/components/parameters/LudySignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailWebhookMessagePayload'
+      responses:
+        '200':
+          description: Webhook acknowledged (any 2xx response marks delivery sent)
+  email.bounced:
+    post:
+      tags:
+        - Webhooks
+      security: []
+      summary: Transactional API email bounced
+      description: Includes `bounceType` (`hard` or `soft`). Signed with `Ludy-Signature`.
+      parameters:
+        - $ref: '#/components/parameters/LudyEventIdHeader'
+        - $ref: '#/components/parameters/LudyTimestampHeader'
+        - $ref: '#/components/parameters/LudySignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailWebhookMessagePayload'
+      responses:
+        '200':
+          description: Webhook acknowledged
+  email.complained:
+    post:
+      tags:
+        - Webhooks
+      security: []
+      summary: Recipient spam complaint recorded for an API email
+      description: Signed PII-minimal complaint notification.
+      parameters:
+        - $ref: '#/components/parameters/LudyEventIdHeader'
+        - $ref: '#/components/parameters/LudyTimestampHeader'
+        - $ref: '#/components/parameters/LudySignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailWebhookMessagePayload'
+      responses:
+        '200':
+          description: Webhook acknowledged
+  email.unsubscribed:
+    post:
+      tags:
+        - Webhooks
+      security: []
+      summary: Contact unsubscribed from a topic or email channel
+      description: Signed PII-minimal unsubscribe notification containing `contactId` and optional `topicId`.
+      parameters:
+        - $ref: '#/components/parameters/LudyEventIdHeader'
+        - $ref: '#/components/parameters/LudyTimestampHeader'
+        - $ref: '#/components/parameters/LudySignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailWebhookUnsubscribedPayload'
+      responses:
+        '200':
+          description: Webhook acknowledged
+  ping:
+    post:
+      tags:
+        - Webhooks
+      security: []
+      summary: Manual signed connectivity test ping
+      description: Triggered from the Email API Playground or webhook settings to verify receiver connectivity and HMAC signature logic.
+      parameters:
+        - $ref: '#/components/parameters/LudyEventIdHeader'
+        - $ref: '#/components/parameters/LudyTimestampHeader'
+        - $ref: '#/components/parameters/LudySignatureHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailWebhookPingPayload'
+      responses:
+        '200':
+          description: Ping acknowledged
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: ludy_ak_*
+      description: 'Scoped Ludy organization API key (`Authorization: Bearer ludy_ak_...`)'
+
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Caller-chosen deduplication key (1 to 128 printable characters)
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Optional deduplication key (1 to 128 printable characters)
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    MessageIdParam:
+      name: id
+      in: path
+      required: true
+      description: Message UUID returned by `POST /api/v1/email/send`
+      schema:
+        type: string
+        format: uuid
+    TemplateIdParam:
+      name: id
+      in: path
+      required: true
+      description: Published transactional template UUID
+      schema:
+        type: string
+        format: uuid
+    AudienceIdParam:
+      name: id
+      in: path
+      required: true
+      description: Static list audience UUID
+      schema:
+        type: string
+        format: uuid
+    SequenceIdParam:
+      name: id
+      in: path
+      required: true
+      description: Approved active sequence UUID
+      schema:
+        type: string
+        format: uuid
+    LudyEventIdHeader:
+      name: Ludy-Event-Id
+      in: header
+      required: true
+      description: Stable delivery UUID across retries
+      schema:
+        type: string
+        format: uuid
+    LudyTimestampHeader:
+      name: Ludy-Timestamp
+      in: header
+      required: true
+      description: Unix epoch seconds when this attempt was signed
+      schema:
+        type: string
+        pattern: '^[0-9]{1,12}$'
+    LudySignatureHeader:
+      name: Ludy-Signature
+      in: header
+      required: true
+      description: Comma-separated `v1=<hex>` HMAC-SHA256 signatures over `${timestamp}.${rawBody}` (dual signatures during 24h rotation)
+      schema:
+        type: string
+
+  headers:
+    IdempotencyReplayed:
+      description: Present and set to `true` when returning a cached response for a repeated Idempotency-Key
+      schema:
+        type: string
+        enum:
+          - 'true'
+    RetryAfter:
+      description: Seconds to wait before retrying
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: Malformed request, query token forbidden, or invalid Idempotency-Key header
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid, revoked, or expired Bearer API key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: API key lacks the required scope
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found, org inactive, or Email app/entitlement unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Idempotency conflict, suppression refusal, archived resource, or sequence state conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Request body exceeds 64 KiB
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: Schema validation error, raw HTML forbidden, content lint failure, or missing verified domain
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Per-IP, per-key, daily cap, or double opt-in rate limit exceeded
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RateLimitErrorResponse'
+
+  schemas:
+    EmailTemplateLocale:
+      type: string
+      enum:
+        - vi
+        - en
+
+    EmailBlock:
+      oneOf:
+        - $ref: '#/components/schemas/EmailHeadingBlock'
+        - $ref: '#/components/schemas/EmailTextBlock'
+        - $ref: '#/components/schemas/EmailButtonBlock'
+        - $ref: '#/components/schemas/EmailImageBlock'
+        - $ref: '#/components/schemas/EmailDividerBlock'
+        - $ref: '#/components/schemas/EmailColumnsBlock'
+        - $ref: '#/components/schemas/EmailPromoBlock'
+        - $ref: '#/components/schemas/EmailFooterBlock'
+      discriminator:
+        propertyName: type
+        mapping:
+          heading: '#/components/schemas/EmailHeadingBlock'
+          text: '#/components/schemas/EmailTextBlock'
+          button: '#/components/schemas/EmailButtonBlock'
+          image: '#/components/schemas/EmailImageBlock'
+          divider: '#/components/schemas/EmailDividerBlock'
+          columns: '#/components/schemas/EmailColumnsBlock'
+          promo: '#/components/schemas/EmailPromoBlock'
+          footer: '#/components/schemas/EmailFooterBlock'
+
+    EmailHeadingBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - level
+        - text
+      properties:
+        type:
+          const: heading
+        level:
+          type: integer
+          enum:
+            - 1
+            - 2
+            - 3
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    EmailTextBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - text
+      properties:
+        type:
+          const: text
+        text:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        tone:
+          type: string
+          enum:
+            - normal
+            - muted
+        promotional:
+          type: boolean
+
+    EmailButtonBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - label
+        - url
+      properties:
+        type:
+          const: button
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        url:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        promotional:
+          type: boolean
+
+    EmailImageBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - url
+        - alt
+      properties:
+        type:
+          const: image
+        url:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        alt:
+          type: string
+          maxLength: 300
+        width:
+          type: integer
+          minimum: 40
+          maximum: 600
+
+    EmailDividerBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+      properties:
+        type:
+          const: divider
+
+    EmailColumnItem:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+      properties:
+        heading:
+          type: string
+          maxLength: 160
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    EmailColumnsBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - columns
+      properties:
+        type:
+          const: columns
+        columns:
+          type: array
+          minItems: 2
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/EmailColumnItem'
+
+    EmailPromoBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - body
+      properties:
+        type:
+          const: promo
+        badge:
+          type: string
+          minLength: 1
+          maxLength: 80
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        buttonLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        buttonUrl:
+          type: string
+          minLength: 1
+          maxLength: 1000
+
+    EmailFooterBlock:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - text
+      properties:
+        type:
+          const: footer
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    EmailLintCode:
+      type: string
+      enum:
+        - UNKNOWN_MERGE_FIELD
+        - MALFORMED_MERGE_FIELD
+        - PROMOTIONAL_IN_TRANSACTIONAL
+        - UNSAFE_URL
+        - MISSING_TEXT_PART
+        - IMAGE_ONLY_BODY
+        - ALL_CAPS_SUBJECT
+        - LINK_SHORTENER
+        - MISSING_QC_LABEL
+        - REMOTE_IMAGE
+
+    EmailSendRequest:
+      oneOf:
+        - $ref: '#/components/schemas/EmailSendTemplateRequest'
+        - $ref: '#/components/schemas/EmailSendInlineRequest'
+
+    EmailSendTemplateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - to
+      oneOf:
+        - required:
+            - templateSlug
+          not:
+            required:
+              - templateId
+        - required:
+            - templateId
+          not:
+            required:
+              - templateSlug
+      properties:
+        to:
+          type: string
+          format: email
+          maxLength: 320
+        fromLocalPart:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+        fromName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        replyTo:
+          type: string
+          format: email
+          maxLength: 320
+        templateSlug:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{1,63}$'
+        templateId:
+          type: string
+          format: uuid
+        variables:
+          type: object
+          maxProperties: 50
+          propertyNames:
+            pattern: '^[a-zA-Z0-9_]{1,40}$'
+          additionalProperties:
+            oneOf:
+              - type: string
+                maxLength: 4000
+              - type: number
+              - type: boolean
+
+    EmailSendInlineRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - to
+        - subject
+      oneOf:
+        - required:
+            - text
+          not:
+            required:
+              - blocks
+        - required:
+            - blocks
+          not:
+            required:
+              - text
+      properties:
+        to:
+          type: string
+          format: email
+          maxLength: 320
+        fromLocalPart:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+        fromName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        replyTo:
+          type: string
+          format: email
+          maxLength: 320
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 240
+        preheader:
+          type: string
+          maxLength: 240
+        locale:
+          $ref: '#/components/schemas/EmailTemplateLocale'
+        text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        blocks:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/EmailBlock'
+
+    EmailSendResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - messageId
+        - status
+        - suppressed
+        - queuedAt
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - queued
+            - suppressed
+        suppressed:
+          type: boolean
+        queuedAt:
+          type: string
+          format: date-time
+
+    EmailMessageEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - occurredAt
+      properties:
+        kind:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+
+    EmailMessageDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - attempts
+        - errorCode
+        - createdAt
+        - sentAt
+        - updatedAt
+        - events
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        attempts:
+          type: integer
+          minimum: 0
+        errorCode:
+          type:
+            - string
+            - 'null'
+        createdAt:
+          type: string
+          format: date-time
+        sentAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmailMessageEvent'
+
+    EmailMessageDetailResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - message
+      properties:
+        message:
+          $ref: '#/components/schemas/EmailMessageDetail'
+
+    EmailTemplateSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - apiSlug
+        - name
+        - locale
+        - publishedVersion
+        - subject
+        - preheader
+        - variables
+        - publishedAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        apiSlug:
+          type: string
+        name:
+          type: string
+        locale:
+          $ref: '#/components/schemas/EmailTemplateLocale'
+        publishedVersion:
+          type: integer
+          minimum: 1
+        subject:
+          type: string
+        preheader:
+          type: string
+        variables:
+          type: array
+          items:
+            type: string
+        publishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    EmailTemplatesListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - templates
+        - total
+        - limit
+        - offset
+      properties:
+        templates:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmailTemplateSummary'
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 500
+
+    EmailTemplateDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - apiSlug
+        - name
+        - locale
+        - publishedVersion
+        - subject
+        - preheader
+        - variables
+        - publishedAt
+        - updatedAt
+        - blocks
+        - textBody
+        - contentSha256
+      properties:
+        id:
+          type: string
+          format: uuid
+        apiSlug:
+          type: string
+        name:
+          type: string
+        locale:
+          $ref: '#/components/schemas/EmailTemplateLocale'
+        publishedVersion:
+          type: integer
+          minimum: 1
+        subject:
+          type: string
+        preheader:
+          type: string
+        variables:
+          type: array
+          items:
+            type: string
+        publishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmailBlock'
+        textBody:
+          type: string
+        contentSha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+
+    EmailTemplateDetailResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - template
+      properties:
+        template:
+          $ref: '#/components/schemas/EmailTemplateDetail'
+
+    EmailDomainSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - domain
+        - status
+        - isDefault
+        - dkimSelector
+        - spfOk
+        - dkimOk
+        - dmarcPresent
+        - marketingReady
+        - verifiedAt
+        - checkedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        domain:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - verified
+            - failing
+        isDefault:
+          type: boolean
+        dkimSelector:
+          type: string
+        spfOk:
+          type:
+            - boolean
+            - 'null'
+        dkimOk:
+          type:
+            - boolean
+            - 'null'
+        dmarcPresent:
+          type:
+            - boolean
+            - 'null'
+        marketingReady:
+          type: boolean
+        verifiedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        checkedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+
+    EmailDomainsListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - domains
+        - verifiedCount
+        - requireVerifiedDomain
+      properties:
+        domains:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmailDomainSummary'
+        verifiedCount:
+          type: integer
+          minimum: 0
+        requireVerifiedDomain:
+          type: boolean
+
+    EmailContactUpsertRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        partyKind:
+          type: string
+          enum:
+            - person
+            - organization
+        phone:
+          type: string
+          minLength: 6
+          maxLength: 40
+
+    EmailContactUpsertResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - partyId
+        - contactPointId
+        - email
+        - name
+        - partyKind
+        - phone
+        - created
+        - contactPointCreated
+      properties:
+        partyId:
+          type: string
+          format: uuid
+        contactPointId:
+          type: string
+          format: uuid
+        email:
+          type:
+            - string
+            - 'null'
+        name:
+          type:
+            - string
+            - 'null'
+        partyKind:
+          type:
+            - string
+            - 'null'
+          enum:
+            - person
+            - organization
+            - null
+        phone:
+          type:
+            - string
+            - 'null'
+        created:
+          type: boolean
+        contactPointCreated:
+          type: boolean
+
+    EmailSubscriptionEvidence:
+      type: object
+      additionalProperties: false
+      properties:
+        attestedOrigin:
+          type: string
+          enum:
+            - front_desk
+            - trade_show
+            - paper_form
+            - phone_call
+            - checkout
+            - web_form
+            - api
+            - crm_sync
+            - other
+        legalConfirmed:
+          type: boolean
+        consentedAt:
+          type: string
+          format: date-time
+        metaHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+
+    EmailSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - action
+      oneOf:
+        - required:
+            - contactPointId
+          not:
+            required:
+              - email
+        - required:
+            - email
+          not:
+            required:
+              - contactPointId
+      properties:
+        contactPointId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        topicId:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum:
+            - opt_in
+            - opt_out
+        basis:
+          type: string
+          enum:
+            - api
+            - double_opt_in
+        consentTextVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+        evidence:
+          $ref: '#/components/schemas/EmailSubscriptionEvidence'
+
+    EmailSubscriptionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - subscriptionId
+        - contactPointId
+        - topicId
+        - action
+        - basis
+        - status
+        - eventId
+        - confirmationQueued
+        - confirmationMessageId
+      properties:
+        subscriptionId:
+          type: string
+          format: uuid
+        contactPointId:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum:
+            - opt_in
+            - opt_out
+        basis:
+          type: string
+          enum:
+            - api
+            - double_opt_in
+        status:
+          type: string
+          enum:
+            - pending
+            - subscribed
+            - unsubscribed
+        eventId:
+          type: string
+          format: uuid
+        confirmationQueued:
+          type: boolean
+        confirmationMessageId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+
+    EmailAudienceMembersRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - contactPointIds
+      properties:
+        contactPointIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+
+    EmailAudienceMembersResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - audienceId
+        - op
+        - requested
+        - changed
+        - totalMembers
+      properties:
+        audienceId:
+          type: string
+          format: uuid
+        op:
+          type: string
+          enum:
+            - add
+            - remove
+        requested:
+          type: integer
+          minimum: 1
+        changed:
+          type: integer
+          minimum: 0
+        totalMembers:
+          type: integer
+          minimum: 0
+
+    EmailSequenceEnrollRequest:
+      type: object
+      additionalProperties: false
+      oneOf:
+        - required:
+            - contactPointId
+          not:
+            required:
+              - email
+        - required:
+            - email
+          not:
+            required:
+              - contactPointId
+      properties:
+        contactPointId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+
+    EmailSequenceEnrollResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - enrollmentId
+        - sequenceId
+        - contactPointId
+        - status
+        - currentStep
+        - nextSendAt
+        - enrolledAt
+        - alreadyEnrolled
+      properties:
+        enrollmentId:
+          type: string
+          format: uuid
+        sequenceId:
+          type: string
+          format: uuid
+        contactPointId:
+          type: string
+          format: uuid
+        status:
+          type: string
+        currentStep:
+          type: integer
+          minimum: 0
+        nextSendAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        enrolledAt:
+          type: string
+          format: date-time
+        alreadyEnrolled:
+          type: boolean
+
+    EmailWebhookPingPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - orgId
+        - status
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          const: ping
+        occurredAt:
+          type: string
+          format: date-time
+        orgId:
+          type: string
+          format: uuid
+        status:
+          const: ok
+
+    EmailWebhookMessagePayload:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - orgId
+        - status
+        - messageId
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - email.delivered
+            - email.bounced
+            - email.complained
+        occurredAt:
+          type: string
+          format: date-time
+        orgId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - delivered
+            - bounced
+            - complained
+        messageId:
+          type: string
+          format: uuid
+        bounceType:
+          type: string
+          enum:
+            - hard
+            - soft
+
+    EmailWebhookUnsubscribedPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - orgId
+        - status
+        - contactId
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          const: email.unsubscribed
+        occurredAt:
+          type: string
+          format: date-time
+        orgId:
+          type: string
+          format: uuid
+        status:
+          const: unsubscribed
+        contactId:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+
+    EmailWebhookPayload:
+      oneOf:
+        - $ref: '#/components/schemas/EmailWebhookPingPayload'
+        - $ref: '#/components/schemas/EmailWebhookMessagePayload'
+        - $ref: '#/components/schemas/EmailWebhookUnsubscribedPayload'
+
+    EmailApiErrorCode:
+      type: string
+      enum:
+        - EMAIL_QUERY_TOKEN_FORBIDDEN
+        - IDEMPOTENCY_KEY_REQUIRED
+        - IDEMPOTENCY_KEY_INVALID
+        - UNAUTHENTICATED
+        - FORBIDDEN
+        - NOT_FOUND
+        - EMAIL_TEMPLATE_NOT_FOUND
+        - TOPIC_NOT_FOUND
+        - CONTACT_NOT_FOUND
+        - AUDIENCE_NOT_FOUND
+        - SEQUENCE_NOT_FOUND
+        - IDEMPOTENCY_CONFLICT
+        - TOPIC_ARCHIVED
+        - AUDIENCE_ARCHIVED
+        - CONTACT_ERASED_SUPPRESSED
+        - MAIL_COMPLAINT_REQUIRES_DOI
+        - CONTACT_SUPPRESSED
+        - CONTACT_NOT_SUBSCRIBED
+        - SEQUENCE_NOT_APPROVED
+        - SEQUENCE_NOT_ACTIVE
+        - SEQUENCE_ENROLLMENT_CONFLICT
+        - PAYLOAD_TOO_LARGE
+        - VALIDATION
+        - INVALID_EMAIL
+        - RAW_HTML_FORBIDDEN
+        - EMAIL_TEMPLATE_NOT_PUBLISHED
+        - EMAIL_TEMPLATE_INVALID
+        - SENDER_DOMAIN_REQUIRED
+        - UNSAFE_URL
+        - PROMOTIONAL_IN_TRANSACTIONAL
+        - MISSING_TEXT_PART
+        - CONSENT_ATTESTATION_REQUIRED
+        - AUDIENCE_LIST_REQUIRED
+        - SEQUENCE_HAS_NO_STEPS
+        - RATE_LIMITED
+        - DAILY_CAP_EXCEEDED
+        - INTERNAL
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          $ref: '#/components/schemas/EmailApiErrorCode'
+        message:
+          type: string
+
+    RateLimitErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - retryAfterSeconds
+      properties:
+        code:
+          type: string
+          enum:
+            - RATE_LIMITED
+            - DAILY_CAP_EXCEEDED
+        message:
+          type: string
+        retryAfterSeconds:
+          type: integer
+          minimum: 1

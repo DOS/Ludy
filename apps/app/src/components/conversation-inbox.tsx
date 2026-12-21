@@ -48,6 +48,11 @@ import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { ConversationProjectTaskPill } from './projects/conversation-project-task-pill.tsx';
+import {
+  findLatestInboundMessageId,
+  useProjectsModuleInstalled,
+} from '../lib/project-triage-ticket-loop.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
@@ -2211,6 +2216,7 @@ export function ConversationThread({
   const f = useFormat();
   const contactName = useContactName();
   const { userId, orgSlug, members, canWrite, canWriteDirect, isAdmin } = useMe();
+  const projectsModuleInstalled = useProjectsModuleInstalled();
   const streamLive = useStreamLive();
   const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -2494,6 +2500,18 @@ export function ConversationThread({
                     </p>
                   )}
                 </div>
+              )}
+              {!hideThreadContent && orgSlug && projectsModuleInstalled && (
+                <ConversationProjectTaskPill
+                  slug={orgSlug}
+                  conversationId={c.id}
+                  conversationKind={c.kind}
+                  channelProvider={c.channel.provider}
+                  defaultTitle={c.subject ?? name}
+                  sourceMessageId={findLatestInboundMessageId(data.messages)}
+                  canWrite={canWriteThread}
+                  paused={paused}
+                />
               )}
               {!hideThreadContent && data.suppressionProposal && (
                 <SuppressionProposalBanner proposal={data.suppressionProposal} orgSlug={orgSlug} isAdmin={isAdmin} />

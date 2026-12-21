@@ -28,6 +28,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_notice',
       'github_webhook_pending',
       'member_capacity',
+      'portal_csat_rating',
       'portal_document_request',
       'portal_feedback',
       'portal_link',
@@ -177,6 +178,11 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_triage_item.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.priority).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_channel).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.source_message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.sla_due_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_triage_item.client_notified_by).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_rule.conditions).toBe('internal');
@@ -199,8 +205,14 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.sop_playbook.cadence).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.author_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.portal_csat_rating.tainted).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_document_request', table: 'portal_document_request', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
@@ -239,7 +251,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 220 commands and 146 queries with consistent module prefix', () => {
+  it('exports all 221 commands and 148 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -359,6 +371,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.milestone.sync_collection_from_event',
       'projects.milestone.update',
       'projects.milestone.update_billing',
+      'projects.portal.csat.resolve',
       'projects.portal.doc_request.create',
       'projects.portal.doc_request.delete',
       'projects.portal.doc_request.review',
@@ -387,6 +400,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.batch_month_end_rollover',
+      'projects.retainer.batch_request_billing_proposals',
+      'projects.retainer.batch_spawn_next_month_tasks',
       'projects.retainer.rollover_cycle',
       'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
@@ -454,6 +470,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.accept',
       'projects.triage.create',
       'projects.triage.decline',
+      'projects.triage.mark_client_notified',
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
@@ -477,6 +494,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
+      'projects.cash_forecast.upcoming_inflows',
       'projects.cash_gap.brief_inputs',
       'projects.change_order.draft_source',
       'projects.change_order.esign_status',
@@ -544,6 +562,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mobile.daily_brief_status',
       'projects.okr.linked_projects',
       'projects.okr.risk_brief_inputs',
+      'projects.portal.cash_csat_vy_source',
+      'projects.portal.csat.list',
       'projects.portal.doc_request.download_meta',
       'projects.portal.doc_request.list',
       'projects.portal.doc_request.reminder_source',
@@ -551,6 +571,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.feedback.reply_draft_source',
       'projects.portal.link.list',
+      'projects.portal.payment_bank_options',
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.margin_audit_inputs',
@@ -568,6 +589,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.list',
       'projects.project.titles',
       'projects.retainer.advisor_inputs',
+      'projects.retainer.month_end_brief_inputs',
+      'projects.retainer.month_end_console',
       'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
@@ -604,7 +627,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.time.weekly_grid',
       'projects.timeline',
       'projects.today',
+      'projects.triage.by_conversation',
       'projects.triage.list',
+      'projects.triage.resolution_draft_source',
+      'projects.triage.thread_extract_source',
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
@@ -629,6 +655,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.handover_pack.publish_to_portal' ||
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
+          command.name !== 'projects.portal.csat.resolve' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
           command.name !== 'projects.portal.feedback.convert_to_task' &&
           command.name !== 'projects.portal.feedback.resolve' &&
@@ -661,11 +688,14 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
+        command.name === 'projects.retainer.batch_month_end_rollover' ||
+        command.name === 'projects.retainer.batch_spawn_next_month_tasks' ||
         command.name === 'projects.sop_playbook.run_now' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
         command.name === 'projects.triage.accept' ||
+        command.name === 'projects.triage.create' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||

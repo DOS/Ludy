@@ -15,8 +15,10 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -669,6 +671,42 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectRetainerMonthEndBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-12 có 2 dự án retainer: 1 vượt định mức, 1 nguy cơ giảm gia hạn và 15.000.000 VND chưa lập hóa đơn.',
+        riskCategories: [
+          {
+            category: 'over_serviced',
+            headline: '1 dự án vượt định mức giờ',
+            detail:
+              'Vận hành SME đã dùng 42 giờ trên định mức 40 giờ (105%, vượt 2 giờ, biên -10%).',
+          },
+          {
+            category: 'under_utilized_churn',
+            headline: '1 dự án dùng thấp cần rà soát gia hạn',
+            detail:
+              'Bảo trì Web mới dùng 25% định mức, còn dư 30 giờ và còn 11 ngày đến gia hạn.',
+          },
+          {
+            category: 'collection_bottleneck',
+            headline: '1 mốc retainer sẵn sàng đề xuất hóa đơn',
+            detail:
+              'Vận hành SME có khoản 15.000.000 VND chưa lập hóa đơn với hạn 2026-12-25.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_billing',
+            projectId: '11111111-1111-4111-8111-111111111111',
+            milestoneId: '22222222-2222-4222-8222-222222222222',
+            label: 'Đề xuất hóa đơn nháp',
+            reason: 'Vận hành SME sẵn sàng gửi duyệt hóa đơn 15.000.000 VND.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     notesWikiSopAudit: async () => ({
       output: {
         summary:
@@ -697,6 +735,18 @@ function createStubRuntime() {
         summary: 'Phụ lục CO-001 điều chỉnh tăng 15.000.000 VND và chờ hai bên rà soát trước khi ký.',
         subject: null,
         body: null,
+      },
+      usage: zeroUsage,
+    }),
+    projectPortalCashCsatDraft: async () => ({
+      output: {
+        subject: 'Nhắc thanh toán cột mốc Giai đoạn 2: Nghiệm thu giao diện (INV-2026-088)',
+        messageBody:
+          'Kính gửi Quý khách, đội ngũ Dự án Triển khai Website Bán hàng xin gửi lời nhắc lịch sự về khoản thanh toán còn lại 15.000.000 VND cho cột mốc Giai đoạn 2: Nghiệm thu giao diện (hóa đơn INV-2026-088, hạn 2026-12-25). Quý khách có thể chuyển khoản về Vietcombank số tài khoản 0011223344 với nội dung LDY12345678.',
+        internalChecklist: [
+          'Đối chiếu số tiền còn lại 15.000.000 VND và số tài khoản 0011223344 trước khi gửi.',
+          'Kiểm tra mã nội dung chuyển khoản LDY12345678 khớp chứng từ.',
+        ],
       },
       usage: zeroUsage,
     }),
@@ -1725,6 +1775,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     })),
+    capitalizationGuardClassify: new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45/2013 với thời gian khấu hao dự kiến 36 tháng.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    })),
     taxRiskExplanationDraft: new TaxRiskExplanationDraftCoworker(STUB_CONFIG, async () => ({
       output: {
         draft: 'Gợi ý giải trình: Cần rà soát các chứng từ chi phí khác để loại trừ khoản không được trừ khi tính thuế thu nhập doanh nghiệp.',
@@ -1738,6 +1802,13 @@ function createStubRuntime() {
     ownerTaxBrief: new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
       output: {
         note: 'Vui lòng rà soát bảng thuế phải nộp và đối chiếu tờ khai trước khi xác nhận kỳ này.',
+      },
+      usage: zeroUsage,
+    })),
+    supplierRiskSummary: new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
       },
       usage: zeroUsage,
     })),

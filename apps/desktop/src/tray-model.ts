@@ -76,7 +76,7 @@ export interface TraySpec {
   items: TrayItem[];
 }
 
-const MAX_CLOCK_SECONDS = Number.MAX_SAFE_INTEGER;
+const MAX_CLOCK_SECONDS = 35_999_999; // 9999:59:59
 const MAX_TOOLTIP_UTF16 = 127;
 const MAX_MEETING_TITLE_CP = 40;
 const MAX_DETECTED_APP_CP = 40;
@@ -85,15 +85,20 @@ const MAX_UPDATE_VERSION_CP = 32;
 const MAX_ERROR_TEXT_CP = 120;
 const MAX_NOTICE_TEXT_CP = 160;
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
-const EDGE_ZWJ_RE = /(?:^|\s)\u200D+|\u200D+(?=\s|$)/gu;
+// Strip C0/C1 controls, lone surrogates, Unicode format chars (\p{Cf}) except emoji ZWJ (\u200D),
+// and invisible filler/tag code points so spoofing strings cannot fake errors or reorder labels.
+const CONTROL_AND_BIDI_RE =
+  /(?:(?!\u200D)[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}])+/gu;
+// Keep ZWJ (\u200D) only inside valid emoji pictographic sequences; strip edge, repeated, and interior text ZWJ.
+const NON_EMOJI_ZWJ_RE = /(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\uFE0F]?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 
 export function sanitizeTrayText(raw: string | null | undefined, maxCodePoints?: number | undefined): string {
   if (typeof raw !== 'string') return '';
   const clean = raw
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(CONTROL_AND_BIDI_RE, '')
-    .replace(EDGE_ZWJ_RE, ' ')
+    .replace(NON_EMOJI_ZWJ_RE, '')
+    .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
   if (clean.length === 0 || maxCodePoints === undefined) return clean;
@@ -102,12 +107,16 @@ export function sanitizeTrayText(raw: string | null | undefined, maxCodePoints?:
   if (limit <= 0) return '';
   const codePoints = Array.from(clean);
   if (codePoints.length <= limit) return clean;
-  if (limit <= 3) return codePoints.slice(0, limit).join('');
+  if (limit <= 3) return codePoints.slice(0, limit).join('').replace(/\u200D+$/u, '');
   const budget = limit - 3;
   const prefix = codePoints.slice(0, budget);
   const lastSpace = prefix.lastIndexOf(' ');
-  const cut = (lastSpace > Math.floor(budget * 0.5) ? prefix.slice(0, lastSpace) : prefix).join('');
-  return `${cut.replace(/[.\s,;:-]+$/, '')}...`;
+  const rawCut = (lastSpace > Math.floor(budget * 0.5) ? prefix.slice(0, lastSpace) : prefix).join('').replace(/\u200D+$/u, '');
+  const trimmed = rawCut.replace(/[.\s,;:-]+$/, '').replace(/\u200D+$/u, '');
+  if (trimmed.length > 0) return `${trimmed}...`;
+  const fallback = rawCut.trim() || prefix.join('').replace(/\u200D+$/u, '').trim();
+  if (fallback.length > 0) return `${fallback}...`;
+  return codePoints.slice(0, limit).join('').replace(/\u200D+$/u, '').trim();
 }
 
 function nonEmptyTrayText(raw: string | null | undefined, maxCodePoints?: number | undefined): string | null {
@@ -115,7 +124,8 @@ function nonEmptyTrayText(raw: string | null | undefined, maxCodePoints?: number
   return clean.length > 0 ? clean : null;
 }
 
-function firstSanitizedText(values: readonly string[], maxCodePoints: number): string | null {
+function firstSanitizedText(values: readonly string[] | null | undefined, maxCodePoints: number): string | null {
+  if (!Array.isArray(values)) return null;
   for (const value of values) {
     const clean = nonEmptyTrayText(value, maxCodePoints);
     if (clean !== null) return clean;
@@ -128,14 +138,15 @@ function normalizePendingCount(raw: number | undefined): number {
 }
 
 function takeUtf16Prefix(text: string, maxUnits: number): string {
+  const normalized = text.normalize('NFC');
   let out = '';
   let units = 0;
-  for (const cp of Array.from(text)) {
+  for (const cp of Array.from(normalized)) {
     if (units + cp.length > maxUnits) break;
     out += cp;
     units += cp.length;
   }
-  return out;
+  return out.replace(/\u200D+$/u, '');
 }
 
 export function formatDurationClock(elapsedMs: number): string {
@@ -211,8 +222,12 @@ export function truncateTooltip(text: string, maxLen = MAX_TOOLTIP_UTF16): strin
   if (budget <= 0) return takeUtf16Prefix(clean, limit);
   const slice = takeUtf16Prefix(clean, budget);
   const lastSpace = slice.lastIndexOf(' ');
-  const cut = lastSpace > Math.floor(budget * 0.5) ? slice.slice(0, lastSpace) : slice;
-  return `${cut.replace(/[.\s,;:-]+$/, '')}...`;
+  const rawCut = (lastSpace > Math.floor(budget * 0.5) ? slice.slice(0, lastSpace) : slice).replace(/\u200D+$/u, '');
+  const trimmed = rawCut.replace(/[.\s,;:-]+$/, '').replace(/\u200D+$/u, '');
+  if (trimmed.length > 0) return `${trimmed}...`;
+  const fallback = rawCut.trim() || slice.trim();
+  if (fallback.length > 0) return `${fallback}...`;
+  return takeUtf16Prefix(clean, limit).trim();
 }
 
 export function describeTray(model: ShellModel): TraySpec {
@@ -243,6 +258,8 @@ export function describeTray(model: ShellModel): TraySpec {
   const pending = normalizePendingCount(capture?.pendingRecordings);
   const retryingRecordings = Boolean(capture?.retryingRecordings);
   const pendingLine = pending > 0 ? `${pending} bản ghi chưa tải lên` : null;
+  const showCaptureReconnect = signedIn && !capture?.enabled && Boolean(capture?.reconnectNeeded) && capture?.phase === 'idle';
+  const showDesktopReconnect = signedIn && Boolean(desktop?.reconnectNeeded) && !capture?.reconnectNeeded;
   const lines = [
     status,
     ...(warning ? [warning] : []),
@@ -255,9 +272,9 @@ export function describeTray(model: ShellModel): TraySpec {
   if (warning) items.push({ kind: 'status', label: warning });
   if (pendingLine) items.push({ kind: 'status', label: pendingLine });
   if (shortcutError) items.push({ kind: 'status', label: shortcutError });
-  if (signedIn && capture?.reconnectNeeded && capture.phase === 'idle') {
+  if (showCaptureReconnect) {
     items.push({ kind: 'status', label: 'Máy chủ đã bật ghi âm, cần kết nối lại để cấp quyền' });
-  } else if (signedIn && desktop?.reconnectNeeded) {
+  } else if (showDesktopReconnect) {
     items.push({ kind: 'status', label: 'Phiên đăng nhập cũ chưa có quyền thông báo / Lưu nhanh' });
   }
   if (update) items.push({ kind: 'status', label: update });
@@ -273,9 +290,9 @@ export function describeTray(model: ShellModel): TraySpec {
   } else if (signedIn && capture?.enabled) {
     const detectedApp = nonEmptyTrayText(capture.detectedApp, MAX_DETECTED_APP_CP);
     const label = detectedApp ? `Ghi cuộc họp (${detectedApp})...` : 'Ghi cuộc họp...';
-    items.push({ kind: 'action', id: 'record', label, enabled: capture.phase === 'idle' });
-  } else if (signedIn && capture?.reconnectNeeded) {
-    items.push({ kind: 'action', id: 'reconnect-capture', label: 'Kết nối lại để bật ghi âm', enabled: true });
+    items.push({ kind: 'action', id: 'record', label, enabled: model.configured && capture.phase === 'idle' });
+  } else if (showCaptureReconnect) {
+    items.push({ kind: 'action', id: 'reconnect-capture', label: 'Kết nối lại để bật ghi âm', enabled: model.configured });
   }
 
   if (pending > 0) {
@@ -284,7 +301,7 @@ export function describeTray(model: ShellModel): TraySpec {
       kind: 'action',
       id: 'retry-recordings',
       label: retryingRecordings ? 'Đang tải lại bản ghi...' : 'Tải lại bản ghi chưa tải lên',
-      enabled: signedIn && !busy && !retryingRecordings,
+      enabled: model.configured && signedIn && !busy && !retryingRecordings,
     });
     items.push({
       kind: 'action',
@@ -296,12 +313,12 @@ export function describeTray(model: ShellModel): TraySpec {
 
   if (signedIn && desktop) {
     if (desktop.quickAddAvailable) {
-      items.push({ kind: 'action', id: 'quick-add', label: 'Lưu nhanh...', enabled: true });
+      items.push({ kind: 'action', id: 'quick-add', label: 'Lưu nhanh...', enabled: model.configured });
     }
-    if (desktop.reconnectNeeded && !capture?.reconnectNeeded) {
-      items.push({ kind: 'action', id: 'reconnect-d3', label: 'Kết nối lại để bật thông báo & Lưu nhanh', enabled: true });
+    if (showDesktopReconnect) {
+      items.push({ kind: 'action', id: 'reconnect-d3', label: 'Kết nối lại để bật thông báo & Lưu nhanh', enabled: model.configured });
     }
-    items.push({ kind: 'action', id: 'settings', label: 'Cài đặt...', enabled: true });
+    items.push({ kind: 'action', id: 'settings', label: 'Cài đặt...', enabled: model.configured });
   }
 
   items.push({ kind: 'action', id: 'open', label: 'Mở Ludy', enabled: model.configured });
