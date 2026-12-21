@@ -48,8 +48,20 @@ export const STARTING_SOON_WINDOW_MS = 15 * 60_000;
 export type AgendaTimeStatus = 'in_progress' | 'starting_soon' | null;
 
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz ]|$)/;
+// Strict ISO-8601 date or datetime: rejects slash-formatted or non-ISO dates that Date.parse() would roll over.
+const STRICT_ISO_TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[Tt ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])([01]\d|2[0-3]):?([0-5]\d))?)?$/;
+const STRICT_DECIMAL_AMOUNT_RE = /^-?\d+(?:\.\d+)?$/;
+const INVISIBLE_FILLERS_AND_FORMAT_RE =
+  /[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0]+/gu;
+const RAW_UUID_PATTERN =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const RAW_UUID_EMAIL_PATTERN =
+  /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])@[^\s),;]+/gi;
+const PAREN_UUID_PATTERN =
+  /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])(?:@[^\s)]+)?\s*\)/gi;
 const MAX_JS_DATE_MS = 8_640_000_000_000_000;
+const EMPTY_PREP_MAP: ReadonlyMap<string, unknown> = new Map();
 
 const PLATFORM_SEARCH_TEXT: Record<MeetingPlatform, string> = {
   meet: 'Google Meet',
@@ -98,7 +110,35 @@ const INVOICE_STATUS_LABELS: Record<'vi' | 'en', Record<string, string>> = {
   },
 };
 
-function lookupLabel(map: Readonly<Record<string, string>>, key: string): string {
+function isObjectRecord(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isObjectRecord(value);
+}
+
+function isReadableMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  return value instanceof Map;
+}
+
+function isTodayAgendaFilter(value: unknown): value is TodayAgendaFilter {
+  return value === 'all' || value === 'unrecorded' || value === 'recorded' || value === 'hasPrep';
+}
+
+function isUpcomingAgendaFilter(value: unknown): value is UpcomingAgendaFilter {
+  return value === 'all' || value === 'today' || value === 'hasPrep' || value === 'unrecorded';
+}
+
+function isValidTodayAgendaItem(item: unknown): boolean {
+  return isPlainRecord(item) && isObjectRecord(item.event) && isObjectRecord(item.brief);
+}
+
+function hasRecordedMeeting(event: Pick<AgendaEvent, 'meetingId'>): boolean {
+  return typeof event.meetingId === 'string' && cleanInline(event.meetingId) !== '';
+}
+
+function lookupLabel(map: Readonly<Record<string, string>>, key: unknown): string {
   const normalizedKey = cleanInline(key);
   if (normalizedKey === '') return '';
   if (Object.hasOwn(map, normalizedKey)) {
@@ -107,48 +147,70 @@ function lookupLabel(map: Readonly<Record<string, string>>, key: string): string
   return normalizedKey;
 }
 
-function normalizeCount(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
+function normalizeCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
   return Math.trunc(value);
 }
 
-function normalizeCitationFacts(facts: readonly number[], maxLine: number): number[] {
+function normalizeCitationFacts(facts: unknown, maxLine: number): number[] {
+  if (!Array.isArray(facts)) return [];
   const seen = new Set<number>();
   const valid: number[] = [];
   for (const n of facts) {
-    if (!Number.isInteger(n) || n < 1 || n > maxLine || seen.has(n)) continue;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > maxLine || seen.has(n)) continue;
     seen.add(n);
     valid.push(n);
   }
   return valid;
 }
 
-function cleanInline(value: string): string {
+function cleanInline(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
   return value
     .replace(/\p{Cs}+/gu, '')
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .replace(INVISIBLE_FILLERS_AND_FORMAT_RE, '')
+    .replace(/[\r\n\t\v\f\u0085\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/ {2,}/g, ' ')
+    .normalize('NFC')
     .trim();
 }
 
-function cleanMultiline(value: string): string {
+function cleanMultiline(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
   return value
     .replace(/\p{Cs}+/gu, '')
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\p{Zl}\p{Zp}]/gu, '\n')
-    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+    .replace(INVISIBLE_FILLERS_AND_FORMAT_RE, '')
+    .replace(/\r\n?|\u0085|[\p{Zl}\p{Zp}]/gu, '\n')
+    .replace(/[\t\v\f]+/g, ' ')
+    .replace(/(?!\n)\p{Cc}/gu, '')
+    .normalize('NFC')
     .trim()
     .replaceAll('\n', '\n  ');
 }
 
-function parseValidIsoDay(value: string): { year: string; month: string; day: string } | null {
+function scrubUuidLabel(value: unknown): string {
+  const cleaned = cleanInline(value);
+  if (cleaned === '') return '';
+  return cleaned
+    .replace(PAREN_UUID_PATTERN, '')
+    .replace(RAW_UUID_EMAIL_PATTERN, '')
+    .replace(RAW_UUID_PATTERN, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseValidIsoDay(value: unknown): { year: string; month: string; day: string } | null {
+  if (typeof value !== 'string') return null;
   const match = ISO_DAY_RE.exec(value);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
   const utc = new Date(0);
   utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(0, 0, 0, 0);
   if (
     Number.isNaN(utc.getTime()) ||
     utc.getUTCFullYear() !== year ||
@@ -160,17 +222,23 @@ function parseValidIsoDay(value: string): { year: string; month: string; day: st
   return { year: match[1]!, month: match[2]!, day: match[3]! };
 }
 
-function safeParseIsoMs(raw: string): number {
+function safeParseIsoMs(raw: unknown): number {
   const clean = cleanInline(raw);
   if (clean === '') return Number.NaN;
-  const prefixMatch = ISO_DATETIME_DATE_PREFIX_RE.exec(clean);
-  if (prefixMatch && !parseValidIsoDay(prefixMatch[1]!)) return Number.NaN;
-  const parsed = Date.parse(clean);
+  const match = STRICT_ISO_TIMESTAMP_RE.exec(clean);
+  if (!match) return Number.NaN;
+  if (!parseValidIsoDay(match[1])) return Number.NaN;
+  let normalized =
+    clean.length > 10 && clean.charAt(10) === ' '
+      ? `${clean.slice(0, 10)}T${clean.slice(11)}`
+      : clean;
+  normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const parsed = Date.parse(normalized);
   if (!Number.isFinite(parsed) || Math.abs(parsed) > MAX_JS_DATE_MS) return Number.NaN;
   return parsed;
 }
 
-function safeVnDateFromIso(raw: string): string {
+function safeVnDateFromIso(raw: unknown): string {
   const parsed = safeParseIsoMs(raw);
   if (!Number.isFinite(parsed)) return '';
   try {
@@ -181,7 +249,7 @@ function safeVnDateFromIso(raw: string): string {
   }
 }
 
-function formatDayForLocale(day: string, locale: 'vi' | 'en'): string {
+function formatDayForLocale(day: unknown, locale: 'vi' | 'en'): string {
   const clean = cleanInline(day);
   if (clean === '') return '';
   if (ISO_DAY_RE.test(clean)) {
@@ -198,7 +266,7 @@ function formatDayForLocale(day: string, locale: 'vi' | 'en'): string {
 
 /** Resolves Vietnam calendar day (YYYY-MM-DD) for an injectable timestamp (defaults to current time). */
 export function vietnamDayForMs(nowMs?: number): string {
-  if (nowMs === undefined || !Number.isFinite(nowMs) || Math.abs(nowMs) > MAX_JS_DATE_MS) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || Math.abs(nowMs) > MAX_JS_DATE_MS) {
     return vietnamToday();
   }
   try {
@@ -220,7 +288,7 @@ export function getAgendaTimeStatus(
   endsAt: string,
   nowMs: number = Date.now(),
 ): AgendaTimeStatus {
-  if (!Number.isFinite(nowMs)) return null;
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
   const startMs = safeParseIsoMs(startsAt);
   const endMs = safeParseIsoMs(endsAt);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
@@ -234,15 +302,18 @@ export function matchesTodayAgendaFilter(
   item: { event: Pick<AgendaEvent, 'meetingId'>; brief: Pick<BriefFacts, 'empty'> },
   filter: TodayAgendaFilter,
 ): boolean {
+  if (!isValidTodayAgendaItem(item)) return false;
   switch (filter) {
     case 'all':
       return true;
     case 'unrecorded':
-      return item.event.meetingId === null;
+      return !hasRecordedMeeting(item.event);
     case 'recorded':
-      return item.event.meetingId !== null;
+      return hasRecordedMeeting(item.event);
     case 'hasPrep':
-      return !item.brief.empty;
+      return item.brief.empty === false;
+    default:
+      return false;
   }
 }
 
@@ -250,22 +321,27 @@ export function matchesTodayAgendaFilter(
 export function countTodayAgendaItems(
   items: readonly { event: Pick<AgendaEvent, 'meetingId'>; brief: Pick<BriefFacts, 'empty'> }[],
 ): TodayAgendaCounts {
+  if (!Array.isArray(items)) return { all: 0, unrecorded: 0, recorded: 0, hasPrep: 0 };
+  let all = 0;
   let unrecorded = 0;
   let recorded = 0;
   let hasPrep = 0;
   for (const item of items) {
-    if (item.event.meetingId === null) unrecorded += 1;
+    if (!isValidTodayAgendaItem(item)) continue;
+    all += 1;
+    if (!hasRecordedMeeting(item.event)) unrecorded += 1;
     else recorded += 1;
-    if (!item.brief.empty) hasPrep += 1;
+    if (item.brief.empty === false) hasPrep += 1;
   }
-  return { all: items.length, unrecorded, recorded, hasPrep };
+  return { all, unrecorded, recorded, hasPrep };
 }
 
-/** Filters TodayAgenda items by status filter, preserving array identity on `'all'`. */
+/** Filters TodayAgenda items by status filter, returning a shallow copy on `'all'`. */
 export function filterTodayAgendaItems<
   T extends { event: Pick<AgendaEvent, 'meetingId'>; brief: Pick<BriefFacts, 'empty'> },
 >(items: readonly T[], filter: TodayAgendaFilter): T[] {
-  if (filter === 'all') return items as T[];
+  if (!Array.isArray(items) || !isTodayAgendaFilter(filter)) return [];
+  if (filter === 'all') return items.filter((item) => isValidTodayAgendaItem(item));
   return items.filter((item) => matchesTodayAgendaFilter(item, filter));
 }
 
@@ -274,16 +350,17 @@ export function isAgendaEventToday(
   event: Pick<AgendaEvent, 'startsAt'>,
   todayDay: string = vietnamToday(),
 ): boolean {
-  if (!parseValidIsoDay(todayDay)) return false;
+  if (!isObjectRecord(event)) return false;
+  if (typeof todayDay !== 'string' || !parseValidIsoDay(todayDay)) return false;
   const eventDay = safeVnDateFromIso(event.startsAt);
   return eventDay !== '' && eventDay === todayDay;
 }
 
-function normalizeLookupId(value: string): string {
+function normalizeLookupId(value: unknown): string {
   return cleanInline(value).toLowerCase();
 }
 
-function buildNormalizedAgendaIdSet(prepByAgendaId: ReadonlyMap<string, unknown>): ReadonlySet<string> {
+function buildNormalizedAgendaIdSet(prepByAgendaId: ReadonlyMap<unknown, unknown>): ReadonlySet<string> {
   const ids = new Set<string>();
   for (const key of prepByAgendaId.keys()) {
     const normalized = normalizeLookupId(key);
@@ -296,7 +373,7 @@ function hasUpcomingEventPrepInSet(
   event: Pick<AgendaEvent, 'id' | 'meetingId'>,
   normalizedPrepIds: ReadonlySet<string>,
 ): boolean {
-  if (event.meetingId !== null) return false;
+  if (!isObjectRecord(event) || hasRecordedMeeting(event)) return false;
   const normalizedId = normalizeLookupId(event.id);
   return normalizedId !== '' && normalizedPrepIds.has(normalizedId);
 }
@@ -306,10 +383,17 @@ function hasUpcomingEventPrep(
   event: Pick<AgendaEvent, 'id' | 'meetingId'>,
   prepByAgendaId: ReadonlyMap<string, unknown>,
 ): boolean {
-  if (event.meetingId !== null) return false;
+  if (!isObjectRecord(event) || !isReadableMap(prepByAgendaId) || hasRecordedMeeting(event)) {
+    return false;
+  }
   const normalizedId = normalizeLookupId(event.id);
   if (normalizedId === '') return false;
-  if (prepByAgendaId.has(normalizedId) || prepByAgendaId.has(event.id)) return true;
+  if (
+    prepByAgendaId.has(normalizedId) ||
+    (typeof event.id === 'string' && prepByAgendaId.has(event.id))
+  ) {
+    return true;
+  }
   for (const key of prepByAgendaId.keys()) {
     if (normalizeLookupId(key) === normalizedId) return true;
   }
@@ -324,10 +408,11 @@ export function matchesUpcomingAgendaSearch(
   event: Pick<AgendaEvent, 'title' | 'joinUrl'>,
   query: string,
 ): boolean {
+  if (!isObjectRecord(event)) return false;
   const trimmed = cleanInline(query);
   if (trimmed === '') return true;
   const cleanTitle = cleanInline(event.title);
-  const service = joinServiceFromUrl(event.joinUrl);
+  const service = typeof event.joinUrl === 'string' ? joinServiceFromUrl(event.joinUrl) : null;
   const platform = service !== null ? lookupLabel(PLATFORM_SEARCH_TEXT, service) : '';
   const haystack =
     platform !== '' ? (cleanTitle !== '' ? `${cleanTitle} ${platform}` : platform) : cleanTitle;
@@ -350,6 +435,7 @@ export function matchesUpcomingAgendaFilter(
   prepByAgendaId: ReadonlyMap<string, unknown>,
   todayDay: string = vietnamToday(),
 ): boolean {
+  if (!isObjectRecord(event)) return false;
   switch (filter) {
     case 'all':
       return true;
@@ -358,7 +444,9 @@ export function matchesUpcomingAgendaFilter(
     case 'hasPrep':
       return hasUpcomingEventPrep(event, prepByAgendaId);
     case 'unrecorded':
-      return event.meetingId === null;
+      return !hasRecordedMeeting(event);
+    default:
+      return false;
   }
 }
 
@@ -368,21 +456,25 @@ export function countUpcomingAgendaItems(
   prepByAgendaId: ReadonlyMap<string, unknown>,
   todayDay: string = vietnamToday(),
 ): UpcomingAgendaCounts {
+  if (!Array.isArray(events)) return { all: 0, today: 0, hasPrep: 0, unrecorded: 0 };
+  let all = 0;
   let today = 0;
   let hasPrep = 0;
   let unrecorded = 0;
   const normalizedPrepIds =
-    events.length > 0 && prepByAgendaId.size > 0
+    events.length > 0 && isReadableMap(prepByAgendaId) && prepByAgendaId.size > 0
       ? buildNormalizedAgendaIdSet(prepByAgendaId)
       : null;
   for (const event of events) {
+    if (!isObjectRecord(event)) continue;
+    all += 1;
     if (isAgendaEventToday(event, todayDay)) today += 1;
     if (normalizedPrepIds !== null && hasUpcomingEventPrepInSet(event, normalizedPrepIds)) {
       hasPrep += 1;
     }
-    if (event.meetingId === null) unrecorded += 1;
+    if (!hasRecordedMeeting(event)) unrecorded += 1;
   }
-  return { all: events.length, today, hasPrep, unrecorded };
+  return { all, today, hasPrep, unrecorded };
 }
 
 export interface FilterUpcomingAgendaOptions {
@@ -396,19 +488,26 @@ export interface FilterUpcomingAgendaOptions {
 export function filterUpcomingAgendaEvents<
   T extends Pick<AgendaEvent, 'id' | 'title' | 'startsAt' | 'joinUrl' | 'meetingId'>,
 >(events: readonly T[], options: FilterUpcomingAgendaOptions): T[] {
+  if (!Array.isArray(events) || !isObjectRecord(options) || !isUpcomingAgendaFilter(options.filter)) {
+    return [];
+  }
   const query = options.query !== undefined ? cleanInline(options.query) : '';
-  if (options.filter === 'all' && query === '') return events as T[];
-  const todayDay = options.todayDay ?? vietnamToday();
+  if (options.filter === 'all' && query === '') {
+    return events.filter((event) => isObjectRecord(event));
+  }
+  const todayDay = options.todayDay !== undefined ? options.todayDay : vietnamToday();
+  const prepMap = isReadableMap(options.prepByAgendaId) ? options.prepByAgendaId : EMPTY_PREP_MAP;
   const normalizedPrepIds =
-    options.filter === 'hasPrep' && events.length > 0 && options.prepByAgendaId.size > 0
-      ? buildNormalizedAgendaIdSet(options.prepByAgendaId)
+    options.filter === 'hasPrep' && events.length > 0 && prepMap.size > 0
+      ? buildNormalizedAgendaIdSet(prepMap)
       : null;
   return events.filter((event) => {
+    if (!isObjectRecord(event)) return false;
     if (query !== '' && !matchesUpcomingAgendaSearch(event, query)) return false;
     if (options.filter === 'hasPrep') {
       return normalizedPrepIds !== null && hasUpcomingEventPrepInSet(event, normalizedPrepIds);
     }
-    return matchesUpcomingAgendaFilter(event, options.filter, options.prepByAgendaId, todayDay);
+    return matchesUpcomingAgendaFilter(event, options.filter, prepMap, todayDay);
   });
 }
 
@@ -420,11 +519,11 @@ export function isBriefAnswerFresh(
   answer: BriefAnswer | null | undefined,
   pageKey: string,
 ): answer is BriefAnswer {
+  if (typeof pageKey !== 'string' || cleanInline(pageKey) === '') return false;
+  if (!isPlainRecord(answer)) return false;
   return (
-    pageKey.trim() !== '' &&
-    answer !== null &&
-    answer !== undefined &&
     answer.state === 'written' &&
+    Array.isArray(answer.sentences) &&
     answer.sentences.length > 0 &&
     typeof answer.factsKey === 'string' &&
     answer.factsKey === pageKey
@@ -433,63 +532,71 @@ export function isBriefAnswerFresh(
 
 function buildMemberLabelMap(members: readonly OpenActionMemberLike[]): Map<string, string> {
   const byUserId = new Map<string, string>();
+  if (!Array.isArray(members)) return byUserId;
   for (const member of members) {
+    if (!isObjectRecord(member)) continue;
     const key = normalizeLookupId(member.userId);
     if (key === '' || byUserId.has(key)) continue;
-    const displayName = member.displayName !== null ? cleanInline(member.displayName) : '';
-    const label = displayName !== '' ? displayName : cleanInline(member.email);
-    byUserId.set(key, label);
+    const displayName = member.displayName !== null ? scrubUuidLabel(member.displayName) : '';
+    const label = displayName !== '' ? displayName : scrubUuidLabel(member.email);
+    if (label !== '') byUserId.set(key, label);
   }
   return byUserId;
 }
 
 function resolveBriefItemOwner(
   item: SeriesOpenItem,
-  members: readonly OpenActionMemberLike[] | ReadonlyMap<string, string>,
+  memberLabels: ReadonlyMap<string, string>,
 ): string {
-  if (item.whoMoved === true) return '';
-  if (item.whoUserId) {
+  if (!isObjectRecord(item) || item.whoMoved === true) return '';
+  if (typeof item.whoUserId === 'string' && item.whoUserId !== '') {
     const lookupKey = normalizeLookupId(item.whoUserId);
-    if (lookupKey !== '') {
-      if ('get' in members) {
-        const label = members.get(lookupKey);
-        if (label !== undefined && label !== '') return label;
-      } else {
-        const found = members.find((m) => normalizeLookupId(m.userId) === lookupKey);
-        if (found) {
-          const displayName = found.displayName !== null ? cleanInline(found.displayName) : '';
-          const label = displayName !== '' ? displayName : cleanInline(found.email);
-          if (label !== '') return label;
-        }
+    if (lookupKey !== '' && isReadableMap(memberLabels)) {
+      const label = memberLabels.get(lookupKey);
+      if (typeof label === 'string') {
+        const scrubbed = scrubUuidLabel(label);
+        if (scrubbed !== '') return scrubbed;
       }
     }
-    return cleanInline(item.who);
+    return scrubUuidLabel(item.who);
   }
-  return cleanInline(briefItemOwner(item));
+  const safeOwner = briefItemOwner({
+    who: typeof item.who === 'string' ? item.who : '',
+    whoUserId: typeof item.whoUserId === 'string' ? item.whoUserId : null,
+    assigneeSeat: typeof item.assigneeSeat === 'string' ? item.assigneeSeat : null,
+    whoMoved: false,
+  });
+  return scrubUuidLabel(safeOwner);
 }
 
 function formatBriefOpenItem(
   n: number,
   item: SeriesOpenItem,
   locale: 'vi' | 'en',
-  members: readonly OpenActionMemberLike[] | ReadonlyMap<string, string>,
+  memberLabels: ReadonlyMap<string, string>,
 ): string {
+  if (!isObjectRecord(item)) return '';
   const title = cleanMultiline(item.title);
   if (title === '') return '';
   const unassignedLabel = locale === 'en' ? 'Unassigned' : 'Chưa giao';
   const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
   const meta: string[] = [];
-  const owner = resolveBriefItemOwner(item, members);
+  const owner = resolveBriefItemOwner(item, memberLabels);
   if (owner !== '') meta.push(owner);
-  if (item.assigned) {
-    if (item.taskStatus !== null) {
+  if (item.assigned === true) {
+    if (item.taskStatus !== null && item.taskStatus !== undefined) {
       const statusText = lookupLabel(TASK_STATUS_LABELS[locale], item.taskStatus);
       if (statusText !== '') meta.push(statusText);
     }
   } else {
     meta.push(unassignedLabel);
   }
-  const due = item.due !== null ? safeVnDateFromIso(item.due) : (item.whenDate ?? '');
+  const due =
+    typeof item.due === 'string'
+      ? safeVnDateFromIso(item.due)
+      : typeof item.whenDate === 'string'
+        ? item.whenDate
+        : '';
   if (due !== '') {
     const formattedDue = formatDayForLocale(due, locale);
     if (formattedDue !== '') meta.push(`${duePrefix}: ${formattedDue}`);
@@ -497,13 +604,233 @@ function formatBriefOpenItem(
   return meta.length > 0 ? `- [${n}] ${title} (${meta.join(' | ')})` : `- [${n}] ${title}`;
 }
 
-function formatMoneyAmount(amount: string, currency: string): string {
+function formatMoneyAmount(amount: unknown, currency: unknown): string {
   const cleanAmount = cleanInline(amount);
-  if (cleanAmount === '') return '';
+  if (cleanAmount === '' || !STRICT_DECIMAL_AMOUNT_RE.test(cleanAmount)) return '';
   const formatted = cleanInline(groupedAmount(cleanAmount));
   if (formatted === '') return '';
   const cleanCurrency = cleanInline(currency);
   return cleanCurrency !== '' ? `${formatted} ${cleanCurrency}` : formatted;
+}
+
+function safeIsoOrNullForBrief(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const ms = safeParseIsoMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function normalizeMoneyTotals(raw: unknown): Array<{ currency: string; amount: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ currency: string; amount: string }> = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+    out.push({
+      currency: typeof entry.currency === 'string' ? entry.currency : '',
+      amount: typeof entry.amount === 'string' ? entry.amount : '',
+    });
+  }
+  return out;
+}
+
+function normalizeBriefFacts(raw: unknown): BriefFacts | null {
+  if (!isPlainRecord(raw) || raw.empty === true) return null;
+
+  const previous = isPlainRecord(raw.previous)
+    ? {
+        meetingId: typeof raw.previous.meetingId === 'string' ? raw.previous.meetingId : '',
+        title: typeof raw.previous.title === 'string' ? raw.previous.title : '',
+        startedAt: typeof raw.previous.startedAt === 'string' ? raw.previous.startedAt : '',
+      }
+    : null;
+
+  const decisions = Array.isArray(raw.decisions)
+    ? raw.decisions.filter((d): d is string => typeof d === 'string')
+    : [];
+
+  const items: SeriesOpenItem[] = [];
+  if (Array.isArray(raw.items)) {
+    for (const entry of raw.items) {
+      if (!isPlainRecord(entry)) continue;
+      items.push({
+        id: typeof entry.id === 'string' ? entry.id : '',
+        title: typeof entry.title === 'string' ? entry.title : '',
+        who: typeof entry.who === 'string' ? entry.who : '',
+        whoUserId: typeof entry.whoUserId === 'string' ? entry.whoUserId : null,
+        assigneeSeat: typeof entry.assigneeSeat === 'string' ? entry.assigneeSeat : null,
+        ...(typeof entry.whoMoved === 'boolean' ? { whoMoved: entry.whoMoved } : {}),
+        when: typeof entry.when === 'string' ? entry.when : '',
+        whenDate: typeof entry.whenDate === 'string' ? entry.whenDate : null,
+        assigned: entry.assigned === true,
+        taskStatus:
+          typeof entry.taskStatus === 'string'
+            ? (entry.taskStatus as SeriesOpenItem['taskStatus'])
+            : null,
+        due: safeIsoOrNullForBrief(entry.due),
+        ...(typeof entry.taskHidden === 'boolean' ? { taskHidden: entry.taskHidden } : {}),
+      });
+    }
+  }
+
+  const customer = isPlainRecord(raw.customer)
+    ? {
+        partyId: typeof raw.customer.partyId === 'string' ? raw.customer.partyId : '',
+        name: typeof raw.customer.name === 'string' ? raw.customer.name : '',
+      }
+    : null;
+
+  const deals: BriefFacts['deals'] = [];
+  if (Array.isArray(raw.deals)) {
+    for (const entry of raw.deals) {
+      if (!isPlainRecord(entry)) continue;
+      deals.push({
+        id: typeof entry.id === 'string' ? entry.id : '',
+        title: typeof entry.title === 'string' ? entry.title : '',
+        stage: typeof entry.stage === 'string' ? entry.stage : '',
+        amount: typeof entry.amount === 'string' ? entry.amount : null,
+        expectedClose: typeof entry.expectedClose === 'string' ? entry.expectedClose : null,
+      });
+    }
+  }
+
+  let supplier: BriefFacts['supplier'] = null;
+  if (isPlainRecord(raw.supplier)) {
+    const recentBills: NonNullable<BriefFacts['supplier']>['recentBills'] = [];
+    if (Array.isArray(raw.supplier.recentBills)) {
+      for (const bill of raw.supplier.recentBills) {
+        if (!isPlainRecord(bill)) continue;
+        recentBills.push({
+          id: typeof bill.id === 'string' ? bill.id : '',
+          number: typeof bill.number === 'string' ? bill.number : '',
+          date: typeof bill.date === 'string' ? bill.date : '',
+          total: typeof bill.total === 'string' ? bill.total : '',
+          currency: typeof bill.currency === 'string' ? bill.currency : '',
+          paid: bill.paid === true,
+        });
+      }
+    }
+    supplier = {
+      partyId: typeof raw.supplier.partyId === 'string' ? raw.supplier.partyId : '',
+      payableCount: typeof raw.supplier.payableCount === 'number' ? raw.supplier.payableCount : 0,
+      payableTotals: normalizeMoneyTotals(raw.supplier.payableTotals),
+      omittedCurrencyCount:
+        typeof raw.supplier.omittedCurrencyCount === 'number'
+          ? raw.supplier.omittedCurrencyCount
+          : 0,
+      oldestPayableDate:
+        typeof raw.supplier.oldestPayableDate === 'string' ? raw.supplier.oldestPayableDate : null,
+      recentBills,
+    };
+  }
+
+  let receivable: BriefFacts['receivable'] = null;
+  if (isPlainRecord(raw.receivable)) {
+    const recentInvoices: NonNullable<BriefFacts['receivable']>['recentInvoices'] = [];
+    if (Array.isArray(raw.receivable.recentInvoices)) {
+      for (const inv of raw.receivable.recentInvoices) {
+        if (!isPlainRecord(inv)) continue;
+        recentInvoices.push({
+          id: typeof inv.id === 'string' ? inv.id : '',
+          number: typeof inv.number === 'string' ? inv.number : '',
+          issuedOn: typeof inv.issuedOn === 'string' ? inv.issuedOn : '',
+          dueOn: typeof inv.dueOn === 'string' ? inv.dueOn : '',
+          total: typeof inv.total === 'string' ? inv.total : '',
+          currency: typeof inv.currency === 'string' ? inv.currency : '',
+          status: (typeof inv.status === 'string'
+            ? inv.status
+            : '') as NonNullable<BriefFacts['receivable']>['recentInvoices'][number]['status'],
+        });
+      }
+    }
+    receivable = {
+      partyId: typeof raw.receivable.partyId === 'string' ? raw.receivable.partyId : '',
+      openCount: typeof raw.receivable.openCount === 'number' ? raw.receivable.openCount : 0,
+      overdueCount:
+        typeof raw.receivable.overdueCount === 'number' ? raw.receivable.overdueCount : 0,
+      openTotals: normalizeMoneyTotals(raw.receivable.openTotals),
+      overdueTotals: normalizeMoneyTotals(raw.receivable.overdueTotals),
+      omittedCurrencyCount:
+        typeof raw.receivable.omittedCurrencyCount === 'number'
+          ? raw.receivable.omittedCurrencyCount
+          : 0,
+      oldestOverdueDate:
+        typeof raw.receivable.oldestOverdueDate === 'string'
+          ? raw.receivable.oldestOverdueDate
+          : null,
+      lastPaidDate:
+        typeof raw.receivable.lastPaidDate === 'string' ? raw.receivable.lastPaidDate : null,
+      recentInvoices,
+    };
+  }
+
+  let sign: BriefFacts['sign'] = null;
+  if (isPlainRecord(raw.sign)) {
+    const contracts: NonNullable<BriefFacts['sign']>['contracts'] = [];
+    if (Array.isArray(raw.sign.contracts)) {
+      for (const contract of raw.sign.contracts) {
+        if (!isPlainRecord(contract)) continue;
+        contracts.push({
+          id: typeof contract.id === 'string' ? contract.id : '',
+          title: typeof contract.title === 'string' ? contract.title : '',
+          status: (typeof contract.status === 'string'
+            ? contract.status
+            : '') as NonNullable<BriefFacts['sign']>['contracts'][number]['status'],
+          signedCount: typeof contract.signedCount === 'number' ? contract.signedCount : 0,
+          signerCount: typeof contract.signerCount === 'number' ? contract.signerCount : 0,
+          expiresAt: safeIsoOrNullForBrief(contract.expiresAt),
+          completedAt: safeIsoOrNullForBrief(contract.completedAt),
+        });
+      }
+    }
+    const obligations: NonNullable<BriefFacts['sign']>['obligations'] = [];
+    if (Array.isArray(raw.sign.obligations)) {
+      for (const obl of raw.sign.obligations) {
+        if (!isPlainRecord(obl)) continue;
+        const pendingItems: NonNullable<BriefFacts['sign']>['obligations'][number]['pendingItems'] =
+          [];
+        if (Array.isArray(obl.pendingItems)) {
+          for (const pending of obl.pendingItems) {
+            if (!isPlainRecord(pending)) continue;
+            pendingItems.push({
+              id: typeof pending.id === 'string' ? pending.id : '',
+              title: typeof pending.title === 'string' ? pending.title : '',
+              dueDate: typeof pending.dueDate === 'string' ? pending.dueDate : null,
+              overdue: pending.overdue === true,
+            });
+          }
+        }
+        obligations.push({
+          envelopeId: typeof obl.envelopeId === 'string' ? obl.envelopeId : '',
+          title: typeof obl.title === 'string' ? obl.title : '',
+          expiryDate: typeof obl.expiryDate === 'string' ? obl.expiryDate : null,
+          renewalNoticeDate:
+            typeof obl.renewalNoticeDate === 'string' ? obl.renewalNoticeDate : null,
+          autoRenew: obl.autoRenew === true,
+          contractValue: typeof obl.contractValue === 'string' ? obl.contractValue : null,
+          currency: typeof obl.currency === 'string' ? obl.currency : '',
+          pendingCount: typeof obl.pendingCount === 'number' ? obl.pendingCount : 0,
+          overdueCount: typeof obl.overdueCount === 'number' ? obl.overdueCount : 0,
+          pendingItems,
+        });
+      }
+    }
+    sign = {
+      partyId: typeof raw.sign.partyId === 'string' ? raw.sign.partyId : '',
+      contracts,
+      obligations,
+    };
+  }
+
+  return {
+    previous,
+    decisions,
+    items,
+    customer,
+    deals,
+    supplier,
+    receivable,
+    sign,
+    empty: false,
+  };
 }
 
 export interface FormatBriefPrepOptions {
@@ -522,22 +849,31 @@ export function formatBriefPrepPlainText(
   facts: BriefFacts,
   options: FormatBriefPrepOptions = {},
 ): string {
-  if (facts.empty) return '';
-  const lines = briefLines(facts);
+  const safeFacts = normalizeBriefFacts(facts);
+  if (safeFacts === null) return '';
+  let lines: BriefLine[];
+  try {
+    lines = briefLines(safeFacts);
+  } catch {
+    return '';
+  }
   if (lines.length === 0) return '';
 
-  const locale = options.locale ?? 'vi';
-  const members = options.members ?? [];
+  const safeOptions: FormatBriefPrepOptions = isPlainRecord(options)
+    ? (options as FormatBriefPrepOptions)
+    : {};
+  const locale: 'vi' | 'en' = safeOptions.locale === 'en' ? 'en' : 'vi';
+  const members = Array.isArray(safeOptions.members) ? safeOptions.members : [];
   const pageKey = factsKeyOf(lines.map((line) => line.text));
   const ofKind = (kind: BriefLine['kind']) => lines.filter((line) => line.kind === kind);
 
   const headingBase = locale === 'en' ? 'Prepare for the meeting' : 'Chuẩn bị cho buổi họp';
-  const cleanTitle = options.eventTitle ? cleanInline(options.eventTitle) : '';
+  const cleanTitle = safeOptions.eventTitle ? cleanInline(safeOptions.eventTitle) : '';
   const headerLines = [cleanTitle !== '' ? `${headingBase}: ${cleanTitle}` : headingBase];
 
-  if (facts.previous) {
-    const prevTitle = cleanInline(facts.previous.title);
-    const prevDate = formatDayForLocale(facts.previous.startedAt, locale);
+  if (safeFacts.previous) {
+    const prevTitle = cleanInline(safeFacts.previous.title);
+    const prevDate = formatDayForLocale(safeFacts.previous.startedAt, locale);
     if (prevTitle !== '' && prevDate !== '') {
       headerLines.push(
         locale === 'en'
@@ -551,15 +887,16 @@ export function formatBriefPrepPlainText(
 
   const sections: string[] = [headerLines.join('\n')];
 
-  if (isBriefAnswerFresh(options.vyAnswer, pageKey)) {
+  if (isBriefAnswerFresh(safeOptions.vyAnswer, pageKey)) {
     const vyHeading = locale === 'en' ? 'Vy summary (draft):' : 'Vy tóm tắt (bản nháp):';
     const citePrefix = locale === 'en' ? 'Based on' : 'Căn cứ';
-    const vyLines = options.vyAnswer.sentences.flatMap((s) => {
+    const vyLines = safeOptions.vyAnswer.sentences.flatMap((s) => {
+      if (!isPlainRecord(s)) return [];
       if (cleanInline(s.text) === '') return [];
       const validFacts = normalizeCitationFacts(s.facts, lines.length);
       if (validFacts.length === 0) return [];
       const text = cleanMultiline(s.text);
-      return [`- ${text} (${citePrefix}: ${validFacts.join(', ')})`];
+      return text !== '' ? [`- ${text} (${citePrefix}: ${validFacts.join(', ')})`] : [];
     });
     if (vyLines.length > 0) {
       sections.push([vyHeading, ...vyLines].join('\n'));
@@ -571,7 +908,7 @@ export function formatBriefPrepPlainText(
     const heading =
       locale === 'en' ? 'Decided at the previous meeting:' : 'Đã chốt ở buổi trước:';
     const formatted = decisionLines.flatMap((line, index) => {
-      const text = facts.decisions[index];
+      const text = safeFacts.decisions[index];
       if (!text) return [];
       const clean = cleanMultiline(text);
       return clean !== '' ? [`- [${line.n}] ${clean}`] : [];
@@ -584,7 +921,7 @@ export function formatBriefPrepPlainText(
     const heading = locale === 'en' ? 'Still open:' : 'Việc còn dở:';
     const memberLabels = buildMemberLabelMap(members);
     const formatted = itemLines.flatMap((line, index) => {
-      const item = facts.items[index];
+      const item = safeFacts.items[index];
       if (!item) return [];
       const lineText = formatBriefOpenItem(line.n, item, locale, memberLabels);
       return lineText !== '' ? [lineText] : [];
@@ -594,7 +931,7 @@ export function formatBriefPrepPlainText(
 
   const dealLines = ofKind('deal');
   if (dealLines.length > 0) {
-    const customerName = facts.customer ? cleanInline(facts.customer.name) : '';
+    const customerName = safeFacts.customer ? cleanInline(safeFacts.customer.name) : '';
     const heading =
       locale === 'en'
         ? customerName !== ''
@@ -605,7 +942,7 @@ export function formatBriefPrepPlainText(
           : 'Deal đang mở:';
     const closePrefix = locale === 'en' ? 'Expected close' : 'Dự kiến chốt';
     const formatted = dealLines.flatMap((line, index) => {
-      const deal = facts.deals[index];
+      const deal = safeFacts.deals[index];
       if (!deal) return [];
       const title = cleanInline(deal.title);
       if (title === '') return [];
@@ -627,8 +964,8 @@ export function formatBriefPrepPlainText(
 
   const supplierPayable = ofKind('supplier_payable');
   const supplierBills = ofKind('supplier_bill');
-  if (facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0)) {
-    const customerName = facts.customer ? cleanInline(facts.customer.name) : '';
+  if (safeFacts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0)) {
+    const customerName = safeFacts.customer ? cleanInline(safeFacts.customer.name) : '';
     const heading =
       locale === 'en'
         ? customerName !== ''
@@ -639,12 +976,12 @@ export function formatBriefPrepPlainText(
           : 'Công nợ và hóa đơn gần nhất:';
     const formatted: string[] = [];
     if (supplierPayable[0]) {
-      const totals = facts.supplier.payableTotals
+      const totals = safeFacts.supplier.payableTotals
         .map((total) => formatMoneyAmount(total.amount, total.currency))
         .filter((t) => t !== '')
         .join(', ');
-      const omitted = normalizeCount(facts.supplier.omittedCurrencyCount);
-      const payableCount = normalizeCount(facts.supplier.payableCount);
+      const omitted = normalizeCount(safeFacts.supplier.omittedCurrencyCount);
+      const payableCount = normalizeCount(safeFacts.supplier.payableCount);
       const meta: string[] = [
         ...(omitted > 0
           ? [
@@ -657,8 +994,8 @@ export function formatBriefPrepPlainText(
           ? `${payableCount} unpaid ${payableCount === 1 ? 'bill' : 'bills'}`
           : `${payableCount} hóa đơn chưa trả`,
       ];
-      if (facts.supplier.oldestPayableDate !== null) {
-        const sinceDate = formatDayForLocale(facts.supplier.oldestPayableDate, locale);
+      if (safeFacts.supplier.oldestPayableDate !== null) {
+        const sinceDate = formatDayForLocale(safeFacts.supplier.oldestPayableDate, locale);
         if (sinceDate !== '') {
           meta.push(locale === 'en' ? `since ${sinceDate}` : `từ ${sinceDate}`);
         }
@@ -669,7 +1006,7 @@ export function formatBriefPrepPlainText(
     }
     for (let index = 0; index < supplierBills.length; index += 1) {
       const line = supplierBills[index];
-      const bill = facts.supplier.recentBills[index];
+      const bill = safeFacts.supplier.recentBills[index];
       if (!line || !bill) continue;
       const num = cleanInline(bill.number) || (locale === 'en' ? 'Bill without number' : 'Hóa đơn không số');
       const billDate = formatDayForLocale(bill.date, locale);
@@ -693,8 +1030,8 @@ export function formatBriefPrepPlainText(
 
   const receivableOpen = ofKind('customer_receivable');
   const receivableInvoices = ofKind('customer_invoice');
-  if (facts.receivable !== null && (receivableOpen.length > 0 || receivableInvoices.length > 0)) {
-    const customerName = facts.customer ? cleanInline(facts.customer.name) : '';
+  if (safeFacts.receivable !== null && (receivableOpen.length > 0 || receivableInvoices.length > 0)) {
+    const customerName = safeFacts.customer ? cleanInline(safeFacts.customer.name) : '';
     const heading =
       locale === 'en'
         ? customerName !== ''
@@ -705,13 +1042,13 @@ export function formatBriefPrepPlainText(
           : 'Công nợ phải thu và hóa đơn gần nhất:';
     const formatted: string[] = [];
     if (receivableOpen[0]) {
-      const totals = facts.receivable.openTotals
+      const totals = safeFacts.receivable.openTotals
         .map((total) => formatMoneyAmount(total.amount, total.currency))
         .filter((t) => t !== '')
         .join(', ');
-      const omitted = normalizeCount(facts.receivable.omittedCurrencyCount);
-      const openCount = normalizeCount(facts.receivable.openCount);
-      const overdueCount = normalizeCount(facts.receivable.overdueCount);
+      const omitted = normalizeCount(safeFacts.receivable.omittedCurrencyCount);
+      const openCount = normalizeCount(safeFacts.receivable.openCount);
+      const overdueCount = normalizeCount(safeFacts.receivable.overdueCount);
       const meta: string[] = [
         ...(omitted > 0
           ? [
@@ -724,8 +1061,8 @@ export function formatBriefPrepPlainText(
           ? `${openCount} open ${openCount === 1 ? 'invoice' : 'invoices'}`
           : `${openCount} hóa đơn chưa thu`,
       ];
-      if (overdueCount > 0 && facts.receivable.overdueTotals.length > 0) {
-        const overdueTotals = facts.receivable.overdueTotals
+      if (overdueCount > 0 && safeFacts.receivable.overdueTotals.length > 0) {
+        const overdueTotals = safeFacts.receivable.overdueTotals
           .map((total) => formatMoneyAmount(total.amount, total.currency))
           .filter((t) => t !== '')
           .join(', ');
@@ -745,7 +1082,7 @@ export function formatBriefPrepPlainText(
     }
     for (let index = 0; index < receivableInvoices.length; index += 1) {
       const line = receivableInvoices[index];
-      const inv = facts.receivable.recentInvoices[index];
+      const inv = safeFacts.receivable.recentInvoices[index];
       if (!line || !inv) continue;
       const num = cleanInline(inv.number) || (locale === 'en' ? 'Invoice without number' : 'Hóa đơn không số');
       const dueDate = formatDayForLocale(inv.dueOn, locale);
@@ -764,8 +1101,8 @@ export function formatBriefPrepPlainText(
 
   const signContracts = ofKind('sign_contract');
   const signObligations = ofKind('sign_obligation');
-  if (facts.sign !== null && (signContracts.length > 0 || signObligations.length > 0)) {
-    const customerName = facts.customer ? cleanInline(facts.customer.name) : '';
+  if (safeFacts.sign !== null && (signContracts.length > 0 || signObligations.length > 0)) {
+    const customerName = safeFacts.customer ? cleanInline(safeFacts.customer.name) : '';
     const heading =
       locale === 'en'
         ? customerName !== ''
@@ -777,7 +1114,7 @@ export function formatBriefPrepPlainText(
     const formatted: string[] = [];
     for (let index = 0; index < signContracts.length; index += 1) {
       const line = signContracts[index];
-      const contract = facts.sign.contracts[index];
+      const contract = safeFacts.sign.contracts[index];
       if (!line || !contract) continue;
       const title = cleanInline(contract.title);
       if (title === '') continue;
@@ -793,7 +1130,7 @@ export function formatBriefPrepPlainText(
     }
     for (let index = 0; index < signObligations.length; index += 1) {
       const line = signObligations[index];
-      const obl = facts.sign.obligations[index];
+      const obl = safeFacts.sign.obligations[index];
       if (!line || !obl) continue;
       const title = cleanInline(obl.title);
       if (title === '') continue;
@@ -835,16 +1172,26 @@ export function formatUpcomingPrepPlainText(
   item: AgendaPrepItem,
   options: FormatUpcomingPrepOptions = {},
 ): string {
-  const locale = options.locale ?? 'vi';
-  const decisions = item.decisions
+  if (!isPlainRecord(item)) return '';
+  const safeOptions: FormatUpcomingPrepOptions = isPlainRecord(options)
+    ? (options as FormatUpcomingPrepOptions)
+    : {};
+  const locale: 'vi' | 'en' = safeOptions.locale === 'en' ? 'en' : 'vi';
+  const rawDecisions = Array.isArray(item.decisions) ? item.decisions : [];
+  const decisions = rawDecisions
     .map(cleanMultiline)
     .filter((d) => d !== '')
     .slice(0, AGENDA_PREP_DECISIONS_MAX);
-  const openActions = item.openActions
+  const rawActions = Array.isArray(item.openActions) ? item.openActions : [];
+  const openActions = rawActions
     .flatMap((action) => {
+      if (!isPlainRecord(action)) return [];
       const title = cleanMultiline(action.title);
       if (title === '') return [];
-      const due = action.dueDate ? formatDayForLocale(action.dueDate, locale) : '';
+      const due =
+        action.dueDate !== null && action.dueDate !== undefined
+          ? formatDayForLocale(action.dueDate, locale)
+          : '';
       return [{ title, due }];
     })
     .slice(0, AGENDA_PREP_ACTIONS_MAX);
@@ -852,7 +1199,7 @@ export function formatUpcomingPrepPlainText(
   if (decisions.length === 0 && openActions.length === 0) return '';
 
   const headingBase = locale === 'en' ? 'Prepare for the meeting' : 'Chuẩn bị cho buổi họp';
-  const cleanTitle = options.eventTitle ? cleanInline(options.eventTitle) : '';
+  const cleanTitle = safeOptions.eventTitle ? cleanInline(safeOptions.eventTitle) : '';
   const headerLines = [cleanTitle !== '' ? `${headingBase}: ${cleanTitle}` : headingBase];
 
   const prevTitle = cleanInline(item.previousMeetingTitle);

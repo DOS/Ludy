@@ -242,7 +242,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('meeting-prep-copy pure helpers (#9713)', () => {
-  it('computes TodayAgenda filter predicates, live counts, and zero-allocation all fast path', () => {
+  it('computes TodayAgenda filter predicates, live counts, and shallow-copy all fast path', () => {
     const items = [
       { event: makeEvent({ id: 'a1', meetingId: null }), brief: makeBrief() },
       { event: makeEvent({ id: 'a2', meetingId: 'm-1' }), brief: makeBrief() },
@@ -258,7 +258,9 @@ describe('meeting-prep-copy pure helpers (#9713)', () => {
     expect(matchesTodayAgendaFilter(items[0]!, 'unrecorded')).toBe(true);
     expect(matchesTodayAgendaFilter(items[1]!, 'recorded')).toBe(true);
     expect(matchesTodayAgendaFilter(items[2]!, 'hasPrep')).toBe(false);
-    expect(filterTodayAgendaItems(items, 'all')).toBe(items);
+    const allItems = filterTodayAgendaItems(items, 'all');
+    expect(allItems).toEqual(items);
+    expect(allItems).not.toBe(items);
     expect(filterTodayAgendaItems(items, 'unrecorded').map((i) => i.event.id)).toEqual(['a1', 'a3']);
     expect(filterTodayAgendaItems(items, 'recorded').map((i) => i.event.id)).toEqual(['a2']);
     expect(filterTodayAgendaItems(items, 'hasPrep').map((i) => i.event.id)).toEqual(['a1', 'a2']);
@@ -458,7 +460,7 @@ describe('meeting-prep-copy pure helpers (#9713)', () => {
     });
     const sanitizedText = formatBriefPrepPlainText(multiCurrencyBrief, {
       locale: 'vi',
-      eventTitle: 'Họp\u202Ekhách\u200B A',
+      eventTitle: 'Họp \u202Ekhách\u200B A',
     });
     expect(sanitizedText).toContain('Chuẩn bị cho buổi họp: Họp khách A');
     expect(sanitizedText).toContain('+2 loại tiền tệ khác');

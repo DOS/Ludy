@@ -33,6 +33,7 @@ import {
   buildDeterministicStarterVariables,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
+  normalizeCatalogBaseUrl,
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
@@ -65,6 +66,11 @@ import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
+import {
+  importExternalCatalogItem,
+  sealSignTemplateCatalogApiKey,
+  searchExternalCatalog,
+} from './sign-template-catalog.ts';
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
@@ -160,7 +166,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -498,6 +504,10 @@ import {
   prepareProjectPortalCashCsatDraft,
   projectPortalCashCsatAi,
 } from './project-portal-cash-csat-ai.ts';
+import {
+  prepareProjectPortalNotificationDraft,
+  projectPortalNotificationAi,
+} from './project-portal-notification-ai.ts';
 import {
   prepareProjectClientDeliveryBrief,
   projectClientDeliveryBriefAi,
@@ -2358,6 +2368,15 @@ export function createRpcHandler(
       ? {
           projectPortalCashCsatDraft:
             conversationReader.projectPortalCashCsatDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectPortalNotificationCoworker = projectPortalNotificationAi(
+    conversationReader?.projectPortalNotificationDraft
+      ? {
+          projectPortalNotificationDraft:
+            conversationReader.projectPortalNotificationDraft.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -15235,6 +15254,21 @@ export function createRpcHandler(
           dismiss: os.projects.portal.notifications.dismiss.handler(
             projectsCommand('projects.portal.notification.dismiss'),
           ),
+          vyDraft: os.projects.portal.notifications.vyDraft.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<PortalNotificationVyDraftSource>(
+                'projects.portal.notification.vy_draft_source',
+                input,
+                { actor, orgId },
+              );
+              return prepareProjectPortalNotificationDraft(
+                projectPortalNotificationCoworker,
+                orgId,
+                actor.userId,
+                source,
+              );
+            }),
+          ),
         },
         vyCashCsatDraft: os.projects.portal.vyCashCsatDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -17058,6 +17092,103 @@ export function createRpcHandler(
               throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
             }
             return handleSignDriveImportStatus({ runtime, store, orgId, actor, jobId: input.jobId });
+          }),
+        ),
+      },
+      templateCatalog: {
+        list: os.sign.templateCatalog.list.handler(signQuery('sign.template_catalog.list')),
+        upsert: os.sign.templateCatalog.upsert.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được nguồn mẫu hợp đồng ngoài',
+            );
+            const normalizedUrl = normalizeCatalogBaseUrl(input.baseUrl);
+            await assertWakeHostPublic(normalizedUrl, channels?.wakeResolve);
+            const { apiKey, idempotencyKey, ...rest } = input;
+            let sealedPatch: {
+              credentialKeyId?: string;
+              credentialEnvelopeBase64?: string;
+              credentialHint?: string;
+            } = {};
+            if (apiKey) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              const sealed = sealSignTemplateCatalogApiKey(broker, orgId, normalizedUrl, apiKey);
+              sealedPatch = {
+                credentialKeyId: sealed.keyId,
+                credentialEnvelopeBase64: sealed.envelopeBase64,
+                credentialHint: sealed.hint,
+              };
+            }
+            return runtime.execute(
+              'sign.template_catalog.upsert',
+              {
+                ...rest,
+                baseUrl: normalizedUrl,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        delete: os.sign.templateCatalog.delete.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(
+              context,
+              'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được nguồn mẫu hợp đồng ngoài',
+            );
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute(
+              'sign.template_catalog.delete',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        search: os.sign.templateCatalog.search.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            searchExternalCatalog({
+              runtime,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              q: input.q,
+              category: input.category,
+            }),
+          ),
+        ),
+        import_item: os.sign.templateCatalog.import_item.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+            }
+            const orgInfo = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+            if (orgInfo.role !== 'owner' && orgInfo.role !== 'admin' && orgInfo.role !== 'member') {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Chỉ chủ sở hữu, quản trị viên hoặc thành viên mới được nhập mẫu hợp đồng',
+              );
+            }
+            return importExternalCatalogItem({
+              runtime,
+              store,
+              broker: channels?.broker,
+              orgId,
+              actor,
+              sourceId: input.sourceId,
+              itemId: input.itemId,
+              titleOverride: input.titleOverride,
+              idempotencyKey: input.idempotencyKey,
+            });
           }),
         ),
       },

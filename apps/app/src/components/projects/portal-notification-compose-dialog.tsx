@@ -880,6 +880,19 @@ export function PortalNotificationComposeDialog({
                     </p>
                   )}
                 </div>
+
+                {aiDraftSlot && (
+                  <div data-testid="portal-notify-ai-draft-slot">
+                    {aiDraftSlot({
+                      projectId,
+                      portalLinkId,
+                      targetKind: effectiveTargetKind,
+                      targetId: activeTarget?.targetId ?? null,
+                      channel: 'zns',
+                      onApplyDraft: () => undefined,
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

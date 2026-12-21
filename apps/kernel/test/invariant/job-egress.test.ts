@@ -340,8 +340,9 @@ describe('job egress (#1653)', () => {
   });
 
   it('fails a planted queue without a declaration, an egress beyond or short of the declaration, and a bare fetch', () => {
-    const planted = new Sources({
-      'apps/kernel/src/planted-worker.ts': `
+    const planted = new Sources(
+      {
+        'apps/kernel/src/planted-worker.ts': `
         import { guardedFetch } from '@ludy/kernel-runtime';
         import { XRefresher, sendTelegramText } from '@ludy/channel';
         import { request } from 'node:https';
@@ -367,7 +368,9 @@ describe('job egress (#1653)', () => {
           await boss.work(QUEUES.socialChatAlert, async () => sendTelegramText({ chatId: '1' }, 'hi'));
           await boss.work(QUEUES.yearArchive, async () => request('https://example.test/'));
         }`,
-    });
+      },
+      sources,
+    );
     const problems = workProblems(workSites(planted, known, 'apps/kernel/src/planted-worker.ts'));
     const at = (line: number) => `apps/kernel/src/planted-worker.ts:${line}`;
     expect(problems).toEqual([
@@ -446,6 +449,7 @@ describe('job egress (#1653)', () => {
   });
 
   // Measured (#4151): two walks of the whole source tree, about 2 s each on an idle machine, so 5 s is too close under CI load.
+  // A whole-tree scan: 22 s on a CI runner in the recent runs, so the 30 s it had was no margin under load; it has the same 60 s as the first scan above (#3624, #3931).
   it('declares an external effect, at least R2, on every command whose events feed a queue with egress (plan §4.7)', () => {
     const sends = sendSites(sources, known).filter((s) => s.queues.some(hasEgress));
     // Every send of the relay to such a queue names the events that lead to it.
@@ -510,11 +514,12 @@ describe('job egress (#1653)', () => {
         .sort()
         .map((q) => `${event} -> ${q} (${targets(queueEgress(q)).join(', ')})`);
     expect(belowR2(commands, external, fed)).toEqual(BELOW_R2);
-  }, 30_000);
+  }, 60_000);
 
   it('keys OTHER_SENDS by send site and queue so a planted second send from relay or startWorker fails until listed (#4210)', () => {
-    const planted = new Sources({
-      'apps/kernel/src/planted-sends.ts': `
+    const planted = new Sources(
+      {
+        'apps/kernel/src/planted-sends.ts': `
         import { QUEUES } from './jobs-schema.ts';
         export async function startWorker(deps: WorkerDeps) {
           const boss = new PgBoss({ connectionString: deps.connectionString });
@@ -527,7 +532,9 @@ describe('job egress (#1653)', () => {
           await boss.send(QUEUES.mcpWake, { orgId: 'o', id: 'w' });
           await boss.schedule(QUEUES.retention, '0 2 * * *', null);
         }`,
-    });
+      },
+      sources,
+    );
     const sends: readonly SendSite[] = sendSites(planted, known, ['apps/kernel/src/planted-sends.ts']).filter((s) => s.queues.some(hasEgress));
     const found = otherSendKeys(sends, hasEgress);
     expect(found).toEqual(
@@ -652,6 +659,7 @@ describe('job egress (#1653)', () => {
   });
 
   // Measured (#4151): about 2 s on an idle machine, so the 5 s default is too close under CI load.
+  // A whole-tree scan: 6 to 7 s on a CI runner in the recent runs; it has the same 60 s as the first scan above (#3624, #3931).
   it('follows nested runs to the command that runs them, and fails a planted R1 command that runs an emitter (#1698)', () => {
     const planted = new Sources({
       'modules/planted/src/a.ts': `
@@ -715,11 +723,12 @@ describe('job egress (#1653)', () => {
     expect(told.problems).toEqual([blind.problems[1], blind.problems[2], blind.problems[4], 'the dynamic run planted.gone: x is no longer in the sources']);
     expect(Object.keys(belowR2(told.commands, external, fed)).sort()).toEqual([...reached, 'planted.dynamic', 'planted.one'].sort());
     // A call listed as not a command's run that is no longer there, under the scanned directories, is a problem.
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/stream.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/stream.ts': 'export {};' }, sources), known, ['apps/kernel/src']).problems).toEqual([
       'apps/kernel/src/stream.ts: gate.run is no longer in the sources (NOT_RUNS)',
     ]);
-  }, 30_000);
+  }, 60_000);
 
+  // A whole-tree scan: 34 s on a CI runner in the recent runs (it timed out at 30 s on loaded runners); it has the same 60 s as the first scan above (#3624, #3931).
   it('catches computed string-literal runs, computed destructuring, taken-as-a-value reads, and non-literal computed context accesses (#2181)', () => {
     const planted = new Sources({
       'modules/planted/src/computed.ts': [
@@ -767,15 +776,15 @@ describe('job egress (#1653)', () => {
       Object.fromEntries(['planted.computed_run', 'planted.computed_tpl', 'planted.computed_try', 'planted.unknown_recv'].map((name) => [name, route])),
     );
     // Only store.run passes NOT_RUNS now; computed store['run'] and missing calls both fail.
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }), known, ['apps/kernel/src']).problems).toEqual([]);
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': "store['run']({}, () => {});" }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }, sources), known, ['apps/kernel/src']).problems).toEqual([]);
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': "store['run']({}, () => {});" }, sources), known, ['apps/kernel/src']).problems).toEqual([
       "nested run of {}: apps/kernel/src/log.ts:1 is in no command and no named function",
       'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
     ]);
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }, sources), known, ['apps/kernel/src']).problems).toEqual([
       'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
     ]);
-  }, 30_000);
+  }, 60_000);
 
   it('catches SequenceExpression, ObjectPattern helpers, unknown/qualified params, rest spread, and reassigned aliases (#2181)', () => {
     const planted = new Sources({
