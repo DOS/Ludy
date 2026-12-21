@@ -21,6 +21,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
 const ORG_SLUG_SEGMENT_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const UNSAFE_UNICODE_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/u;
+const FORMAT_CHAR_RE = /^\p{Cf}$/u;
+const INVISIBLE_FILLER_RE = /[\u034f\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\uffa0]/;
+const MAX_LOG_CHARS = 512;
+const MAX_LOG_ERROR_CHARS = 400;
+const MAX_LOG_RAW_SCAN = 16_384;
 const WEEKLY_LINK_QUERY = '?tool=digest';
 
 export interface NotificationPresentation {
@@ -29,13 +34,13 @@ export interface NotificationPresentation {
   path: string;
 }
 
-function validUuid(value: string | null | undefined): string | null {
+function validUuid(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().toLowerCase();
   return UUID_RE.test(trimmed) ? trimmed : null;
 }
 
-function validSlug(value: string | null | undefined): string | null {
+function validSlug(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().toLowerCase();
   return trimmed !== 'o' && SLUG_RE.test(trimmed) ? trimmed : null;
@@ -46,12 +51,20 @@ function validSlug(value: string | null | undefined): string | null {
  * Never embeds titles, filenames, customer names, message text, or monetary amounts.
  */
 export function describeDesktopNotification(item: DesktopNotificationItem, rawOrgSlug: string): NotificationPresentation | null {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  let kind: unknown;
+  let rawSubjectId: unknown;
+  try {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    kind = item.kind;
+    rawSubjectId = item.subjectId;
+  } catch {
+    return null;
+  }
   const orgSlug = validSlug(rawOrgSlug);
   if (!orgSlug) return null;
-  const subjectId = validUuid(item.subjectId);
+  const subjectId = validUuid(rawSubjectId);
 
-  switch (item.kind) {
+  switch (kind) {
     case 'kernel.conversation_new':
       return {
         title: 'Ludy',
@@ -95,10 +108,116 @@ export function describeDesktopNotification(item: DesktopNotificationItem, rawOr
 
 function validItemId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  if (hasControlChar(value)) return null;
+  if (hasControlChar(value) || INVISIBLE_FILLER_RE.test(value)) return null;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_ITEM_ID_LEN) return null;
   return trimmed;
+}
+
+function sanitizeLogText(raw: string, maxChars: number): string {
+  if (maxChars <= 0 || raw.length === 0) return '';
+  const scanLimit = Math.min(raw.length, MAX_LOG_RAW_SCAN);
+  let out = '';
+  let pendingSpace = false;
+  let i = 0;
+
+  while (i < scanLimit && out.length < maxChars) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x9f) {
+      i += 1;
+      if (code === 0x20 || (code >= 0x09 && code <= 0x0d) || code === 0x85) {
+        if (out.length > 0) pendingSpace = true;
+        continue;
+      }
+      if (code < 0x20 || code >= 0x7f) {
+        continue;
+      }
+      if (pendingSpace) {
+        if (out.length + 2 > maxChars) break;
+        out += ' ';
+        pendingSpace = false;
+      }
+      out += String.fromCharCode(code);
+      continue;
+    }
+
+    if (code === 0x2028 || code === 0x2029) {
+      i += 1;
+      if (out.length > 0) pendingSpace = true;
+      continue;
+    }
+
+    let cp: string;
+    let codePoint: number;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = raw.slice(i, i + 2);
+          codePoint = raw.codePointAt(i) ?? 0;
+          i += 2;
+        } else {
+          i += 1;
+          continue;
+        }
+      } else {
+        i += 1;
+        continue;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      i += 1;
+      continue;
+    } else {
+      cp = raw.charAt(i);
+      codePoint = code;
+      i += 1;
+    }
+
+    if ((codePoint >= 0xe0000 && codePoint <= 0xe007f) || FORMAT_CHAR_RE.test(cp)) {
+      continue;
+    }
+
+    const needed = (pendingSpace ? 1 : 0) + cp.length;
+    if (out.length + needed > maxChars) break;
+    if (pendingSpace) {
+      out += ' ';
+      pendingSpace = false;
+    }
+    out += cp;
+  }
+
+  return out.trimEnd();
+}
+
+function formatErrorForLog(error: unknown): string {
+  let raw = '';
+  try {
+    if (typeof error === 'string') {
+      raw = error;
+    } else if (error instanceof Error) {
+      const msg: unknown = error.message;
+      if (typeof msg === 'string' && msg.length > 0) {
+        raw = msg;
+      } else if (msg !== undefined && msg !== null && msg !== '') {
+        raw = String(msg);
+      } else if (typeof error.name === 'string' && error.name.length > 0) {
+        raw = error.name;
+      }
+    } else if (error !== null && typeof error === 'object') {
+      const maybeMessage = (error as { message?: unknown }).message;
+      if (typeof maybeMessage === 'string' && maybeMessage.length > 0) {
+        raw = maybeMessage;
+      } else {
+        raw = String(error);
+      }
+    } else {
+      raw = String(error);
+    }
+  } catch {
+    raw = '';
+  }
+  const sanitized = sanitizeLogText(raw, MAX_LOG_ERROR_CHARS);
+  return sanitized.length > 0 ? sanitized : 'unknown error';
 }
 
 function hasLoneSurrogate(value: string): boolean {
@@ -249,26 +368,30 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     Number.isFinite(rawIntervalMs) &&
     rawIntervalMs >= 1 &&
     rawIntervalMs <= MAX_POLL_INTERVAL_MS
-      ? rawIntervalMs
+      ? Math.floor(rawIntervalMs)
       : DESKTOP_NOTIFICATION_POLL_MS;
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
   const safeLog = (message: string): void => {
     if (!deps.log) return;
+    const cleaned = sanitizeLogText(message, MAX_LOG_CHARS);
+    if (cleaned.length === 0) return;
     try {
-      deps.log(message);
+      deps.log(cleaned);
     } catch {
       // Never allow a failing logger to break poller error handling or lifecycle.
     }
   };
 
   let timer: unknown;
+  let stopped = false;
   let suspended = false;
   let activeKey: string | null = null;
   let pollSeq = 0;
   let baselineDone = false;
   let inFlight: Promise<void> | null = null;
   let inFlightKey: string | null = null;
+  let unauthorizedInFlightKey: string | null = null;
   const seenSet = new Set<string>();
 
   const promoteSeen = (id: string) => {
@@ -301,20 +424,36 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     try {
       clearTimer(currentTimer);
     } catch (error: unknown) {
-      safeLog(`notification clearInterval failed: ${error instanceof Error ? error.message : String(error)}`);
+      safeLog(`notification clearInterval failed: ${formatErrorForLog(error)}`);
+    } finally {
+      if (timer === currentTimer) timer = undefined;
     }
   };
 
   const startTimer = () => {
-    if (timer !== undefined) return;
+    if (stopped || suspended || timer !== undefined) return;
+    let handle: unknown;
     try {
-      timer = setTimer(() => {
+      handle = setTimer(() => {
+        if (stopped || suspended) return;
         void pollNow().catch(() => undefined);
       }, intervalMs);
     } catch (error: unknown) {
       timer = undefined;
-      safeLog(`notification setInterval failed: ${error instanceof Error ? error.message : String(error)}`);
+      safeLog(`notification setInterval failed: ${formatErrorForLog(error)}`);
+      return;
     }
+    if (stopped || suspended || activeKey === null || timer !== undefined) {
+      if (handle !== undefined) {
+        try {
+          clearTimer(handle);
+        } catch (error: unknown) {
+          safeLog(`notification clearInterval failed: ${formatErrorForLog(error)}`);
+        }
+      }
+      return;
+    }
+    timer = handle;
   };
 
   const clearSessionState = () => {
@@ -322,6 +461,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     inFlight = null;
     inFlightKey = null;
     activeKey = null;
+    unauthorizedInFlightKey = null;
     resetBaseline();
     stopTimer();
   };
@@ -333,36 +473,55 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     orgSlug: string;
     token: string;
   } | null => {
+    if (stopped) return null;
     let optedIn = false;
     try {
       optedIn = Boolean(deps.isOptedIn());
     } catch (error: unknown) {
-      safeLog(`notification isOptedIn failed: ${error instanceof Error ? error.message : String(error)}`);
+      safeLog(`notification isOptedIn failed: ${formatErrorForLog(error)}`);
       return null;
     }
-    if (!optedIn) return null;
+    if (stopped || !optedIn) return null;
 
     let sess: NotificationTargetSession | null;
     try {
       sess = deps.getSession();
     } catch (error: unknown) {
-      safeLog(`notification getSession failed: ${error instanceof Error ? error.message : String(error)}`);
+      safeLog(`notification getSession failed: ${formatErrorForLog(error)}`);
       return null;
     }
-    if (!sess || typeof sess !== 'object' || !sess.notificationsEnabled) return null;
-    if (typeof sess.token !== 'string') return null;
-    if (hasControlChar(sess.token)) {
+    if (stopped) return null;
+
+    let rawToken: unknown;
+    let rawOrgSlug: unknown;
+    let rawLudyUrl: unknown;
+    let rawApiUrlProp: unknown;
+    try {
+      if (!sess || typeof sess !== 'object' || Array.isArray(sess)) return null;
+      if (!sess.notificationsEnabled) return null;
+      rawToken = sess.token;
+      rawOrgSlug = sess.orgSlug;
+      rawLudyUrl = sess.ludyUrl;
+      rawApiUrlProp = sess.apiUrl;
+    } catch (error: unknown) {
+      safeLog(`notification session read failed: ${formatErrorForLog(error)}`);
+      return null;
+    }
+    if (stopped) return null;
+
+    if (typeof rawToken !== 'string') return null;
+    if (hasControlChar(rawToken)) {
       safeLog('notification session token rejected: invalid characters');
       return null;
     }
-    const token = sess.token.trim();
+    const token = rawToken.trim();
     if (token === '') return null;
-    const orgSlug = validSlug(sess.orgSlug);
+    const orgSlug = validSlug(rawOrgSlug);
     if (!orgSlug) return null;
-    if (typeof sess.ludyUrl !== 'string' || hasControlChar(sess.ludyUrl)) return null;
-    const checkedLudyUrl = parseLudyUrl(sess.ludyUrl);
+    if (typeof rawLudyUrl !== 'string' || hasControlChar(rawLudyUrl)) return null;
+    const checkedLudyUrl = parseLudyUrl(rawLudyUrl);
     if (!checkedLudyUrl.ok) return null;
-    const rawApiUrl = sess.apiUrl ?? sess.ludyUrl;
+    const rawApiUrl = rawApiUrlProp ?? rawLudyUrl;
     if (typeof rawApiUrl !== 'string' || hasControlChar(rawApiUrl)) return null;
     const checkedApiUrl = parseLudyUrl(rawApiUrl);
     if (!checkedApiUrl.ok) return null;
@@ -378,26 +537,33 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   const configuredSessionKey = (): string | null => configuredSession()?.key ?? null;
 
   const activeSessionKey = (): string | null => {
-    if (suspended) return null;
-    return configuredSessionKey();
+    if (stopped || suspended) return null;
+    const key = configuredSessionKey();
+    if (stopped || suspended) return null;
+    return key;
   };
 
   // Built outside pollNow so the OS notification click closure never retains pollNow's token/target context.
   const createNotificationClickHandler = (sessionKey: string, targetUrl: string): (() => void) => () => {
-    if (activeKey !== sessionKey || configuredSessionKey() !== sessionKey) return;
+    if (stopped || activeKey !== sessionKey || configuredSessionKey() !== sessionKey) return;
+    if (stopped || activeKey !== sessionKey) return;
     void Promise.resolve()
-      .then(() => deps.openExternal(targetUrl))
+      .then(() => {
+        if (stopped || activeKey !== sessionKey) return;
+        return deps.openExternal(targetUrl);
+      })
       .catch((error: unknown) => {
-        safeLog(`notification openExternal failed: ${error instanceof Error ? error.message : String(error)}`);
+        safeLog(`notification openExternal failed: ${formatErrorForLog(error)}`);
       });
   };
 
-  const pollNow = async (): Promise<void> => {
-    if (suspended) return;
+  const pollNow = (): Promise<void> => {
+    if (stopped || suspended) return Promise.resolve();
     const target = configuredSession();
+    if (stopped || suspended) return Promise.resolve();
     if (target === null) {
       clearSessionState();
-      return;
+      return Promise.resolve();
     }
     const { key, apiUrl, ludyUrl, orgSlug, token } = target;
     if (inFlight && inFlightKey === key) return inFlight;
@@ -407,34 +573,51 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     }
     const seq = ++pollSeq;
 
-    const run = (async () => {
+    let resolveTracked!: () => void;
+    const tracked = new Promise<void>((resolve) => {
+      resolveTracked = resolve;
+    });
+    inFlight = tracked;
+    inFlightKey = key;
+
+    void (async () => {
       try {
         const items = await fetchDesktopNotifications(deps.fetch, apiUrl, token);
+        if (stopped || suspended || seq !== pollSeq) return;
         const currentKey = activeSessionKey();
-        if (seq !== pollSeq || currentKey !== key) {
-          if (seq === pollSeq && !suspended && currentKey === null) {
+        if (stopped || suspended || seq !== pollSeq || currentKey !== key) {
+          if (!stopped && !suspended && seq === pollSeq && currentKey === null) {
             clearSessionState();
           }
           return;
         }
         if (!Array.isArray(items)) return;
-        const validItems: Array<{ item: DesktopNotificationItem; id: string }> = [];
+        const validItems: Array<{ item: DesktopNotificationItem; id: string; read: boolean }> = [];
         const unreadIds = new Set<string>();
-        for (const item of items) {
-          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-          const id = validItemId(item.id);
-          if (id === null) continue;
-          validItems.push({ item, id });
-          if (!item.read) unreadIds.add(id);
+        for (let i = 0; i < items.length; i += 1) {
+          let item: DesktopNotificationItem;
+          let id: string | null;
+          let read: boolean;
+          try {
+            item = items[i] as DesktopNotificationItem;
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            id = validItemId(item.id);
+            if (id === null) continue;
+            read = Boolean(item.read);
+          } catch {
+            continue;
+          }
+          validItems.push({ item, id, read });
+          if (!read) unreadIds.add(id);
         }
         const seenLimit = Math.min(MAX_SEEN_IDS_HARD_CAP, Math.max(MAX_SEEN_IDS, unreadIds.size));
 
         if (!baselineDone) {
-          for (const { item, id } of validItems) {
-            if (item.read) promoteSeen(id);
+          for (const { read, id } of validItems) {
+            if (read) promoteSeen(id);
           }
-          for (const { item, id } of validItems) {
-            if (!item.read) promoteSeen(id);
+          for (const { read, id } of validItems) {
+            if (!read) promoteSeen(id);
           }
           evictSeen(seenLimit);
           baselineDone = true;
@@ -442,30 +625,37 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
         }
 
         // Refresh already-seen IDs still present in the latest poll (read first, unread last) before evicting.
-        for (const { item, id } of validItems) {
-          if (item.read && seenSet.has(id)) promoteSeen(id);
+        for (const { read, id } of validItems) {
+          if (read && seenSet.has(id)) promoteSeen(id);
         }
-        for (const { item, id } of validItems) {
-          if (!item.read && seenSet.has(id)) promoteSeen(id);
+        for (const { read, id } of validItems) {
+          if (!read && seenSet.has(id)) promoteSeen(id);
         }
         evictSeen(seenLimit);
 
-        const unseen = validItems.filter(({ item, id }) => !item.read && !seenSet.has(id));
+        const unseen = validItems.filter(({ read, id }) => !read && !seenSet.has(id));
         const attemptedInBatch = new Set<string>();
         let shown = 0;
         for (const { item, id } of unseen) {
           if (shown >= MAX_NOTIFICATIONS_PER_POLL) break;
+          if (stopped || suspended || seq !== pollSeq) break;
           if (attemptedInBatch.has(id) || seenSet.has(id)) continue;
           attemptedInBatch.add(id);
           const presentation = describeDesktopNotification(item, orgSlug);
-          if (!presentation) {
-            touchSeen(id, seenLimit);
+          const targetUrl = presentation ? resolveNotificationUrl(ludyUrl, presentation.path) : null;
+          if (stopped || suspended || seq !== pollSeq) break;
+          if (!presentation || !targetUrl) {
+            if (!stopped && !suspended && seq === pollSeq && activeKey === key) {
+              touchSeen(id, seenLimit);
+            }
             continue;
           }
-          const targetUrl = resolveNotificationUrl(ludyUrl, presentation.path);
-          if (!targetUrl) {
-            touchSeen(id, seenLimit);
-            continue;
+          const loopKey = activeSessionKey();
+          if (stopped || suspended || seq !== pollSeq || loopKey !== key) {
+            if (!stopped && !suspended && seq === pollSeq && loopKey === null) {
+              clearSessionState();
+            }
+            break;
           }
           try {
             deps.showNotification({
@@ -473,46 +663,64 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
               body: presentation.body,
               onClick: createNotificationClickHandler(key, targetUrl),
             });
-            touchSeen(id, seenLimit);
+            if (!stopped && baselineDone && activeKey === key) {
+              touchSeen(id, seenLimit);
+            }
             shown += 1;
           } catch (error: unknown) {
-            safeLog(`notification showNotification failed: ${error instanceof Error ? error.message : String(error)}`);
+            safeLog(`notification showNotification failed: ${formatErrorForLog(error)}`);
           }
         }
       } catch (error: unknown) {
-        if (error instanceof DesktopApiError && error.status === 401) {
+        let isUnauthorized = false;
+        try {
+          isUnauthorized = error instanceof DesktopApiError && error.status === 401;
+        } catch {
+          isUnauthorized = false;
+        }
+        if (isUnauthorized) {
+          if (stopped || suspended || seq !== pollSeq) return;
           const currentKey = activeSessionKey();
-          if (seq !== pollSeq || currentKey !== key) {
-            if (seq === pollSeq && !suspended && currentKey === null) {
+          if (stopped || suspended || seq !== pollSeq || currentKey !== key) {
+            if (!stopped && !suspended && seq === pollSeq && currentKey === null) {
               clearSessionState();
             }
             return;
           }
+          if (unauthorizedInFlightKey === key) return;
+          unauthorizedInFlightKey = key;
           safeLog('notification poll returned 401; triggering session recheck');
-          await Promise.resolve()
-            .then(() => deps.onUnauthorized())
-            .catch((unauthError: unknown) => {
-              safeLog(`notification onUnauthorized failed: ${unauthError instanceof Error ? unauthError.message : String(unauthError)}`);
+          try {
+            await Promise.resolve().then(() => {
+              if (stopped || suspended || seq !== pollSeq || activeSessionKey() !== key) return;
+              return deps.onUnauthorized();
             });
+          } catch (unauthError: unknown) {
+            safeLog(`notification onUnauthorized failed: ${formatErrorForLog(unauthError)}`);
+          } finally {
+            if (unauthorizedInFlightKey === key) {
+              unauthorizedInFlightKey = null;
+            }
+          }
           return;
         }
-        safeLog(`notification poll failed: ${error instanceof Error ? error.message : String(error)}`);
+        safeLog(`notification poll failed: ${formatErrorForLog(error)}`);
+      } finally {
+        if (inFlight === tracked) {
+          inFlight = null;
+          inFlightKey = null;
+        }
+        resolveTracked();
       }
     })();
 
-    inFlight = run;
-    inFlightKey = key;
-    void run.finally(() => {
-      if (inFlight === run) {
-        inFlight = null;
-        inFlightKey = null;
-      }
-    });
-    return run;
+    return tracked;
   };
 
   const refreshConfig = (): void => {
+    if (stopped) return;
     const key = configuredSessionKey();
+    if (stopped) return;
     if (key === null) {
       clearSessionState();
       return;
@@ -526,13 +734,15 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
       resetBaseline();
       stopTimer();
     }
-    if (suspended) {
+    if (stopped || suspended) {
       stopTimer();
       return;
     }
     if (changed) {
       startTimer();
-      void pollNow().catch(() => undefined);
+      if (!stopped && !suspended) {
+        void pollNow().catch(() => undefined);
+      }
     } else if (timer === undefined) {
       startTimer();
     }
@@ -542,6 +752,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     refreshConfig,
     pollNow,
     suspend() {
+      if (stopped) return;
       suspended = true;
       pollSeq += 1;
       inFlight = null;
@@ -549,8 +760,10 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
       stopTimer();
     },
     resume() {
+      if (stopped) return;
       suspended = false;
       const key = activeSessionKey();
+      if (stopped || suspended) return;
       if (key === null) {
         clearSessionState();
         return;
@@ -563,10 +776,15 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
         resetBaseline();
         stopTimer();
       }
+      if (stopped || suspended) return;
       startTimer();
-      void pollNow().catch(() => undefined);
+      if (!stopped && !suspended) {
+        void pollNow().catch(() => undefined);
+      }
     },
     stop() {
+      if (stopped) return;
+      stopped = true;
       suspended = false;
       clearSessionState();
     },

@@ -361,3 +361,91 @@ export const zPortalNotificationZnsStaleSettleResult = z.object({
   settled: z.number().int().min(0),
 });
 export type PortalNotificationZnsStaleSettleResult = z.infer<typeof zPortalNotificationZnsStaleSettleResult>;
+
+// ============================================================================
+// Wave 36B Slice 3 (#11179): Metered @Vy Omnichannel Approval-Reminder &
+// Portal-Update Drafter ('projects.portal_notification_draft')
+// ============================================================================
+
+export const PORTAL_NOTIFICATION_VY_TONES = ['polite', 'firm'] as const;
+export type PortalNotificationVyTone = (typeof PORTAL_NOTIFICATION_VY_TONES)[number];
+
+export const PORTAL_NOTIFICATION_VY_LOCALES = ['vi', 'en'] as const;
+export type PortalNotificationVyLocale = (typeof PORTAL_NOTIFICATION_VY_LOCALES)[number];
+
+export const PORTAL_NOTIFICATION_VY_AI_STATES = [
+  'ok',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'failed',
+  'zns_deterministic',
+] as const;
+export type PortalNotificationVyAiState = (typeof PORTAL_NOTIFICATION_VY_AI_STATES)[number];
+
+export const PORTAL_NOTIFICATION_VY_FALLBACK_REASONS = [
+  'ai_off',
+  'paused',
+  'budget_exceeded',
+  'busy',
+  'forbidden',
+  'leak_refused',
+  'zns_server_owned',
+  'unavailable',
+] as const;
+export type PortalNotificationVyFallbackReason =
+  (typeof PORTAL_NOTIFICATION_VY_FALLBACK_REASONS)[number];
+
+export const PORTAL_NOTIFICATION_VY_SUBJECT_MAX = 180;
+export const PORTAL_NOTIFICATION_VY_BODY_MAX = 2000;
+
+export const zPortalNotificationVyTone = z.enum(PORTAL_NOTIFICATION_VY_TONES);
+export const zPortalNotificationVyAiState = z.enum(PORTAL_NOTIFICATION_VY_AI_STATES);
+export const zPortalNotificationVyFallbackReason = z.enum(PORTAL_NOTIFICATION_VY_FALLBACK_REASONS);
+
+export const zPortalNotificationVyDraftInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId,
+  targetKind: zTargetKind,
+  targetId: zId.nullable().optional(),
+  channel: zChannel,
+  tone: zPortalNotificationVyTone.optional(),
+  locale: zLocale.optional(),
+});
+export type PortalNotificationVyDraftInput = z.infer<typeof zPortalNotificationVyDraftInput>;
+
+export const zPortalNotificationVyGroundedFacts = z.object({
+  projectName: z.string().max(200),
+  portalLabel: z.string().max(200),
+  targetKind: zTargetKind,
+  itemTitle: z.string().max(240).nullable(),
+  dueOn: z.string().max(20).nullable(),
+  amountSummary: z.string().max(80).nullable(),
+  currency: z.enum(['VND', 'USD', 'EUR']).nullable(),
+  scheduleDeltaDays: z.number().int().nullable(),
+  pendingCount: z.number().int().min(0),
+  moneyRedacted: z.boolean(),
+});
+export type PortalNotificationVyGroundedFacts = z.infer<typeof zPortalNotificationVyGroundedFacts>;
+
+export const zPortalNotificationVyDraftResult = z.object({
+  projectId: zId,
+  portalLinkId: zId,
+  targetKind: zTargetKind,
+  targetId: zId.nullable(),
+  channel: zChannel,
+  tone: zPortalNotificationVyTone,
+  locale: zLocale,
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zPortalNotificationVyAiState,
+  fallbackReason: zPortalNotificationVyFallbackReason.optional(),
+  subject: z.string().max(PORTAL_NOTIFICATION_VY_SUBJECT_MAX).nullable(),
+  bodyText: z.string().max(PORTAL_NOTIFICATION_VY_BODY_MAX),
+  groundedFacts: zPortalNotificationVyGroundedFacts,
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type PortalNotificationVyDraftResult = z.infer<typeof zPortalNotificationVyDraftResult>;
