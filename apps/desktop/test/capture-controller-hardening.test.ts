@@ -613,7 +613,7 @@ describe('capture controller hardening: quick-note hygiene, UUID normalization, 
   it('catches throwing deps.onTrayState and deps.ui.* host calls across all lifecycle actions without derailing recording state', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-ctrl-harden-5-'));
     try {
-      const callbacks: { current?: CaptureStartOptions } = {};
+      const callbacks: { current: CaptureStartOptions | undefined } = { current: undefined };
       let throwHost = true;
       const logs: string[] = [];
       const timers: { elapsedTick: (() => void) | null } = { elapsedTick: null };
