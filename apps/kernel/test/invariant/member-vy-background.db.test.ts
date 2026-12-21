@@ -267,6 +267,10 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
 const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_rating graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #11199 (Projects Wave 36B Step 0 -> #11180): client portal messaging settings, notification queue, and PDPL ZNS consent tables.
+  { t: "ludy_projects.portal_messaging_settings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_notification", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.portal_zns_consent", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
