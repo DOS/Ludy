@@ -55,7 +55,7 @@ export function daysOf(hours: WorkingHours): DayHours[] {
 
 /** The zone itself when this browser knows it, else Vietnam's, where most members are (#3650), so a blank or mistyped zone never throws. */
 function knownZone(timeZone: string): string {
-  if (typeof timeZone !== 'string' || timeZone.trim() === '' || /\p{Cc}/u.test(timeZone)) return VIETNAM_ZONE;
+  if (typeof timeZone !== 'string' || timeZone.trim() === '' || /[\p{Cc}\p{Cf}]/u.test(timeZone)) return VIETNAM_ZONE;
   try {
     new Intl.DateTimeFormat('en-GB', { timeZone });
     return timeZone;
@@ -77,7 +77,7 @@ export function hoursOf(timeZone: string, days: readonly DayHours[]): { hours: W
     windows.push({ weekday: d.weekday, start, end });
   }
   // A zone this browser does not know may still be one the server knows (an older browser), so it is kept; only a blank or control-bearing one falls back.
-  const blank = typeof timeZone !== 'string' || timeZone.trim() === '' || /\p{Cc}/u.test(timeZone);
+  const blank = typeof timeZone !== 'string' || timeZone.trim() === '' || /[\p{Cc}\p{Cf}]/u.test(timeZone);
   return { hours: { timeZone: blank ? VIETNAM_ZONE : timeZone, windows } };
 }
 
@@ -108,14 +108,15 @@ export function dayOffRange(timeZone: string, from: string, to: string): { start
   return { startsAt: new Date(zonedInstant(timeZone, first, 0)).toISOString(), endsAt: new Date(zonedInstant(timeZone, next, 0)).toISOString() };
 }
 
-/** The first and last dates (included) an event covers on the member's wall clock; empty dates when its instants are not times, one day when it ends before it starts. */
+/** The first and last dates (included) an event covers on the member's wall clock; empty dates when its instants are not times or the browser cannot read its zone, one day when it ends before it starts. */
 export function datesOf(timeZone: string, startsAt: string, endsAt: string): { from: string; to: string } {
   const start = Date.parse(startsAt);
   const end = Date.parse(endsAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return { from: '', to: '' };
-  const zone = knownZone(timeZone);
-  const from = zonedDate(zone, start);
-  return { from, to: end <= start ? from : zonedDate(zone, end - 1) };
+  // Dates read in another zone could be a day off, so a zone this browser cannot read gives no dates rather than wrong ones.
+  if (knownZone(timeZone) !== timeZone) return { from: '', to: '' };
+  const from = zonedDate(timeZone, start);
+  return { from, to: end <= start ? from : zonedDate(timeZone, end - 1) };
 }
 
 /** The day off already listed that the dates picked would repeat (they share a moment, read in the member's zone), for the warning in the add dialog; null when none does. The range returned is the listed one as dates. */

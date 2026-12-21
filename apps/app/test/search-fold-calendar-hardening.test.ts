@@ -76,6 +76,7 @@ describe('working hours with bad input', () => {
     // A zone this browser does not know is kept for the server to judge.
     expect(hoursOf('Not/AZone', days)).toMatchObject({ hours: { timeZone: 'Not/AZone' } });
     expect(hoursOf('UTC\n', days)).toMatchObject({ hours: { timeZone: 'Asia/Ho_Chi_Minh' } });
+    expect(hoursOf('UTC\u200B', days)).toMatchObject({ hours: { timeZone: 'Asia/Ho_Chi_Minh' } });
   });
 });
 
@@ -93,7 +94,8 @@ describe('days off with bad input', () => {
     expect(dayOffRange('Not/AZone', '2026-11-02', '2026-11-02')).toEqual({ startsAt: '', endsAt: '' });
     expect(dayOffRange('', '2026-11-02', '2026-11-02')).toEqual({ startsAt: '', endsAt: '' });
     expect(overlappingDayOff([{ timeZone: 'UTC', startsAt: '2026-11-01T00:00:00.000Z', endsAt: '2026-11-09T00:00:00.000Z' }], 'Not/AZone', '2026-11-02', '2026-11-02')).toBeNull();
-    expect(datesOf('', '2026-11-01T17:00:00.000Z', '2026-11-02T17:00:00.000Z')).toEqual({ from: '2026-11-02', to: '2026-11-02' });
+    expect(datesOf('', '2026-11-01T17:00:00.000Z', '2026-11-02T17:00:00.000Z')).toEqual({ from: '', to: '' });
+    expect(datesOf('Not/AZone', '2026-11-01T17:00:00.000Z', '2026-11-02T17:00:00.000Z')).toEqual({ from: '', to: '' });
   });
   it('reads non-times as empty dates and an inverted range as one day', () => {
     expect(datesOf('UTC', 'bad', '2026-11-02T00:00:00.000Z')).toEqual({ from: '', to: '' });
