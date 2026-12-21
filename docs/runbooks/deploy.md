@@ -412,12 +412,15 @@ Update the Production `.env` (or secret/env manager) for the kernel:
 
 ```env
 PUBLIC_URL=https://api.ludy.vn
+PUBLIC_URL_ALIASES=https://api.ludy.so
 APP_URL=https://app.ludy.vn
 APP_URL_ALIASES=https://app.ludy.so
 CORS_ALLOWED_ORIGINS=https://app.ludy.vn,https://app.ludy.so
 ```
 
 - Every origin in `APP_URL_ALIASES` must be `https://` and must also appear in `CORS_ALLOWED_ORIGINS`; the kernel refuses to boot otherwise.
+- `PUBLIC_URL_ALIASES` lists exact `https://` API alias origins explicitly allowed for host-aware developer metadata (such as `GET /api/email/openapi.json` `servers`); arbitrary untrusted `Host` / `X-Forwarded-Host` headers are rejected and fall back to `PUBLIC_URL`.
+- Only explicitly listed `PUBLIC_URL` and `PUBLIC_URL_ALIASES` origins appear in OpenAPI `servers` (never guessed from `APP_URL_ALIASES`).
 - Do **not** change `PUBLIC_URL`: it remains `https://api.ludy.vn` for OAuth/MCP issuer metadata, webhooks, and canonical links.
 - If `S3_PRESIGNED_URLS=true`, also add `https://app.ludy.so` to the object storage bucket's CORS `AllowedOrigins` list.
 - Restart or redeploy the kernel after updating the environment variables.
@@ -449,7 +452,7 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
 - **Browser check:** Open `https://app.ludy.so`, sign in through DOS ID, verify `/api/config` and `/api/rpc/*` go to `https://api.ludy.so` with zero CSP or CORS errors, and confirm `https://app.ludy.vn` continues routing to `https://api.ludy.vn`.
 - **Rollback:**
   1. Remove `VITE_API_URL_ALIASES` in Vercel and redeploy `release`.
-  2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS` on the kernel (and from object storage bucket CORS if `S3_PRESIGNED_URLS=true`) and restart the kernel.
+  2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS`, and remove `https://api.ludy.so` from `PUBLIC_URL_ALIASES` on the kernel (and remove `https://app.ludy.so` from object storage bucket CORS if `S3_PRESIGNED_URLS=true`), then restart the kernel.
   3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
-  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`; if any external caller was manually given `https://api.ludy.so`, migrate it to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
+  4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`. Because Email API Playground on `https://app.ludy.so` hands out `https://api.ludy.so` in snippets and OpenAPI `servers` (#11196), announce a deprecation/migration notice window so external Email API integrators move to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
 
