@@ -2505,6 +2505,7 @@ export function ConversationThread({
                 <ConversationProjectTaskPill
                   slug={orgSlug}
                   conversationId={c.id}
+                  conversationKind={c.kind}
                   channelProvider={c.channel.provider}
                   defaultTitle={c.subject ?? name}
                   sourceMessageId={findLatestInboundMessageId(data.messages)}

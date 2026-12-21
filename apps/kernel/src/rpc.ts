@@ -158,10 +158,10 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
@@ -493,6 +493,11 @@ import {
   prepareProjectTriageIntakeAssist,
   projectTriageIntakeAi,
 } from './project-triage-intake-ai.ts';
+import {
+  prepareProjectTriageDraftResolutionReply,
+  prepareProjectTriageExtractFromThread,
+  projectTriageThreadAi,
+} from './project-triage-thread-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import {
   hydrateProjectAutomationProposalWithVy,
@@ -971,6 +976,8 @@ export interface RpcChannels {
   analyticsBigQueryClient?: BigQueryClientPort | undefined;
   // Metered @Vy reply responder for Ludy Messenger Phase 2A (#9580, Refs #9274). Unset degrades cleanly to disabled.
   messengerVyResponder?: MessengerVyResponder | undefined;
+  // Metered @Vy thread-to-task extractor & client resolution reply drafter (Wave 35B Slice 3, #10908). Unset falls back deterministically.
+  projectTriageThreadAi?: Partial<ProjectTriageThreadAiPort> | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -2013,6 +2020,10 @@ export function createRpcHandler(
             : {}),
         }
       : null,
+    suggestionBudget(),
+  );
+  const projectTriageThreadCoworker = projectTriageThreadAi(
+    channels?.projectTriageThreadAi ?? null,
     suggestionBudget(),
   );
   const projectGoalCheckinCoworker = projectGoalCheckinAi(
@@ -13625,6 +13636,55 @@ export function createRpcHandler(
               source,
               input.language ?? 'vi',
               { conversationAutoDraft },
+            );
+          }),
+        ),
+        extractFromThread: os.projects.triage.extractFromThread.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectTriageThreadExtractSource>(
+              'projects.triage.thread_extract_source',
+              { conversationId: input.conversationId },
+              { actor, orgId },
+            );
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            return prepareProjectTriageExtractFromThread(
+              projectTriageThreadCoworker,
+              orgId,
+              actor.userId,
+              source,
+              {
+                language: input.language ?? 'vi',
+                conversationAutoDraft: autoDraft,
+              },
+            );
+          }),
+        ),
+        draftResolutionReply: os.projects.triage.draftResolutionReply.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectTriageResolutionDraftSource>(
+              'projects.triage.resolution_draft_source',
+              { triageItemId: input.triageItemId },
+              { actor, orgId },
+            );
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            return prepareProjectTriageDraftResolutionReply(
+              projectTriageThreadCoworker,
+              orgId,
+              actor.userId,
+              source,
+              {
+                locale: input.locale ?? 'vi',
+                tone: input.tone ?? 'polite',
+                conversationAutoDraft: autoDraft,
+              },
             );
           }),
         ),

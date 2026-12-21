@@ -4,12 +4,14 @@
 // Works 100% with AI off; "Mark client notified" strictly records manual follow-up and NEVER auto-sends any customer message.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import type { ConversationKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { SendToTriageDialog } from '../send-to-triage-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectTriageResolutionDraftDialog } from './project-triage-resolution-draft-dialog.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import {
   computeTriageSlaCountdown,
@@ -27,6 +29,7 @@ import { toast } from '../../lib/toast.ts';
 export interface ConversationProjectTaskPillProps {
   slug: string;
   conversationId: string;
+  conversationKind?: ConversationKind | undefined;
   channelProvider?: ChannelProvider | undefined;
   defaultTitle: string;
   sourceMessageId?: string | undefined;
@@ -39,6 +42,7 @@ export interface ConversationProjectTaskPillProps {
 export function ConversationProjectTaskPill({
   slug,
   conversationId,
+  conversationKind,
   channelProvider,
   defaultTitle,
   sourceMessageId,
@@ -48,6 +52,7 @@ export function ConversationProjectTaskPill({
 }: ConversationProjectTaskPillProps) {
   const t = useTranslations('projects.triage');
   const projectsEnabled = useProjectsModuleInstalled();
+  const [resolutionDraftOpen, setResolutionDraftOpen] = useState(false);
   const notifyKeyRef = useRef<{ itemId: string; key: string } | null>(null);
 
   const byConvQuery = useQuery({
@@ -72,6 +77,7 @@ export function ConversationProjectTaskPill({
   resetMarkNotifiedRef.current = markNotifiedMutation.reset;
 
   useEffect(() => {
+    setResolutionDraftOpen(false);
     notifyKeyRef.current = null;
     resetMarkNotifiedRef.current();
   }, [conversationId]);
@@ -171,17 +177,41 @@ export function ConversationProjectTaskPill({
       )}
 
       {primary.readyToNotifyClient && canWrite && (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="min-h-11 border border-success/40 bg-success/10 text-success hover:bg-success/20"
-          loading={markNotifiedMutation.isPending}
-          onClick={handleMarkNotified}
-          data-testid="conversation-mark-client-notified-btn"
-        >
-          {t('ticketLoop.header.markNotifiedBtn')}
-        </Button>
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => setResolutionDraftOpen(true)}
+            data-testid="conversation-draft-client-reply-btn"
+          >
+            {t('ticketLoop.resolutionDraft.openBtn')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="min-h-11 border border-success/40 bg-success/10 text-success hover:bg-success/20"
+            loading={markNotifiedMutation.isPending}
+            onClick={handleMarkNotified}
+            data-testid="conversation-mark-client-notified-btn"
+          >
+            {t('ticketLoop.header.markNotifiedBtn')}
+          </Button>
+        </>
+      )}
+
+      {resolutionDraftOpen && (
+        <ProjectTriageResolutionDraftDialog
+          open={resolutionDraftOpen}
+          onOpenChange={setResolutionDraftOpen}
+          orgSlug={slug}
+          triageItem={primary}
+          mode="in-thread"
+          conversationKind={conversationKind}
+          canWrite={canWrite}
+        />
       )}
 
       {canWrite && (

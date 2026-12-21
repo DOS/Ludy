@@ -692,6 +692,10 @@ import {
   zProjectTriageByConversationResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageDraftResolutionReplyInput,
+  zProjectTriageDraftResolutionReplyResult,
+  zProjectTriageExtractFromThreadInput,
+  zProjectTriageExtractFromThreadResult,
   zProjectTriageIntakeAssistInput,
   zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
@@ -1821,6 +1825,12 @@ export const projectsContract = {
       .input(zProjectTriageReopenInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageMutateResult),
     assist: oc.input(zProjectTriageAssistInput).output(zProjectTriageAssistResult),
+    extractFromThread: oc
+      .input(zProjectTriageExtractFromThreadInput)
+      .output(zProjectTriageExtractFromThreadResult),
+    draftResolutionReply: oc
+      .input(zProjectTriageDraftResolutionReplyInput)
+      .output(zProjectTriageDraftResolutionReplyResult),
   },
   github: {
     bindingGet: oc.input(zGithubBindingGetInput).output(zGithubBindingGetResult),
