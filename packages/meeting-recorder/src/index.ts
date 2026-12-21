@@ -25,25 +25,64 @@ const VIDEO_TYPES = [
   'video/mp4',
 ] as const;
 
+const INVISIBLE_TEXT_CHARS_RE =
+  /[\p{Cc}\p{Cf}\u00AD\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB]|\p{Variation_Selector}|\u034F/gu;
+const SAFE_MEDIA_MIME_RE = /^(?:audio|video)\/[a-z0-9][a-z0-9.+-]{0,63}$/;
+const MAX_FILENAME_MEETING_ID_LENGTH = 120;
+export const MAX_RECORDING_LENGTH_SECONDS = 24 * 3600;
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasVisibleText(value: unknown): boolean {
+  return typeof value === 'string' && value.replace(INVISIBLE_TEXT_CHARS_RE, '').trim().length > 0;
+}
+
+function isValidStoreId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function safeRecordingMime(rawMime: unknown, kind: RecordingKind): string {
+  const fallback = kind === 'video' ? 'video/webm' : 'audio/webm';
+  if (typeof rawMime !== 'string' || hasAsciiControlChar(rawMime)) return fallback;
+  const base = rawMime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return SAFE_MEDIA_MIME_RE.test(base) ? base : fallback;
+}
+
 // The type to ask MediaRecorder for, or undefined when none of the known types is supported (the browser then picks its
 // own, and the recording keeps the type the recorder reports).
 export function pickRecorderMime(isTypeSupported: (type: string) => boolean, kind: RecordingKind): string | undefined {
-  return (kind === 'video' ? VIDEO_TYPES : AUDIO_TYPES).find((type) => isTypeSupported(type));
+  if (typeof isTypeSupported !== 'function') return undefined;
+  const candidates = kind === 'video' ? VIDEO_TYPES : AUDIO_TYPES;
+  for (const type of candidates) {
+    try {
+      if (isTypeSupported(type) === true) return type;
+    } catch {
+      // Treat throwing codec probes as unsupported so later candidates are still probed.
+    }
+  }
+  return undefined;
 }
 
 export function recordingExtension(mimeType: string): string {
-  const base = mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
-  if (base.endsWith('/mp4')) return 'mp4';
-  if (base.endsWith('/ogg')) return 'ogg';
+  if (typeof mimeType !== 'string') return 'webm';
+  const base = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (base === 'audio/mp4' || base === 'video/mp4') return 'mp4';
+  if (base === 'audio/ogg' || base === 'video/ogg') return 'ogg';
   return 'webm';
 }
 
 // Why a recording cannot start yet, or null. The same facts the server records on the meeting row; the screen checks them
 // before it creates the meeting, and creating the meeting is what stores the consent, so no capture precedes it.
 export function startBlocker(input: { title: string; consentMethod: string; consentAgreed: boolean }): 'title' | 'consentMethod' | 'consentAgreed' | null {
-  if (typeof input !== 'object' || input === null) return 'title';
-  if (typeof input.title !== 'string' || input.title.trim().length === 0) return 'title';
-  if (typeof input.consentMethod !== 'string' || input.consentMethod.trim().length === 0) return 'consentMethod';
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return 'title';
+  if (!hasVisibleText(input.title)) return 'title';
+  if (!hasVisibleText(input.consentMethod)) return 'consentMethod';
   if (input.consentAgreed !== true) return 'consentAgreed';
   return null;
 }
@@ -113,10 +152,12 @@ export function formatClock(elapsedMs: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
 }
 
-// The upload carries a positive whole number of seconds (the server refuses 0).
+// The upload carries a positive whole number of seconds (the server refuses 0 and caps recordings at 24 hours).
 export function lengthSecondsOf(elapsedMs: number): number {
-  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return 1;
-  return Math.max(1, Math.round(elapsedMs / 1000));
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return 1;
+  const rounded = Math.round(elapsedMs / 1000);
+  if (!Number.isSafeInteger(rounded) || rounded > MAX_RECORDING_LENGTH_SECONDS) return MAX_RECORDING_LENGTH_SECONDS;
+  return Math.max(1, rounded);
 }
 
 export interface RecordingMeta {
@@ -260,15 +301,19 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
       throw new Error('Failed to read legacy IndexedDB recordings');
     }
     const recordings = rawRecordings.filter(
-      (r): r is RecordingMeta => typeof r === 'object' && r !== null && typeof (r as { id?: unknown }).id === 'string',
+      (r): r is RecordingMeta =>
+        typeof r === 'object' &&
+        r !== null &&
+        isValidStoreId((r as { id?: unknown }).id) &&
+        isValidStoreId((r as { scope?: unknown }).scope),
     );
     const chunks = rawChunks.filter(
       (row): row is { id: string; seq: number; chunk: Blob } =>
         typeof row === 'object' &&
         row !== null &&
-        typeof (row as { id?: unknown }).id === 'string' &&
-        typeof (row as { seq?: unknown }).seq === 'number' &&
-        Number.isFinite((row as { seq: number }).seq) &&
+        isValidStoreId((row as { id?: unknown }).id) &&
+        Number.isSafeInteger((row as { seq?: unknown }).seq) &&
+        (row as { seq: number }).seq >= 0 &&
         (row as { chunk?: unknown }).chunk instanceof Blob,
     );
 
@@ -502,17 +547,36 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
     await completion;
   };
   return {
-    put: (meta) => run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta)),
-    append: (id, seq, chunk) => run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq, chunk })),
+    async put(meta) {
+      if (typeof meta !== 'object' || meta === null || !isValidStoreId(meta.id) || !isValidStoreId(meta.scope)) {
+        throw new RangeError('Invalid recording metadata: id and scope must be non-empty strings');
+      }
+      await run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta));
+    },
+    async append(id, seq, chunk) {
+      if (!isValidStoreId(id)) {
+        throw new RangeError('Invalid chunk recording id: expected a non-empty string');
+      }
+      if (!Number.isSafeInteger(seq) || seq < 0) {
+        throw new RangeError('Invalid chunk sequence number: expected a non-negative safe integer');
+      }
+      if (!(chunk instanceof Blob)) {
+        throw new TypeError('Invalid chunk payload: expected a Blob');
+      }
+      const normalizedSeq = seq === 0 ? 0 : seq;
+      await run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq: normalizedSeq, chunk }));
+    },
     async list(scope) {
+      if (typeof scope !== 'string' || scope.trim() === '') return [];
       const raw = await readTx('recordings', (store) => store.getAll());
       if (!Array.isArray(raw)) return [];
       const safeTime = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER);
       return raw
-        .filter((m): m is RecordingMeta => typeof m === 'object' && m !== null && (m as { scope?: unknown }).scope === scope && typeof (m as { id?: unknown }).id === 'string')
+        .filter((m): m is RecordingMeta => typeof m === 'object' && m !== null && (m as { scope?: unknown }).scope === scope && isValidStoreId((m as { id?: unknown }).id))
         .sort((a, b) => compareFiniteNumbers(safeTime(a.startedAt), safeTime(b.startedAt)));
     },
     async chunks(id) {
+      if (!isValidStoreId(id)) return [];
       const raw = await readTx('chunks', (store) => store.getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])));
       if (!Array.isArray(raw)) return [];
       const valid: Array<{ seq: number; chunk: Blob; index: number }> = [];
@@ -526,11 +590,13 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
       valid.sort((a, b) => compareFiniteNumbers(a.seq, b.seq) || compareFiniteNumbers(a.index, b.index));
       return valid.map((row) => row.chunk);
     },
-    remove: (id) =>
-      run(['recordings', 'chunks'], 'readwrite', (tx) => {
+    async remove(id) {
+      if (!isValidStoreId(id)) return;
+      await run(['recordings', 'chunks'], 'readwrite', (tx) => {
         tx.objectStore('recordings').delete(id);
         tx.objectStore('chunks').delete(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]));
-      }),
+      });
+    },
   };
 }
 
@@ -554,15 +620,15 @@ export async function beginRecording(
   options?: BeginRecordingOptions,
 ): Promise<RecordingWriter> {
   let current: RecordingMeta = { ...meta, chunkCount: 0, elapsedMs: 0, updatedAt: Date.now() };
-  await store.put(current);
+  await store.put({ ...current });
   // Writes queue up behind each other: the browser may deliver a chunk while the last one is still being stored.
   let queue: Promise<void> = Promise.resolve();
   let stoppedWrite: Promise<void> | null = null;
   return {
-    meta: () => current,
+    meta: () => ({ ...current }),
     addChunk(chunk, elapsedMs) {
       const next = queue.then(async () => {
-        if (chunk.size === 0) return;
+        if (!(chunk instanceof Blob) || chunk.size === 0) return;
         await store.append(current.id, current.chunkCount, chunk);
         const safeElapsed = finiteNonNegative(elapsedMs);
         // Commit in-memory metadata only after store.put succeeds so quota/storage failures never drift chunkCount ahead of persisted metadata (#9992).
@@ -572,7 +638,7 @@ export async function beginRecording(
           elapsedMs: Math.max(finiteNonNegative(current.elapsedMs), safeElapsed),
           updatedAt: Date.now(),
         };
-        await store.put(nextMeta);
+        await store.put({ ...nextMeta });
         current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
       queue = next.catch(() => undefined);
@@ -586,7 +652,7 @@ export async function beginRecording(
           elapsedMs: Math.max(finiteNonNegative(current.elapsedMs), safeElapsed),
           updatedAt: Date.now(),
         };
-        await store.put(nextMeta);
+        await store.put({ ...nextMeta });
         current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
       queue = next.catch(() => undefined);
@@ -599,7 +665,7 @@ export async function beginRecording(
       current = { ...current, stopped: by };
       // Never rejects: the mark is already in memory, and a device too full to save it must not stop the recording from ending.
       const next = queue
-        .then(() => store.put(current))
+        .then(() => store.put({ ...current }))
         .catch((error: unknown) => {
           try {
             options?.onMarkStoppedError?.(error);
@@ -616,16 +682,17 @@ export async function beginRecording(
 
 // The whole recording as one file, read back from the device, for the upload. null when nothing was saved.
 export async function assembleRecording(store: ChunkStore, meta: RecordingMeta): Promise<{ file: File; lengthSeconds: number } | null> {
+  if (typeof meta !== 'object' || meta === null) return null;
   const rawParts = await store.chunks(meta.id);
+  if (!Array.isArray(rawParts)) return null;
   const parts = rawParts.filter((part): part is Blob => part instanceof Blob && part.size > 0);
   if (parts.length === 0) return null;
   const totalBytes = parts.reduce((sum, part) => sum + part.size, 0);
   if (totalBytes <= 0) return null;
-  const rawMime = typeof meta.mimeType === 'string' ? meta.mimeType : '';
-  const type = rawMime.split(';')[0]?.trim() || (meta.kind === 'video' ? 'video/webm' : 'audio/webm');
+  const type = safeRecordingMime(meta.mimeType, meta.kind);
   const rawMeetingId = typeof meta.meetingId === 'string' ? meta.meetingId : '';
-  const safeMeetingId = rawMeetingId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
-  const file = new File(parts, `meeting-${safeMeetingId}.${recordingExtension(rawMime)}`, { type });
+  const safeMeetingId = rawMeetingId.slice(0, MAX_FILENAME_MEETING_ID_LENGTH).replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
+  const file = new File(parts, `meeting-${safeMeetingId}.${recordingExtension(type)}`, { type });
   if (file.size <= 0) return null;
   return { file, lengthSeconds: lengthSecondsOf(meta.elapsedMs) };
 }
@@ -744,6 +811,7 @@ export * from './stop-reason.ts';
 // The reason code an upload of this recording carries (A1, #3159): none when the recorder stopped it, the code when it ended by itself,
 // 'unknown' when nobody saw it end (a closed tab, a crash) and it is being recovered.
 export function stopReasonForUpload(meta: Pick<RecordingMeta, 'stopped'>): RecordingStopReason | undefined {
+  if (typeof meta !== 'object' || meta === null) return 'unknown';
   if (meta.stopped === 'user') return undefined;
   return isRecordingStopReason(meta.stopped) ? meta.stopped : 'unknown';
 }
