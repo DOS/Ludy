@@ -975,3 +975,193 @@ describe('MyWorkTimeboxCalendar & MyWorkSplitCalendarRail capacity UX and smart 
     expect(onSmartScheduleRail).not.toHaveBeenCalled();
   });
 });
+
+describe('MyWorkTimeboxCalendar obscured-slot WCAG target-size guard (#10941)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  it('disables obscured slot buttons behind short overflowing and fractional blocks while keeping open slots interactive', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const smartTodo = makeTodo({
+      id: 'todo-smart-30',
+      title: 'Rà soát hợp đồng W29A',
+      dueOn: '2026-12-21',
+      dueTime: '08:30',
+      durationMinutes: 30,
+    });
+    const fractionalTodo = makeTodo({
+      id: 'todo-frac-45',
+      title: 'Kiểm tra ngân sách quý W29A',
+      dueOn: '2026-12-21',
+      dueTime: '15:00',
+      durationMinutes: 45,
+    });
+
+    const itemsByDay: Record<string, MyWorkCalendarItem[]> = {
+      '2026-12-21': [
+        {
+          id: 'todo:todo-smart-30',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-12-21',
+          startTime: '08:30',
+          endTime: '09:00',
+          startMin: 8 * 60 + 30,
+          endMin: 9 * 60,
+          durationMinutes: 30,
+          title: smartTodo.title,
+          todo: smartTodo,
+        },
+        {
+          id: 'todo:todo-frac-45',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-12-21',
+          startTime: '15:00',
+          endTime: '15:45',
+          startMin: 15 * 60,
+          endMin: 15 * 60 + 45,
+          durationMinutes: 45,
+          title: fractionalTodo.title,
+          todo: fractionalTodo,
+        },
+      ],
+    };
+
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const resizeCallbacks: Array<() => void> = [];
+    class MockResizeObserver {
+      private readonly cb: () => void;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = () => cb([], this as unknown as ResizeObserver);
+        resizeCallbacks.push(this.cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = MockResizeObserver;
+
+    try {
+      await act(async () => {
+        root.render(
+          <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+            <MyWorkTimeboxCalendar
+              slug="demo"
+              locale="vi"
+              timeZone={DEFAULT_TIME_ZONE}
+              today="2026-12-21"
+              calendarMode="week"
+              calendarAnchor="2026-12-21"
+              days={['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27']}
+              rangeLabel="Tuần 21/12/2026 đến 27/12/2026"
+              itemsByDay={itemsByDay}
+              unscheduledTodos={[]}
+              writer={true}
+              projectsActive={true}
+              timeblockPending={false}
+              untimeblockPending={false}
+              creatingMeetingPrepId={null}
+              nowMs={Date.parse('2026-12-21T01:21:00.000Z')}
+              onTimeblockTodo={() => {}}
+              onUntimeblockTodo={() => {}}
+              onCreateTimeblockedTodo={() => {}}
+              onOpenEditTimeblock={() => {}}
+              onScheduleTeamTask={() => {}}
+              onOpenMeetingPrep={() => {}}
+            />
+          </IntlProvider>,
+        );
+      });
+
+      const slot0800 = container.querySelector('[data-testid="timebox-slot-2026-12-21-08:00"]');
+      const slot0830 = container.querySelector('[data-testid="timebox-slot-2026-12-21-08:30"]');
+      const slot0900 = container.querySelector('[data-testid="timebox-slot-2026-12-21-09:00"]');
+      const slot0930 = container.querySelector('[data-testid="timebox-slot-2026-12-21-09:30"]');
+      const slot1500 = container.querySelector('[data-testid="timebox-slot-2026-12-21-15:00"]');
+      const slot1530 = container.querySelector('[data-testid="timebox-slot-2026-12-21-15:30"]');
+      const slot1600 = container.querySelector('[data-testid="timebox-slot-2026-12-21-16:00"]');
+
+      // 08:30-09:00 interactive todo card obscures both 08:30 and 09:00; 15:00-15:45 obscures 15:00 and 15:30.
+      expect(slot0800?.disabled).toBe(false);
+      expect(slot0800?.getAttribute('data-slot-obscured')).toBeNull();
+      expect(slot0830?.disabled).toBe(true);
+      expect(slot0830?.getAttribute('data-slot-obscured')).toBe('true');
+      expect(slot0900?.disabled).toBe(true);
+      expect(slot0900?.getAttribute('data-slot-obscured')).toBe('true');
+      expect(slot0900?.getAttribute('data-working-hour')).toBe('true');
+      expect(slot0930?.disabled).toBe(false);
+      expect(slot1500?.disabled).toBe(true);
+      expect(slot1530?.disabled).toBe(true);
+      expect(slot1600?.disabled).toBe(false);
+
+      // Open slot 08:00 remains clickable and opens EmptySlotSchedulePanel.
+      await clickNode(slot0800);
+      expect(container.querySelector('[data-testid="timebox-slot-popover"]')).not.toBeNull();
+
+      // Simulate real stacked browser layout where a wrapped card overflows >= 24px into 09:30 as well.
+      const dayCol = container.querySelector('[data-testid="calendar-day-2026-12-21"]');
+      const slotButtons = (dayCol?.querySelectorAll('button') ?? []).filter((btn) =>
+        (btn.getAttribute('data-testid') ?? '').startsWith('timebox-slot-2026-12-21-'),
+      );
+      expect(slotButtons).toHaveLength(28);
+      slotButtons.forEach((btn, idx) => {
+        const top = idx * 44;
+        btn.getBoundingClientRect = () => ({
+          top,
+          bottom: top + 44,
+          left: 0,
+          right: 160,
+          width: 160,
+          height: 44,
+          x: 0,
+          y: top,
+        });
+      });
+      const cards = dayCol?.querySelectorAll('[data-timebox-block-card]') ?? [];
+      expect(cards.length).toBe(2);
+      // Slot index 3 = 08:30 (y=132..176), 4 = 09:00 (176..220), 5 = 09:30 (220..264).
+      // Make first card tall (y=134..250 -> covers 30px of 09:30, leaving only 14px < 25px).
+      cards[0]!.getBoundingClientRect = () => ({
+        top: 134,
+        bottom: 250,
+        left: 2,
+        right: 158,
+        width: 156,
+        height: 116,
+        x: 2,
+        y: 134,
+      });
+      // Second card at 15:00 (slot index 16, y=704..792): stays within 15:00-15:59, does not spill into 16:00.
+      cards[1]!.getBoundingClientRect = () => ({
+        top: 706,
+        bottom: 786,
+        left: 2,
+        right: 158,
+        width: 156,
+        height: 80,
+        x: 2,
+        y: 706,
+      });
+
+      await act(async () => {
+        for (const cb of resizeCallbacks) cb();
+      });
+
+      expect(slot0930?.disabled).toBe(true);
+      expect(slot0930?.getAttribute('data-slot-obscured')).toBe('true');
+      expect(slot1600?.disabled).toBe(false);
+      expect(slot1600?.getAttribute('data-slot-obscured')).toBeNull();
+    } finally {
+      (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = originalResizeObserver;
+    }
+  });
+});
