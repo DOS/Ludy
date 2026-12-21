@@ -496,7 +496,7 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
       throw new DomainError(
         'PROJECT_EXPENSE_FINANCE_REQUIRES_VND',
         422,
-        'Project expense handoff to Finance currently requires VND as base currency',
+        'Chuyển chi phí dự án sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
 

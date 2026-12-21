@@ -543,7 +543,24 @@ suite('Global Multi-Currency Slice 4: USD Global org E2E & DB triggers (#11185)'
     ).rejects.toThrow(/paidVnd 112\.0000 does not match foreignAmount \* settlementRate/);
 
     // Vietnam 'vn' org invariants remain intact:
-    // (a) VN_PACK_REQUIRES_VND enforced on set_locale
+    // (a) VND-only marketplace posting paths refuse USD Global orgs
+    await expect(
+      rt.execute(
+        'finance.marketplace_settlement.prepare',
+        { settlementId: randomUUID() },
+        { actor: asMfa(ownerId), orgId: usOrg.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MARKETPLACE_REQUIRES_VND', status: 422 });
+
+    await expect(
+      rt.execute(
+        'finance.marketplace_payout.prepare',
+        { settlementId: randomUUID(), bankLineId: randomUUID() },
+        { actor: asMfa(ownerId), orgId: usOrg.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MARKETPLACE_REQUIRES_VND', status: 422 });
+
+    // (b) VN_PACK_REQUIRES_VND enforced on set_locale
     await expect(
       rt.execute('kernel.org.set_locale', { localizationPack: 'vn' }, { actor: asMfa(ownerId), orgId: usOrg.orgId }),
     ).rejects.toMatchObject({ code: 'VN_PACK_REQUIRES_VND', status: 422 });

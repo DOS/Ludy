@@ -291,7 +291,7 @@ export const prepareRunPosting = defineCommand({
       throw new DomainError(
         'HR_POSTING_REQUIRES_VND',
         422,
-        'Vietnam payroll posting to Finance currently requires VND as base currency',
+        'Hạch toán bảng lương sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
 

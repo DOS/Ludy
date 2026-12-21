@@ -167,7 +167,7 @@ export const contractorPostingSubmit = defineCommand({
       throw new DomainError(
         'HR_POSTING_REQUIRES_VND',
         422,
-        'Vietnam HR contractor posting to Finance currently requires VND as base currency',
+        'Hạch toán chi trả cộng tác viên sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
 

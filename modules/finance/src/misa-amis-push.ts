@@ -134,7 +134,7 @@ export const misaAmisPush = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input): Promise<MisaAmisPushResult> => {
     if ((await orgBookCurrency(ctx)) !== 'VND') {
-      throw new DomainError('MISA_AMIS_REQUIRES_VND', 422, 'MISA AMIS export currently requires VND as base currency');
+      throw new DomainError('MISA_AMIS_REQUIRES_VND', 422, 'Gửi chứng từ sang MISA AMIS hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND');
     }
     const connection = await ctx.trx
       .selectFrom('ludy_finance.misa_amis_connection as c')
