@@ -96,6 +96,9 @@ export async function invalidateDocumentRequestQueries(qc: typeof queryClient = 
     qc.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() }),
     qc.invalidateQueries({ queryKey: orpc.financeDocumentRequests.matchCandidates.key() }),
     qc.invalidateQueries({ queryKey: orpc.financeBooksHealth.summary.key() }),
+    qc.invalidateQueries({ queryKey: orpc.financeMonthEnd.citEvidenceChecklist.key() }),
+    qc.invalidateQueries({ queryKey: orpc.financeMonthEnd.tbSupportingRollForward.key() }),
+    qc.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() }),
     qc.invalidateQueries({ queryKey: orpc.bank.lines.key() }),
     qc.invalidateQueries({ queryKey: orpc.bank.matchGroups.key() }),
   ]);

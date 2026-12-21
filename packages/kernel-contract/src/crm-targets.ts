@@ -17,6 +17,43 @@ export type TargetAccountTier = (typeof TARGET_ACCOUNT_TIERS)[number];
 export const zTargetAccountTier = z.enum(TARGET_ACCOUNT_TIERS);
 
 export const PARTY_PROFILE_NOTES_MAX = 2000;
+export const PARTY_TAG_MAX_LENGTH = 50;
+export const PARTY_TAGS_MAX_PER_PARTY = 50;
+export const PARTY_BULK_TAGS_MAX = 20;
+export const PARTY_BULK_MAX = 100;
+
+/**
+ * Normalizes a single CRM contact/company tag: collapses internal whitespace, trims ends,
+ * rejects empty strings, control characters, and lengths above PARTY_TAG_MAX_LENGTH.
+ */
+export function normalizePartyTag(raw: string): string | null {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed === '' || collapsed.length > PARTY_TAG_MAX_LENGTH || /\p{Cc}/u.test(collapsed)) {
+    return null;
+  }
+  return collapsed;
+}
+
+/**
+ * Normalizes, case-insensitively deduplicates (preserving first-seen casing), and deterministically sorts
+ * a tag list. Returns null if any tag is invalid.
+ */
+export function normalizePartyTags(raws: readonly string[]): string[] | null {
+  const seen = new Map<string, string>();
+  for (const raw of raws) {
+    const normalized = normalizePartyTag(raw);
+    if (normalized === null) return null;
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) seen.set(key, normalized);
+  }
+  return [...seen.values()].sort((a, b) => {
+    const la = a.toLowerCase();
+    const lb = b.toLowerCase();
+    if (la < lb) return -1;
+    if (la > lb) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
 
 export const zPartyProfile = z.strictObject({
   id: zId,
@@ -25,6 +62,8 @@ export const zPartyProfile = z.strictObject({
   targetTier: zTargetAccountTier.nullable(),
   targetOwnerUserId: zId.nullable(),
   targetNotes: z.string().nullable(),
+  tags: z.array(z.string()).optional(),
+  archivedAt: z.string().nullable().optional(),
   updatedAt: z.string(),
 });
 export type PartyProfile = z.infer<typeof zPartyProfile>;
@@ -40,8 +79,67 @@ export const zPartyProfileSetInput = z.strictObject({
   targetTier: zTargetAccountTier.nullable().optional(),
   targetOwnerUserId: zId.nullable().optional(),
   targetNotes: z.string().max(PARTY_PROFILE_NOTES_MAX).nullable().optional(),
+  tags: z.array(z.string().max(PARTY_TAG_MAX_LENGTH)).max(PARTY_TAGS_MAX_PER_PARTY).optional(),
 });
 export type PartyProfileSetInput = z.infer<typeof zPartyProfileSetInput>;
+
+const zPartyBulkIds = z.array(zId).min(1).max(PARTY_BULK_MAX);
+const zPartyBulkTagList = z.array(z.string().trim().min(1).max(PARTY_TAG_MAX_LENGTH)).min(1).max(PARTY_BULK_TAGS_MAX);
+
+export const PARTY_BULK_ACTIONS = [
+  'add_tags',
+  'remove_tags',
+  'assign_owner',
+  'set_lifecycle_stage',
+  'archive',
+  'unarchive',
+] as const;
+export type PartyBulkAction = (typeof PARTY_BULK_ACTIONS)[number];
+
+export const zPartyBulkAddTags = z.strictObject({
+  action: z.literal('add_tags'),
+  partyIds: zPartyBulkIds,
+  tags: zPartyBulkTagList,
+});
+export const zPartyBulkRemoveTags = z.strictObject({
+  action: z.literal('remove_tags'),
+  partyIds: zPartyBulkIds,
+  tags: zPartyBulkTagList,
+});
+export const zPartyBulkAssignOwner = z.strictObject({
+  action: z.literal('assign_owner'),
+  partyIds: zPartyBulkIds,
+  ownerUserId: zId.nullable(),
+});
+export const zPartyBulkSetLifecycleStage = z.strictObject({
+  action: z.literal('set_lifecycle_stage'),
+  partyIds: zPartyBulkIds,
+  lifecycleStage: zPartyLifecycleStage,
+});
+export const zPartyBulkArchive = z.strictObject({
+  action: z.literal('archive'),
+  partyIds: zPartyBulkIds,
+});
+export const zPartyBulkUnarchive = z.strictObject({
+  action: z.literal('unarchive'),
+  partyIds: zPartyBulkIds,
+});
+
+export const zPartyBulkUpdate = z.discriminatedUnion('action', [
+  zPartyBulkAddTags,
+  zPartyBulkRemoveTags,
+  zPartyBulkAssignOwner,
+  zPartyBulkSetLifecycleStage,
+  zPartyBulkArchive,
+  zPartyBulkUnarchive,
+]);
+export type PartyBulkUpdate = z.infer<typeof zPartyBulkUpdate>;
+
+export const zPartyBulkUpdateResult = z.strictObject({
+  updatedIds: z.array(zId),
+  skippedIds: z.array(zId),
+});
+export type PartyBulkUpdateResult = z.infer<typeof zPartyBulkUpdateResult>;
 
 export const SALES_TARGET_PERIOD_KINDS = ['month', 'quarter'] as const;
 export type SalesTargetPeriodKind = (typeof SALES_TARGET_PERIOD_KINDS)[number];
