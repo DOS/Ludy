@@ -43,9 +43,53 @@ export interface ElectronWorkerBridge {
 }
 
 export const MAX_QUEUED_PIECES = 256;
+export const MAX_WORKER_CHUNK_BYTES = 16 * 1024 * 1024;
+const MAX_MIME_TYPE_LENGTH = 256;
+const MAX_DIAGNOSTIC_TEXT_LENGTH = 512;
+const MAX_RAW_DIAGNOSTIC_SCAN_LENGTH = 16_384;
 const MAX_TIMER_MS = 2_147_483_647;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 const DEFAULT_WORKER_READY_TIMEOUT_MS = 60_000;
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+const CONTROL_AND_FORMAT_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]+/gu;
+const DISALLOWED_MIME_CHARS_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const CAPTURE_SOURCES: ReadonlySet<string> = new Set<CaptureSource>([
+  'system-audio',
+  'microphone',
+  'system-audio-and-microphone',
+]);
+
+function isCaptureSource(value: unknown): value is CaptureSource {
+  return typeof value === 'string' && CAPTURE_SOURCES.has(value);
+}
+
+function sanitizeDiagnosticText(value: string, maxCodePoints: number, keep: 'head' | 'tail' = 'head'): string {
+  const bounded =
+    value.length > MAX_RAW_DIAGNOSTIC_SCAN_LENGTH
+      ? keep === 'tail'
+        ? value.slice(-MAX_RAW_DIAGNOSTIC_SCAN_LENGTH)
+        : value.slice(0, MAX_RAW_DIAGNOSTIC_SCAN_LENGTH)
+      : value;
+  const collapsed = bounded
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_FORMAT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!collapsed) return '';
+  const wellFormed = collapsed.toWellFormed();
+  const codePoints = Array.from(wellFormed);
+  if (codePoints.length <= maxCodePoints) {
+    return wellFormed;
+  }
+  const sliced = keep === 'tail' ? codePoints.slice(-maxCodePoints) : codePoints.slice(0, maxCodePoints);
+  return sliced.join('').trim();
+}
+
+function formatExitStatus(code: number | null, signal?: NodeJS.Signals | null): string {
+  if (code !== null && code !== undefined) return String(code);
+  if (signal) return signal;
+  return 'null';
+}
 
 function isValidTargetPid(pid: unknown): pid is number {
   return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0;
@@ -94,11 +138,19 @@ function isNonNegativeFinite(value: unknown): value is number {
 function extractChunkBytes(value: unknown): Uint8Array | null {
   try {
     if (isArrayBuffer(value)) {
-      return new Uint8Array(value);
+      const byteLength = value.byteLength;
+      if (byteLength === 0 || byteLength > MAX_WORKER_CHUNK_BYTES) {
+        return null;
+      }
+      return new Uint8Array(value.slice(0));
     }
     if (ArrayBuffer.isView(value)) {
-      const copy = new Uint8Array(value.byteLength);
-      copy.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      const byteLength = value.byteLength;
+      if (byteLength === 0 || byteLength > MAX_WORKER_CHUNK_BYTES) {
+        return null;
+      }
+      const copy = new Uint8Array(byteLength);
+      copy.set(new Uint8Array(value.buffer, value.byteOffset, byteLength));
       return copy;
     }
   } catch {
@@ -108,43 +160,73 @@ function extractChunkBytes(value: unknown): Uint8Array | null {
 }
 
 function parseWorkerChunk(raw: unknown): ValidatedWorkerChunk | null {
-  if (raw === null || typeof raw !== 'object') return null;
-  const rec = raw as Record<string, unknown>;
-  if (rec.kind !== 'main' && rec.kind !== 'live') return null;
-  if (!isNonNegativeFinite(rec.seq) || !Number.isSafeInteger(rec.seq)) return null;
-  if (!isNonNegativeFinite(rec.offsetMs) || !isNonNegativeFinite(rec.durationMs)) return null;
-  if (typeof rec.mimeType !== 'string' || rec.mimeType.trim().length === 0) return null;
-  const bytes = extractChunkBytes(rec.bytes);
-  if (bytes === null) return null;
-  return {
-    kind: rec.kind,
-    seq: rec.seq,
-    bytes,
-    mimeType: rec.mimeType,
-    offsetMs: rec.offsetMs,
-    durationMs: rec.durationMs,
-  };
+  try {
+    if (raw === null || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    const kind = rec.kind;
+    if (kind !== 'main' && kind !== 'live') return null;
+    const seq = rec.seq;
+    if (!isNonNegativeFinite(seq) || !Number.isSafeInteger(seq)) return null;
+    const offsetMs = rec.offsetMs;
+    const durationMs = rec.durationMs;
+    if (!isNonNegativeFinite(offsetMs) || !isNonNegativeFinite(durationMs)) return null;
+    const rawMime = rec.mimeType;
+    if (
+      typeof rawMime !== 'string' ||
+      rawMime.length === 0 ||
+      rawMime.length > MAX_MIME_TYPE_LENGTH * 2 ||
+      !rawMime.isWellFormed() ||
+      DISALLOWED_MIME_CHARS_RE.test(rawMime)
+    ) {
+      return null;
+    }
+    const mimeType = rawMime.trim();
+    if (mimeType.length === 0 || mimeType.length > MAX_MIME_TYPE_LENGTH) return null;
+    const bytes = extractChunkBytes(rec.bytes);
+    if (bytes === null) return null;
+    return {
+      kind,
+      seq,
+      bytes,
+      mimeType,
+      offsetMs,
+      durationMs,
+    };
+  } catch {
+    return null;
+  }
 }
 
-function isLevelsPayload(value: unknown): value is { loopbackRms: number; micRms: number } {
-  if (value === null || typeof value !== 'object') return false;
-  const rec = value as Record<string, unknown>;
-  return (
-    typeof rec.loopbackRms === 'number' &&
-    Number.isFinite(rec.loopbackRms) &&
-    typeof rec.micRms === 'number' &&
-    Number.isFinite(rec.micRms)
-  );
+function parseLevelsPayload(value: unknown): { loopbackRms: number; micRms: number } | null {
+  try {
+    if (value === null || typeof value !== 'object') return null;
+    const rec = value as Record<string, unknown>;
+    const loopbackRms = rec.loopbackRms;
+    const micRms = rec.micRms;
+    if (!isNonNegativeFinite(loopbackRms) || !isNonNegativeFinite(micRms)) {
+      return null;
+    }
+    return { loopbackRms, micRms };
+  } catch {
+    return null;
+  }
 }
 
 function parseWorkerReady(value: unknown): { ok: boolean; error?: string; micMissing?: boolean } | null {
-  if (value === null || typeof value !== 'object') return null;
-  const rec = value as Record<string, unknown>;
-  return {
-    ok: rec.ok === true,
-    ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
-    ...(rec.micMissing === true ? { micMissing: true } : {}),
-  };
+  try {
+    if (value === null || typeof value !== 'object') return null;
+    const rec = value as Record<string, unknown>;
+    const rawErrorInput = rec.error;
+    const rawError =
+      typeof rawErrorInput === 'string' ? sanitizeDiagnosticText(rawErrorInput, MAX_DIAGNOSTIC_TEXT_LENGTH, 'head') : '';
+    return {
+      ok: rec.ok === true,
+      ...(rawError.length > 0 ? { error: rawError } : {}),
+      ...(rec.micMissing === true ? { micMissing: true } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface QueueWaiter {
@@ -199,19 +281,19 @@ class AsyncPieceQueue implements AsyncIterable<CapturePiece> {
     return item;
   }
 
-  push(piece: CapturePiece): boolean {
-    if (this.closed) return false;
+  push(piece: CapturePiece): 'ok' | 'overflow' | 'closed' {
+    if (this.closed) return 'closed';
     const waiter = this.shiftWaiter();
     if (waiter) {
       waiter.resolve({ value: piece, done: false });
-      return true;
+      return 'ok';
     }
     if (this.queuedCount >= this.maxBuffered) {
       this.fail(new Error('CAPTURE_PIECE_QUEUE_OVERFLOW'));
-      return false;
+      return 'overflow';
     }
     this.items.push(piece);
-    return true;
+    return 'ok';
   }
 
   close(): void {
@@ -249,6 +331,12 @@ class AsyncPieceQueue implements AsyncIterable<CapturePiece> {
           return Promise.resolve({ value: undefined, done: true });
         }
         return new Promise<IteratorResult<CapturePiece>>((resolve, reject) => this.waiters.push({ resolve, reject }));
+      },
+      return: () => {
+        this.items.length = 0;
+        this.itemsHead = 0;
+        this.close();
+        return Promise.resolve({ value: undefined, done: true });
       },
     };
   }
@@ -415,7 +503,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   let pauseHooks: { setPaused(next: boolean): void } | null = null;
 
   const hasProcessExited = (proc: ChildProcessWithoutNullStreams): boolean =>
-    (proc.exitCode !== null && proc.exitCode !== undefined) || proc.killed === true;
+    (proc.exitCode !== null && proc.exitCode !== undefined) ||
+    (proc.signalCode !== null && proc.signalCode !== undefined) ||
+    proc.killed === true;
 
   const makeMacHelperMissingError = () =>
     new ProcessLoopbackUnsupportedError({
@@ -504,6 +594,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
   return {
     async probe(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
+      if (!isCaptureSource(source)) {
+        throw new Error('INVALID_CAPTURE_SOURCE');
+      }
       const signal = options?.signal;
       if (signal?.aborted) {
         throw new CaptureCancelledError();
@@ -533,9 +626,21 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         targetPid = rawTargetPid;
       }
 
-      const probeProc = spawnHelper(helperPath, ['--probe-pid', String(targetPid)]);
+      const makeProbeUnsupported = () =>
+        probeKind === 'coreaudio' ? makeMacTapUnsupportedError() : new ProcessLoopbackUnsupportedError();
+
+      let probeProc: ChildProcessWithoutNullStreams;
+      try {
+        probeProc = spawnHelper(helperPath, ['--probe-pid', String(targetPid)]);
+      } catch {
+        throw makeProbeUnsupported();
+      }
       let stderrTail = '';
       let settled = false;
+      let probeExited = false;
+      let probeExitCode: number | null = null;
+      let probeExitSignal: NodeJS.Signals | null = null;
+      let probeStderrEnded = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const onStdout = () => {
         // Drain stdout so a verbose helper writing >64 KB never stalls on a full OS pipe.
@@ -553,9 +658,6 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         terminateHelperProcess(probeProc);
       };
 
-      const makeProbeUnsupported = () =>
-        probeKind === 'coreaudio' ? makeMacTapUnsupportedError() : new ProcessLoopbackUnsupportedError();
-
       const probePromise = new Promise<void>((resolve, reject) => {
         const finishOk = () => {
           if (settled) return;
@@ -568,6 +670,21 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           settled = true;
           killProbe();
           reject(err);
+        };
+        const classifyAndFinishExit = (code: number | null, exitSignal: NodeJS.Signals | null) => {
+          if (probeKind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
+            finishErr(makeMacPermissionDeniedError());
+          } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+            finishErr(makeProbeUnsupported());
+          } else if (probeKind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
+            finishErr(new Error('TARGET_PID_NOT_FOUND'));
+          } else if (code === 0 && !exitSignal) {
+            finishOk();
+          } else {
+            const label = probeKind === 'coreaudio' ? 'Core Audio probe' : 'WASAPI probe';
+            const detail = sanitizeDiagnosticText(stderrTail, MAX_DIAGNOSTIC_TEXT_LENGTH, 'tail') || 'unknown';
+            finishErr(new Error(`${label} exited (${formatExitStatus(code, exitSignal)}): ${detail}`));
+          }
         };
         const onStderr = (chunk: Buffer) => {
           stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
@@ -584,32 +701,40 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             return;
           }
         };
-        const onError = () => finishErr(makeProbeUnsupported());
-        const onExit = (code: number | null) => {
-          if (code === 0) {
-            finishOk();
-          } else if (probeKind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
-            finishErr(makeMacPermissionDeniedError());
-          } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-            finishErr(makeProbeUnsupported());
-          } else if (probeKind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
-            finishErr(new Error('TARGET_PID_NOT_FOUND'));
-          } else {
-            const label = probeKind === 'coreaudio' ? 'Core Audio probe' : 'WASAPI probe';
-            finishErr(new Error(`${label} exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+        const onStderrEnd = () => {
+          probeStderrEnded = true;
+          if (probeExited) {
+            classifyAndFinishExit(probeExitCode, probeExitSignal);
           }
+        };
+        const onError = () => finishErr(makeProbeUnsupported());
+        const onExit = (code: number | null, exitSignal: NodeJS.Signals | null) => {
+          probeExited = true;
+          if (probeExitCode === null && code !== null && code !== undefined) probeExitCode = code;
+          if (probeExitSignal === null && exitSignal) probeExitSignal = exitSignal;
+          if (probeStderrEnded || !probeProc.stderr || probeProc.stderr.readableEnded) {
+            classifyAndFinishExit(probeExitCode, probeExitSignal);
+          }
+        };
+        const onClose = (code: number | null, exitSignal: NodeJS.Signals | null) => {
+          probeExited = true;
+          if (probeExitCode === null && code !== null && code !== undefined) probeExitCode = code;
+          if (probeExitSignal === null && exitSignal) probeExitSignal = exitSignal;
+          classifyAndFinishExit(probeExitCode, probeExitSignal);
         };
         detach = () => {
           probeProc.stdout?.off('data', onStdout);
-          probeProc.stderr.off('data', onStderr);
+          probeProc.stderr?.off('data', onStderr);
+          probeProc.stderr?.off('end', onStderrEnd);
           probeProc.off('error', onError);
           probeProc.off('exit', onExit);
-          probeProc.off('close', onExit);
+          probeProc.off('close', onClose);
         };
-        probeProc.stderr.on('data', onStderr);
+        probeProc.stderr?.on('data', onStderr);
+        probeProc.stderr?.once('end', onStderrEnd);
         probeProc.once('error', onError);
         probeProc.once('exit', onExit);
-        probeProc.once('close', onExit);
+        probeProc.once('close', onClose);
         timer = setTimeout(() => {
           const label = probeKind === 'coreaudio' ? 'Core Audio probe' : 'WASAPI probe';
           finishErr(new Error(`${label} timed out (${startupTimeoutMs} ms)`));
@@ -628,6 +753,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
     },
 
     async start(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
+      if (!isCaptureSource(source)) {
+        throw new Error('INVALID_CAPTURE_SOURCE');
+      }
       if (starting || stopFn) throw new Error('capture already running');
       const callerSignal = options?.signal;
       if (callerSignal?.aborted) {
@@ -658,6 +786,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
       let stoppingCapture = false;
       let unexpectedEndTriggered = false;
       let teardownStarted = false;
+      let triggerUnexpectedEndTeardownRef: ((logLine: string, reason?: 'device_lost' | 'unknown') => void) | null = null;
 
       const notifyUnexpectedEnd = (reason: 'device_lost' | 'unknown', logLine: string): boolean => {
         if (stoppingCapture || unexpectedEndTriggered) return false;
@@ -727,7 +856,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const makeUnsupported = () =>
             spec.kind === 'coreaudio' ? makeMacTapUnsupportedError() : new ProcessLoopbackUnsupportedError();
           const label = spec.kind === 'coreaudio' ? 'Core Audio tap' : 'WASAPI loopback';
-          const proc = spawnHelper(spec.exePath, ['--pid', String(spec.targetPid)]);
+          let proc: ChildProcessWithoutNullStreams;
+          try {
+            proc = spawnHelper(spec.exePath, ['--pid', String(spec.targetPid)]);
+          } catch {
+            throw makeUnsupported();
+          }
           helper = proc;
 
           // Drain proc.stdout immediately after spawn so the OS pipe buffer (~64 KB) never fills and stalls
@@ -737,13 +871,15 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const onStdout = (chunk: Buffer) => {
             pcmForwarder?.(chunk);
           };
-          proc.stdout.on('data', onStdout);
+          proc.stdout?.on('data', onStdout);
 
           let startupSettled = false;
           let stderrTail = '';
+          let stderrEnded = false;
           let deviceInvalidated = false;
           let helperExited = false;
           let helperExitCode: number | null = null;
+          let helperExitSignal: NodeJS.Signals | null = null;
           let helperIntentionalStop = false;
           let exitMicrotaskScheduled = false;
           let earlyExitReject: ((err: Error) => void) | null = null;
@@ -757,7 +893,18 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const reportUnexpectedEnd = () => {
             if (helperIntentionalStop || stoppingCapture || !stopFn) return;
             const reason: 'device_lost' | 'unknown' = deviceInvalidated ? 'device_lost' : 'unknown';
-            notifyUnexpectedEnd(reason, `${spec.logPrefix} helper exited mid-capture (code ${String(helperExitCode)})`);
+            const exitDesc =
+              helperExitCode !== null
+                ? `code ${String(helperExitCode)}`
+                : helperExitSignal
+                  ? `signal ${helperExitSignal}`
+                  : 'code null';
+            const logLine = `${spec.logPrefix} helper exited mid-capture (${exitDesc})`;
+            if (triggerUnexpectedEndTeardownRef) {
+              triggerUnexpectedEndTeardownRef(logLine, reason);
+            } else {
+              notifyUnexpectedEnd(reason, logLine);
+            }
           };
 
           const triggerEarlyExit = (err: Error) => {
@@ -768,6 +915,20 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
           let finishStartupOk = () => {};
           let finishStartupErr = (_err: Error) => {};
+
+          const classifyStartupFailure = (code: number | null, exitSignal: NodeJS.Signals | null) => {
+            if (startupSettled) return;
+            if (spec.kind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
+              finishStartupErr(makeMacPermissionDeniedError());
+            } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+              finishStartupErr(makeUnsupported());
+            } else if (spec.kind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
+              finishStartupErr(new Error('TARGET_PID_NOT_FOUND'));
+            } else {
+              const detail = sanitizeDiagnosticText(stderrTail, MAX_DIAGNOSTIC_TEXT_LENGTH, 'tail') || 'unknown';
+              finishStartupErr(new Error(`${label} exited (${formatExitStatus(code, exitSignal)}): ${detail}`));
+            }
+          };
 
           const onStderr = (chunk: Buffer) => {
             const text = chunk.toString('utf8');
@@ -791,8 +952,18 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               if (spec.readyPattern.test(stderrTail)) {
                 finishStartupOk();
               }
-            } else if (text.trim()) {
-              log(`${spec.logPrefix}: ${text.trim()}`);
+            } else {
+              const cleanedLine = sanitizeDiagnosticText(text, MAX_DIAGNOSTIC_TEXT_LENGTH, 'tail');
+              if (cleanedLine) {
+                log(`${spec.logPrefix}: ${cleanedLine}`);
+              }
+            }
+          };
+
+          const onStderrEnd = () => {
+            stderrEnded = true;
+            if (!startupSettled && helperExited) {
+              classifyStartupFailure(helperExitCode, helperExitSignal);
             }
           };
 
@@ -807,26 +978,27 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
           };
 
-          const handleProcessEnd = (code: number | null, deferMidCapture: boolean) => {
+          const handleProcessEnd = (
+            code: number | null,
+            exitSignal: NodeJS.Signals | null,
+            fromClose: boolean,
+          ) => {
             helperExited = true;
-            if (helperExitCode === null) helperExitCode = code;
+            if (helperExitCode === null && code !== null && code !== undefined) helperExitCode = code;
+            if (helperExitSignal === null && exitSignal) helperExitSignal = exitSignal;
             if (!startupSettled) {
-              if (spec.kind === 'coreaudio' && (code === 43 || stderrTail.includes('AUDIO_CAPTURE_PERMISSION_DENIED'))) {
-                finishStartupErr(makeMacPermissionDeniedError());
-              } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-                finishStartupErr(makeUnsupported());
-              } else if (spec.kind === 'coreaudio' && (code === 44 || stderrTail.includes('TARGET_PID_NOT_FOUND'))) {
-                finishStartupErr(new Error('TARGET_PID_NOT_FOUND'));
-              } else {
-                finishStartupErr(new Error(`${label} exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+              if (fromClose || stderrEnded || !proc.stderr || proc.stderr.readableEnded) {
+                classifyStartupFailure(helperExitCode, helperExitSignal);
               }
               return;
             }
             if (!stopFn) {
-              triggerEarlyExit(new Error(`${label} exited before capture started (${String(code)})`));
+              triggerEarlyExit(
+                new Error(`${label} exited before capture started (${formatExitStatus(helperExitCode, helperExitSignal)})`),
+              );
               return;
             }
-            if (deferMidCapture) {
+            if (!fromClose) {
               if (!exitMicrotaskScheduled) {
                 exitMicrotaskScheduled = true;
                 queueMicrotask(reportUnexpectedEnd);
@@ -836,8 +1008,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
           };
 
-          const onExit = (code: number | null) => handleProcessEnd(code, true);
-          const onClose = (code: number | null) => handleProcessEnd(code, false);
+          const onExit = (code: number | null, exitSignal: NodeJS.Signals | null) =>
+            handleProcessEnd(code, exitSignal, false);
+          const onClose = (code: number | null, exitSignal: NodeJS.Signals | null) =>
+            handleProcessEnd(code, exitSignal, true);
 
           const detachAllHelperListeners = () => {
             helperIntentionalStop = true;
@@ -846,14 +1020,16 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               clearTimeout(startupTimer);
               startupTimer = undefined;
             }
-            proc.stdout.off('data', onStdout);
-            proc.stderr.off('data', onStderr);
+            proc.stdout?.off('data', onStdout);
+            proc.stderr?.off('data', onStderr);
+            proc.stderr?.off('end', onStderrEnd);
             proc.off('error', onError);
             proc.off('exit', onExit);
             proc.off('close', onClose);
           };
 
-          proc.stderr.on('data', onStderr);
+          proc.stderr?.on('data', onStderr);
+          proc.stderr?.once('end', onStderrEnd);
           proc.once('error', onError);
           proc.once('exit', onExit);
           proc.once('close', onClose);
@@ -887,7 +1063,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           }
 
           if (helperExited || hasProcessExited(proc)) {
-            throw new Error(`${label} exited before worker started (${String(proc.exitCode ?? helperExitCode)})`);
+            throw new Error(
+              `${label} exited before worker started (${formatExitStatus(proc.exitCode ?? helperExitCode, proc.signalCode ?? helperExitSignal)})`,
+            );
           }
 
           helperContext = {
@@ -1003,6 +1181,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             queue = null;
           }
         };
+        triggerUnexpectedEndTeardownRef = triggerUnexpectedEndTeardown;
 
         let micMissing = false;
         let lastEmittedHealth: CaptureAudioHealth | null = null;
@@ -1048,8 +1227,13 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             return;
           }
           if (chunk.kind === 'main') {
-            const pushed = pieceQueue.push({ sequence: chunk.seq, offsetMs: chunk.offsetMs, mimeType: chunk.mimeType, data: chunk.bytes });
-            if (!pushed && !stoppingCapture && !overflowReported) {
+            const pushResult = pieceQueue.push({
+              sequence: chunk.seq,
+              offsetMs: chunk.offsetMs,
+              mimeType: chunk.mimeType,
+              data: chunk.bytes,
+            });
+            if (pushResult === 'overflow' && !stoppingCapture && !overflowReported) {
               overflowReported = true;
               if (stopFn) {
                 triggerUnexpectedEndTeardown('capture piece queue overflowed; ending capture');
@@ -1060,7 +1244,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
                 rejectEarlyOverflow = null;
               }
             }
-          } else if (!paused || stoppingCapture) {
+          } else if (Boolean(stopFn) && (!paused || stoppingCapture)) {
             const onLiveChunk = options?.onLiveChunk;
             if (onLiveChunk) {
               invokeCallback('onLiveChunk', () =>
@@ -1069,9 +1253,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
           }
         });
-        const offLevels = deps.bridge.onWorkerLevels((levels) => {
+        const offLevels = deps.bridge.onWorkerLevels((rawLevels) => {
           if (paused || stoppingCapture) return;
-          if (!isLevelsPayload(levels as unknown)) {
+          const levels = parseLevelsPayload(rawLevels as unknown);
+          if (!levels) {
             log('desktop-capture ignored malformed worker levels payload');
             return;
           }
@@ -1118,7 +1303,27 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             rejectEarlyWorkerEnded = null;
           }
         });
-        activeCleanup.push(offChunk, offLevels, offEnded);
+        let levelsDetached = false;
+        const detachLevels = () => {
+          if (levelsDetached) return;
+          levelsDetached = true;
+          try {
+            offLevels();
+          } catch {
+            // ignore levels unsubscribe error
+          }
+        };
+        let endedDetached = false;
+        const detachEnded = () => {
+          if (endedDetached) return;
+          endedDetached = true;
+          try {
+            offEnded();
+          } catch {
+            // ignore ended unsubscribe error
+          }
+        };
+        activeCleanup.push(offChunk, detachLevels, detachEnded);
 
         if (signal.aborted) {
           throw new CaptureCancelledError();
@@ -1186,6 +1391,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           if (stopping) return stopping;
           stoppingCapture = true;
           helperContext?.markIntentionalStop();
+          helperContext?.setPcmForwarder(null);
+          chunker?.reset();
+          detachLevels();
+          detachEnded();
           stopping = (async () => {
             try {
               await new Promise<void>((resolve) => {
