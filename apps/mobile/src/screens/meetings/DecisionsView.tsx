@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile Decision Register ("Sổ quyết định") sub-tab on MeetingsListScreen: debounced surrogate-safe
 // search and scope filters over published decisions across readable meetings, tapping straight to
-// the source meeting. Works 100% deterministically with AI off (issue #9658, #11677, #11084, Refs #4889).
+// the source meeting. Works 100% deterministically with AI off (issue #9658, #11008, #11677, #11084, Refs #4889).
 
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -69,6 +69,7 @@ type QueryReasonError = Error & {
 };
 
 const ISO_YMD_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/;
+const EMPTY_PAGES: DecisionRegister[] = [];
 
 function createStaleSessionError(startEpoch: number, startScope: string): QueryReasonError {
   return Object.assign(new Error('stale-session'), {
@@ -207,6 +208,39 @@ export function buildDecisionFilterOptions(
     result.push({ id: option.id, label });
   }
   return result;
+}
+
+/**
+ * Caps raw decision search input by Unicode code points without splitting UTF-16 surrogate pairs (#11008).
+ */
+export function capDecisionSearchInput(
+  value: unknown,
+  max: number = DECISION_SEARCH_MAX,
+): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  const limit = Number.isFinite(max) ? Math.floor(max) : DECISION_SEARCH_MAX;
+  if (limit <= 0) return '';
+  let count = 0;
+  let i = 0;
+  while (i < value.length && count < limit) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 2;
+        count += 1;
+        continue;
+      }
+    }
+    i += 1;
+    count += 1;
+  }
+  return i >= value.length ? value : value.slice(0, i);
+}
+
+/** Stable FlatList keyExtractor for decision rows (#11008). */
+export function decisionRowKey(item: DecisionRegisterRow): string {
+  return `${item.meetingId}:${item.position}`;
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -416,6 +450,8 @@ export function DecisionsView(props: DecisionsViewProps) {
   const qcRef = useRef(qc);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onOpenMeetingRef = useRef(onOpenMeeting);
+  const isActiveTabRef = useRef(isActiveTab);
+  const handleRefetchRef = useRef<() => Promise<void>>(async () => undefined);
   const latestScopeRef = useRef({
     serverUrl,
     orgSlug,
@@ -483,8 +519,9 @@ export function DecisionsView(props: DecisionsViewProps) {
     qcRef.current = qc;
     onScopeRevokedRef.current = onScopeRevoked;
     onOpenMeetingRef.current = onOpenMeeting;
+    isActiveTabRef.current = isActiveTab;
     latestScopeRef.current = { serverUrl, orgSlug, userId: normalizedUserId };
-  }, [qc, onScopeRevoked, onOpenMeeting, serverUrl, orgSlug, normalizedUserId]);
+  }, [qc, onScopeRevoked, onOpenMeeting, isActiveTab, serverUrl, orgSlug, normalizedUserId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -609,6 +646,7 @@ export function DecisionsView(props: DecisionsViewProps) {
         selectedSeriesId ?? '',
         selectedDealId ?? '',
         selectedProjectId ?? '',
+        role,
       ] as const,
     [
       serverUrl,
@@ -618,6 +656,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       selectedSeriesId,
       selectedDealId,
       selectedProjectId,
+      role,
     ],
   );
 
@@ -701,6 +740,7 @@ export function DecisionsView(props: DecisionsViewProps) {
         debouncerRef.current.cancel();
         resetActionGuards();
         resetBusyState();
+        resetLocalFilters();
         void Promise.resolve(
           meetingsCache.clearScope({
             serverUrl,
@@ -721,11 +761,29 @@ export function DecisionsView(props: DecisionsViewProps) {
     }
   }, [decisionsQuery.error, serverUrl, orgSlug, normalizedUserId, currentScope]);
 
-  const pages = decisionsQuery.data?.pages ?? [];
-  const firstPage = pages[0] ?? null;
-  const lastPage = pages.length > 0 ? (pages[pages.length - 1] ?? null) : null;
-
+  const pages = decisionsQuery.data?.pages ?? EMPTY_PAGES;
   const rows = useMemo(() => mergeDecisionPages(pages), [pages]);
+
+  const rawError = decisionsQuery.isError ? decisionsQuery.error : null;
+  const isIgnoredError = isStaleDecisionsSessionError(rawError, {
+    currentScope,
+    currentEpoch: liveEpoch,
+  });
+  const activeError = rawError && !isIgnoredError ? rawError : null;
+  const showQueryError = activeError !== null;
+  const errorReason = activeError?.reason ?? null;
+  const retryAfterSeconds = clampDecisionsRetryAfterSeconds(activeError?.retryAfterSeconds);
+  const isRevokedError = revokedReason !== null || isRevocationReason(errorReason ?? undefined);
+  // A dropped connection while the session is still online is recoverable: it keeps the loaded
+  // rows, the filters and a Retry button. Only the read-only session hides the register (#11084).
+  const isTransientOffline = !isReadOnly && errorReason === 'offline';
+  const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
+  const fatalError = (showQueryError && (!hasLoadedData || isRevokedError)) || revokedReason !== null;
+  const hideData = !canView || !isBoundSessionActive || isReadOnly || isRevokedError || fatalError;
+
+  const firstPage = hideData ? null : (pages[0] ?? null);
+  const lastPage = hideData || pages.length === 0 ? null : (pages[pages.length - 1] ?? null);
+
   const seriesTitleMap = useMemo(() => buildDecisionSeriesTitleMap(pages), [pages]);
   const seriesOptions = useMemo(
     () =>
@@ -758,10 +816,11 @@ export function DecisionsView(props: DecisionsViewProps) {
     selectedProjectId !== null;
 
   const handleQueryChange = useCallback((next: string) => {
-    setRawQuery(next);
+    const capped = capDecisionSearchInput(next);
+    setRawQuery(capped);
     const startScope = scopeRef.current;
     const startEpoch = observedEpochRef.current;
-    debouncerRef.current.schedule(next, (value) => {
+    debouncerRef.current.schedule(capped, (value) => {
       if (
         !mountedRef.current ||
         scopeRef.current !== startScope ||
@@ -771,6 +830,10 @@ export function DecisionsView(props: DecisionsViewProps) {
       }
       setDebouncedQuery(normalizeDecisionSearchQuery(value));
     });
+  }, []);
+
+  const handleSearchSubmit = useCallback(() => {
+    debouncerRef.current.flush();
   }, []);
 
   const handleClearQuery = useCallback(() => {
@@ -792,6 +855,8 @@ export function DecisionsView(props: DecisionsViewProps) {
     (rawMeetingId: string) => {
       if (
         !mountedRef.current ||
+        !isActiveTab ||
+        !isActiveTabRef.current ||
         !canView ||
         !isBoundSessionActive ||
         revokedReason !== null ||
@@ -834,7 +899,17 @@ export function DecisionsView(props: DecisionsViewProps) {
         }
       }
     },
-    [canView, isBoundSessionActive, revokedReason, currentScope, serverUrl, orgSlug, userId, isReadOnly],
+    [
+      isActiveTab,
+      canView,
+      isBoundSessionActive,
+      revokedReason,
+      currentScope,
+      serverUrl,
+      orgSlug,
+      userId,
+      isReadOnly,
+    ],
   );
 
   async function handleRefetch(): Promise<void> {
@@ -866,6 +941,14 @@ export function DecisionsView(props: DecisionsViewProps) {
       }
     }
   }
+
+  useEffect(() => {
+    handleRefetchRef.current = handleRefetch;
+  });
+
+  const handleRetryPress = useCallback(() => {
+    void handleRefetchRef.current();
+  }, []);
 
   async function handleLoadMore(): Promise<void> {
     if (
@@ -907,36 +990,253 @@ export function DecisionsView(props: DecisionsViewProps) {
         query={debouncedQuery}
         seriesTitle={item.seriesId ? (seriesTitleMap.get(item.seriesId) ?? null) : null}
         locale={locale}
-        disabled={!isBoundSessionActive}
+        disabled={!isBoundSessionActive || !isActiveTab}
         onOpenMeeting={handleOpenMeeting}
       />
     ),
-    [debouncedQuery, seriesTitleMap, locale, isBoundSessionActive, handleOpenMeeting],
+    [debouncedQuery, seriesTitleMap, locale, isBoundSessionActive, isActiveTab, handleOpenMeeting],
   );
 
-  const rawError = decisionsQuery.isError ? decisionsQuery.error : null;
-  const isIgnoredError = isStaleDecisionsSessionError(rawError, {
-    currentScope,
-    currentEpoch: liveEpoch,
-  });
-  const activeError = rawError && !isIgnoredError ? rawError : null;
-  const showQueryError = activeError !== null;
-  const errorReason = activeError?.reason ?? null;
-  const retryAfterSeconds = clampDecisionsRetryAfterSeconds(activeError?.retryAfterSeconds);
-  const isRevokedError = revokedReason !== null || isRevocationReason(errorReason ?? undefined);
-  // A dropped connection while the session is still online is recoverable: it keeps the loaded
-  // rows, the filters and a Retry button. Only the read-only session hides the register (#11084).
-  const isTransientOffline = !isReadOnly && errorReason === 'offline';
-  const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
-  const fatalError = (showQueryError && (!hasLoadedData || isRevokedError)) || revokedReason !== null;
   const retryBusy = refetchBusy || decisionsQuery.isFetching;
   const loadMoreBusy = loadingMore || decisionsQuery.isFetchingNextPage;
+  const {
+    border: paletteBorder,
+    text: paletteText,
+    surface: paletteSurface,
+    muted: paletteMuted,
+  } = palette;
+
+  const listHeader = useMemo(() => {
+    const seriesLabel = t('meetings.decisions.filterSeriesLabel');
+    const dealLabel = t('meetings.decisions.filterDealLabel');
+    const projectLabel = t('meetings.decisions.filterProjectLabel');
+    const filterAllLabel = t('meetings.decisions.filterAll');
+
+    return (
+      <View style={{ gap: 12, marginBottom: 4 }}>
+        {headerContent}
+
+        <View style={{ gap: 4 }}>
+          <SectionHeading>{t('meetings.decisions.heading')}</SectionHeading>
+          <Body tone="muted">{t('meetings.decisions.hint')}</Body>
+        </View>
+
+        {!canView ? (
+          <Banner tone="info" accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Body tone="muted">{t('meetings.decisions.viewerReadOnly')}</Body>
+          </Banner>
+        ) : isReadOnly ? (
+          <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Body tone="warning">{t('meetings.decisions.offline')}</Body>
+          </Banner>
+        ) : isRevokedError ? (
+          <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            <Body tone="danger">{t('meetings.decisions.error')}</Body>
+          </Banner>
+        ) : (
+          <View style={{ gap: 10 }}>
+            <TextInput
+              accessibilityLabel={t('meetings.decisions.searchLabel')}
+              accessibilityHint={t('meetings.decisions.searchPlaceholder')}
+              value={rawQuery}
+              onChangeText={handleQueryChange}
+              onSubmitEditing={handleSearchSubmit}
+              maxLength={DECISION_SEARCH_MAX * 2}
+              placeholder={t('meetings.decisions.searchPlaceholder')}
+              placeholderTextColor={paletteMuted}
+              autoCorrect={false}
+              returnKeyType="search"
+              style={[
+                styles.input,
+                {
+                  minHeight: 44,
+                  borderColor: paletteBorder,
+                  color: paletteText,
+                  backgroundColor: paletteSurface,
+                },
+              ]}
+            />
+
+            {wordsCount > DECISIONS_WORDS_MAX ? (
+              <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                <Text style={[styles.meta, { color: paletteMuted }]}>
+                  {t('meetings.decisions.wordsMaxHint', { count: String(DECISIONS_WORDS_MAX) })}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={styles.actionsRow}>
+              {rawQuery.length > 0 ? (
+                <SecondaryButton
+                  label={t('meetings.decisions.searchClear')}
+                  onPress={handleClearQuery}
+                />
+              ) : null}
+              {hasFilters ? (
+                <SecondaryButton
+                  label={t('meetings.decisions.clearFilters')}
+                  onPress={handleClearAllFilters}
+                />
+              ) : null}
+            </View>
+
+            {seriesOptions.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text
+                  accessibilityRole="header"
+                  style={[styles.meta, { color: paletteMuted, fontWeight: '600' }]}
+                >
+                  {seriesLabel}
+                </Text>
+                <View accessibilityLabel={seriesLabel} style={styles.actionsRow}>
+                  <ChoiceChip
+                    label={filterAllLabel}
+                    accessibilityLabel={`${seriesLabel}: ${filterAllLabel}`}
+                    selected={selectedSeriesId === null}
+                    onPress={() => setSelectedSeriesId(null)}
+                  />
+                  {seriesOptions.map((option) => (
+                    <ChoiceChip
+                      key={option.id}
+                      label={option.label}
+                      accessibilityLabel={`${seriesLabel}: ${option.label}`}
+                      selected={selectedSeriesId === option.id}
+                      onPress={() =>
+                        setSelectedSeriesId((prev) => (prev === option.id ? null : option.id))
+                      }
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {dealOptions.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text
+                  accessibilityRole="header"
+                  style={[styles.meta, { color: paletteMuted, fontWeight: '600' }]}
+                >
+                  {dealLabel}
+                </Text>
+                <View accessibilityLabel={dealLabel} style={styles.actionsRow}>
+                  <ChoiceChip
+                    label={filterAllLabel}
+                    accessibilityLabel={`${dealLabel}: ${filterAllLabel}`}
+                    selected={selectedDealId === null}
+                    onPress={() => setSelectedDealId(null)}
+                  />
+                  {dealOptions.map((option) => (
+                    <ChoiceChip
+                      key={option.id}
+                      label={option.label}
+                      accessibilityLabel={`${dealLabel}: ${option.label}`}
+                      selected={selectedDealId === option.id}
+                      onPress={() =>
+                        setSelectedDealId((prev) => (prev === option.id ? null : option.id))
+                      }
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {projectOptions.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text
+                  accessibilityRole="header"
+                  style={[styles.meta, { color: paletteMuted, fontWeight: '600' }]}
+                >
+                  {projectLabel}
+                </Text>
+                <View accessibilityLabel={projectLabel} style={styles.actionsRow}>
+                  <ChoiceChip
+                    label={filterAllLabel}
+                    accessibilityLabel={`${projectLabel}: ${filterAllLabel}`}
+                    selected={selectedProjectId === null}
+                    onPress={() => setSelectedProjectId(null)}
+                  />
+                  {projectOptions.map((option) => (
+                    <ChoiceChip
+                      key={option.id}
+                      label={option.label}
+                      accessibilityLabel={`${projectLabel}: ${option.label}`}
+                      selected={selectedProjectId === option.id}
+                      onPress={() =>
+                        setSelectedProjectId((prev) => (prev === option.id ? null : option.id))
+                      }
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {showQueryError ? (
+              <View style={{ gap: 8 }}>
+                <Banner
+                  tone={isTransientOffline ? 'warn' : 'danger'}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion={isTransientOffline ? 'polite' : 'assertive'}
+                >
+                  <Body tone={isTransientOffline ? 'warning' : 'danger'}>
+                    {isTransientOffline
+                      ? t('meetings.decisions.offline')
+                      : errorReason === 'rate-limited' && retryAfterSeconds !== null
+                        ? t('meetings.detail.error.rateLimitedWait', {
+                            seconds: String(retryAfterSeconds),
+                          })
+                        : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
+                          ? t(safeMeetingErrorKey(errorReason))
+                          : t('meetings.decisions.error')}
+                  </Body>
+                </Banner>
+                <SecondaryButton
+                  label={t('meetings.decisions.retry')}
+                  busy={retryBusy}
+                  disabled={retryBusy || !isBoundSessionActive}
+                  onPress={handleRetryPress}
+                />
+              </View>
+            ) : null}
+          </View>
+        )}
+      </View>
+    );
+  }, [
+    headerContent,
+    canView,
+    isReadOnly,
+    isRevokedError,
+    rawQuery,
+    handleQueryChange,
+    handleSearchSubmit,
+    paletteBorder,
+    paletteText,
+    paletteSurface,
+    paletteMuted,
+    wordsCount,
+    handleClearQuery,
+    hasFilters,
+    handleClearAllFilters,
+    seriesOptions,
+    selectedSeriesId,
+    dealOptions,
+    selectedDealId,
+    projectOptions,
+    selectedProjectId,
+    showQueryError,
+    isTransientOffline,
+    errorReason,
+    retryAfterSeconds,
+    retryBusy,
+    isBoundSessionActive,
+    handleRetryPress,
+  ]);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={!canView || !isBoundSessionActive || isReadOnly || fatalError ? [] : rows}
-        keyExtractor={(item) => `${item.meetingId}:${item.position}`}
+        data={hideData ? [] : rows}
+        keyExtractor={decisionRowKey}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -948,187 +1248,12 @@ export function DecisionsView(props: DecisionsViewProps) {
               !decisionsQuery.isPending &&
               !decisionsQuery.isFetchingNextPage
             }
-            onRefresh={() => {
-              void handleRefetch();
-            }}
+            onRefresh={handleRetryPress}
           />
         }
-        ListHeaderComponent={
-          <View style={{ gap: 12, marginBottom: 4 }}>
-            {headerContent}
-
-            <View style={{ gap: 4 }}>
-              <SectionHeading>{t('meetings.decisions.heading')}</SectionHeading>
-              <Body tone="muted">{t('meetings.decisions.hint')}</Body>
-            </View>
-
-            {!canView ? (
-              <Banner tone="info" accessibilityRole="alert" accessibilityLiveRegion="polite">
-                <Body tone="muted">{t('meetings.decisions.viewerReadOnly')}</Body>
-              </Banner>
-            ) : isReadOnly ? (
-              <Banner tone="warn" accessibilityRole="alert" accessibilityLiveRegion="polite">
-                <Body tone="warning">{t('meetings.decisions.offline')}</Body>
-              </Banner>
-            ) : (
-              <View style={{ gap: 10 }}>
-                <TextInput
-                  accessibilityLabel={t('meetings.decisions.searchLabel')}
-                  value={rawQuery}
-                  onChangeText={handleQueryChange}
-                  onSubmitEditing={() => debouncerRef.current.flush()}
-                  maxLength={DECISION_SEARCH_MAX}
-                  placeholder={t('meetings.decisions.searchPlaceholder')}
-                  placeholderTextColor={palette.muted}
-                  autoCorrect={false}
-                  returnKeyType="search"
-                  style={[
-                    styles.input,
-                    {
-                      borderColor: palette.border,
-                      color: palette.text,
-                      backgroundColor: palette.surface,
-                    },
-                  ]}
-                />
-
-                {wordsCount > DECISIONS_WORDS_MAX ? (
-                  <Text style={[styles.meta, { color: palette.muted }]}>
-                    {t('meetings.decisions.wordsMaxHint', { count: String(DECISIONS_WORDS_MAX) })}
-                  </Text>
-                ) : null}
-
-                <View style={styles.actionsRow}>
-                  {rawQuery.length > 0 ? (
-                    <SecondaryButton
-                      label={t('meetings.decisions.searchClear')}
-                      onPress={handleClearQuery}
-                    />
-                  ) : null}
-                  {hasFilters ? (
-                    <SecondaryButton
-                      label={t('meetings.decisions.clearFilters')}
-                      onPress={handleClearAllFilters}
-                    />
-                  ) : null}
-                </View>
-
-                {seriesOptions.length > 0 ? (
-                  <View style={{ gap: 6 }}>
-                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
-                      {t('meetings.decisions.filterSeriesLabel')}
-                    </Text>
-                    <View style={styles.actionsRow}>
-                      <ChoiceChip
-                        label={t('meetings.decisions.filterAll')}
-                        selected={selectedSeriesId === null}
-                        onPress={() => setSelectedSeriesId(null)}
-                      />
-                      {seriesOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.label}
-                          selected={selectedSeriesId === option.id}
-                          onPress={() =>
-                            setSelectedSeriesId((prev) =>
-                              prev === option.id ? null : option.id,
-                            )
-                          }
-                        />
-                      ))}
-                    </View>
-                  </View>
-                ) : null}
-
-                {dealOptions.length > 0 ? (
-                  <View style={{ gap: 6 }}>
-                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
-                      {t('meetings.decisions.filterDealLabel')}
-                    </Text>
-                    <View style={styles.actionsRow}>
-                      <ChoiceChip
-                        label={t('meetings.decisions.filterAll')}
-                        selected={selectedDealId === null}
-                        onPress={() => setSelectedDealId(null)}
-                      />
-                      {dealOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.label}
-                          selected={selectedDealId === option.id}
-                          onPress={() =>
-                            setSelectedDealId((prev) => (prev === option.id ? null : option.id))
-                          }
-                        />
-                      ))}
-                    </View>
-                  </View>
-                ) : null}
-
-                {projectOptions.length > 0 ? (
-                  <View style={{ gap: 6 }}>
-                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
-                      {t('meetings.decisions.filterProjectLabel')}
-                    </Text>
-                    <View style={styles.actionsRow}>
-                      <ChoiceChip
-                        label={t('meetings.decisions.filterAll')}
-                        selected={selectedProjectId === null}
-                        onPress={() => setSelectedProjectId(null)}
-                      />
-                      {projectOptions.map((option) => (
-                        <ChoiceChip
-                          key={option.id}
-                          label={option.label}
-                          selected={selectedProjectId === option.id}
-                          onPress={() =>
-                            setSelectedProjectId((prev) => (prev === option.id ? null : option.id))
-                          }
-                        />
-                      ))}
-                    </View>
-                  </View>
-                ) : null}
-
-                {showQueryError ? (
-                  <View style={{ gap: 8 }}>
-                    <Banner
-                      tone={isTransientOffline ? 'warn' : 'danger'}
-                      accessibilityRole="alert"
-                      accessibilityLiveRegion={isTransientOffline ? 'polite' : 'assertive'}
-                    >
-                      <Body tone={isTransientOffline ? 'warning' : 'danger'}>
-                        {isTransientOffline
-                          ? t('meetings.decisions.offline')
-                          : errorReason === 'rate-limited' && retryAfterSeconds !== null
-                            ? t('meetings.detail.error.rateLimitedWait', {
-                                seconds: String(retryAfterSeconds),
-                              })
-                            : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
-                              ? t(safeMeetingErrorKey(errorReason))
-                              : t('meetings.decisions.error')}
-                      </Body>
-                    </Banner>
-                    {isRevokedError ? null : (
-                      <SecondaryButton
-                        label={t('meetings.decisions.retry')}
-                        busy={retryBusy}
-                        disabled={retryBusy || !isBoundSessionActive}
-                        onPress={() => void handleRefetch()}
-                      />
-                    )}
-                  </View>
-                ) : null}
-              </View>
-            )}
-          </View>
-        }
+        ListHeaderComponent={listHeader}
         ListEmptyComponent={
-          !canView ||
-          !isBoundSessionActive ||
-          isReadOnly ||
-          fatalError ||
-          (isIgnoredError && !hasLoadedData) ? undefined : decisionsQuery.isPending ? (
+          hideData || (isIgnoredError && !hasLoadedData) ? undefined : decisionsQuery.isPending ? (
             <View
               accessibilityLiveRegion="polite"
               style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}
@@ -1150,16 +1275,14 @@ export function DecisionsView(props: DecisionsViewProps) {
           )
         }
         ListFooterComponent={
-          canView &&
-          isBoundSessionActive &&
-          !isReadOnly &&
-          !fatalError &&
-          (lastPage?.capped || decisionsQuery.hasNextPage) ? (
+          !hideData && (lastPage?.capped || decisionsQuery.hasNextPage) ? (
             <View style={{ gap: 8, marginTop: 12 }}>
               {lastPage?.capped ? (
-                <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('meetings.decisions.capped')}
-                </Text>
+                <View accessibilityLiveRegion="polite">
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('meetings.decisions.capped')}
+                  </Text>
+                </View>
               ) : null}
               {decisionsQuery.hasNextPage ? (
                 <SecondaryButton
