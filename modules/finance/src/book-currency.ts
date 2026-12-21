@@ -11,10 +11,9 @@ import {
   minorUnitStep,
   minorUnits,
   roundBookAmount,
-  roundToCurrency,
 } from './domain/money.ts';
 
-export { CURRENCY_MINOR_UNITS, checkAmount, minorUnitStep, minorUnits, roundBookAmount, roundToCurrency };
+export { CURRENCY_MINOR_UNITS, checkAmount, minorUnitStep, minorUnits, roundBookAmount };
 
 export interface OrgLocale {
   baseCurrency: string;
@@ -89,10 +88,10 @@ export function assertBookAmount(
           },
         );
       }
-      throw new DomainError('AMOUNT_INVALID', 422, `Số tiền (${value}) không hợp lệ: ${error.message}`, {
+      throw new DomainError('VALIDATION', 422, `Số tiền (${value}) không hợp lệ: ${error.message}`, {
         currency,
         amount: value,
-        code: error.code,
+        reason: error.code,
       });
     }
     throw error;
