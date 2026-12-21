@@ -207,7 +207,11 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     if (token.figure) return;
     if (hard(token)) break;
     const hit = token.barrier ? null : phraseAt(tokens, k);
-    if (hit !== null && !NOUNS.has(tokens.slice(k, k + hit.length).map((t) => t.text).join(' '))) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
+    if (hit === null) continue;
+    const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
+    // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
+    if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true });
+    else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
   }
   out.push(...found);
 }
@@ -241,11 +245,13 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   const ownQualifiers = own.filter((hit) => !hit.noun && !(hit.weak === true && documentsBeside && !signingBeside));
   const ownNouns = own.filter((hit) => hit.noun).map((hit) => hit.cls);
   const ownClasses = ownQualifiers.length > 0 ? ownQualifiers.map((hit) => hit.cls) : ownNouns;
-  const orphans = keepSameDomain(ownClasses, found.filter((hit) => hit.orphan === true).map((hit) => hit.cls));
+  const orphans = keepSameDomain(ownClasses, found.filter((hit) => hit.orphan === true && !hit.noun).map((hit) => hit.cls));
+  // The head nouns of an orphan stretch say what the count is of too, unless the count is about the people who sign.
+  const orphanSubjects = keepSameDomain(ownClasses, ['open_docs']).length > 0 ? found.filter((hit) => hit.orphan === true && hit.subject !== undefined).map((hit) => hit.subject as Subject) : [];
   // A qualifier of any kind, an orphan one included, beats the head noun; the noun alone labels a count only when there is none.
   const classes = new Set<SentenceClass>(ownQualifiers.length > 0 || orphans.length > 0 ? [...ownQualifiers.map((hit) => hit.cls), ...orphans] : ownNouns);
   if (classes.size === 0) return { classes: [], subjects: [] };
-  const subjects = [...new Set(own.filter((hit) => hit.subject !== undefined).map((hit) => hit.subject as Subject))];
+  const subjects = [...new Set([...own.filter((hit) => hit.subject !== undefined).map((hit) => hit.subject as Subject), ...orphanSubjects])];
   const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
   if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
     classes.delete('signed');
@@ -273,6 +279,24 @@ export function orphanClassesOf(clause: string): SentenceClass[] {
     if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(hit.cls);
   }
   return [...classes];
+}
+
+/**
+ * What the head nouns of a clause with NO figure count ("đều là nghĩa vụ", "là nghĩa vụ", "nghĩa vụ"): the kind of fact the count before it is of, a candidate like the qualifiers of `orphanClassesOf`. Same reading range as
+ * `orphanClassesOf`. Linear.
+ */
+export function orphanSubjectsOf(clause: string): Subject[] {
+  const tokens = tokensOf(clause);
+  const subjects = new Set<Subject>();
+  for (let at = 0; at < tokens.length; at += 1) {
+    const token = tokens[at]!;
+    if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
+    if (token.barrier) continue;
+    const hit = phraseAt(tokens, at);
+    const phrase = hit === null ? '' : tokens.slice(at, at + hit.length).map((t) => t.text).join(' ');
+    if (NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
+  }
+  return [...subjects];
 }
 
 export interface SentenceCount {

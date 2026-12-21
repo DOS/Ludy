@@ -10,7 +10,7 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
-import { countsAgreeWith, keepSameDomain, labelledFactOf, orphanClassesOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { countsAgreeWith, keepSameDomain, labelledFactOf, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -337,7 +337,9 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): 
     if (clauseDays.length === 0 && clauseFigures.length === 0) {
       if (previous !== null) {
         const classes = keepSameDomain(previous.count.classes, orphanClassesOf(clauseNoDays));
-        if (classes.length > 0 && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes, subjects: previous!.count.subjects }], h.labelled as LabelledFact))) return false;
+        // A head noun of the clause ("đều là nghĩa vụ") narrows the kind of fact the count is of, unless the count is about the people who sign.
+        const subjects = keepSameDomain(previous.count.classes, ['open_docs']).length > 0 ? orphanSubjectsOf(clauseNoDays) : [];
+        if ((classes.length > 0 || subjects.length > 0) && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes: classes.length > 0 ? classes : previous!.count.classes, subjects: [...new Set([...previous!.count.subjects, ...subjects])] }], h.labelled as LabelledFact))) return false;
       }
       continue;
     }

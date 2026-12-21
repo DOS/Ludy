@@ -41,6 +41,11 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // a clause about another kind of fact excuses nothing for a wrong count of this one
   ['Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE]],
   ['Hợp đồng cung cấp bơ có 2 người đã ký và còn 2 hóa đơn mở.', [SIGN, RECEIVABLE]],
+  // a head noun in the clause or stretch after the count says what the count is of, as the one beside it does (dev dropped all of these)
+  ['Còn 2 quá hạn, đều là nghĩa vụ.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 2 quá hạn, là nghĩa vụ.', [RECEIVABLE_3_2]],
+  ['Có 2 quá hạn nhưng là nghĩa vụ.', [RECEIVABLE_3_2]],
+  ['Có 2 quá hạn, nghĩa vụ.', [RECEIVABLE_3_2]],
   // "tổng" beside a signing wording is still a total of the signers
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người ký rồi.', [SIGN]],
@@ -48,6 +53,14 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+];
+
+// Known gap, the same on dev (#11407): a noun that is not on the list leaves the count with the wide reading.
+const UNKNOWN_NOUN: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
+  ['Còn 2 khoản quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 1 nghĩa vụ chờ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Còn 1 nghĩa vụ chờ và 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
+  ['Về nghĩa vụ, 2 quá hạn.', [OBLIGATION_1, RECEIVABLE_3_2]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
@@ -58,4 +71,6 @@ describe('the count labels: nouns, domains and totals', () => {
       expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
     }
   });
+
+  for (const [text] of UNKNOWN_NOUN) it.todo(`${text} (a noun that is not on the list; #11407)`);
 });

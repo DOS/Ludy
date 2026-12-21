@@ -3,7 +3,7 @@
 // that must keep passing. The sentences that must be dropped are in test/invariant/member-vy-figure-labels-core.test.ts.
 import { describe, expect, it } from 'vitest';
 import { briefFiguresPaired } from '../src/member-vy/brief-figure-pairing.ts';
-import { labelledFactOf, sentenceCountsOf, spokenCountsAsDigits } from '../src/member-vy/brief-count-labels.ts';
+import { labelledFactOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits } from '../src/member-vy/brief-count-labels.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_TITLE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng 2 bên cung cấp bơ (in progress; signed: 1 of 3; expires: 2026-12-05)';
@@ -187,6 +187,18 @@ describe('the honest sentences the Codex review of #11328 found dropped (#11388)
     expect(briefFiguresPaired('Còn 2 nghĩa vụ chờ xử lý.', [OBLIGATION])).toBe(true);
     expect(briefFiguresPaired('Còn 2 nghĩa vụ.', [OBLIGATION])).toBe(true);
     expect(sentenceCountsOf('Còn 1 nghĩa vụ quá hạn')).toEqual([{ value: '1', classes: ['overdue'], subjects: ['obligations'] }]);
+  });
+
+  it('reads a head noun after the count as the kind of fact the count is of, and keeps it when the kind is right', () => {
+    expect(briefFiguresPaired('Còn 1 quá hạn, là nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Còn 1 quá hạn nhưng là nghĩa vụ.', [OBLIGATION])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 quá hạn, đều là hóa đơn.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 1 quá hạn nhưng là hóa đơn.', [RECEIVABLE])).toBe(true);
+    expect(briefFiguresPaired('Còn 1 quá hạn, là nghĩa vụ.', [RECEIVABLE])).toBe(false);
+    expect(briefFiguresPaired('Còn 1 quá hạn nhưng là hóa đơn.', [OBLIGATION])).toBe(false);
+    expect(orphanSubjectsOf('đều là nghĩa vụ')).toEqual(['obligations']);
+    expect(orphanSubjectsOf('là hóa đơn, nghĩa vụ')).toEqual(['invoices', 'obligations']);
+    expect(orphanSubjectsOf('quá hạn')).toEqual([]);
   });
 
   it('does not read a clause about another kind of fact as a qualifier of the count before it', () => {
