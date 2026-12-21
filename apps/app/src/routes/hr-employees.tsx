@@ -57,6 +57,7 @@ import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
+import { HrSalesCommissionWorkbench } from '../components/hr-sales-commission-workbench.tsx';
 import { HrStage11cAdminQueues } from '../components/hr-stage11c-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
@@ -1480,6 +1481,11 @@ export function readsStaffExpensesSection(search: string): boolean {
   return params.get('tab') === 'staff_expenses' || params.get('section') === 'staff_expenses';
 }
 
+export function readsCommissionsSection(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get('tab') === 'commissions' || params.get('section') === 'commissions';
+}
+
 export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrEmployeesTab } = {}) {
   const t = useTranslations('hrEmployees');
   const tc = useTranslations('common');
@@ -1495,9 +1501,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       ? readsStaffExpensesSection(window.location.search)
       : false,
   );
+  const [scrollToCommissions, setScrollToCommissions] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsCommissionsSection(window.location.search)
+      : false,
+  );
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const manager = owner || org.data?.role === 'admin';
+  const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE, enabled: manager });
+  const currentUserId = meQ.data?.userId ?? null;
   const members: readonly OrgMemberOption[] = org.data?.members ?? [];
   const [showEnded, setShowEnded] = useState(false);
   const [showArchivedDepartments, setShowArchivedDepartments] = useState(false);
@@ -1522,6 +1535,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         limit: 200,
       },
     }),
+    ...ONCE,
+  });
+  // Unfiltered active employee roster for Approvals tab workbenches so Directory tab filters
+  // never hide employees from commission manual entry or employee-scoped commission plans.
+  const commissionEmployeesQuery = useQuery({
+    ...orpc.hr.payroll.employees.list.queryOptions({
+      input: { status: 'active', limit: 200 },
+    }),
+    enabled: manager && activeTab === 'approvals',
     ...ONCE,
   });
   const router = useRouter({ warn: false }) as
@@ -1562,6 +1584,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   });
   const [peekResetSeq, setPeekResetSeq] = useState(0);
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
+  const commissionEmployees: readonly HrEmployeeSummary[] =
+    commissionEmployeesQuery.data ?? allRows;
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
   const rowsRef = useRef<readonly HrEmployeeSummary[]>([]);
   rowsRef.current = rows;
@@ -1694,6 +1718,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     skipAutoPromoteIdRef.current = null;
     setPinnedEmployeeId(null);
     setScrollToStaffExpenses(false);
+    setScrollToCommissions(false);
     setActiveTab(initialTab);
   }, [orgResetEpoch.epoch, initialTab]);
 
@@ -1749,6 +1774,9 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         if (readsStaffExpensesSection(currentSearch)) {
           setScrollToStaffExpenses(true);
         }
+        if (readsCommissionsSection(currentSearch)) {
+          setScrollToCommissions(true);
+        }
       }
     };
     const unsubscribeRouter =
@@ -1784,6 +1812,33 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       el.focus({ preventScroll: true });
     }
   }, [scrollToStaffExpenses, manager, effectiveTab]);
+
+  useEffect(() => {
+    if (!scrollToCommissions || !manager || effectiveTab !== 'approvals') return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-sales-commission-workbench');
+    if (!el) return;
+    setScrollToCommissions(false);
+    if (typeof el.scrollIntoView === 'function') {
+      const reduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    }
+    if (typeof el.focus === 'function') {
+      el.focus({ preventScroll: true });
+    }
+  }, [scrollToCommissions, manager, effectiveTab]);
+  const currentEmployeeId =
+    currentUserId !== null
+      ? (allRows.find((r) => r.linkedUserId === currentUserId)?.id ?? null)
+      : null;
+  const isSoleOwnerOpc =
+    owner &&
+    org.data !== undefined &&
+    currentUserId !== null &&
+    !members.some((m) => (m.role === 'owner' || m.role === 'admin') && m.userId !== currentUserId);
   const lifecycleCount = allRows.filter((row) => hasRenewalAlert(row)).length;
   const expiringCount = allRows.filter((row) => matchesFocusFilter(row, 'expiring')).length;
   const openRenewal = (employeeId: string, mode?: HrContractRenewalMode) => {
@@ -2191,6 +2246,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               key={(org.data?.slug ?? observedSlug) || 'default'}
               entities={entities}
               orgSlug={org.data?.slug ?? observedSlug}
+            />
+            <HrSalesCommissionWorkbench
+              key={`comm-${(org.data?.slug ?? observedSlug) || 'default'}`}
+              entities={entities}
+              departments={activeDepartments}
+              employees={commissionEmployees}
+              currentUserId={currentUserId}
+              currentEmployeeId={currentEmployeeId}
+              isSoleOwnerOpc={isSoleOwnerOpc}
             />
             <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
           </TabsContent>

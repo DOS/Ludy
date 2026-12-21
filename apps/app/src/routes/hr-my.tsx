@@ -36,6 +36,8 @@ import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
 import { HrStaffExpensesQueue } from '../components/hr-staff-expenses-queue.tsx';
+import { HrSelfCommissionStatementCard } from '../components/hr-self-commission-card.tsx';
+import { HrSalesCommissionWorkbench } from '../components/hr-sales-commission-workbench.tsx';
 import {
   HrSelfProfileLettersCard,
   type HrSelfEmploymentLetterPrefill,
@@ -711,6 +713,10 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const deepLinkedStaffExpenses =
     typeof window !== 'undefined' && window.location
       ? new URLSearchParams(window.location.search).get('tab') === 'staff_expenses'
+      : false;
+  const deepLinkedCommissions =
+    typeof window !== 'undefined' && window.location
+      ? new URLSearchParams(window.location.search).get('tab') === 'commissions'
       : false;
   useEffect(() => {
     if (!deepLinkedStaffExpenses || activeTab !== 'pay') return;
@@ -1484,6 +1490,23 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
             )}
 
             {linked && <HrSelfAttendancePayCard enabled={linked} />}
+            {linked && (
+              <HrSelfCommissionStatementCard
+                key={`self-comm-${slug || 'default'}`}
+                enabled={linked}
+                scrollOnReady={deepLinkedCommissions && !(managesTeam && isMemberRole)}
+              />
+            )}
+            {managesTeam && isMemberRole && (
+              <HrSalesCommissionWorkbench
+                key={`dept-comm-${slug || 'default'}`}
+                mode="department_self"
+                currentUserId={currentUserId}
+                currentEmployeeId={profile?.employeeId ?? null}
+                isSoleOwnerOpc={false}
+                scrollOnReady={deepLinkedCommissions}
+              />
+            )}
             {linked && <HrSelfCompensationCard />}
             {linked && (
               <div id="hr-my-pit" tabIndex={-1} className="rounded-xl outline-none">
