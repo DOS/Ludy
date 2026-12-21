@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { claimImportedMedia, claimImportedTranscript, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isBenignClaimRefusal, rowsToClaim } from '../lib/meeting-platform.ts';
 import {
   clearRecordingClaimFailure,
@@ -18,6 +19,43 @@ import {
 } from '../lib/meeting-integrations-workbench.ts';
 import { useMeetingPlatformRecordings } from './meeting-recordings.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
+
+// The longest platform title a failure line shows, in code points; longer titles end with an ellipsis.
+export const CLAIM_TITLE_MAX = 120;
+
+function isUnsafeTitleCodePoint(code: number): boolean {
+  return (
+    (code >= 0xd800 && code <= 0xdfff) ||
+    code === 0x061c ||
+    code === 0x180e ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0xfeff ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0xe0000 && code <= 0xe007f)
+  );
+}
+
+/**
+ * A third-party recording title made safe to show: control, bidi override/isolate, zero-width and tag characters and lone surrogates
+ * are dropped, whitespace is collapsed, and the result is clamped to `CLAIM_TITLE_MAX` code points. Returns '' when nothing is left.
+ */
+export function sanitizeClaimTitle(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  let out = '';
+  // for..of walks code points, so a lone surrogate arrives as its own unit and is dropped.
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    // Line breaks and other controls become a space so words stay apart; invisible and bidi characters are dropped.
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) out += ' ';
+    else if (!isUnsafeTitleCodePoint(code)) out += ch;
+  }
+  const collapsed = out.normalize('NFC').replace(/\s+/gu, ' ').trim();
+  const points = Array.from(collapsed);
+  if (points.length <= CLAIM_TITLE_MAX) return collapsed;
+  return `${points.slice(0, CLAIM_TITLE_MAX - 1).join('').trimEnd()}…`;
+}
 
 export function ImportAutoClaim() {
   const t = useTranslations('meetings.platform.claim');
@@ -36,6 +74,11 @@ export function ImportAutoClaim() {
   // Bumped by "Thử lại": the effect runs again only for failed/unclaimed non-in-flight rows.
   const [again, setAgain] = useState(0);
   const rows = recordings.data;
+  const listOk = recordings.isSuccess;
+  // The active org (read on render; the router clears the query cache and re-renders on a switch): a switch bumps the epoch so a claim started for the previous org never writes state or invalidates queries afterwards.
+  const orgKey = on ? getCurrentOrg() : null;
+  const orgRef = useRef<string | null>(orgKey);
+  const epochRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -45,7 +88,20 @@ export function ImportAutoClaim() {
   }, []);
 
   useEffect(() => {
-    if (rows === undefined) return;
+    if (orgRef.current === orgKey) return;
+    orgRef.current = orgKey;
+    epochRef.current += 1;
+    tried.current = new Set();
+    inFlightRef.current = new Set();
+    succeededRef.current = new Set();
+    setClaiming([]);
+    setFailures({});
+    setAgain(0);
+  }, [orgKey]);
+
+  useEffect(() => {
+    // Prune only from a list the server answered for this org: a transient error or refetch never wipes the rows already tried.
+    if (!on || rows === undefined || !listOk) return;
     const stagedIds = new Set<string>();
     for (const row of rows) {
       if (row.status === 'staged') stagedIds.add(row.id);
@@ -64,49 +120,61 @@ export function ImportAutoClaim() {
       const next = pruneRecordingClaimFailures(prev, rows);
       return Object.keys(next).length === Object.keys(prev).length ? prev : next;
     });
-  }, [rows]);
+  }, [on, rows, listOk]);
 
   useEffect(() => {
-    for (const { id, meetingId, transcript } of rowsToClaim(rows, tried.current)) {
-      if (inFlightRef.current.has(id)) continue;
-      tried.current.add(id);
-      inFlightRef.current.add(id);
+    // Meetings off for this org: cached rows never start a claim.
+    if (!on || orgRef.current !== orgKey) return;
+    const epoch = epochRef.current;
+    const tracked = { tried: tried.current, inFlight: inFlightRef.current, succeeded: succeededRef.current };
+    // Live only while mounted and still on the org the claim started for.
+    const live = () => mountedRef.current && epochRef.current === epoch;
+    for (const { id, meetingId, transcript } of rowsToClaim(rows, tracked.tried)) {
+      if (tracked.inFlight.has(id)) continue;
+      tracked.tried.add(id);
+      tracked.inFlight.add(id);
       setClaiming((now) => (now.includes(id) ? now : [...now, id]));
       // A transcript-only recording (C2, #3174) is claimed by its own route: the staged file is the platform's lines, not audio.
-      void (transcript ? claimImportedTranscript(meetingId, id) : claimImportedMedia(meetingId, id))
+      // Started inside a then() so a synchronous throw still settles through the cleanup below.
+      void Promise.resolve()
+        .then(() => (transcript ? claimImportedTranscript(meetingId, id) : claimImportedMedia(meetingId, id)))
         .then(() => {
-          succeededRef.current.add(id);
-          if (mountedRef.current) {
+          tracked.succeeded.add(id);
+          if (live()) {
             setFailures((prev) => clearRecordingClaimFailure(prev, id));
           }
         })
         // The row moved on (another tab claimed it): clear only this row's failure, never sibling failures.
         .catch((error: unknown) => {
           if (isBenignClaimRefusal(error)) {
-            succeededRef.current.add(id);
-            if (mountedRef.current) {
+            tracked.succeeded.add(id);
+            if (live()) {
               setFailures((prev) => clearRecordingClaimFailure(prev, id));
             }
-          } else if (mountedRef.current) {
+          } else if (live()) {
             setFailures((prev) => setRecordingClaimFailure(prev, id, error));
           }
         })
         .finally(async () => {
           try {
             // Wait for the new list before the row stops counting as "being claimed", so the "waiting" line does not flash between the two.
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: orpc.meetingPlatform.recordings.key() }),
-              queryClient.invalidateQueries({ queryKey: orpc.meetings.key() }),
-            ]);
+            if (live()) {
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: orpc.meetingPlatform.recordings.key() }),
+                queryClient.invalidateQueries({ queryKey: orpc.meetings.key() }),
+              ]);
+            }
+          } catch {
+            // A failed refresh only delays the list; the row still stops counting as "being claimed".
           } finally {
-            inFlightRef.current.delete(id);
-            if (mountedRef.current) {
+            tracked.inFlight.delete(id);
+            if (live()) {
               setClaiming((now) => now.filter((x) => x !== id));
             }
           }
         });
     }
-  }, [rows, again]);
+  }, [on, orgKey, rows, again]);
 
   if (!on) return null;
   const visibleFailures = pruneRecordingClaimFailures(failures, rows);
@@ -114,10 +182,12 @@ export function ImportAutoClaim() {
   const failedEntries = Object.entries(visibleFailures);
   if (summary.claimingCount === 0 && summary.waitingCount === 0 && failedEntries.length === 0) return null;
 
-  const titleById = new Map((rows ?? []).map((row) => [row.id, row.title]));
+  const titleById = new Map((rows ?? []).map((row) => [row.id, sanitizeClaimTitle(row.title)]));
+  const busy = claiming.length > 0;
 
   const handleRetry = () => {
-    if (claiming.length > 0) return;
+    // The ref, not state: a second click before React commits still sees the claims already started.
+    if (inFlightRef.current.size > 0 || busy) return;
     const plan = planImportClaimRetry(rows, tried.current, claiming, visibleFailures, succeededRef.current);
     if (plan.retryIds.length === 0) return;
     for (const id of plan.retryIds) {
@@ -168,7 +238,8 @@ export function ImportAutoClaim() {
               size="sm"
               variant="outline"
               className="max-md:min-h-11"
-              disabled={claiming.length > 0}
+              disabled={busy}
+              aria-busy={busy}
               data-testid="meeting-import-claim-retry"
               onClick={handleRetry}
             >
