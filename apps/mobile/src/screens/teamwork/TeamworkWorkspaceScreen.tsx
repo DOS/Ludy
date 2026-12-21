@@ -334,6 +334,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [todayIso, setTodayIso] = useState(() => todayIsoInTimeZone(timeZone));
 
   const effectiveOrgId = orgId ?? verifiedOrgId;
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
   const activeScopeRef = useRef({ serverUrl, orgId: effectiveOrgId, orgSlug, userId });
   activeScopeRef.current = { serverUrl, orgId: effectiveOrgId, orgSlug, userId };
   const projectsSnapshotRef = useRef<CachedTeamworkProjectsSnapshot | null>(projectsSnapshot);
@@ -1670,7 +1672,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (pendingTimeOps.length > 0 && (transitionedOnline || hasPendingTime)) {
       void runTimeQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
     }
-    const hasPendingPhotos = pendingPhotos.some((item) => item.status === 'queued');
+    const hasPendingPhotos = pendingPhotos.some(
+      (item) => item.status === 'queued' || item.status === 'uploading',
+    );
     if (pendingPhotos.length > 0 && (transitionedOnline || hasPendingPhotos)) {
       void runTaskPhotoDrain({ force: transitionedOnline });
     }
@@ -4226,11 +4230,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   );
 
   const scheduleDeferredTaskDetailReload = useCallback(() => {
-    if (isTaskDetailWriteInFlight()) return;
+    if (isTaskDetailWriteInFlight() || !isScopeStillActive()) return;
     const pendingTarget = selectedTaskTargetRef.current;
     const shouldReload = shouldReloadDeferredTaskDetail({
-      scopeActive: isScopeStillActive(),
-      isReadOnly,
+      scopeActive: true,
+      isReadOnly: isReadOnlyRef.current,
       writeInFlight: isTaskDetailWriteInFlight(),
       loadInFlight: taskDetailLoadingRef.current || taskDetailRefreshingRef.current,
       deferredReloadRequested: deferredTaskDetailReloadRef.current,
@@ -4241,7 +4245,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (shouldReload && pendingTarget) {
       void loadSelectedTaskDetail(pendingTarget, { isRefresh: false });
     }
-  }, [isScopeStillActive, isReadOnly, isTaskDetailWriteInFlight, loadSelectedTaskDetail]);
+  }, [isScopeStillActive, isTaskDetailWriteInFlight, loadSelectedTaskDetail]);
 
   const handleOpenTaskDetail = useCallback(
     (

@@ -1266,6 +1266,57 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
     expect(directRecoveredDrain.uploadedCount).toBe(1);
     expect(directRecoveredDrain.items).toHaveLength(0);
     expect(postCount).toBe(3);
+
+    // Offline drain() and retryItem() also recover orphaned 'uploading' items when no drain owns them.
+    const orphanEnq = await controller2.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: 'file:///var/mobile/lock-direct.png',
+          bytes: PNG_BYTES,
+          filename: 'lock-offline-orphan.png',
+          mimeType: 'image/png',
+          sizeBytes: PNG_BYTES.byteLength,
+        },
+      },
+      { autoDrain: false },
+    );
+    expect(orphanEnq.ok).toBe(true);
+    if (!orphanEnq.ok) return;
+    await queue.update(SCOPE_A, (cur) => ({
+      write: true,
+      result: undefined,
+      items: cur.map((item) =>
+        item.id === orphanEnq.item.id
+          ? { ...item, status: 'uploading' as const, ambiguousUpload: false }
+          : item,
+      ),
+    }));
+    const offlineDrain = await controller2.drain(SCOPE_A, { isOffline: true });
+    expect(offlineDrain.stoppedReason).toBe('offline');
+    expect(offlineDrain.remainingQueued).toBe(1);
+    expect(offlineDrain.items[0]?.status).toBe('queued');
+    expect(offlineDrain.items[0]?.ambiguousUpload).toBe(true);
+
+    // Simulate another orphaned uploading item and verify retryItem recovers it with ambiguousUpload=true.
+    await queue.update(SCOPE_A, (cur) => ({
+      write: true,
+      result: undefined,
+      items: cur.map((item) =>
+        item.id === orphanEnq.item.id
+          ? { ...item, status: 'uploading' as const, ambiguousUpload: false }
+          : item,
+      ),
+    }));
+    const retriedItems = await controller2.retryItem(SCOPE_A, orphanEnq.item.id, {
+      isOffline: true,
+    });
+    expect(retriedItems).toHaveLength(1);
+    expect(retriedItems[0]?.status).toBe('queued');
+    expect(retriedItems[0]?.ambiguousUpload).toBe(true);
   });
 
   it('refreshes memory bytes on deduplicated memory-only (uri: null) enqueue without pinning bytes for URI-backed items', async () => {
@@ -1403,6 +1454,123 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
     if (dedupOverUri.ok) {
       expect(dedupOverUri.deduplicated).toBe(true);
       expect(queue.getMemoryBytes(SCOPE_A, dedupOverUri.item.id)).toBeNull();
+    }
+
+    // 6. Re-capturing a URI-less photo whose existing item already failed with LOCAL_FILE_MISSING
+    // revives it to queued, refreshes memory bytes, and uploads cleanly on next drain.
+    const webpEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: WEBP_BYTES,
+          filename: 'evicted.webp',
+          mimeType: 'image/webp',
+          sizeBytes: WEBP_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(webpEnq.ok).toBe(true);
+    if (!webpEnq.ok) return;
+    queue.deleteMemoryBytes(SCOPE_A, webpEnq.item.id);
+    await queue.update(SCOPE_A, (cur) => ({
+      write: true,
+      result: undefined,
+      items: cur.map((item) =>
+        item.id === webpEnq.item.id
+          ? {
+              ...item,
+              status: 'failed' as const,
+              retryable: false,
+              lastErrorCode: 'LOCAL_FILE_MISSING',
+            }
+          : item,
+      ),
+    }));
+
+    const revivedEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: WEBP_BYTES,
+          filename: 'evicted.webp',
+          mimeType: 'image/webp',
+          sizeBytes: WEBP_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(revivedEnq.ok).toBe(true);
+    if (revivedEnq.ok) {
+      expect(revivedEnq.deduplicated).toBe(true);
+      expect(revivedEnq.item.status).toBe('queued');
+      expect(revivedEnq.item.retryable).toBe(true);
+      expect(revivedEnq.item.lastErrorCode).toBeNull();
+      expect(queue.getMemoryBytes(SCOPE_A, revivedEnq.item.id)).toEqual(WEBP_BYTES);
+    }
+
+    // 7. Deduplicating over a permanently failed non-LOCAL_FILE_MISSING URI-less item does not pin heap bytes.
+    const pdfEnq = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: PDF_BYTES,
+          filename: 'forbidden.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: PDF_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(pdfEnq.ok).toBe(true);
+    if (!pdfEnq.ok) return;
+    queue.deleteMemoryBytes(SCOPE_A, pdfEnq.item.id);
+    await queue.update(SCOPE_A, (cur) => ({
+      write: true,
+      result: undefined,
+      items: cur.map((item) =>
+        item.id === pdfEnq.item.id
+          ? {
+              ...item,
+              status: 'failed' as const,
+              retryable: false,
+              lastErrorCode: 'FORBIDDEN',
+            }
+          : item,
+      ),
+    }));
+    const dedupPermFailed = await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: null,
+          bytes: PDF_BYTES,
+          filename: 'forbidden.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: PDF_BYTES.byteLength,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(dedupPermFailed.ok).toBe(true);
+    if (dedupPermFailed.ok) {
+      expect(dedupPermFailed.deduplicated).toBe(true);
+      expect(queue.getMemoryBytes(SCOPE_A, dedupPermFailed.item.id)).toBeNull();
     }
   });
 });
