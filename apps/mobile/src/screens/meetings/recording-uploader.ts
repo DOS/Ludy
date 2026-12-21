@@ -1013,7 +1013,12 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
   // One key per tenant however the scope was spelled (trailing slash, UUID casing), so two spellings never run parallel drains.
   function scopeKey(scope: { serverUrl: string; orgId: string; userId: string }): string {
     const server = normalizeServerUrl(scope.serverUrl) ?? scope.serverUrl.trim().toLowerCase();
-    return `${server}|${scope.orgId.trim().toLowerCase()}|${scope.userId.trim().toLowerCase()}`;
+    // Only UUIDs are case-insensitive: an opaque user id keeps its case so two distinct users never share a key.
+    const id = (value: string) => {
+      const trimmed = value.trim();
+      return isValidUuid(trimmed) ? trimmed.toLowerCase() : trimmed;
+    };
+    return `${server}|${id(scope.orgId)}|${id(scope.userId)}`;
   }
 
   function isActive(scope: MeetingRecordingScope, expectedEpoch: number): boolean {

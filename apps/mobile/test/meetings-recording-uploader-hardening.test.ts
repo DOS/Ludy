@@ -366,11 +366,14 @@ describe('controller listener isolation, scope keys and sign-out cleanup (#10895
     const first = controller.drain(SCOPE, { isOffline: true });
     expect(controller.isBusy()).toBe(true);
     const second = controller.drain(
-      { ...SCOPE, serverUrl: `${SERVER}/`, orgId: SCOPE.orgId.toUpperCase(), userId: ` ${SCOPE.userId.toUpperCase()} ` },
+      { ...SCOPE, serverUrl: `${SERVER}/`, orgId: ` ${SCOPE.orgId.toUpperCase()} `, userId: ` ${SCOPE.userId} ` },
       { isOffline: true },
     );
     expect(second).toBe(first);
-    await first;
+    // A non-UUID user id keeps its case: a different-cased opaque id is another user.
+    const other = controller.drain({ ...SCOPE, userId: SCOPE.userId.toUpperCase() }, { isOffline: true });
+    expect(other).not.toBe(first);
+    await Promise.all([first, other]);
   });
 
   it('still clears the scope on sign-out when its metadata cannot be read', async () => {
