@@ -30,6 +30,7 @@ import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
+  buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
@@ -37,9 +38,11 @@ import {
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
   validateSignaturePngBase64,
+  type SealedCaConnectionSecret,
+  type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import { SANDBOX_CA_SECRET, createSandboxCaAdapter, verifyMisaTwoFactorOtpSession } from '@ludy/sign';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -66,6 +69,13 @@ import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
+import {
+  assertSafeCscBaseUrl,
+  openOrgSealCredential,
+  parseAndValidateSealCertPem,
+  sealOrgSealCredential,
+  validatePkcs12Bundle,
+} from './sign-seal-config.ts';
 import {
   importExternalCatalogItem,
   sealSignTemplateCatalogApiKey,
@@ -16639,6 +16649,85 @@ export function createRpcHandler(
             );
           }),
         ),
+        verify_misa_otp: os.sign.ca.verify_misa_otp.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xác nhận được OTP 2FA của MISA eSign');
+            assertSignCaProviderAllowed('misa_wesign');
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn || conn.provider !== 'misa_wesign') {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign');
+            }
+            const broker = channels?.broker;
+            if (!broker || broker.id === 'none') {
+              throw new DomainError(
+                'BROKER_NOT_CONFIGURED',
+                503,
+                'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+              );
+            }
+            const sealedSecret = await runtime.query<SealedCaConnectionSecret>(
+              'sign.ca.connection.secret',
+              { connectionId: conn.id },
+              { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
+            );
+            const rawSecret = broker.open(
+              {
+                keyId: sealedSecret.keyId,
+                envelope: Buffer.from(sealedSecret.secretEnvelope, 'base64'),
+              },
+              {
+                orgId,
+                provider: 'sign_ca:misa_wesign',
+                externalAccountId: conn.id,
+              },
+            );
+            const verified = await verifyMisaTwoFactorOtpSession(
+              rawSecret,
+              input.otp,
+              input.challengeId ? { challengeId: input.challengeId } : {},
+            );
+            let recordedState = verified.state;
+            if (verified.state === 'works' && verified.updatedSecret) {
+              // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
+              const latestSecret = await runtime.query<SealedCaConnectionSecret>(
+                'sign.ca.connection.secret',
+                { connectionId: conn.id },
+                { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
+              );
+              if (
+                latestSecret.keyId === sealedSecret.keyId &&
+                latestSecret.secretEnvelope === sealedSecret.secretEnvelope
+              ) {
+                const resealed = broker.seal(verified.updatedSecret, {
+                  orgId,
+                  provider: 'sign_ca:misa_wesign',
+                  externalAccountId: conn.id,
+                });
+                await runtime.execute<SignCaConnectionRecord>(
+                  'sign.ca.connection.save',
+                  {
+                    id: conn.id,
+                    provider: 'misa_wesign',
+                    label: conn.label,
+                    certRef: conn.certRef,
+                    status: conn.status,
+                    keyId: resealed.keyId,
+                    secretEnvelope: resealed.envelope.toString('base64'),
+                  },
+                  { actor, orgId },
+                );
+              } else {
+                recordedState = 'signing_needs_person';
+              }
+            }
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.connection.record_test',
+              { connectionId: conn.id, state: recordedState },
+              { actor, orgId },
+            );
+          }),
+        ),
         list_requests: os.sign.ca.list_requests.handler(signQuery('sign.ca.requests.by_envelope')),
         initiate_request: os.sign.ca.initiate_request.handler(signCommand('sign.ca.request.initiate')),
       },
@@ -17025,6 +17114,241 @@ export function createRpcHandler(
               },
               { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
             );
+          }),
+        ),
+      },
+      sealConfig: {
+        get: os.sign.sealConfig.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.seal_config.get', {}, { actor, orgId })),
+        ),
+        upsert: os.sign.sealConfig.upsert.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được chứng thư niêm phong PDF');
+            const {
+              pkcs12Base64,
+              pkcs12Passphrase,
+              certPem,
+              privateKeyPem,
+              cscApiSecret,
+              idempotencyKey,
+              ...rest
+            } = input;
+
+            let safeCscUrl = rest.cscBaseUrl;
+            if (rest.mode === 'csc' && rest.cscBaseUrl) {
+              safeCscUrl = assertSafeCscBaseUrl(rest.cscBaseUrl);
+              await assertWakeHostPublic(safeCscUrl, channels?.wakeResolve);
+            }
+
+            let certPatch: {
+              certSubject?: string | null;
+              certIssuer?: string | null;
+              certSerial?: string | null;
+              certValidFrom?: string | null;
+              certValidUntil?: string | null;
+            } = {};
+            let sealedPatch: {
+              credentialKeyId?: string;
+              credentialEnvelopeBase64?: string;
+              credentialHint?: string;
+              credentialSecretRotated?: boolean;
+            } = {};
+
+            if (rest.mode === 'pkcs12' && (pkcs12Base64 || privateKeyPem || certPem)) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              let effectivePrivateKeyPem = privateKeyPem;
+              let effectivePkcs12Base64 = pkcs12Base64;
+              let effectivePassphrase = pkcs12Passphrase;
+              if (!effectivePrivateKeyPem && certPem && !rest.clearCredential) {
+                const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
+                  'sign.seal_config.system_get',
+                  {},
+                  { actor: { type: 'system', component: 'sign.seal_config.merge_pkcs12' }, orgId },
+                );
+                if (
+                  existingSys &&
+                  existingSys.mode === 'pkcs12' &&
+                  existingSys.credentialKeyId &&
+                  existingSys.credentialEnvelopeBase64
+                ) {
+                  const existingPayload = openOrgSealCredential(
+                    broker,
+                    orgId,
+                    existingSys.credentialKeyId,
+                    existingSys.credentialEnvelopeBase64,
+                  );
+                  effectivePrivateKeyPem = existingPayload.privateKeyPem;
+                  effectivePkcs12Base64 = effectivePkcs12Base64 ?? existingPayload.pkcs12Base64;
+                  effectivePassphrase = effectivePassphrase ?? existingPayload.pkcs12Passphrase;
+                }
+              }
+              const validated = validatePkcs12Bundle({
+                pkcs12Base64: effectivePkcs12Base64,
+                pkcs12Passphrase: effectivePassphrase,
+                certPem,
+                privateKeyPem: effectivePrivateKeyPem,
+              });
+              const sealed = sealOrgSealCredential(
+                broker,
+                orgId,
+                'pkcs12',
+                validated.secretPayload,
+                validated.hintSuffix,
+              );
+              sealedPatch = {
+                credentialKeyId: sealed.keyId,
+                credentialEnvelopeBase64: sealed.envelopeBase64,
+                credentialHint: sealed.hint,
+              };
+              if (validated.certMeta) {
+                certPatch = {
+                  certSubject: validated.certMeta.subject,
+                  certIssuer: validated.certMeta.issuer,
+                  certSerial: validated.certMeta.serial,
+                  certValidFrom: validated.certMeta.validFromIso,
+                  certValidUntil: validated.certMeta.validUntilIso,
+                };
+              }
+            } else if (rest.mode === 'csc') {
+              const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
+                'sign.seal_config.system_get',
+                {},
+                { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
+              );
+              const nextNormalizedCscUrl =
+                safeCscUrl !== undefined ? safeCscUrl : (existingSys?.cscBaseUrl ?? null);
+              const cscUrlChanged =
+                existingSys?.mode === 'csc' &&
+                Boolean(existingSys.credentialKeyId) &&
+                nextNormalizedCscUrl !== (existingSys.cscBaseUrl ?? null);
+              if (cscUrlChanged && !cscApiSecret && !rest.clearCredential) {
+                throw new DomainError(
+                  'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE',
+                  422,
+                  'Khi thay đổi URL CSC Cloud HSM, bắt buộc nhập lại mã bí mật API mới để bảo vệ khóa hiện tại',
+                );
+              }
+              if (cscApiSecret || certPem || rest.enabled) {
+                const broker = channels?.broker;
+                if (!broker || broker.id === 'none') {
+                  throw new DomainError(
+                    'BROKER_NOT_CONFIGURED',
+                    503,
+                    'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                  );
+                }
+                const existingCscPayload =
+                  existingSys &&
+                  existingSys.mode === 'csc' &&
+                  existingSys.credentialKeyId &&
+                  existingSys.credentialEnvelopeBase64 &&
+                  !rest.clearCredential
+                    ? openOrgSealCredential(
+                        broker,
+                        orgId,
+                        existingSys.credentialKeyId,
+                        existingSys.credentialEnvelopeBase64,
+                      )
+                    : null;
+                // Never carry forward the old cscApiSecret across a URL change; certPem may be carried forward when rotating URL+secret.
+                const mergedSecret = cscApiSecret ?? (cscUrlChanged ? undefined : existingCscPayload?.cscApiSecret);
+                const mergedCertPem = certPem ? certPem.trim() : existingCscPayload?.certPem;
+
+                if (certPem && !mergedSecret) {
+                  throw new DomainError(
+                    'SIGN_SEAL_CSC_SECRET_REQUIRED',
+                    422,
+                    'Cần nhập mã bí mật API CSC Cloud HSM cùng với chuỗi chứng thư X.509 PEM',
+                  );
+                }
+                if (rest.enabled && (!mergedSecret || !mergedCertPem)) {
+                  throw new DomainError(
+                    'SIGN_SEAL_CSC_CONFIG_REQUIRED',
+                    422,
+                    'Cần có đầy đủ mã bí mật API và chuỗi chứng thư X.509 PEM cho CSC Cloud HSM trước khi bật',
+                  );
+                }
+                if (certPem) {
+                  const certMeta = parseAndValidateSealCertPem(certPem);
+                  certPatch = {
+                    certSubject: certMeta.subject,
+                    certIssuer: certMeta.issuer,
+                    certSerial: certMeta.serial,
+                    certValidFrom: certMeta.validFromIso,
+                    certValidUntil: certMeta.validUntilIso,
+                  };
+                }
+                if ((cscApiSecret || certPem) && mergedSecret) {
+                  const sealed = sealOrgSealCredential(
+                    broker,
+                    orgId,
+                    'csc',
+                    {
+                      mode: 'csc',
+                      cscApiSecret: mergedSecret,
+                      ...(mergedCertPem ? { certPem: mergedCertPem } : {}),
+                    },
+                    mergedSecret.slice(-4),
+                  );
+                  sealedPatch = {
+                    credentialKeyId: sealed.keyId,
+                    credentialEnvelopeBase64: sealed.envelopeBase64,
+                    credentialHint: sealed.hint,
+                    credentialSecretRotated: Boolean(cscApiSecret),
+                  };
+                }
+              }
+            }
+
+            return runtime.execute(
+              'sign.seal_config.upsert',
+              {
+                ...rest,
+                ...(safeCscUrl !== undefined ? { cscBaseUrl: safeCscUrl } : {}),
+                ...certPatch,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        disable: os.sign.sealConfig.disable.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tắt được chứng thư niêm phong PDF');
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute(
+              'sign.seal_config.disable',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        explain: os.sign.sealConfig.explain.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const view = await runtime.query<SignSealConfigView>(
+              'sign.seal_config.get',
+              {},
+              { actor, orgId },
+            );
+            const language = input.language ?? 'vi';
+            const deterministic = buildDeterministicSealExplanation(view, language);
+            return {
+              ai: 'off' as const,
+              source: 'deterministic' as const,
+              tainted: true as const,
+              proposedByAi: false,
+              summary: deterministic.summary,
+              adobeTrustStatus: deterministic.adobeTrustStatus,
+              renewalSteps: deterministic.renewalSteps,
+              language,
+            };
           }),
         ),
       },
