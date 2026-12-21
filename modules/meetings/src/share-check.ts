@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import {
   SHARE_CHECK_LINES_MAX,
   SHARE_CHECK_SKIPPED_MAX,
+  shareCheckBoundDecisions,
   shareCheckFlat,
   shareCheckLines,
   zMeetingRef,
@@ -27,6 +28,8 @@ import { dayText, vnDay } from './retention.ts';
 import { ROLES, lockMeeting, userOf } from './transcript.ts';
 
 const SHARE_CHECK_FEATURE = 'meetings.share_check';
+
+export { SHARE_CHECK_DECISIONS_LIMIT } from '@ludy/kernel-contract';
 
 /** Maximum published action_item rows fetched per share-check read (lines cap + skipped cap + 1 truncation sentinel). */
 export const SHARE_CHECK_ACTION_ITEMS_LIMIT = SHARE_CHECK_LINES_MAX + SHARE_CHECK_SKIPPED_MAX + 1;
@@ -63,7 +66,7 @@ export function assertShareCheckVyAllowed(reason: Awaited<ReturnType<typeof vyRe
 }
 
 /**
- * Pure aggregation over published summary, decisions, and bounded action-item rows.
+ * Pure aggregation over published summary, decisions (bounded by `shareCheckBoundDecisions`), and bounded action-item rows.
  * Counts only non-blank flagged titles via `shareCheckFlat` so control/zero-width/bidi-only titles do not
  * falsely inflate `skipped`, saturates `skipped` at `SHARE_CHECK_SKIPPED_MAX`, and propagates `more: true`
  * whenever either `shareCheckLines` truncates lines or the action-item query hits `SHARE_CHECK_ACTION_ITEMS_LIMIT`.
@@ -74,6 +77,8 @@ export function buildShareCheckPayload(
   rows: readonly ShareCheckActionItemRow[],
 ): Pick<ShareCheckFacts, 'lines' | 'skipped' | 'more'> {
   const truncated = rows.length >= SHARE_CHECK_ACTION_ITEMS_LIMIT;
+  // The decisions are cut the same way before the guard reads them (#11293): below the bound they are given as they are; from the bound on, the ones past it and the last one inside it are held back and counted.
+  const bounded = shareCheckBoundDecisions(decisions);
   // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
   let flagged = 0;
   const items: string[] = [];
@@ -84,11 +89,11 @@ export function buildShareCheckPayload(
       items.push(row.title);
     }
   }
-  const built = shareCheckLines({ summary, decisions, items });
+  const built = shareCheckLines({ summary, decisions: bounded.given, items });
   return {
     lines: built.lines,
-    skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX),
-    more: built.more || truncated,
+    skipped: Math.min(built.skipped + flagged + bounded.heldBack, SHARE_CHECK_SKIPPED_MAX),
+    more: built.more || truncated || bounded.cut,
   };
 }
 

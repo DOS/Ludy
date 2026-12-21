@@ -18,6 +18,9 @@ export const SHARE_CHECK_FLAGS_MAX = 8;
 // The most lines kept out that a count says; a larger number is shown as this (a count that is never allowed to make an answer fail to parse).
 export const SHARE_CHECK_SKIPPED_MAX = 1000;
 export const SHARE_CHECK_ESTIMATE = { inputTokens: 2_000, outputTokens: 120 } as const;
+// The most published decisions the check reads and guards: the lines cap, the skipped cap and one more as the sentinel that says the minutes held more (the bound of the action items, #11293). A meeting result holds at most 50
+// decisions already (the CHECK on `meeting_result.decisions`, RESULT_DECISIONS_MAX of the write contract), so this is defense in depth.
+export const SHARE_CHECK_DECISIONS_LIMIT = SHARE_CHECK_LINES_MAX + SHARE_CHECK_SKIPPED_MAX + 1;
 
 // The categories a line can be flagged with. The names are code's; the words the recorder reads are the labels of the screen (fixed text in the message catalogs), and the label names the line, never a judgment of a person.
 export const SHARE_CHECK_CATEGORIES = ['internal_price', 'people_hr', 'about_person', 'internal_plan', 'other'] as const;
@@ -120,6 +123,17 @@ export function shareCheckSentences(summary: string): string[] {
     .flatMap(rawSentencesOf)
     .map(shareCheckFlat)
     .filter((text) => text !== '');
+}
+
+/**
+ * The decisions the guard may read: all of them below SHARE_CHECK_DECISIONS_LIMIT, unchanged. From the bound on (the sentinel included) the minutes held more than the check reads, so the decisions past the bound are held
+ * back, and so is the last one inside it, which the guard cannot read together with its neighbour (a number or an address broken over two decisions); `heldBack` counts them, `cut` says it happened. Fails closed: nothing
+ * past the bound reaches the guard or the model. Linear: a slice. Pure.
+ */
+export function shareCheckBoundDecisions(decisions: readonly string[]): { given: readonly string[]; heldBack: number; cut: boolean } {
+  if (decisions.length < SHARE_CHECK_DECISIONS_LIMIT) return { given: decisions, heldBack: 0, cut: false };
+  const given = decisions.slice(0, SHARE_CHECK_DECISIONS_LIMIT - 2);
+  return { given, heldBack: decisions.length - given.length, cut: true };
 }
 
 /**
