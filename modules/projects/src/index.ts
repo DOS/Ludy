@@ -204,6 +204,38 @@ export {
   projectWorkOrderUpdate,
 };
 import {
+  computeAdvanceOpenRemaining,
+  convertAdvanceAmountToBookCurrency,
+  projectCashAdvanceCancel,
+  projectCashAdvanceCommands,
+  projectCashAdvanceCreate,
+  projectCashAdvanceGet,
+  projectCashAdvanceLinkFinanceAdvance,
+  projectCashAdvanceList,
+  projectCashAdvanceLiveFinanceStatus,
+  projectCashAdvanceProposeFinanceAdvance,
+  projectCashAdvanceProposeFinanceSettlement,
+  projectCashAdvanceQueries,
+  projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceSettleExpense,
+  projectCashAdvanceUpdate,
+} from './cash-advances.ts';
+export {
+  computeAdvanceOpenRemaining,
+  convertAdvanceAmountToBookCurrency,
+  projectCashAdvanceCancel,
+  projectCashAdvanceCreate,
+  projectCashAdvanceGet,
+  projectCashAdvanceLinkFinanceAdvance,
+  projectCashAdvanceList,
+  projectCashAdvanceLiveFinanceStatus,
+  projectCashAdvanceProposeFinanceAdvance,
+  projectCashAdvanceProposeFinanceSettlement,
+  projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceSettleExpense,
+  projectCashAdvanceUpdate,
+};
+import {
   projectWorkOrderAuditQueries,
   projectWorkOrderAuditSubmissionSource,
   projectWorkOrderDraftBriefSource,
@@ -1220,6 +1252,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectMessengerBridgeCommands,
   ...projectChangeOrderCommands,
   ...projectWorkOrderCommands,
+  ...projectCashAdvanceCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1305,4 +1338,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPortalCashCsatDraftQueries,
   ...projectWorkOrderQueries,
   ...projectWorkOrderAuditQueries,
+  ...projectCashAdvanceQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

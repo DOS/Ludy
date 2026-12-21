@@ -56,6 +56,28 @@ import {
   zProjectWorkOrderUpdateInput,
 } from './projects-work-orders.ts';
 import {
+  zProjectCashAdvanceCancelInput,
+  zProjectCashAdvanceCreateInput,
+  zProjectCashAdvanceGetInput,
+  zProjectCashAdvanceGetResult,
+  zProjectCashAdvanceLinkFinanceAdvanceInput,
+  zProjectCashAdvanceLinkFinanceAdvanceResult,
+  zProjectCashAdvanceListInput,
+  zProjectCashAdvanceListResult,
+  zProjectCashAdvanceLiveFinanceStatusInput,
+  zProjectCashAdvanceLiveFinanceStatusResult,
+  zProjectCashAdvanceMutateResult,
+  zProjectCashAdvanceProposeFinanceAdvanceInput,
+  zProjectCashAdvanceProposeFinanceAdvanceResult,
+  zProjectCashAdvanceProposeFinanceSettlementInput,
+  zProjectCashAdvanceProposeFinanceSettlementResult,
+  zProjectCashAdvanceRecordCashReturnInput,
+  zProjectCashAdvanceRecordCashReturnResult,
+  zProjectCashAdvanceSettleExpenseInput,
+  zProjectCashAdvanceSettleExpenseResult,
+  zProjectCashAdvanceUpdateInput,
+} from './projects-cash-advances.ts';
+import {
   zProjectEsignHandoffVyDraftInput,
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
@@ -2171,6 +2193,37 @@ export const projectsContract = {
     auditSubmission: oc
       .input(zProjectWorkOrderAuditSubmissionInput)
       .output(zProjectWorkOrderAuditSubmissionResult),
+  },
+  cashAdvances: {
+    list: oc.input(zProjectCashAdvanceListInput).output(zProjectCashAdvanceListResult),
+    get: oc.input(zProjectCashAdvanceGetInput).output(zProjectCashAdvanceGetResult),
+    liveFinanceStatus: oc
+      .input(zProjectCashAdvanceLiveFinanceStatusInput)
+      .output(zProjectCashAdvanceLiveFinanceStatusResult),
+    create: oc
+      .input(zProjectCashAdvanceCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    update: oc
+      .input(zProjectCashAdvanceUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    cancel: oc
+      .input(zProjectCashAdvanceCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceMutateResult),
+    settleExpense: oc
+      .input(zProjectCashAdvanceSettleExpenseInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceSettleExpenseResult),
+    recordCashReturn: oc
+      .input(zProjectCashAdvanceRecordCashReturnInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceRecordCashReturnResult),
+    proposeFinanceAdvance: oc
+      .input(zProjectCashAdvanceProposeFinanceAdvanceInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceProposeFinanceAdvanceResult),
+    linkFinanceAdvance: oc
+      .input(zProjectCashAdvanceLinkFinanceAdvanceInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceLinkFinanceAdvanceResult),
+    proposeFinanceSettlement: oc
+      .input(zProjectCashAdvanceProposeFinanceSettlementInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceProposeFinanceSettlementResult),
   },
 };
 

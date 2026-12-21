@@ -15603,6 +15603,31 @@ export function createRpcHandler(
           }),
         ),
       },
+      cashAdvances: {
+        list: os.projects.cashAdvances.list.handler(projectsQuery('projects.cash_advance.list')),
+        get: os.projects.cashAdvances.get.handler(projectsQuery('projects.cash_advance.get')),
+        liveFinanceStatus: os.projects.cashAdvances.liveFinanceStatus.handler(
+          projectsQuery('projects.cash_advance.live_finance_status'),
+        ),
+        create: os.projects.cashAdvances.create.handler(projectsCommand('projects.cash_advance.create')),
+        update: os.projects.cashAdvances.update.handler(projectsCommand('projects.cash_advance.update')),
+        cancel: os.projects.cashAdvances.cancel.handler(projectsCommand('projects.cash_advance.cancel')),
+        settleExpense: os.projects.cashAdvances.settleExpense.handler(
+          projectsCommand('projects.cash_advance.settle_expense'),
+        ),
+        recordCashReturn: os.projects.cashAdvances.recordCashReturn.handler(
+          projectsCommand('projects.cash_advance.record_cash_return'),
+        ),
+        proposeFinanceAdvance: os.projects.cashAdvances.proposeFinanceAdvance.handler(
+          projectsCommand('projects.cash_advance.propose_finance_advance'),
+        ),
+        linkFinanceAdvance: os.projects.cashAdvances.linkFinanceAdvance.handler(
+          projectsCommand('projects.cash_advance.link_finance_advance'),
+        ),
+        proposeFinanceSettlement: os.projects.cashAdvances.proposeFinanceSettlement.handler(
+          projectsCommand('projects.cash_advance.propose_finance_settlement'),
+        ),
+      },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
