@@ -135,9 +135,16 @@ function createTrackingIdbFactory(initial?: {
               finishSoon(() => {
                 if (storeName === 'recordings' && typeof keyOrRange === 'string') {
                   recMap.delete(keyOrRange);
-                } else if (storeName === 'chunks' && Array.isArray(keyOrRange) && keyOrRange.length === 2) {
+                } else if (storeName === 'chunks' && Array.isArray(keyOrRange)) {
                   chunkStoreMap.delete(`${keyOrRange[0]}:${keyOrRange[1]}`);
-                } else if (storeName === 'chunks' && typeof keyOrRange === 'object' && keyOrRange !== null && Array.isArray(keyOrRange.lower) && Array.isArray(keyOrRange.upper)) {
+                } else if (
+                  storeName === 'chunks' &&
+                  typeof keyOrRange === 'object' &&
+                  keyOrRange !== null &&
+                  !Array.isArray(keyOrRange) &&
+                  Array.isArray(keyOrRange.lower) &&
+                  Array.isArray(keyOrRange.upper)
+                ) {
                   const targetId = keyOrRange.lower[0];
                   const minSeq = keyOrRange.lower[1];
                   const maxSeq = keyOrRange.upper[1];
