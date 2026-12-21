@@ -389,6 +389,7 @@ export const mcpParties = defineQuery({
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
     const partyIds = found.rows.map((r) => r.id);
+    const crmOn = partyIds.length > 0 && ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
     const [count, consents, shareConsentRows, referralCounts, profileRows] = await Promise.all([
       sql<{ n: number }>`
         SELECT count(*)::int AS n FROM ludy_kernel.party p
@@ -401,7 +402,7 @@ export const mcpParties = defineQuery({
             WHERE cs.org_id = ${ctx.orgId}::uuid AND cs.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
         : Promise.resolve({ rows: [] as Array<{ party_id: string }> }),
       resolvePartyReferralCounts(ctx, partyIds),
-      partyIds.length > 0
+      crmOn
         ? sql<{
             party_id: string;
             tags: string[] | null;

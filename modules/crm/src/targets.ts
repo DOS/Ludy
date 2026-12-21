@@ -315,7 +315,12 @@ export function computeSalesTargetProgress(params: {
   };
 }
 
-async function resolveCanonicalPartyId(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<string> {
+async function resolveCanonicalPartyId(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  partyId: string,
+  options?: { lock?: boolean },
+): Promise<string> {
+  const lockClause = options?.lock === true ? sql`FOR NO KEY UPDATE OF p` : sql``;
   const res = await sql<{ id: string }>`
     SELECT p.id
     FROM ludy_kernel.party src
@@ -326,6 +331,7 @@ async function resolveCanonicalPartyId(ctx: Pick<QueryContext, 'trx' | 'orgId'>,
       AND p.duplicate_of IS NULL
       AND p.erased_at IS NULL
     LIMIT 1
+    ${lockClause}
   `.execute(ctx.trx);
   const row = res.rows[0];
   if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
@@ -369,7 +375,8 @@ export const partyProfileSet = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PartyProfile> => {
     const actorUserId = userOf(ctx.actor);
-    const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
+    // Lock the canonical party row with FOR NO KEY UPDATE so concurrent crm.party_profile.set and crm.contact.bulk_update serialize before creating/reading party_profile (#11198).
+    const partyId = await resolveCanonicalPartyId(ctx, input.partyId, { lock: true });
     const hasTier = input.targetTier !== undefined;
     const hasOwner = input.targetOwnerUserId !== undefined;
     const hasNotes = input.targetNotes !== undefined;
