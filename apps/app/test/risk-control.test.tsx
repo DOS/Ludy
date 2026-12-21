@@ -539,4 +539,93 @@ describe('RiskControlView (#8259)', () => {
     expect(htmlEn).toContain('Supplier missing tax ID');
     expect(htmlEn).toContain('Unlinked purchase document');
   });
+
+  it('renders keyboard-focusable horizontal scroll regions and sr-only captions on all 3 wide tables without redundant overflow wrappers (#11233)', async () => {
+    const populatedSummary: FinanceRiskControlSummary = {
+      legalEntityId: ENTITY_ID,
+      month: '2026-08',
+      staleDays: 7,
+      highValueThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+      status: 'critical',
+      severityCounts: { high: 2, medium: 1, low: 0 },
+      totalFindings: 3,
+      truncated: false,
+      purchaseInvoicesTruncated: false,
+      scannedPurchaseInvoices: 3,
+      totalPurchaseInvoices: 3,
+      staleProposalsTruncated: false,
+      scannedStaleProposals: 1,
+      totalStaleProposals: 1,
+      duplicateInvoices: [
+        {
+          partyId: '0190a000-0000-7000-8000-000000000301',
+          partyName: 'Công ty TNHH Hòa Bình',
+          normalizedInvoiceNumber: '0000123',
+          invoiceNumberDisplay: '0000123',
+          count: 2,
+          totalAmount: '12000000',
+          hasMissingExchangeRate: false,
+          documentIds: [
+            '0190a000-0000-7000-8000-000000000401',
+            '0190a000-0000-7000-8000-000000000402',
+          ],
+          latestInvoiceDate: '2026-08-20',
+          severity: 'high',
+        },
+      ],
+      highValueMissingTaxCode: [
+        {
+          documentId: '0190a000-0000-7000-8000-000000000403',
+          partyId: '0190a000-0000-7000-8000-000000000302',
+          partyName: 'Công ty Dịch vụ ABC',
+          invoiceNumber: 'INV-999',
+          invoiceDate: '2026-08-18',
+          total: '8000000',
+          foreignTotal: null,
+          currency: 'VND',
+          totalVnd: '8000000',
+          exchangeRate: null,
+          missingExchangeRate: false,
+          appliedThresholdVnd: '5000000',
+          thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+          severity: 'high',
+        },
+      ],
+      stalePendingProposals: [
+        {
+          proposalId: '0190a000-0000-7000-8000-000000000501',
+          command: 'finance.voucher.post',
+          title: 'Duyệt phiếu chi tháng 8',
+          createdAt: '2026-08-05T09:00:00Z',
+          ageDays: 10,
+          severity: 'medium',
+        },
+      ],
+    };
+
+    const html = await renderRiskControl(populatedSummary, 'vi');
+
+    const containers = [...html.matchAll(/<div[^>]*data-slot="table-container"[^>]*>/gi)].map((m) => m[0]);
+    expect(containers.length).toBeGreaterThanOrEqual(3);
+
+    const labelledByIds: string[] = [];
+    for (const tag of containers) {
+      expect(tag).toContain('tabindex="0"');
+      expect(tag).toContain('role="region"');
+      const labelledBy = /aria-labelledby="([^"]+)"/.exec(tag)?.[1];
+      expect(labelledBy).toBeTruthy();
+      if (labelledBy) {
+        labelledByIds.push(labelledBy);
+        expect(html).toContain(`id="${labelledBy}"`);
+      }
+    }
+    expect(new Set(labelledByIds).size).toBe(labelledByIds.length);
+
+    const captions = [...html.matchAll(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*"[^>]*>/gi)];
+    expect(captions.length).toBeGreaterThanOrEqual(3);
+
+    // No redundant outer <div class="overflow-x-auto"> wrapping data-slot="table-container"
+    expect(html).not.toMatch(/<div class="overflow-x-auto">\s*<div[^>]*data-slot="table-container"/);
+  });
 });
