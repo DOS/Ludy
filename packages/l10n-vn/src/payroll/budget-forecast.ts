@@ -122,6 +122,8 @@ export interface BudgetForecastCommittedOffer {
   startOn: string;
   /** Full post-probation monthly gross wage in VND. */
   monthlyGrossVnd: Money;
+  /** Optional exact probation monthly gross in VND (avoids rounding loss from probationWagePct). */
+  probationMonthlyGrossVnd?: Money | null;
   region?: Region;
   /** Probation length in whole months (0..12, defaults to 0). */
   probationMonths?: number;
@@ -609,7 +611,10 @@ export function projectPayrollCashOutflow(
     if (probationWagePct.greaterThan(PERCENT_SCALE)) {
       throw invalid(`committedOffers[${offer.id}].probationWagePct must not exceed 100`);
     }
-    const probationGross = fullGross.times(probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0);
+    const probationGross =
+      offer.probationMonthlyGrossVnd !== undefined && offer.probationMonthlyGrossVnd !== null
+        ? parseNonNegative(`committedOffers[${offer.id}].probationMonthlyGrossVnd`, offer.probationMonthlyGrossVnd).toDecimalPlaces(0)
+        : fullGross.times(probationWagePct).div(PERCENT_SCALE).toDecimalPlaces(0);
     const probationEnd = probationMonths > 0 ? computeProbationEnd(start, probationMonths) : null;
     return {
       id: offer.id,

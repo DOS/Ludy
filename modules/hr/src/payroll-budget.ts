@@ -1425,13 +1425,6 @@ const BUDGET_BRIEF_SCHEMA_KEYWORDS = new Set<string>([
   'reasons',
 ]);
 
-interface FinanceStatementsPeriodLike {
-  regime?: 'tt133' | 'tt99';
-  b02?: {
-    lines?: ReadonlyArray<{ code: string; amount: string }>;
-  };
-}
-
 function currentVietnamMonth(): string {
   return vietnamToday().slice(0, 7);
 }
@@ -1744,16 +1737,21 @@ async function loadReadOnlyFinanceBridge(
     };
   }
 
-  const [overviewRes, statementsRes] = await Promise.all([
+  const startMonthNum = Number(startMonth.slice(5, 7));
+  const needsFirstHalfOverview = startMonthNum > 6;
+  const [overviewRes, firstHalfOverviewRes] = await Promise.all([
     safeFinanceCrossQuery<FinanceOverview>(ctx, 'finance.overview', {
       range: 'this_month',
       asOf: monthEndDate(startMonth),
       legalEntityId,
     }),
-    safeFinanceCrossQuery<FinanceStatementsPeriodLike>(ctx, 'finance.statements.period', {
-      period: String(fiscalYear),
-      legalEntityId,
-    }),
+    needsFirstHalfOverview
+      ? safeFinanceCrossQuery<FinanceOverview>(ctx, 'finance.overview', {
+          range: 'this_month',
+          asOf: `${String(fiscalYear).padStart(4, '0')}-06-30`,
+          legalEntityId,
+        })
+      : Promise.resolve<{ ok: false; reason: 'off' }>({ ok: false, reason: 'off' }),
   ]);
 
   if (!overviewRes.ok) {
@@ -1767,30 +1765,26 @@ async function loadReadOnlyFinanceBridge(
 
   const overview = overviewRes.value;
   const monthlyRevenueByMonth = new Map<string, string>();
-  for (const m of overview.months) {
+  const allOverviewMonths = [
+    ...(firstHalfOverviewRes.ok ? firstHalfOverviewRes.value.months : []),
+    ...overview.months,
+  ];
+  for (const m of allOverviewMonths) {
     const rev = money(m.revenue);
     if (rev.greaterThan(ZERO)) {
       monthlyRevenueByMonth.set(m.month, dongStr(rev));
     }
   }
 
-  let ytdLedgerRevenueVnd: string | null = null;
-  if (statementsRes.ok && statementsRes.value.b02?.lines) {
-    // Match modules/finance/src/domain/overview.ts (B02_ROLES): net revenue + financial income + other income.
-    const revCodes =
-      statementsRes.value.regime === 'tt99'
-        ? new Set(['10', '21', '22', '31'])
-        : new Set(['10', '21', '31']);
-    let ytdSum = ZERO;
-    for (const line of statementsRes.value.b02.lines) {
-      if (revCodes.has(line.code)) {
-        ytdSum = ytdSum.plus(money(line.amount));
-      }
-    }
-    if (ytdSum.greaterThan(ZERO)) {
-      ytdLedgerRevenueVnd = dongStr(ytdSum);
+  // True YTD B02 revenue: sum monthly B02 revenue strictly from ${fiscalYear}-01 through startMonth.
+  const ytdStartYm = `${String(fiscalYear).padStart(4, '0')}-01`;
+  let ytdSum = ZERO;
+  for (const [ym, revStr] of monthlyRevenueByMonth) {
+    if (ym >= ytdStartYm && ym <= startMonth) {
+      ytdSum = ytdSum.plus(money(revStr));
     }
   }
+  const ytdLedgerRevenueVnd = ytdSum.greaterThan(ZERO) ? dongStr(ytdSum) : null;
 
   const cashBalanceVnd = overview.empty ? null : dongStr(money(overview.cash.amount));
 
@@ -2874,15 +2868,12 @@ async function computeBudgetForecastSnapshotInner(
       offer.probation_months !== null && offer.probation_months > 0
         ? Math.min(12, offer.probation_months)
         : 0;
-    let probationWagePct = '85';
-    if (probationMonths > 0 && offer.probation_wage !== null && fullGross.greaterThan(ZERO)) {
+    let probationMonthlyGrossVnd: string | null = null;
+    if (probationMonths > 0 && offer.probation_wage !== null) {
       const probGross = money(offer.probation_wage)
         .plus(money(offer.allowances_wage ?? '0'))
         .toDecimalPlaces(0);
-      const computedPct = probGross.times(PERCENT_SCALE).div(fullGross);
-      probationWagePct = computedPct.greaterThan(PERCENT_SCALE)
-        ? '100'
-        : computedPct.toDecimalPlaces(2).toFixed(2);
+      probationMonthlyGrossVnd = dongStr(probGross);
     }
     const region = normalizeRegion(offer.opening_region);
     const insured = offer.contract_type !== 'none';
@@ -2919,9 +2910,10 @@ async function computeBudgetForecastSnapshotInner(
         id: offer.id,
         startOn,
         monthlyGrossVnd: dongStr(fullGross),
+        probationMonthlyGrossVnd,
         region,
         probationMonths,
-        probationWagePct,
+        probationWagePct: '85',
         probationInsured: insured,
         insured,
       },
@@ -2931,10 +2923,12 @@ async function computeBudgetForecastSnapshotInner(
     });
   }
 
-  // Resolve unfilled planned hires per fiscal year in the horizon without dropping next-year plans
-  // and letting unpriced headcount lines consume filled staff (matched by role title first) before skipping them.
+  // Resolve unfilled planned hires per horizon month so scheduled leavers free seats after exit,
+  // future hires/offers fill seats from their start month, unpriced lines consume filled staff first,
+  // and fiscal-year transitions never double-count across scope changes.
   interface ScopedPlannedHire {
     forecast: BudgetForecastPlannedHire;
+    headcountLineId: string;
     fiscalYear: number;
     scopeType: HrBudgetScopeTypeValue;
     departmentId: string | null;
@@ -2954,40 +2948,39 @@ async function computeBudgetForecastSnapshotInner(
   }
 
   if (includePlannedHeadcount) {
-    const scopeKeysByFy = new Map<number, Set<string>>();
-    for (const hc of headcountLinesRaw) {
-      const sKey = `${hc.scope_type}:${hc.department_id ?? ''}:${hc.work_location_id ?? ''}`;
-      const set = scopeKeysByFy.get(hc.fiscal_year) ?? new Set<string>();
-      set.add(sKey);
-      scopeKeysByFy.set(hc.fiscal_year, set);
-    }
-
     const normRole = (title: string | null | undefined): string =>
       title ? title.trim().toLowerCase() : '';
 
-    for (const fy of touchedFiscalYears) {
-      const fyStartDate = `${String(fy).padStart(4, '0')}-01-01`;
-      const fyEndDate = `${String(fy).padStart(4, '0')}-12-31`;
-      const fyLines = headcountLinesRaw.filter((hc) => hc.fiscal_year === fy && hc.approved_headcount > 0);
-      if (fyLines.length === 0) continue;
+    for (const ym of horizonMonthKeys) {
+      const ymFy = Number(ym.slice(0, 4));
+      const ymStart = monthStartDate(ym);
+      const ymEnd = monthEndDate(ym);
+      const exactFyLines = headcountLinesRaw.filter(
+        (hc) => hc.fiscal_year === ymFy && hc.approved_headcount > 0,
+      );
+      const activeLinesForMonth =
+        exactFyLines.length > 0
+          ? exactFyLines
+          : ymFy > fiscalYear
+            ? headcountLinesRaw.filter(
+                (hc) => hc.fiscal_year === fiscalYear && hc.approved_headcount > 0,
+              )
+            : [];
+      if (activeLinesForMonth.length === 0) continue;
 
-      const nextFyScopeKeys = scopeKeysByFy.get(fy + 1) ?? new Set<string>();
-      const hasAnyNextFyPlan = nextFyScopeKeys.size > 0;
-
-      // Group lines by scopeKey preserving stable DB order.
       const linesByScope = new Map<string, RawHeadcountLineRow[]>();
-      for (const hc of fyLines) {
+      for (const hc of activeLinesForMonth) {
         const sKey = `${hc.scope_type}:${hc.department_id ?? ''}:${hc.work_location_id ?? ''}`;
         const list = linesByScope.get(sKey) ?? [];
         list.push(hc);
         linesByScope.set(sKey, list);
       }
 
-      for (const [sKey, sLines] of linesByScope) {
+      for (const sLines of linesByScope.values()) {
         const sample = sLines[0]!;
         const scopeEmps = scopedEmployees.filter((se) => {
-          if (se.forecast.endedOn && se.forecast.endedOn < fyStartDate) return false;
-          if (se.forecast.startOn && se.forecast.startOn > fyEndDate) return false;
+          if (se.forecast.endedOn && se.forecast.endedOn < ymStart) return false;
+          if (se.forecast.startOn && se.forecast.startOn > ymEnd) return false;
           if (sample.scope_type === 'department') return se.departmentId === sample.department_id;
           if (sample.scope_type === 'work_location') {
             return se.workLocationId === sample.work_location_id;
@@ -2998,7 +2991,7 @@ async function computeBudgetForecastSnapshotInner(
           sample.scope_type === 'work_location'
             ? []
             : scopedOffers.filter((so) => {
-                if (so.forecast.startOn > fyEndDate) return false;
+                if (so.forecast.startOn > ymEnd) return false;
                 if (sample.scope_type === 'department') {
                   return so.departmentId === sample.department_id;
                 }
@@ -3042,27 +3035,23 @@ async function computeBudgetForecastSnapshotInner(
           unfilledByLine.set(hc.id, openSlots - consumed);
         }
 
-        const plannedEndMonth =
-          hasAnyNextFyPlan || nextFyScopeKeys.has(sKey)
-            ? `${String(fy).padStart(4, '0')}-12`
-            : null;
-
         for (const hc of sLines) {
           if (hc.planned_monthly_gross_vnd === null) continue;
+          if (hc.planned_start_month !== null && ym < hc.planned_start_month) continue;
           const unfilled = unfilledByLine.get(hc.id) ?? 0;
           if (unfilled <= 0) continue;
-          const defaultStart = fy > fiscalYear ? `${String(fy).padStart(4, '0')}-01` : startMonth;
           scopedPlannedHires.push({
             forecast: {
-              id: hc.id,
+              id: `${hc.id}:${ym}`,
               headcount: unfilled,
-              plannedStartMonth: hc.planned_start_month ?? defaultStart,
-              plannedEndMonth,
+              plannedStartMonth: ym,
+              plannedEndMonth: ym,
               monthlyGrossVnd: dongStr(money(hc.planned_monthly_gross_vnd)),
               region: 'I',
               insured: true,
             },
-            fiscalYear: fy,
+            headcountLineId: hc.id,
+            fiscalYear: ymFy,
             scopeType: hc.scope_type,
             departmentId: hc.department_id,
             workLocationId: hc.work_location_id,
@@ -3073,7 +3062,7 @@ async function computeBudgetForecastSnapshotInner(
   }
 
   const orgPlannedHires = scopedPlannedHires.filter((h) =>
-    nonOverlappingOrgHcIds.has(h.forecast.id),
+    nonOverlappingOrgHcIds.has(h.headcountLineId),
   );
 
   // Resolve org monthly budget cap map across horizon months.
@@ -3317,7 +3306,17 @@ async function computeBudgetForecastSnapshotInner(
   ) {
     revenueSource = 'manual_target';
     monthlyRevenueVnd = startMonthOrgPlan.monthlyTargetRevenueVnd;
-    ytdRevenueVnd = startMonthOrgPlan.annualTargetRevenueVnd ?? startMonthOrgPlan.monthlyTargetRevenueVnd;
+    // True YTD manual target: sum monthly target revenue from January through startMonth.
+    const startMonthNum = Number(startMonth.slice(5, 7));
+    let manualYtd = ZERO;
+    for (let m = 1; m <= startMonthNum; m += 1) {
+      const ym = `${String(fiscalYear).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
+      const mTarget = resolveScopePlanForMonth(plansRaw, 'org', null, ym).monthlyTargetRevenueVnd;
+      if (mTarget !== null && money(mTarget).greaterThan(ZERO)) {
+        manualYtd = manualYtd.plus(money(mTarget));
+      }
+    }
+    ytdRevenueVnd = manualYtd.greaterThan(ZERO) ? dongStr(manualYtd) : startMonthOrgPlan.monthlyTargetRevenueVnd;
   }
 
   const ratioResult =
@@ -3329,7 +3328,7 @@ async function computeBudgetForecastSnapshotInner(
         })
       : null;
 
-  // Compute 3-month prior baseline Payroll % of Revenue (paired denominator only).
+  // Compute 3-month prior baseline Payroll % of Revenue (paired denominator, consistent cost basis with startMonth).
   let priorRevSum = ZERO;
   let priorPairRevSum = ZERO;
   let priorPayrollSum = ZERO;
@@ -3345,7 +3344,7 @@ async function computeBudgetForecastSnapshotInner(
       const pmRevDec = money(pmRev);
       priorRevSum = priorRevSum.plus(pmRevDec);
       priorRevMonthsCount += 1;
-      const pmRun = computeRunActualForMonth(pm, pmPlan.employerBurdenIncluded);
+      const pmRun = computeRunActualForMonth(pm, startMonthOrgPlan.employerBurdenIncluded);
       if (pmRun.totalVnd !== null && money(pmRun.totalVnd).greaterThan(ZERO)) {
         priorPairRevSum = priorPairRevSum.plus(pmRevDec);
         priorPayrollSum = priorPayrollSum.plus(money(pmRun.totalVnd));

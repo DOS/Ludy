@@ -1551,5 +1551,70 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(branchAdv.exceedsPayrollCap).toBe(true);
     expect(branchAdv.exceedsHeadcountPlan).toBe(true);
     expect(branchAdv.advisoryStatus).toBe('over_budget');
+
+    // 9. Prior 3-month Payroll % of Revenue baseline uses startMonth's employerBurdenIncluded basis (no false spike across mixed plans).
+    const flatOrg = await setupOrg('flat-basis', { withDeptsAndBranches: false });
+    const flatEmp = await flatOrg.exec<HrWritten>(flatOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: flatOrg.legalEntityId,
+      displayName: 'Nhan Su Flat Ratio',
+      employment: {
+        effectiveFrom: '2026-08-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    const flatEmpRowId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2 LIMIT 1`,
+        [flatOrg.orgId, flatEmp.employeeId],
+      )
+    ).rows[0]!.id;
+    // Prior month 2026-10 has gross-only plan (employerBurdenIncluded: false), while 2026-11 has burden-inclusive plan (true),
+    // with identical 100M manual target revenue and identical payroll (20M gross, 24.7M employer_cost).
+    await flatOrg.exec<HrBudgetPlanActionResult>(flatOrg.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: flatOrg.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-10',
+      scopeType: 'org',
+      payrollCapVnd: '30000000',
+      targetRevenueVnd: '100000000',
+      employerBurdenIncluded: false,
+    });
+    await flatOrg.exec<HrBudgetPlanActionResult>(flatOrg.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: flatOrg.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-11',
+      scopeType: 'org',
+      payrollCapVnd: '30000000',
+      targetRevenueVnd: '100000000',
+      employerBurdenIncluded: true,
+    });
+    const octRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval, created_by)
+       VALUES ($1, $2, $3, '2026-10', 'approved', 22, $4, now(), '{}'::jsonb, $4)`,
+      [flatOrg.orgId, octRunId, flatOrg.legalEntityId, flatOrg.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, legal_entity_id, run_id, employee_id, employment_id, kind, status, inputs, gross, employer_cost, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', '{}'::jsonb, 20000000, 24700000, $6)`,
+      [flatOrg.orgId, flatOrg.legalEntityId, octRunId, flatEmp.employeeId, flatEmpRowId, flatOrg.owner],
+    );
+    const flatForecast = await flatOrg.query<HrBudgetForecastResult>(
+      flatOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: flatOrg.legalEntityId,
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    expect(flatForecast.revenueBridge.payrollPctOfRevenue).toBe('24.70');
+    expect(flatForecast.revenueBridge.prior3MonthAvgPayrollPct).toBe('24.70');
+    expect(flatForecast.revenueBridge.ratioSpikePp).toBe('0.00');
   });
 });
