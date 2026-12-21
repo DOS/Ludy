@@ -7509,6 +7509,7 @@ export const personalDataErase = defineCommand({
       const portalNotifSubjectMatch = freeTextMatch(probe, sql.ref('pn.subject'));
       const portalNotifBodyMatch = freeTextMatch(probe, sql.ref('pn.body_text'));
       const portalNotifZnsParamsMatch = freeTextMatch(probe, sql`pn.zns_params_json::text`);
+      const portalNotifOldZnsParamsMatch = freeTextMatch(probe, sql`o.zns_params_json::text`);
       const { rows: portalNotifMentionRows } = await sql<{
         subject: boolean;
         body_text: boolean;
@@ -7548,7 +7549,7 @@ export const personalDataErase = defineCommand({
            )
          RETURNING (o.subject IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.subject'))}, false)) AS subject,
                    (o.body_text IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.body_text'))}, false)) AS body_text,
-                   (o.zns_params_json IS NOT NULL AND coalesce(${freeTextMatch(probe, sql`o.zns_params_json::text`)}, false)) AS zns_params_json`.execute(ctx.trx);
+                   (o.zns_params_json IS NOT NULL AND coalesce(${portalNotifOldZnsParamsMatch}, false)) AS zns_params_json`.execute(ctx.trx);
       add('ludy_projects.portal_notification.subject', portalNotifMentionRows.filter((r) => r.subject).length);
       add('ludy_projects.portal_notification.body_text', portalNotifMentionRows.filter((r) => r.body_text).length);
       add('ludy_projects.portal_notification.zns_params_json', portalNotifMentionRows.filter((r) => r.zns_params_json).length);

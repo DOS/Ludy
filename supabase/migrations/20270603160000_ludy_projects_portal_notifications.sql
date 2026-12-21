@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_zns_consent (
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   party_id uuid NOT NULL,
   phone_hash text NOT NULL CHECK (phone_hash ~ '^[0-9a-f]{64}$'),
-  phone_last3 text NOT NULL CHECK (phone_last3 ~ '^[0-9]{3}$' OR phone_last3 = '***'),
+  phone_last3 text NOT NULL CHECK (phone_last3 ~ '^([0-9]{3}|\*{3})$'),
   consent_version text NOT NULL CHECK (pg_catalog.char_length(consent_version) BETWEEN 1 AND 64),
   confirmed_by uuid NOT NULL,
   confirmed_at timestamptz NOT NULL DEFAULT pg_catalog.now(),

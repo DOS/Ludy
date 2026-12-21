@@ -45,6 +45,7 @@ import {
   type BlobStore,
   type UserActor,
 } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { AVAILABLE_MODULES } from '../src/config.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
@@ -211,10 +212,10 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     });
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS })
-      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: [...kernelCmds, ...financeCommands], queries: kernelQrys })
       .register({ commands: projectsCommands, queries: projectsQueries });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
-      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: [...kernelCmds, ...financeCommands], queries: kernelQrys })
       .register({ commands: projectsCommands, queries: projectsQueries });
 
     owner = await createPerson('owner');
@@ -485,6 +486,26 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     expect(mailRow.rows[0]?.template_key).toBe(PORTAL_NOTIFICATION_MAIL_TEMPLATE);
     expect(mailRow.rows[0]?.source).toBe(PORTAL_NOTIFICATION_MAIL_SOURCE);
     expect(mailRow.rows[0]?.payload).toMatchObject({ tainted: true, targetKind: 'deliverable_approval' });
+
+    // Effective status filter must match joined mail_message status before pagination.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.mail_message SET status = 'sent' WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        emailRes.notification.mailMessageId,
+      ]),
+    );
+    const sentList = await rt.execute<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, status: 'sent', channel: 'email' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(sentList.items.some((n) => n.id === emailRes.notification.id && n.status === 'sent')).toBe(true);
+    const queuedList = await rt.execute<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, status: 'queued', channel: 'email' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(queuedList.items.some((n) => n.id === emailRes.notification.id)).toBe(false);
 
     // Manual Zalo share works at $0 with zero mail rows and zero ZNS outbox events.
     const manualRes = await rt.execute<PortalNotificationSendResult>(
@@ -765,9 +786,9 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
         `INSERT INTO ludy_crm.party_zns_consent (
            org_id, id, party_id, phone_hash, consent_version, consent_source, confirmed_by, confirmed_at
          ) VALUES (
-           $1, $2, $3,
-           ludy_kernel.mail_address_hash('zns:' || $1::text || ':84987654321'),
-           '2026-12-crm-v1', 'manual', $4, now()
+           $1::uuid, $2::uuid, $3::uuid,
+           ludy_kernel.mail_address_hash('zns:' || ($1::uuid)::text || ':84987654321'),
+           '2026-12-crm-v1', 'manual', $4::uuid, now()
          )`,
         [orgId, randomUUID(), crmConsentPartyId, owner.id],
       ),
@@ -1075,7 +1096,8 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     await admin((c) =>
       c.query(
         `UPDATE ludy_projects.portal_notification
-         SET created_at = now() - interval '45 minutes'
+         SET created_at = now() - interval '45 minutes',
+             approved_at = now() - interval '45 minutes'
          WHERE org_id = $1 AND id = $2`,
         [orgId, znsUnclaimedStale.notification.id],
       ),
@@ -1492,12 +1514,12 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     }
 
     // PDPL find discovers matches across portal_notification without failing on JSONB zns_params_json.
-    const foundPdpl = await rt.execute<{ matches: Array<{ table: string; column: string; id: string }> }>(
+    const foundPdpl = await rt.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
       'kernel.personal_data.find',
       { value: pdplEmail },
       { actor: asUser(owner), orgId },
     );
-    expect(foundPdpl.matches.some((m) => m.table === 'ludy_projects.portal_notification')).toBe(true);
+    expect(foundPdpl.matches.some((m) => m.column.startsWith('ludy_projects.portal_notification.'))).toBe(true);
 
     // PDPL erasure on pdplEmail redacts notification subject, body_text, and recipient_masked.
     await rt.execute(

@@ -675,7 +675,7 @@ async function taskNeedsClientTitle(trx: Trx, orgId: string, sourceRef: unknown)
     .selectFrom('ludy_projects.roadmap_signal')
     .select('id')
     .where('org_id', '=', orgId)
-    .where('item_id', '=', id)
+    .where('roadmap_item_id', '=', id)
     .where('source_type', '=', 'meetings.meeting')
     .limit(1)
     .executeTakeFirst();
@@ -1745,6 +1745,13 @@ const portalNotificationList = defineQuery({
     const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
     const limit = Math.min(input.limit ?? 30, PORTAL_NOTIFICATION_LIST_LIMIT_MAX);
 
+    const effectiveStatusSql = sql<string>`CASE
+      WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status IN ('sent', 'delivered') THEN 'sent'
+      WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status = 'suppressed' THEN 'suppressed'
+      WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status IN ('failed', 'bounced', 'complained') THEN 'failed'
+      ELSE pn.status
+    END`;
+
     let q = ctx.trx
       .selectFrom('ludy_projects.portal_notification as pn')
       .leftJoin('ludy_kernel.mail_message as mm', (join) =>
@@ -1760,7 +1767,7 @@ const portalNotificationList = defineQuery({
         'pn.reminder_key',
         'pn.channel',
         'pn.status',
-        'mm.status as mail_status',
+        effectiveStatusSql.as('effective_status'),
         'pn.source',
         'pn.recipient_masked',
         'pn.subject',
@@ -1784,7 +1791,7 @@ const portalNotificationList = defineQuery({
       .where('pn.org_id', '=', ctx.orgId)
       .where('pn.project_id', '=', project.id);
 
-    if (input.status) q = q.where('pn.status', '=', input.status);
+    if (input.status) q = q.where(effectiveStatusSql, '=', input.status);
     if (input.channel) q = q.where('pn.channel', '=', input.channel);
     if (input.targetKind) q = q.where('pn.target_kind', '=', input.targetKind);
     if (input.cursor) q = q.where('pn.id', '<', input.cursor);
@@ -1828,17 +1835,7 @@ const portalNotificationList = defineQuery({
     }
 
     return {
-      items: pageRows.map((row) => {
-        let effectiveStatus = row.status;
-        if (row.channel === 'email' && row.status === 'queued' && row.mail_status) {
-          if (row.mail_status === 'sent' || row.mail_status === 'delivered') effectiveStatus = 'sent';
-          else if (row.mail_status === 'suppressed') effectiveStatus = 'suppressed';
-          else if (row.mail_status === 'failed' || row.mail_status === 'bounced' || row.mail_status === 'complained') {
-            effectiveStatus = 'failed';
-          }
-        }
-        return mapNotificationRow({ ...row, status: effectiveStatus }, isManager);
-      }),
+      items: pageRows.map((row) => mapNotificationRow({ ...row, status: row.effective_status }, isManager)),
       nextCursor,
       isManager,
       monthlyZnsSummary,
@@ -2205,7 +2202,7 @@ const portalNotificationScanDue = defineCommand({
                   SELECT 1
                   FROM ludy_projects.roadmap_signal rs
                   WHERE rs.org_id = pt.org_id
-                    AND rs.item_id = (t.source_ref->>'id')::uuid
+                    AND rs.roadmap_item_id = (t.source_ref->>'id')::uuid
                     AND rs.source_type = 'meetings.meeting'
                 )
               )

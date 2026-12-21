@@ -51,10 +51,15 @@ const ZNS_ACTOR = { type: 'system' as const, component: 'projects.portal.zns' };
 const SWEEP_PAGE_SIZE = 200;
 const SWEEP_MAX_PAGES = 20;
 
+// Resume cursor across bounded overdue sweeps so fleets with >4,000 eligible orgs
+// continue past the page cap on the next scheduled tick instead of starving tail orgs.
+let overdueSweepResumeAfter: string | null = null;
+
 export async function sweepProjectsPortalNotificationOverdue(deps: {
   runtime: Runtime;
   workerDb: Db;
   now?: Date | undefined;
+  after?: string | null | undefined;
 }): Promise<{ orgs: number; scanned: number; created: number; notified: number; failures: number }> {
   const nowIso = (deps.now ?? new Date()).toISOString();
   let orgs = 0;
@@ -62,14 +67,19 @@ export async function sweepProjectsPortalNotificationOverdue(deps: {
   let created = 0;
   let notified = 0;
   let failures = 0;
-  let after: string | null = null;
+  const usingResumeCursor = deps.after === undefined;
+  let after: string | null = usingResumeCursor ? overdueSweepResumeAfter : deps.after;
+  let reachedEnd = false;
 
   for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {
     const { rows } = await sql<{ org_id: string }>`
       SELECT org_id::text AS org_id
       FROM ludy_projects.portal_reminder_due_orgs(${after}::uuid, ${SWEEP_PAGE_SIZE})
     `.execute(deps.workerDb);
-    if (rows.length === 0) break;
+    if (rows.length === 0) {
+      reachedEnd = true;
+      break;
+    }
 
     orgs += rows.length;
     for (const row of rows) {
@@ -89,8 +99,15 @@ export async function sweepProjectsPortalNotificationOverdue(deps: {
       }
     }
 
-    if (rows.length < SWEEP_PAGE_SIZE) break;
     after = rows[rows.length - 1]!.org_id;
+    if (rows.length < SWEEP_PAGE_SIZE) {
+      reachedEnd = true;
+      break;
+    }
+  }
+
+  if (usingResumeCursor) {
+    overdueSweepResumeAfter = reachedEnd ? null : after;
   }
 
   return { orgs, scanned, created, notified, failures };
