@@ -113,7 +113,8 @@ describe('deal-csv-export (#11030)', () => {
           expectedClose: null,
           ownerUserId: null,
           lostReason: '@IMPORTXML("http://bad")',
-          closedAt: '2026-12-10T04:00:00.000Z',
+          // 18:00Z is 01:00 the next day in Asia/Ho_Chi_Minh (UTC+7).
+          closedAt: '2026-12-09T18:00:00.000Z',
         }),
       ],
       STAGES,

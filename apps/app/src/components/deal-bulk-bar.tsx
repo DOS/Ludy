@@ -77,15 +77,7 @@ export function DealBulkBar({
   const startedOrgRef = useRef(orgSlug ?? '');
   const activeActionRef = useRef<BulkActionKind | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const nextOrg = orgSlug ?? '';
-    if (currentOrgRef.current !== nextOrg) {
-      currentOrgRef.current = nextOrg;
-      setModalAction(null);
-      setNotice(null);
-    }
-  }, [orgSlug]);
+  const shouldFocusNoticeRef = useRef(false);
 
   const bulkMutation = useMutation(
     orpc.crm.deals.bulkUpdate.mutationOptions({
@@ -98,6 +90,7 @@ export function DealBulkBar({
         refreshDeals();
         const updated = result.updatedIds.length;
         const skipped = result.skippedIds.length;
+        shouldFocusNoticeRef.current = true;
         if (updated === 0 && skipped > 0) {
           setNotice(t('bulk.resultAllSkipped', { skipped }));
         } else if (skipped > 0) {
@@ -108,10 +101,28 @@ export function DealBulkBar({
         if (completedAction) {
           onBulkSuccess?.(result, completedAction);
         }
-        noticeRef.current?.focus();
       },
     }),
   );
+
+  const { reset: resetBulkMutation } = bulkMutation;
+  useEffect(() => {
+    const nextOrg = orgSlug ?? '';
+    if (currentOrgRef.current !== nextOrg) {
+      currentOrgRef.current = nextOrg;
+      shouldFocusNoticeRef.current = false;
+      resetBulkMutation();
+      setModalAction(null);
+      setNotice(null);
+    }
+  }, [orgSlug, resetBulkMutation]);
+
+  useEffect(() => {
+    if (shouldFocusNoticeRef.current && notice !== null && modalAction === null) {
+      shouldFocusNoticeRef.current = false;
+      noticeRef.current?.focus();
+    }
+  }, [notice, modalAction]);
 
   const openModal = (action: BulkActionKind) => {
     bulkMutation.reset();

@@ -380,7 +380,26 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
       workerRt.execute(
         'crm.deal.bulk_update',
         { action: 'set_close_date', dealIds: [dealA.id], expectedClose: '2027-02-01' },
-        { actor: { type: 'system', job: 'test' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system', component: 'test.system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // MCP user actor with live agent_grant gets 403 (human browser session required).
+    const grantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test Client', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgA.orgId, grantId, orgA.owner, `client-${grantId}`, `oauth-${grantId}`],
+    );
+    await expect(
+      exec(
+        orgA,
+        'crm.deal.bulk_update',
+        { action: 'set_close_date', dealIds: [dealA.id], expectedClose: '2027-02-01' },
+        {
+          ...asUser(orgA.owner),
+          mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Test Client', scopes: ['ludy.read'], kind: 'company' },
+        },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 

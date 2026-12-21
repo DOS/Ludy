@@ -602,7 +602,7 @@ export function DealsPage() {
               }}
             />
           ) : deals.isPending || stages.isPending ? (
-            <TableSkeleton columns={7} />
+            <TableSkeleton columns={head.length} />
           ) : (deals.error || stages.error) && rows.length === 0 ? (
             <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
           ) : rows.length === 0 ? (

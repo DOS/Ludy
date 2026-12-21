@@ -2,7 +2,7 @@
 // Component & DealsPage List View tests for Wave 3 S4 multi-select bulk actions (#11030):
 // bounded select-all (DEAL_BULK_MAX = 50), viewer CSV-only guard, human confirmation modal
 // (Move Stage + Lost reason, Reassign Owner, Set/Clear Close Date), skipped feedback,
-// reset on filter/view/org change, EN/VI i18n parity, and zero coworker chat buttons.
+// reset on view/org change, EN/VI i18n parity, and zero coworker chat buttons.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,6 +75,36 @@ vi.mock('../src/components/view-tabs.tsx', () => ({
   ViewTabs: () => <div data-testid="stub-view-tabs" />,
 }));
 
+vi.mock('../src/components/deal-board.tsx', () => ({
+  DealBoard: () => <div data-testid="stub-deal-board" />,
+  DealsEmpty: () => <div data-testid="stub-deals-empty" />,
+}));
+
+vi.mock('../src/components/deal-create-dialog.tsx', () => ({
+  CreateDealDialog: () => null,
+}));
+
+vi.mock('../src/components/pipeline-stages-dialog.tsx', () => ({
+  PipelineStagesDialog: () => null,
+}));
+
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createElement: h, isValidElement } = await import('react');
+  const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
+    isValidElement(renderProp)
+      ? cloneElement(renderProp as ReactElement<Record<string, unknown>>, props, children)
+      : h('button', { type: 'button', ...props }, children);
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    DropdownMenuTrigger: ({ render: r, children }: { render?: unknown; children?: ReactNode }) => renderAs(r, {}, children),
+    DropdownMenuContent: ({ children }: { children?: ReactNode }) => h('div', { role: 'menu' }, children),
+    DropdownMenuItem: ({ onClick, children }: { onClick?: () => void; children?: ReactNode }) => h('button', { type: 'button', onClick }, children),
+    DropdownMenuSeparator: () => h('hr'),
+    DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    DropdownMenuRadioItem: ({ children }: { children?: ReactNode }) => h('button', { type: 'button' }, children),
+  };
+});
+
 vi.mock('@ludy/ui/components/checkbox', async () => {
   const { createElement: h } = await import('react');
   return {
@@ -129,8 +159,17 @@ vi.mock('@ludy/ui/components/tabs', async () => {
   const { createContext, createElement: h, useContext } = await import('react');
   const TabsCtx = createContext<{ value: string; onValueChange?: ((v: string) => void) | undefined }>({ value: '' });
   return {
-    Tabs: ({ value, onValueChange, children, ...rest }: { value: string; onValueChange?: ((v: string) => void) | undefined; children?: ReactNode; [k: string]: unknown }) =>
-      h(TabsCtx.Provider, { value: { value, onValueChange } }, h('div', rest, children)),
+    Tabs: ({
+      value,
+      onValueChange,
+      children,
+      ...rest
+    }: {
+      value: string;
+      onValueChange?: ((v: string) => void) | undefined;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => h(TabsCtx.Provider, { value: { value, onValueChange } }, h('div', rest, children)),
     TabsList: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', { role: 'tablist', ...rest }, children),
     TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode; [k: string]: unknown }) => {
       const ctx = useContext(TabsCtx);
@@ -139,6 +178,7 @@ vi.mock('@ludy/ui/components/tabs', async () => {
         {
           type: 'button',
           role: 'tab',
+          'data-tab-value': value,
           'aria-selected': ctx.value === value,
           onClick: () => ctx.onValueChange?.(value),
           ...rest,
@@ -231,6 +271,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// Install scoped DOM before loading react-dom/client so React 19 binds handlers cleanly on FakeDomNode.
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -240,6 +281,8 @@ await bootstrapDom.teardownScopedDom();
 
 const { DealBulkBar } = await import('../src/components/deal-bulk-bar.tsx');
 const { DealsPage } = await import('../src/routes/deals.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 const DEFAULT_STAGES: PipelineStage[] = [
   { id: STAGE_OPEN, name: 'Mới', kind: 'open', position: 1, winProbability: 10 },
@@ -278,59 +321,41 @@ function makeDeal(index: number, overrides: Partial<Deal> = {}): Deal {
   };
 }
 
-function collectNodes(root: FakeDomNode, predicate: (n: FakeDomNode) => boolean): FakeDomNode[] {
-  const out: FakeDomNode[] = [];
-  const walk = (node: FakeDomNode) => {
-    if (predicate(node)) out.push(node);
-    for (const child of node.childNodes) {
-      if (child instanceof FakeDomNode) walk(child);
-    }
-  };
-  walk(root);
-  return out;
+function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
+  return root.querySelector(`[data-testid="${testId}"]`);
 }
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | undefined {
-  return collectNodes(root, (n) => n.attributes['data-testid'] === testId)[0];
-}
-
-function textOf(node: FakeDomNode): string {
-  return node.textContent;
+function findAllByTestId(root: FakeDomNode, testId: string): FakeDomNode[] {
+  return root.querySelectorAll(`[data-testid="${testId}"]`);
 }
 
 function clickNode(node: FakeDomNode): void {
-  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
-  const props = propsKey ? (node as unknown as Record<string, Record<string, unknown>>)[propsKey] : undefined;
-  const onClick = props?.onClick as ((e: { preventDefault: () => void; stopPropagation: () => void }) => void) | undefined;
-  if (onClick) {
-    onClick({ preventDefault: () => undefined, stopPropagation: () => undefined });
-  }
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
-function changeValue(node: FakeDomNode, value: string): void {
-  node.value = value;
-  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
-  const props = propsKey ? (node as unknown as Record<string, Record<string, unknown>>)[propsKey] : undefined;
-  const onChange = props?.onChange as ((e: { target: { value: string }; currentTarget: { value: string } }) => void) | undefined;
-  if (onChange) {
-    onChange({ target: { value }, currentTarget: { value } });
-  }
+function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
-function submitForm(root: FakeDomNode): void {
-  const form = collectNodes(root, (n) => n.tagName === 'FORM')[0];
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  for (const opt of node.querySelectorAll('option')) {
+    opt.selected = opt.value === nextValue;
+  }
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function submitForm(container: FakeDomNode): void {
+  const form = container.querySelector('form');
   if (!form) throw new Error('Form not found');
-  const propsKey = Object.keys(form).find((k) => k.startsWith('__reactProps$'));
-  const props = propsKey ? (form as unknown as Record<string, Record<string, unknown>>)[propsKey] : undefined;
-  const onSubmit = props?.onSubmit as ((e: { preventDefault: () => void }) => void) | undefined;
-  if (onSubmit) {
-    onSubmit({ preventDefault: () => undefined });
-  }
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
 }
 
-async function flush() {
+async function flush(): Promise<void> {
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 15));
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
   });
 }
 
@@ -340,6 +365,8 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
   beforeEach(() => {
     setActiveLocale('vi');
     harness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     state.slug = 'acme';
     state.role = 'owner';
     state.stages = DEFAULT_STAGES;
@@ -374,6 +401,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -387,7 +415,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     await flush();
 
     const selectAll = findByTestId(container, 'deals-select-all-checkbox');
-    expect(selectAll).toBeDefined();
+    expect(selectAll).not.toBeNull();
 
     await act(async () => {
       clickNode(selectAll!);
@@ -395,32 +423,39 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     await flush();
 
     const bar = findByTestId(container, 'deal-bulk-bar');
-    expect(bar).toBeDefined();
-    expect(textOf(findByTestId(container, 'deal-bulk-selected-count')!)).toContain(String(DEAL_BULK_MAX));
-    expect(findByTestId(container, 'deal-bulk-cap-indicator')).toBeDefined();
+    expect(bar).not.toBeNull();
+    expect(findByTestId(container, 'deal-bulk-selected-count')!.textContent).toContain(String(DEAL_BULK_MAX));
+    expect(findByTestId(container, 'deal-bulk-cap-indicator')).not.toBeNull();
 
     // 51st row checkbox is disabled once cap is reached.
-    const rowBoxes = collectNodes(container, (n) => n.attributes['data-testid'] === 'deal-row-checkbox');
+    const rowBoxes = findAllByTestId(container, 'deal-row-checkbox');
     expect(rowBoxes).toHaveLength(55);
-    expect(rowBoxes[0]!.attributes['aria-checked']).toBe('true');
-    expect(rowBoxes[50]!.attributes['aria-checked']).toBe('false');
+    expect(rowBoxes[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(rowBoxes[50]!.getAttribute('aria-checked')).toBe('false');
     expect(Boolean(rowBoxes[50]!.disabled)).toBe(true);
 
     // Zero coworker chat buttons ("Hỏi Dy").
-    expect(textOf(container)).not.toContain('Hỏi Dy');
+    expect(container.textContent).not.toContain('Hỏi Dy');
 
-    // Switching view to board resets selection cleanly.
-    const boardTab = collectNodes(container, (n) => n.attributes.role === 'tab' && textOf(n).includes('Bảng'))[0];
-    expect(boardTab).toBeDefined();
+    // Switching view to board and back to list proves selection was cleared.
+    const boardTab = container.querySelector('[role="tab"][data-tab-value="board"]');
+    expect(boardTab).not.toBeNull();
     await act(async () => {
       clickNode(boardTab!);
     });
     await flush();
-    expect(findByTestId(container, 'deal-bulk-bar')).toBeUndefined();
+    expect(findByTestId(container, 'stub-deal-board')).not.toBeNull();
+    expect(findByTestId(container, 'deal-bulk-bar')).toBeNull();
 
+    const listTab = container.querySelector('[role="tab"][data-tab-value="list"]');
+    expect(listTab).not.toBeNull();
     await act(async () => {
-      root.unmount();
+      clickNode(listTab!);
     });
+    await flush();
+    expect(findByTestId(container, 'deal-bulk-bar')).toBeNull();
+    const rowBoxesAfter = findAllByTestId(container, 'deal-row-checkbox');
+    expect(rowBoxesAfter[0]!.getAttribute('aria-checked')).toBe('false');
   });
 
   it('allows viewer to select rows and export formula-safe CSV while hiding write bulk buttons', async () => {
@@ -429,6 +464,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -441,20 +477,20 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     });
     await flush();
 
-    const rowBoxes = collectNodes(container, (n) => n.attributes['data-testid'] === 'deal-row-checkbox');
+    const rowBoxes = findAllByTestId(container, 'deal-row-checkbox');
     expect(rowBoxes).toHaveLength(2);
     await act(async () => {
       clickNode(rowBoxes[0]!);
     });
     await flush();
 
-    expect(findByTestId(container, 'deal-bulk-bar')).toBeDefined();
-    expect(findByTestId(container, 'deal-bulk-move-stage-btn')).toBeUndefined();
-    expect(findByTestId(container, 'deal-bulk-reassign-owner-btn')).toBeUndefined();
-    expect(findByTestId(container, 'deal-bulk-set-close-date-btn')).toBeUndefined();
+    expect(findByTestId(container, 'deal-bulk-bar')).not.toBeNull();
+    expect(findByTestId(container, 'deal-bulk-move-stage-btn')).toBeNull();
+    expect(findByTestId(container, 'deal-bulk-reassign-owner-btn')).toBeNull();
+    expect(findByTestId(container, 'deal-bulk-set-close-date-btn')).toBeNull();
 
     const exportBtn = findByTestId(container, 'deal-bulk-export-csv-btn');
-    expect(exportBtn).toBeDefined();
+    expect(exportBtn).not.toBeNull();
     await act(async () => {
       clickNode(exportBtn!);
     });
@@ -463,13 +499,9 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     expect(state.downloadedCsv).toHaveLength(1);
     expect(state.downloadedCsv[0]!.content.startsWith('\uFEFF')).toBe(true);
     expect(state.downloadedCsv[0]!.content).toContain("'=EVIL()");
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
-  it('requires human confirmation modal for Move Stage (with Lost reason), Reassign Owner, and Set Close Date, and shows skipped feedback', async () => {
+  it('requires human confirmation modal for Move Stage (with Lost reason), Reassign Owner, and Set/Clear Close Date, and shows skipped feedback', async () => {
     const selected = [makeDeal(1), makeDeal(2)];
     state.bulkResponse = { updatedIds: [selected[0]!.id], skippedIds: [selected[1]!.id] };
     const onClear = vi.fn();
@@ -477,8 +509,9 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
-    const renderBar = (dealsArg: Deal[]) =>
+    const renderBar = (dealsArg: Deal[], orgSlug = 'acme') =>
       root.render(
         <QueryClientProvider client={state.client}>
           <I18nProvider>
@@ -491,7 +524,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
                 { userId: USER_OWNER, displayName: 'Nguyễn Chủ', email: 'owner@example.com' },
                 { userId: USER_MEMBER, displayName: 'Trần Sales', email: 'sales@example.com' },
               ]}
-              orgSlug="acme"
+              orgSlug={orgSlug}
               onClearSelection={onClear}
             />
           </I18nProvider>
@@ -509,25 +542,24 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     });
     await flush();
 
-    expect(findByTestId(container, 'deal-bulk-confirm-dialog')).toBeDefined();
-    expect(findByTestId(container, 'deal-bulk-lost-reason-input')).toBeUndefined();
+    expect(findByTestId(container, 'deal-bulk-confirm-dialog')).not.toBeNull();
+    expect(findByTestId(container, 'deal-bulk-lost-reason-input')).toBeNull();
 
     await act(async () => {
-      changeValue(findByTestId(container, 'deal-bulk-stage-select')!, STAGE_LOST);
+      setSelectValue(findByTestId(container, 'deal-bulk-stage-select')!, STAGE_LOST);
     });
     await flush();
 
     const reasonInput = findByTestId(container, 'deal-bulk-lost-reason-input');
-    expect(reasonInput).toBeDefined();
-    expect(textOf(findByTestId(container, 'deal-bulk-confirm-summary')!)).toContain('2');
-    expect(textOf(findByTestId(container, 'deal-bulk-confirm-summary')!)).toContain('Thua');
+    expect(reasonInput).not.toBeNull();
+    expect(findByTestId(container, 'deal-bulk-confirm-summary')!.textContent).toContain('2');
+    expect(findByTestId(container, 'deal-bulk-confirm-summary')!.textContent).toContain('Thua');
 
     await act(async () => {
-      changeValue(reasonInput!, 'Giá cao');
+      typeInput(reasonInput!, 'Giá cao');
     });
     await flush();
 
-    // Submit confirmation modal.
     await act(async () => {
       submitForm(container);
     });
@@ -544,8 +576,8 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
 
     // Notice shows skipped feedback (1 updated, 1 skipped).
     const notice = findByTestId(container, 'deal-bulk-notice');
-    expect(notice).toBeDefined();
-    expect(textOf(notice!)).toContain('1');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain('1');
 
     // Test Reassign Owner modal.
     await act(async () => {
@@ -553,7 +585,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     });
     await flush();
     await act(async () => {
-      changeValue(findByTestId(container, 'deal-bulk-owner-select')!, USER_MEMBER);
+      setSelectValue(findByTestId(container, 'deal-bulk-owner-select')!, USER_MEMBER);
     });
     await flush();
     await act(async () => {
@@ -566,7 +598,26 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
       ownerUserId: USER_MEMBER,
     });
 
-    // Test Set Close Date (clear option).
+    // Test Set Close Date with concrete date (dd/mm/yyyy -> ISO yyyy-mm-dd).
+    await act(async () => {
+      clickNode(findByTestId(container, 'deal-bulk-set-close-date-btn')!);
+    });
+    await flush();
+    await act(async () => {
+      typeInput(findByTestId(container, 'deal-bulk-close-date-input')!, '31/01/2027');
+    });
+    await flush();
+    await act(async () => {
+      submitForm(container);
+    });
+    await flush();
+    expect(state.bulkCalls[2]).toEqual({
+      action: 'set_close_date',
+      dealIds: [selected[0]!.id, selected[1]!.id],
+      expectedClose: '2027-01-31',
+    });
+
+    // Test Set Close Date with clear option.
     await act(async () => {
       clickNode(findByTestId(container, 'deal-bulk-set-close-date-btn')!);
     });
@@ -579,14 +630,18 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
       submitForm(container);
     });
     await flush();
-    expect(state.bulkCalls[2]).toEqual({
+    expect(state.bulkCalls[3]).toEqual({
       action: 'set_close_date',
       dealIds: [selected[0]!.id, selected[1]!.id],
       expectedClose: null,
     });
 
+    // Org switch clears notice cleanly.
+    expect(findByTestId(container, 'deal-bulk-notice')).not.toBeNull();
     await act(async () => {
-      root.unmount();
+      renderBar([], 'other-org');
     });
+    await flush();
+    expect(findByTestId(container, 'deal-bulk-notice')).toBeNull();
   });
 });

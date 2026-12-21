@@ -73,7 +73,7 @@ async function lockDealsInOrder(ctx: CommandContext, sortedIds: readonly string[
       'version',
     ])
     .where('org_id', '=', ctx.orgId)
-    .where('id', 'in', [...sortedIds])
+    .where(sql<boolean>`id = ANY(${[...sortedIds]}::uuid[])`)
     .orderBy('id', 'asc')
     .forUpdate()
     .execute();
@@ -275,15 +275,16 @@ export const dealBulkUpdate = defineCommand({
     }
 
     if (input.action === 'reassign_owner') {
-      await assertOwner(ctx, input.ownerUserId);
+      const targetOwnerId = input.ownerUserId?.toLowerCase() ?? null;
+      await assertOwner(ctx, targetOwnerId);
       const lockedDeals = await lockDealsInOrder(ctx, uniqueIds);
-      const changedIds = lockedDeals.filter((d) => d.owner_user_id !== input.ownerUserId).map((d) => d.id);
+      const changedIds = lockedDeals.filter((d) => d.owner_user_id !== targetOwnerId).map((d) => d.id);
 
       if (changedIds.length > 0) {
         await ctx.trx
           .updateTable('ludy_crm.deal')
           .set({
-            owner_user_id: input.ownerUserId,
+            owner_user_id: targetOwnerId,
             version: sql<number>`version + 1`,
             updated_by: userId,
             updated_at: ctx.now,
@@ -305,7 +306,7 @@ export const dealBulkUpdate = defineCommand({
         dealIds: updatedIds,
         skippedIds,
         count: updatedIds.length,
-        ownerUserId: input.ownerUserId,
+        ownerUserId: targetOwnerId,
       });
       return { updatedIds, skippedIds };
     }

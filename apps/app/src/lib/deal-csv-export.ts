@@ -3,7 +3,7 @@
 // Prepends UTF-8 BOM so Vietnamese diacritics render cleanly in Excel, formats VND amounts as exact
 // decimal strings via decimal.js (never JS floats), and prefixes leading formula triggers (=, +, -, @, \t, \r)
 // with a single quote before RFC 4180 quoting.
-import type { Deal, DealStageKind, PipelineStage } from '@ludy/kernel-contract';
+import { vietnamDate, vietnamToday, type Deal, type DealStageKind, type PipelineStage } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 
 export const DEAL_CSV_UTF8_BOM = '\uFEFF';
@@ -91,8 +91,8 @@ export function buildDealsCsv(
       deal.expectedClose ?? '',
       ownerLabel,
       deal.lostReason ?? '',
-      deal.closedAt ? deal.closedAt.slice(0, 10) : '',
-      deal.createdAt.slice(0, 10),
+      deal.closedAt ? vietnamDate(deal.closedAt) : '',
+      vietnamDate(deal.createdAt),
     ];
     lines.push(rowCells.map(escapeCsvCell).join(','));
   }
@@ -110,7 +110,7 @@ export function dealsCsvFilename(orgSlug?: string, dateStr?: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  const datePart = dateStr ?? new Date().toISOString().slice(0, 10);
+  const datePart = dateStr ?? vietnamToday();
   return `${cleanSlug ? `${cleanSlug}-` : ''}deals-${datePart}.csv`;
 }
 
