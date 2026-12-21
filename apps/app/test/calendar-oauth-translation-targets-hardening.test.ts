@@ -14,12 +14,13 @@ import {
 } from '../src/lib/calendar-oauth.ts';
 import { hasChoice, langTag, pickedTarget } from '../src/lib/translation-targets.ts';
 
+const MICROSOFT_HOST = 'login.microsoftonline.com';
 const VALID_CLIENT_ID = '00000000-0000-4000-8000-000000000001';
 const VALID_REDIRECT_URI = 'https://ludy.example/calendar/oauth/microsoft_calendar/callback';
 const VALID_AUTHORIZE_URL =
-  `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}&scope=openid&state=st1`;
+  `https://${MICROSOFT_HOST}/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}&scope=openid&state=st1`;
 const VALID_ADMIN_LINK =
-  `https://login.microsoftonline.com/organizations/adminconsent?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`;
+  `https://${MICROSOFT_HOST}/organizations/adminconsent?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`;
 
 describe('calendar-oauth hardening (#11224)', () => {
   describe('adminConsentLink', () => {
@@ -67,17 +68,17 @@ describe('calendar-oauth hardening (#11224)', () => {
       ).toBeNull();
       expect(
         adminConsentLink(
-          `https://user@login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
+          `https://user@${MICROSOFT_HOST}/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
         ),
       ).toBeNull();
       expect(
         adminConsentLink(
-          `https://user:pass@login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
+          `https://user:pass@${MICROSOFT_HOST}/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
         ),
       ).toBeNull();
       expect(
         adminConsentLink(
-          `https://:pass@login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
+          `https://:pass@${MICROSOFT_HOST}/common/oauth2/v2.0/authorize?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
         ),
       ).toBeNull();
     });
@@ -199,7 +200,7 @@ describe('calendar-oauth hardening (#11224)', () => {
         'http://login.microsoftonline.com/organizations/adminconsent?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb',
         'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb',
         'https://login.microsoftonline.com:8443/organizations/adminconsent?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb',
-        'https://user@login.microsoftonline.com/organizations/adminconsent?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb',
+        `https://user@${MICROSOFT_HOST}/organizations/adminconsent?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb`,
         'https://login.microsoftonline.com/organizations/adminconsent?client_id=1&redirect_uri=javascript%3Aalert(1)',
         'https://login.microsoftonline.com/organizations/adminconsent?client_id=&redirect_uri=https%3A%2F%2Fludy.example%2Fcb',
         'https://login.microsoftonline.com/organizations/adminconsent?client_id=1&redirect_uri=https%3A%2F%2Fludy.example%2Fcb&extra=1',
@@ -232,7 +233,7 @@ describe('calendar-oauth hardening (#11224)', () => {
 
       store.set(
         'ludy.oauth.admin-link.bad-userinfo',
-        `https://attacker@login.microsoftonline.com/organizations/adminconsent?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
+        `https://attacker@${MICROSOFT_HOST}/organizations/adminconsent?client_id=${VALID_CLIENT_ID}&redirect_uri=${encodeURIComponent(VALID_REDIRECT_URI)}`,
       );
       expect(takeAdminLink('bad-userinfo')).toBeNull();
 
