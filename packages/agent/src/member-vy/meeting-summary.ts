@@ -21,7 +21,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { nameGuard } from '../added-names.ts';
 import { citedLinesAt, citedScopeLines, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
-import { quotesGrounded } from './quoted-phrases.ts';
+import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
@@ -665,6 +665,10 @@ export function checkEnhanced(
   // the names of the people of the meeting and the organization's own words, not claims). One scope per second, built once: the notes' figures and words are read once.
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
+  const glossaryText = glossary.join('\n');
+  const squashedNotes = notes.map(squashSpaces);
+  const notesHaveMoneyScaleWords = notes.some((n) => hasUngroundedMoneyOrScaleWords(n));
+  const linkLikeAnywhere = linkGuardFor('');
   const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
   const scopes = new Map<number, CitedScope>();
   // (#11291) The scope also holds the same speaker's contiguous neighbour of a cited line when it is no instruction (a turn the transcriber split is cited at its start): the place of each segment is read once.
@@ -677,15 +681,27 @@ export function checkEnhanced(
     const scopeLines = citedScopeLines(segments, second, segmentIndex);
     const citedTexts = scopeLines.map((s) => s.text);
     const citedText = citedTexts.join('\n');
+    let squashedCited: string[] | undefined;
+    let scopeLinkGuard: ((text: string) => boolean) | undefined;
     const scope: CitedScope = {
       numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
       numberWords: new Set([...numberWordsIn(citedText), ...noteNumberWords]),
       dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
       swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
-      quotesHeld: (text: string): boolean => quotesGrounded(text, [...citedTexts, ...notes]),
-      linkInvented: linkGuardFor([...citedTexts, ...notes, ...glossary].join('\n')),
-      hasMoneyScaleWords: hasUngroundedMoneyOrScaleWords([citedText, noteText].join('\n')),
+      quotesHeld: (text: string): boolean => {
+        // The cited lines are squashed once per scope, and only when an added line quotes something; the notes are squashed once for all scopes.
+        squashedCited ??= citedTexts.map(squashSpaces);
+        return quotesGroundedIn(text, [...squashedCited, ...squashedNotes]);
+      },
+      linkInvented: (text: string): boolean => {
+        // A word that looks like a link against nothing held looks like one against less: the scope's guard is built (the cited lines, the notes and the glossary read once) only for a line that has such a word.
+        if (!linkLikeAnywhere(text)) return false;
+        scopeLinkGuard ??= linkGuardFor([citedText, noteText, glossaryText].join('\n'));
+        return scopeLinkGuard(text);
+      },
+      // Each text is scanned on its own: a scale word at the end of one line and a money word at the start of the next are not one phrase (the scan reads across white space, a newline included).
+      hasMoneyScaleWords: notesHaveMoneyScaleWords || citedTexts.some((t) => hasUngroundedMoneyOrScaleWords(t)),
       lines: scopeLines,
     };
     scopes.set(second, scope);
@@ -699,7 +715,7 @@ export function checkEnhanced(
       dayWordsIn(text).some((d) => !scope.dayWords.has(d)) ||
       scope.swapped(text) ||
       scope.names(text) ||
-      // (#9406) The same per-line reading for what is quoted, a link-like word and a scale or money word, as drops only: the checks of the whole transcript below stay.
+      // (#9406) What is quoted, a link-like word and a scale or money word are also read per line, as drops only (enhanced notes had no quotation check before; the link and money checks of the whole transcript below stay).
       !scope.quotesHeld(text) ||
       scope.linkInvented(text) ||
       (!scope.hasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text))

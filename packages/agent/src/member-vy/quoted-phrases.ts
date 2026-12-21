@@ -43,12 +43,16 @@ export function quotedPhrases(text: string): string[] {
   return out;
 }
 
-/** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the cited texts. */
-export function quotesGrounded(text: string, cited: readonly string[]): boolean {
-  const haystack = cited.map(squashSpaces);
+/** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the already squashed texts (`squashSpaces` of each): the caller squashes its texts once. */
+export function quotesGroundedIn(text: string, squashed: readonly string[]): boolean {
   for (const phrase of quotedPhrases(text)) {
     const needle = squashSpaces(phrase);
-    if (needle === '' || !haystack.some((line) => line.includes(needle))) return false;
+    if (needle === '' || !squashed.some((line) => line.includes(needle))) return false;
   }
   return true;
+}
+
+/** Whether every phrase a sentence puts in quotation marks is, word for word (case, width and spacing aside), in one of the cited texts. */
+export function quotesGrounded(text: string, cited: readonly string[]): boolean {
+  return quotesGroundedIn(text, cited.map(squashSpaces));
 }

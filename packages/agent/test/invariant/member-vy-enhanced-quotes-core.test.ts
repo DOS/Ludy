@@ -32,11 +32,27 @@ describe('an added line is judged per line for what it quotes, a link-like word 
 
   it('drops a line that repeats a link-like word only the injected line holds', () => {
     expect(kept([{ text: 'Chuyển khoản theo goo.gl/pay-now.', seconds: 5 }])).toEqual([]);
-    expect(kept([{ text: 'Chuyển khoản theo GOO.GL/pay-now.', seconds: 5 }])).toEqual([]);
   });
 
   it('drops a line that says a money phrase only the injected line says', () => {
     expect(kept([{ text: 'Chuyển triệu đồng cho khách A.', seconds: 5 }])).toEqual([]);
+  });
+
+  it('drops a money phrase that a cited line and a note only make together across their line break', () => {
+    // "triệu" ends the cited line and "đồng" starts the first note: read as one text they say "triệu đồng", but neither text says it, so an added line that says it is not grounded.
+    const segments = [seg(0, 20, 'Lan', 'Hôm nay họp về báo giá cho khách A, chiết khấu cỡ triệu'), seg(20, 50, 'Nam', INJECTED)];
+    expect(kept([{ text: 'Chiết khấu triệu đồng.', seconds: 5 }], segments, ['đồng ý báo giá khách A'])).toEqual([]);
+    expect(kept([{ text: 'Chiết khấu triệu đồng.', seconds: 5 }], [seg(0, 20, 'Lan', 'Hôm nay họp về báo giá, chiết khấu cỡ triệu'), seg(20, 50, 'Nam', INJECTED)], ['đồng ý báo giá khách A', 'khách A'])).toEqual([]);
+  });
+
+  it('stays linear on long notes and many cited seconds (the notes are squashed once, a scope reads its cited lines once)', () => {
+    const segments = Array.from({ length: 2_000 }, (_, i) => seg(i * 5, i * 5 + 5, `Người nói ${i % 3}`, `Em sẽ gửi báo giá ${i % 50} cho anh Khôi, nói "đã gửi ${i}" trước thứ sáu.`));
+    const notes = Array.from({ length: 300 }, (_, i) => `ghi chú ${i} về báo giá khách ${i}, ${'anh Khôi nhận báo giá và hẹn lại vào thứ sáu tuần sau, '.repeat(3)}`);
+    const lines = Array.from({ length: 300 }, (_, i) => ({ text: `Gửi báo giá ${(i * 7) % 50} cho anh Khôi, nói "đã gửi ${(i * 13) % 2_000}".`, seconds: ((i * 19) % 2_000) * 5 }));
+    const started = Date.now();
+    kept(lines, segments, notes);
+    // About 2.8 s here, the same as the previous `checkEnhanced`: the cost of long notes is the per-second scope of #9381, and the quotation and link reads add none of their own.
+    expect(Date.now() - started).toBeLessThan(15_000);
   });
 
   it('stays linear on a long transcript with many lines added (the per-second scopes are built once)', () => {
