@@ -113,6 +113,8 @@ suite('crm.quote.suggest_source on PostgreSQL (#2698)', () => {
     expect(got).toEqual({
       dealTitle: 'Đơn bánh Tết',
       dealAmount: '3600000',
+      currency: 'VND',
+      localizationPack: 'vn',
       partyName: 'Công ty Hoa Mai',
       wordsAllowed: true,
       messages: ['Chị cần 10 hộp bánh A nhé'],

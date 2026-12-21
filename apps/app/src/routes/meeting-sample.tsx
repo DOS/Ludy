@@ -3,41 +3,151 @@
 // fictional names only, zero AI calls, disabled Create task / Send follow-up buttons, and 1-click permanent removal.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { getSampleMeetingData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 
-function formatSeconds(totalSeconds: number): string {
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
+const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const EN_LOCALE_RE = /^en(?:-|$)/i;
+
+export function parseSafeSampleOrgSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (!SAFE_ORG_SLUG_RE.test(raw)) return null;
+  return raw;
+}
+
+export function resolveSampleLocale(rawLocale: string | null | undefined): 'en' | 'vi' {
+  return typeof rawLocale === 'string' && EN_LOCALE_RE.test(rawLocale.trim()) ? 'en' : 'vi';
+}
+
+export function formatSeconds(totalSeconds: number): string {
+  const safe = typeof totalSeconds === 'number' && Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function sampleStatusQueryKey(orgSlug: string) {
+  return [...orpc.meetings.sample.status.key(), { orgSlug }] as const;
+}
+
+interface DismissVars {
+  slug: string;
+  epoch: number;
 }
 
 export function MeetingSamplePage() {
   const t = useTranslations('meetings');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const tCommon = useTranslations('common');
+  const locale = resolveSampleLocale(useLocale());
   const navigate = useNavigate();
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const { slug: rawSlug } = useParams({ strict: false }) as { slug?: string };
+  const activeSlug = parseSafeSampleOrgSlug(rawSlug);
   const sample = getSampleMeetingData(locale);
+  const disabledActionsHintId = useId();
 
-  const statusQuery = useQuery(orpc.meetings.sample.status.queryOptions({ input: {} }));
+  const mountedRef = useRef(true);
+  const activeSlugRef = useRef<string | null>(activeSlug);
+  activeSlugRef.current = activeSlug;
+  const prevSlugRef = useRef<string | null>(activeSlug);
+  const dismissEpochRef = useRef(0);
+  const dismissingRef = useRef(false);
+  const [isDismissing, setIsDismissing] = useState(false);
+
+  const statusQuery = useQuery({
+    queryKey: activeSlug ? sampleStatusQueryKey(activeSlug) : (['meetings', 'sample', 'status', 'invalid-org'] as const),
+    queryFn: () => {
+      if (!activeSlug) throw new Error('invalid org slug');
+      return clientForOrg(activeSlug).meetings.sample.status({});
+    },
+    enabled: activeSlug !== null,
+  });
 
   const dismissMutation = useMutation({
-    mutationFn: () => orpc.meetings.sample.dismiss.call({}),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.sample.status.key() });
+    mutationFn: (vars: DismissVars) => clientForOrg(vars.slug).meetings.sample.dismiss({}),
+    onSuccess: async (_data, vars) => {
+      const stillCurrent = () =>
+        mountedRef.current && activeSlugRef.current === vars.slug && dismissEpochRef.current === vars.epoch;
+      queryClient.setQueryData(sampleStatusQueryKey(vars.slug), { dismissed: true });
+      await queryClient.invalidateQueries({
+        queryKey: sampleStatusQueryKey(vars.slug),
+        refetchType: 'none',
+      });
+      if (!stillCurrent()) return;
+      await queryClient.invalidateQueries({
+        queryKey: orpc.meetings.sample.status.queryOptions({ input: {} }).queryKey,
+        exact: true,
+      });
+      if (!stillCurrent()) return;
       toast(t('sample.removedToast'), 'success');
-      void navigate({ to: '/$slug/meetings', params: { slug } });
+      void navigate({ to: '/$slug/meetings', params: { slug: vars.slug } });
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (!mountedRef.current || activeSlugRef.current !== vars.slug || dismissEpochRef.current !== vars.epoch) return;
       toast(errorMessage(err), 'error');
     },
+    onSettled: (_data, _err, vars) => {
+      if (activeSlugRef.current === vars.slug && dismissEpochRef.current === vars.epoch) {
+        dismissingRef.current = false;
+        if (mountedRef.current) {
+          setIsDismissing(false);
+        }
+      }
+    },
   });
+
+  const resetDismissRef = useRef(dismissMutation.reset);
+  resetDismissRef.current = dismissMutation.reset;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      dismissEpochRef.current += 1;
+      dismissingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSlugRef.current === activeSlug) return;
+    prevSlugRef.current = activeSlug;
+    dismissEpochRef.current += 1;
+    dismissingRef.current = false;
+    setIsDismissing(false);
+    resetDismissRef.current();
+  }, [activeSlug]);
+
+  const handleDismiss = () => {
+    const targetSlug = activeSlugRef.current;
+    if (!targetSlug || dismissingRef.current) return;
+    dismissingRef.current = true;
+    setIsDismissing(true);
+    dismissMutation.mutate({ slug: targetSlug, epoch: dismissEpochRef.current });
+  };
+
+  if (activeSlug === null) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title={sample.title} subtitle={sample.heldAtLabel} />
+        <ErrorText>{tCommon('notFound')}</ErrorText>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/"
+            className={buttonVariants({ variant: 'ghost', className: 'max-md:min-h-11' })}
+            data-testid="sample-meeting-invalid-org-back"
+          >
+            {t('sample.backToList')}
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (statusQuery.isPending && !statusQuery.error) {
     return (
@@ -53,6 +163,28 @@ export function MeetingSamplePage() {
       <div className="space-y-4">
         <PageHeader title={sample.title} subtitle={sample.heldAtLabel} />
         <ErrorText>{errorMessage(statusQuery.error)}</ErrorText>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              if (!statusQuery.isFetching) void statusQuery.refetch();
+            }}
+            disabled={statusQuery.isFetching}
+            className="max-md:min-h-11"
+            data-testid="sample-meeting-retry"
+          >
+            {tCommon('retry')}
+          </Button>
+          <Link
+            to="/$slug/meetings"
+            params={{ slug: activeSlug }}
+            className={buttonVariants({ variant: 'ghost', className: 'max-md:min-h-11' })}
+            data-testid="sample-meeting-error-back"
+          >
+            {t('sample.backToList')}
+          </Link>
+        </div>
       </div>
     );
   }
@@ -65,7 +197,7 @@ export function MeetingSamplePage() {
           title={t('sample.removedTitle')}
           hint={t('sample.removedHint')}
           action={
-            <Link to="/$slug/meetings" params={{ slug }} className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}>
+            <Link to="/$slug/meetings" params={{ slug: activeSlug }} className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}>
               {t('sample.backToList')}
             </Link>
           }
@@ -73,6 +205,8 @@ export function MeetingSamplePage() {
       </div>
     );
   }
+
+  const removeBusy = isDismissing || dismissMutation.isPending;
 
   return (
     <div className="space-y-4">
@@ -87,16 +221,16 @@ export function MeetingSamplePage() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => dismissMutation.mutate()}
-              disabled={dismissMutation.isPending}
+              onClick={handleDismiss}
+              disabled={removeBusy}
               className="max-md:min-h-11"
               data-testid="sample-meeting-remove"
             >
-              {dismissMutation.isPending ? t('sample.removing') : t('sample.remove')}
+              {removeBusy ? t('sample.removing') : t('sample.remove')}
             </Button>
             <Link
               to="/$slug/meetings"
-              params={{ slug }}
+              params={{ slug: activeSlug }}
               className={buttonVariants({ variant: 'ghost', className: 'max-md:min-h-11' })}
             >
               {t('sample.backToList')}
@@ -128,8 +262,8 @@ export function MeetingSamplePage() {
         </CardHeader>
         <CardContent>
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-foreground">
-            {sample.decisions.map((d) => (
-              <li key={d}>{d}</li>
+            {sample.decisions.map((d, index) => (
+              <li key={`${sample.id}-${locale}-decision-${index}-${d}`}>{d}</li>
             ))}
           </ul>
         </CardContent>
@@ -138,7 +272,7 @@ export function MeetingSamplePage() {
       <Card>
         <CardHeader>
           <CardTitle role="heading" aria-level={2}>{t('sample.actionsHeading')}</CardTitle>
-          <CardDescription id="sample-disabled-actions-hint">{t('sample.disabledActionsHint')}</CardDescription>
+          <CardDescription id={disabledActionsHintId}>{t('sample.disabledActionsHint')}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <ul className="space-y-2.5">
@@ -158,7 +292,7 @@ export function MeetingSamplePage() {
               type="button"
               variant="secondary"
               disabled
-              aria-describedby="sample-disabled-actions-hint"
+              aria-describedby={disabledActionsHintId}
               className="max-md:min-h-11"
               data-testid="sample-action-create-task"
             >
@@ -168,7 +302,7 @@ export function MeetingSamplePage() {
               type="button"
               variant="secondary"
               disabled
-              aria-describedby="sample-disabled-actions-hint"
+              aria-describedby={disabledActionsHintId}
               className="max-md:min-h-11"
               data-testid="sample-action-send-followup"
             >

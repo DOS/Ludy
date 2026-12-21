@@ -869,6 +869,7 @@ export const signManifest = defineModule({
           'max_uses',
           'uses_count',
           'expires_at',
+          'intake_schema_json',
           'revoked_at',
           'revoked_by',
           'last_rotated_at',

@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  CURRENCY_MINOR_UNITS,
   EINVOICE_DRAFT_MAX_LINES,
   ORDER_SOURCE_KIND,
   zEInvoiceDraftFromOrder,
@@ -56,6 +57,7 @@ function decimal(value: string): ReturnType<typeof money> {
 // What the code recomputes from the lines of the payload must equal what the payload says: every item line's amount and VAT, a text line's none, and the totals as the sum of the
 // lines. A payload read from the CRM and carried by the browser can be forged, but only by someone who can already write any draft by hand; this keeps a stale or damaged one out.
 export function verifyHandoff(handoff: SalesOrderHandoff): void {
+  const minorUnits = CURRENCY_MINOR_UNITS[handoff.currency] ?? 0;
   const seen = new Set<number>();
   for (const line of handoff.lines) {
     if (seen.has(line.lineNo)) throw mismatch();
@@ -67,7 +69,7 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
     if (line.quantity === null || line.unitPrice === null || line.vatRate === null) throw mismatch();
     let computed: ReturnType<typeof computeLineTotals>;
     try {
-      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent, minorUnits });
     } catch {
       throw mismatch();
     }
@@ -94,6 +96,9 @@ export const einvoiceDraftFromOrder = defineCommand({
   handler: async (ctx, input): Promise<EInvoiceDraft> => {
     const { handoff } = input;
     verifyHandoff(handoff);
+    if (handoff.currency !== 'VND') {
+      throw new DomainError('EINVOICE_CURRENCY_UNSUPPORTED', 422, 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ đơn hàng bằng VND');
+    }
     const entity = await resolveLegalEntity(ctx, handoff.legalEntityId);
 
     // The order's lines that are on a draft already (a draft that was deleted took its lines with it, so they are open again).

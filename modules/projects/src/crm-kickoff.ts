@@ -6,6 +6,7 @@
 import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
+  PROJECT_BUDGET_CURRENCIES,
   PROJECT_MILESTONE_DESCRIPTION_MAX,
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_MILESTONES_ACTIVE_MAX,
@@ -318,7 +319,16 @@ export const projectCreateFromCrmQuote = defineCommand({
 
     const crmSalesOrderId = await resolveCrmSalesOrderId(ctx, quote, input.salesOrderId);
     const budgetAmount = resolveQuoteBudgetAmount(quote);
-    const budgetCurrency: ProjectBudgetCurrency = 'VND';
+    const rawQuoteCurrency = (quote.currency ?? 'VND').trim().toUpperCase();
+    if (!(PROJECT_BUDGET_CURRENCIES as readonly string[]).includes(rawQuoteCurrency)) {
+      throw new DomainError(
+        'PROJECT_BUDGET_CURRENCY_UNSUPPORTED',
+        422,
+        `Dự án hiện chỉ hỗ trợ ngân sách bằng ${PROJECT_BUDGET_CURRENCIES.join(', ')}`,
+        { currency: rawQuoteCurrency },
+      );
+    }
+    const budgetCurrency = rawQuoteCurrency as ProjectBudgetCurrency;
     const billingMode: ProjectBillingMode = input.billingMode ?? 'fixed_fee';
 
     // Pre-check caller-visible duplicate before creating any kernel tasks to fail fast cleanly.

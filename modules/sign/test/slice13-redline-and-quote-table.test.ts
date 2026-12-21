@@ -168,6 +168,21 @@ describe('Slice 13a: deterministic decimal.js quote table engine (#6721)', () =>
     expect(res.summaryVariables.items_grand_total).toBe('0.30');
   });
 
+  it('uses CURRENCY_MINOR_UNITS scale for zero-decimal currencies like JPY (#11194)', () => {
+    const res = computeSignQuoteTable({
+      currency: 'JPY',
+      rows: [{ description: 'Advisory', quantity: '2', unitPrice: '1500', vatRate: '10' }],
+    });
+    expect(res.totals).toEqual({
+      subtotal: '3000',
+      vatAmount: '300',
+      grandTotal: '3300',
+      rowCount: 1,
+      currency: 'JPY',
+    });
+    expect(res.summaryVariables.items_grand_total).toBe('3,300');
+  });
+
   it('neutralizes {{ and }} braces (including invisible chars) and enforces row cap and bounds', () => {
     const res = computeSignQuoteTable({
       rows: [
