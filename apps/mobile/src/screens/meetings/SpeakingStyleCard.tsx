@@ -22,6 +22,7 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadMeetingSpeakingStyle, type MeetingActionFailureReason } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { safeMeetingErrorKey } from './model.ts';
 import {
   attachSpeakerTalkShares,
@@ -60,21 +61,8 @@ type QueryReasonError = Error & {
 
 const SORT_OPTIONS: readonly SpeakingStyleSort[] = ['talkTime', 'wpm', 'fillers', 'stretch'];
 
-const LONE_SURROGATE_RE =
-  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const STRIP_DISPLAY_CHARS_RE =
-  /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180e\u2800\u3164\uffa0\u{e0000}-\u{e007f}]/gu;
-
 export function sanitizeSpeakingDisplayText(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/\u0085/g, ' ')
-    .replace(/\s+/gu, ' ')
-    .replace(STRIP_DISPLAY_CHARS_RE, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return sanitizeHermesDisplayLine(raw);
 }
 
 export function clampSpeakingUnitShare(value: unknown): number {

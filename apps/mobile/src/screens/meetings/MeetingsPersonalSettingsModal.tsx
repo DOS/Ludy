@@ -33,6 +33,7 @@ import {
   setWeeklyNotice,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   buildCalendarSettingsWebPath,
   canToggleCalendarReadEvents,
@@ -95,13 +96,6 @@ interface WeeklyPendingRetry {
 
 export const MAX_CALENDAR_DISPLAY_NAME_LENGTH = 120;
 
-const LONE_SURROGATE_SOURCE =
-  '[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]';
-const LONE_SURROGATE_RE = new RegExp(LONE_SURROGATE_SOURCE, 'g');
-const STRIP_DISPLAY_CHARS_SOURCE =
-  '[\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u180b-\\u180e\\u2800\\u3164\\uffa0\\u{e0000}-\\u{e007f}]';
-const STRIP_DISPLAY_CHARS_RE = new RegExp(STRIP_DISPLAY_CHARS_SOURCE, 'gu');
-const LINE_BREAK_WHITESPACE_RE = /[\r\n\t\u0085\u2028\u2029]+/gu;
 const IANA_TIME_ZONE_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,3}$/;
 
 function truncateCodePoints(value: string, maxCodePoints: number): string {
@@ -111,14 +105,7 @@ function truncateCodePoints(value: string, maxCodePoints: number): string {
 }
 
 export function sanitizeCalendarDisplayName(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const cleaned = raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(LINE_BREAK_WHITESPACE_RE, ' ')
-    .replace(STRIP_DISPLAY_CHARS_RE, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  const cleaned = sanitizeHermesDisplayLine(raw);
   if (!cleaned) return '';
   return truncateCodePoints(cleaned, MAX_CALENDAR_DISPLAY_NAME_LENGTH);
 }
@@ -157,12 +144,7 @@ export function sanitizeNoticeTimeZone(
   })();
 
   if (typeof raw !== 'string') return safeFallback;
-  const cleaned = raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(LINE_BREAK_WHITESPACE_RE, '')
-    .replace(STRIP_DISPLAY_CHARS_RE, '')
-    .normalize('NFC')
-    .trim();
+  const cleaned = sanitizeHermesDisplayLine(raw);
   if (cleaned.length < 1 || cleaned.length > 64 || !IANA_TIME_ZONE_RE.test(cleaned)) {
     return safeFallback;
   }
