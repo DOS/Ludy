@@ -618,6 +618,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.messaging_settings.get',
       'projects.portal.notification.list',
       'projects.portal.notification.recipients',
+      'projects.portal.notification.vy_draft_source',
       'projects.portal.notification.zns_read',
       'projects.portal.payment_bank_options',
       'projects.portal.status_draft_source',
