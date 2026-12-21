@@ -20,9 +20,6 @@ import { Switch } from '@ludy/ui/components/switch';
 import { ErrorText, Field } from './ui.tsx';
 import { defaultEmailUtmSampleUrl } from '../lib/email-defaults.ts';
 
-export const DEFAULT_UTM_SAMPLE_URL = defaultEmailUtmSampleUrl({ localizationPack: 'vn' });
-export { defaultEmailUtmSampleUrl };
-
 export interface EmailUtmDraftValues {
   readonly utmEnabled: boolean;
   readonly utmSource: string;

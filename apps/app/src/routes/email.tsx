@@ -1482,7 +1482,8 @@ export function EmailPage() {
     ...orpc.org.get.queryOptions(),
     enabled: canUseEmail,
   });
-  const orgLocalizationPack = orgDetail.data?.slug === slug ? orgDetail.data.localizationPack : undefined;
+  const orgLocalizationPack =
+    orgDetail.data && orgDetail.data.slug === slug ? orgDetail.data.localizationPack : undefined;
 
   const setTab = (next: EmailTab) => {
     if (next === tab) return;

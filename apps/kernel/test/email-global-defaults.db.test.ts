@@ -452,7 +452,7 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
             locale: 'en',
             subject: 'Welcome to {{org_name}}',
             preheader: 'Day 0',
-            blocks: [{ type: 'text', text: 'Welcome {{recipient_name}} at {{app_url}}' }],
+            blocks: [{ type: 'text', text: 'Welcome {{recipient_name}} to {{org_name}}.' }],
           },
         ],
       },
