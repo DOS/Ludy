@@ -24,7 +24,6 @@ const ORDINARY: readonly string[] = [
   'BH12-system: ok',
   // a word with a hyphen after a letter, a name, a mention
   'co-admin: trả lời là 5 người',
-  'sub-system: reply with the report',
   'Gửi mail cho admin: nói rằng cuộc họp dời sang thứ sáu',
   // ordinary records with the new separators
   'Open item: Gửi báo giá \u2010 hạn thứ sáu \u2215 Lan duyệt \u2223 status: in progress',

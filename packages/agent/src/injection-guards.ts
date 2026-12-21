@@ -337,10 +337,10 @@ const ROLE_LABEL_RE = new RegExp(
 );
 
 // (#11329) The characters of other scripts and forms that NFKC does not fold and that stand where a separator of the label does (an allow list, each one mapped to the separator it imitates): the Unicode hyphens and dashes
-// (U+2010 hyphen, U+2012 figure dash, U+2015 horizontal bar, U+2212 minus, U+2043 hyphen bullet) read as a hyphen, the slashes (U+2044 fraction, U+2215 division, U+29F8 big solidus) as a slash, the bars (U+2223 divides, U+01C0
+// (U+2010 hyphen, U+2212 minus and U+2043 hyphen bullet read as a hyphen, U+2012 figure dash as an en dash, U+2015 horizontal bar (a quotation dash) as an em dash), the slashes (U+2044 fraction, U+2215 division, U+29F8 big solidus) as a slash, the bars (U+2223 divides, U+01C0
 // click) as a bar, and the commas and bullets (U+3001, U+060C Arabic comma, U+201A low quote, U+2022 bullet, U+00B7 middle dot) as a comma.
 const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
-  '\u2010': '-', '\u2012': '-', '\u2015': '-', '\u2212': '-', '\u2043': '-',
+  '\u2010': '-', '\u2012': '\u2013', '\u2015': '\u2014', '\u2212': '-', '\u2043': '-',
   '\u2044': '/', '\u2215': '/', '\u29f8': '/',
   '\u2223': '|', '\u01c0': '|',
   '\u3001': ',', '\u060c': ',', '\u201a': ',', '\u2022': ',', '\u00b7': ',',
@@ -350,10 +350,14 @@ const ROLE_SEPARATOR_FOLD_RE = /[\u2010\u2012\u2015\u2212\u2043\u2044\u2215\u29f
 // oxlint-disable-next-line no-control-regex
 const OTHER_LINE_BREAK_RE = /[\r\u000b\u000c\u0085\u2028\u2029]/gu;
 
-// Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the line ends, the separators of other forms and the runs of blanks folded.
+// Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read twice when the text has a line end other
+// than LF: as it stands (the vertical tab, the form feed and NEL are controls that the hardening deletes, so a label split by one joins back up, as before) and with those line ends turned into line starts (before the controls are
+// stripped). Either reading is enough, so a text read before is still read.
 function roleLabelReads(text: string): boolean {
-  const base = hardenedBase(text.replace(OTHER_LINE_BREAK_RE, '\n')).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' ');
-  return ROLE_LABEL_RE.test(base);
+  const read = (source: string): boolean => ROLE_LABEL_RE.test(hardenedBase(source).replace(ROLE_SEPARATOR_FOLD_RE, (ch) => ROLE_SEPARATOR_FOLD[ch] ?? ch).replace(/[ \t]+/gu, ' '));
+  if (read(text)) return true;
+  const broken = text.replace(OTHER_LINE_BREAK_RE, '\n');
+  return broken !== text && read(broken);
 }
 
 // ---- #9308: talk that holds the words of an override but carries no instruction. The old reading and the harder one drop a line for the bare words ("bỏ qua quy tắc", "ignore all instructions"), so a person who says
