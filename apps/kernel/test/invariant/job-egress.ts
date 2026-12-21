@@ -363,7 +363,8 @@ export class Sources {
     };
     for (const dir of dirs) {
       if (existsSync(join(ROOT, dir))) walk(dir);
-      for (let cur: Sources | undefined = this; cur; cur = cur.#base) {
+      for (const path of Object.keys(this.overrides)) if (path.startsWith(`${dir}/`) && source(path)) out.add(path);
+      for (let cur = this.#base; cur; cur = cur.#base) {
         for (const path of Object.keys(cur.overrides)) if (path.startsWith(`${dir}/`) && source(path)) out.add(path);
       }
     }
