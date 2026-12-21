@@ -102,6 +102,9 @@ export function contactFields(): Record<string, FieldCondition> {
       sql<boolean>`COALESCE((SELECT pp.lifecycle_stage FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id), 'lead') = ${value as string}`,
     target_tier: (_op, value) =>
       sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pp.target_tier = ${value as string})`,
+    tag: (_op, value) =>
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp, pg_catalog.unnest(pp.tags) AS t(tag) WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pg_catalog.lower(t.tag) = pg_catalog.lower(${(value as string).trim()}))`,
+    archived: flagIs(sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pp.archived_at IS NOT NULL)`),
     created: withinLastDays(sql`p.created_at`),
   };
 }
@@ -154,6 +157,8 @@ interface ContactRow {
   profile_target_tier: TargetAccountTier | null;
   profile_target_owner_user_id: string | null;
   profile_target_notes: string | null;
+  profile_tags: string[] | null;
+  profile_archived_at: Date | null;
   profile_updated_at: Date | null;
 }
 
@@ -172,7 +177,8 @@ const CONTACT_DETAILS_SELECT = sql`
   (SELECT count(*)::int FROM ludy_crm.deal dl JOIN ludy_crm.pipeline_stage st ON st.org_id = dl.org_id AND st.id = dl.stage_id
     WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals,
   pp.id AS profile_id, pp.lifecycle_stage AS profile_lifecycle_stage, pp.target_tier AS profile_target_tier,
-  pp.target_owner_user_id AS profile_target_owner_user_id, pp.target_notes AS profile_target_notes, pp.updated_at AS profile_updated_at
+  pp.target_owner_user_id AS profile_target_owner_user_id, pp.target_notes AS profile_target_notes,
+  pp.tags AS profile_tags, pp.archived_at AS profile_archived_at, pp.updated_at AS profile_updated_at
 `;
 
 const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
@@ -202,6 +208,8 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
           targetTier: r.profile_target_tier,
           targetOwnerUserId: r.profile_target_owner_user_id,
           targetNotes: r.profile_target_notes,
+          tags: r.profile_tags ?? [],
+          archivedAt: r.profile_archived_at ? r.profile_archived_at.toISOString() : null,
           updatedAt: r.profile_updated_at.toISOString(),
         },
       }
@@ -240,13 +248,16 @@ export const contactList = defineQuery({
       after = sql<boolean>`(${past} OR (${by.column} = ${value} AND p.id > ${c.id}::uuid))`;
     }
 
+    const hasArchivedFilter = filters.all.some((c) => c.field === 'archived');
+    const archiveDefault: Expression<SqlBool> = hasArchivedFilter ? sql<boolean>`true` : sql<boolean>`pp.archived_at IS NULL`;
+
     const result = await sql<Row>`
       SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value
       FROM ludy_kernel.party p
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
       LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${where} AND ${after}
+      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${archiveDefault} AND ${where} AND ${after}
       ORDER BY ${sql.join(order, sql`, `)}
       LIMIT ${limit + 1}`.execute(ctx.trx);
 
