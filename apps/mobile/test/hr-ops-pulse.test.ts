@@ -426,6 +426,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'petty-cash-cap-warning',
       'commission-pending-approval',
       'commission-clawback-review',
+      'payroll-budget-overrun',
+      'hiring-budget-alert',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -461,6 +463,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'pettyCashCapWarning',
       'commissionPendingApproval',
       'commissionClawbackReview',
+      'payrollBudgetOverrun',
+      'hiringBudgetAlert',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

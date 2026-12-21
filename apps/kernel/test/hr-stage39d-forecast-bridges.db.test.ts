@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 39D S39D-2 PG17 DB integration tests (#11136, docs/plan/payroll.md section 41):
+// 1. Zero-migration 3/6/12-month payroll cash-outflow projection (`hr.budget.forecast.get`)
+//    combining active employment + recurring allowances, VN 23.5% statutory employer burden caps,
+//    committed offers (excluding already-hired candidates), probation step-ups, issued contract
+//    addendum raises, scheduled exits, unfilled headcount lines, and 13th-month Tet cliff.
+// 2. Read-only Finance revenue bridge (`finance.overview` + `finance.statements.period` via
+//    Runtime, zero direct ludy_finance.* SQL) with graceful `apps_off` fallback to
+//    `payroll_budget_plan.target_revenue_vnd` (`finance_ledger` | `manual_target` | `unavailable`),
+//    plus auto-omitting empty department/branch splits for OPCs.
+// 3. Instant "+1 Hire" cost & cash runway simulator (`hr.budget.simulate_hire`) with Finance
+//    ledger cash balance and Finance-off fallback.
+// 4. Non-blocking advisory checks (`hr.budget.advisory_check`) for `job_opening` and `payroll_run`.
+// 5. Formula-safe 3-sheet XLSX export (`hr.budget.export_xlsx`: `Budget vs Actual`,
+//    `Committed Pipeline`, `3-6-12M Cash Outflow`) neutralizing `=`, `+`, `-`, `@`, `\t`, `\r`
+//    and keeping `audit_event` free of raw VND/PII.
+// 6. Ly 3 deterministic `llmCost: 0` checks (`budget_overrun`, `payroll_revenue_ratio_spike`,
+//    `cash_cliff_60d`) + metered `hr.budget_brief` (`D1..Dn`/`B1..Bn`, AI-off/kill-switch/budget
+//    fallbacks) + `hr.budget.ai_status`.
+// 7. Content-free Vy watches (`payroll-budget-overrun`, `hiring-budget-alert`) in `hr.action_feed`
+//    (owner/admin vs salary-isolated L1/branch manager vs viewer) and Stage 37 `hr.approval_waiting`
+//    notifications with `detail: {}`.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  AI_FEATURES,
+  AiBudgetExhaustedError,
+  askBudgetBrief,
+  metered,
+  type AiMeter,
+} from '@ludy/agent';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  HrActionFeedResult,
+  HrBudgetAdvisoryCheckResult,
+  HrBudgetAiStatusResult,
+  HrBudgetExportXlsxResult,
+  HrBudgetForecastResult,
+  HrBudgetPlanActionResult,
+  HrBudgetSimulateHireResult,
+  HrDepartmentWritten,
+  HrHeadcountLineActionResult,
+  HrRunSheet,
+  HrRunWritten,
+  HrWorkLocationView,
+  HrWritten,
+  JournalVoucherRequest,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+} from '@ludy/kernel-runtime';
+import { calculateEmployerStatutoryBurden, money } from '@ludy/l10n-vn';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import {
+  hrCommands,
+  hrQueries,
+  inspectPayrollBudgetWorkbook,
+  type HrBudgetBriefSourceData,
+} from '@ludy/mod-hr';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  generateHrBudgetBrief,
+  hrBudgetAi,
+  type HrBudgetBriefPorts,
+} from '../src/hr-budget-ai.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: Object.freeze(
+      real.PAYROLL_RULES.map((row) => Object.freeze({ ...row, status: 'confirmed' as const })),
+    ),
+    PAYROLL_POSTING_MAPS: Object.freeze(
+      Object.fromEntries(
+        Object.entries(real.PAYROLL_POSTING_MAPS).map(([regime, map]) => [
+          regime,
+          Object.freeze({
+            ...map,
+            status: 'confirmed' as const,
+            adjustments: Object.freeze({ ...map.adjustments, status: 'confirmed' as const }),
+          }),
+        ]),
+      ),
+    ) as typeof real.PAYROLL_POSTING_MAPS,
+  };
+});
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly & Vy (#11136)', () => {
+  const dbName = `ludy_test_hr39d2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let rt: Runtime;
+  let workerRt: Runtime;
+  const root = parseVaultKey(randomBytes(32).toString('base64'));
+  const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
+
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+  const asSystem = { type: 'system' as const, component: 'hr-notifications' };
+
+  async function setupOrg(prefix: string, opts: { withDeptsAndBranches?: boolean } = {}) {
+    const tag = `${prefix}-${randomUUID().slice(0, 8)}`;
+    const db = createDb(appPool);
+    const person = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr39d2',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr39d2.test`,
+        name,
+      });
+
+    const owner = await person('owner', 'Chu Doanh Nghiep 39D2');
+    const admin = await person('admin', 'Quan Tri Nhan Su 39D2');
+    const deptMgrA = await person('deptmgra', 'Truong Phong Ky Thuat 39D2');
+    const branchMgrA = await person('branchmgra', 'Quan Ly Chi Nhanh Q1 39D2');
+    const staff = await person('staff', 'Nhan Vien Bi Mat 39D2');
+    const viewer = await person('viewer', 'Nguoi Xem 39D2');
+
+    const { orgId } = await createOrg(rt, asMfa(owner), `Cty Stage 39D-2 ${tag}`);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'),
+              ($1, $3, 'member'),
+              ($1, $4, 'member'),
+              ($1, $5, 'member'),
+              ($1, $6, 'viewer')`,
+      [orgId, admin, deptMgrA, branchMgrA, staff, viewer],
+    );
+
+    const legalEntityId = (
+      await adminPool.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1',
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const exec = <O>(userId: string, name: string, input: unknown) =>
+      rt.execute<O>(name, input, { actor: asMfa(userId), orgId, idempotencyKey: randomUUID() });
+    const query = <O>(userId: string, name: string, input: unknown = {}) =>
+      rt.query<O>(name, input, { actor: asMfa(userId), orgId });
+
+    async function postRevenueVoucher(date: string, amount: string) {
+      const voucherInput: JournalVoucherRequest = {
+        date,
+        description: `Doanh thu ${date}`,
+        lines: [
+          { account: '1121', debit: amount, credit: '0' },
+          { account: '5111', debit: '0', credit: amount },
+        ],
+      };
+      const { proposalId } = await exec<{ proposalId: string }>(
+        admin,
+        'kernel.proposal.request',
+        { command: 'finance.journal_voucher.record', input: voucherInput },
+      );
+      const detail = await query<{ revision: number }>(owner, 'kernel.inbox.get', {
+        id: proposalId,
+      });
+      await exec(owner, 'kernel.proposal.approve', { id: proposalId, revision: detail.revision });
+    }
+
+    let deptAId: string | null = null;
+    let locAId: string | null = null;
+
+    if (opts.withDeptsAndBranches !== false) {
+      const deptA = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+        name: 'Ky Thuat San Pham',
+        code: 'ENG',
+        payFunction: 'admin',
+      });
+      deptAId = deptA.departmentId;
+      await exec(owner, 'hr.department.set_manager', {
+        departmentId: deptAId,
+        managerUserId: deptMgrA,
+      });
+
+      const locA = await exec<HrWorkLocationView>(owner, 'hr.work_location.create', {
+        name: 'Chi Nhanh Quan 1',
+        code: 'CN-Q1',
+        address: '100 Nguyen Hue',
+      });
+      locAId = locA.id;
+      await exec(owner, 'hr.work_location.set_manager', {
+        locationId: locAId,
+        managerUserId: branchMgrA,
+      });
+    }
+
+    const budgetPorts = (userId: string): HrBudgetBriefPorts => ({
+      read: (input) =>
+        rt.query<HrBudgetBriefSourceData>('hr.budget.brief.read', input, {
+          actor: asMfa(userId),
+          orgId,
+        }),
+      isAiStopped: async () =>
+        (
+          await rt.query<HrBudgetAiStatusResult>('hr.budget.ai_status', {}, {
+            actor: asMfa(userId),
+            orgId,
+          })
+        ).aiStopped,
+      record: (input) =>
+        rt.execute('hr.budget.brief.audit', input, {
+          actor: asMfa(userId),
+          orgId,
+          idempotencyKey: randomUUID(),
+        }),
+    });
+
+    return {
+      orgId,
+      legalEntityId,
+      owner,
+      admin,
+      deptMgrA,
+      branchMgrA,
+      staff,
+      viewer,
+      deptAId,
+      locAId,
+      exec,
+      query,
+      postRevenueVoucher,
+      budgetPorts,
+    };
+  }
+
+  beforeAll(async () => {
+    const base = new URL(ADMIN as string);
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 2 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, {
+      ludy_app: 'test-app-pw',
+      ludy_worker: 'test-worker-pw',
+    });
+
+    adminPool = createPool({ connectionString: adminUrl, max: 4 });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    appPool = createPool({ connectionString: appUrl.toString(), max: 8 });
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+
+    const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
+
+    rt = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      subjectVault,
+      sessions: createSessionStatusSource(appDb),
+    }).register({
+      commands: [...kernelCommands, ...financeCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries],
+    });
+
+    workerRt = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS,
+      subjectVault,
+    }).register({
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    await adminPool?.end();
+    if (ADMIN) {
+      const rootPool = createPool({ connectionString: ADMIN, max: 2 });
+      await rootPool.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+        [dbName],
+      );
+      await rootPool.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await rootPool.end();
+    }
+  });
+
+  it('computes 3/6/12M cash outflow with offers, raises, exits, Tet cliff, Finance ledger bridge, and graceful apps_off fallback', async () => {
+    const o = await setupOrg('forecast');
+
+    // Active employee with recurring allowance + probation step-up + issued addendum raise.
+    const emp1 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nguyen Van Ky Su Bi Mat',
+      departmentId: o.deptAId!,
+      homeLocationId: o.locAId!,
+      jobTitle: 'Senior Engineer',
+      effectiveFrom: '2026-09-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '30000000',
+    });
+
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp1.employeeId,
+      code: 'lunch',
+      label: 'Phu cap an trua',
+      amount: '1000000',
+    });
+
+    // Scheduled exit employee leaving end of 2027-01.
+    const emp2 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Thi Sap Nghi Bi Mat',
+      departmentId: o.deptAId!,
+      homeLocationId: o.locAId!,
+      jobTitle: 'Operations Specialist',
+      effectiveFrom: '2026-09-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '15000000',
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2027-01-31' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp2.employeeId],
+    );
+
+    // Issued contract addendum raising emp1 base wage to 40,000,000 effective 2027-01-01.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contract_addendum
+         (org_id, legal_entity_id, employee_id, addendum_number, effective_on, change_summary, previous_pay_rate, new_pay_rate, status, issued_at)
+       VALUES ($1, $2, $3, 'PL-2027-01', '2027-01-01', 'Tang luong dinh ky', 30000000, 40000000, 'issued', now())`,
+      [o.orgId, o.legalEntityId, emp1.employeeId],
+    );
+
+    // Accepted job offer starting 2027-01-01 (probation 2 months @ 85%, full 20,000,000).
+    const openId = randomUUID();
+    const candId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, department_id, title, region, budget_min_wage, budget_max_wage, status)
+       VALUES ($1, $2, $3, $4, 'Backend Engineer', 'I', 18000000, 22000000, 'open')`,
+      [o.orgId, openId, o.legalEntityId, o.deptAId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Nhan Offer Bi Mat', 'offer')`,
+      [o.orgId, candId, o.legalEntityId, openId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, probation_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-2027-01', 'Backend Engineer', 20000000, 17000000, 0, 2, '2027-01-01', 'accepted')`,
+      [o.orgId, o.legalEntityId, candId, openId],
+    );
+
+    // Already-hired candidate offer MUST NOT double count.
+    const hiredCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage, hired_employee_id)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Da Nhan Viec', 'hired', $5)`,
+      [o.orgId, hiredCandId, o.legalEntityId, openId, emp1.employeeId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-2026-OLD', 'Already Hired', 30000000, 0, 0, '2026-10-01', 'accepted')`,
+      [o.orgId, o.legalEntityId, hiredCandId, openId],
+    );
+
+    // Org budget plan + department plan + manual fallback target revenue.
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '50000000',
+      targetRevenueVnd: '200000000',
+      targetPayrollPctOfRevenue: '25',
+      employerBurdenIncluded: true,
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      payrollCapVnd: '45000000',
+      employerBurdenIncluded: true,
+    });
+
+    // Post live Finance revenue in 2026-12 (150,000,000 VND cash + revenue).
+    await o.postRevenueVoucher('2026-12-10', '150000000');
+
+    // Non-admin RBAC denial on forecast.get.
+    for (const denied of [o.deptMgrA, o.branchMgrA, o.staff, o.viewer]) {
+      await expect(
+        o.query(denied, 'hr.budget.forecast.get', { startMonth: '2026-12', horizonMonths: 6 }),
+      ).rejects.toThrow();
+    }
+
+    const forecast = await o.query<HrBudgetForecastResult>(o.owner, 'hr.budget.forecast.get', {
+      legalEntityId: o.legalEntityId,
+      startMonth: '2026-12',
+      horizonMonths: 6,
+      includeTetAccrual: true,
+      tetPayoutMonth: '2027-01',
+      tetBonusMonths: '1',
+      includePendingOffers: true,
+      includePlannedHeadcount: false,
+    });
+
+    expect(forecast.months).toHaveLength(6);
+    expect(forecast.revenueBridge.revenueSource).toBe('finance_ledger');
+    expect(forecast.revenueBridge.financeAppEnabled).toBe(true);
+    expect(forecast.revenueBridge.monthlyRevenueVnd).toBe('150000000');
+    expect(forecast.revenueBridge.cashBalanceVnd).toBe('150000000');
+    expect(forecast.revenueBridge.exceedsTargetRatio).toBe(true);
+    expect(forecast.hasDepartments).toBe(true);
+    expect(forecast.hasBranches).toBe(true);
+    expect(forecast.departmentSplits).toHaveLength(1);
+    expect(forecast.branchSplits).toHaveLength(1);
+    expect(forecast.currentMonthVariance.status).toBe('over_budget');
+
+    // Verify month 2026-12 (2 active employees, 0 offers yet) vs 2027-01 (addendum raise + accepted offer + Tet cliff) vs 2027-02 (emp2 exited -> 1 active + 1 offer).
+    const dec = forecast.months[0]!;
+    const jan = forecast.months[1]!;
+    const feb = forecast.months[2]!;
+    expect(dec.activeHeadcount).toBe(2);
+    expect(dec.committedOfferHeadcount).toBe(0);
+    expect(jan.activeHeadcount).toBe(2);
+    expect(jan.committedOfferHeadcount).toBe(1);
+    expect(jan.isTetPayoutMonth).toBe(true);
+    expect(money(jan.tetPayoutCliffVnd).gt(0)).toBe(true);
+    expect(jan.isCashCliff60d).toBe(true);
+    expect(jan.cliffReasons).toContain('tet_payout');
+    expect(jan.cliffReasons).toContain('committed_offers');
+    expect(jan.cliffReasons).toContain('scheduled_raises');
+    expect(feb.activeHeadcount).toBe(1); // emp2 exited 2027-01-31
+    expect(feb.committedOfferHeadcount).toBe(1);
+    expect(forecast.cashCliffs60d.some((c) => c.month === '2027-01')).toBe(true);
+
+    // Verify committedPipeline excludes already-hired offer.
+    expect(forecast.committedPipeline.some((p) => p.label === 'Already Hired')).toBe(false);
+    expect(forecast.committedPipeline.some((p) => p.itemKind === 'committed_offer')).toBe(true);
+    expect(forecast.committedPipeline.some((p) => p.itemKind === 'contract_addendum_raise')).toBe(true);
+    expect(forecast.committedPipeline.some((p) => p.itemKind === 'scheduled_exit')).toBe(true);
+
+    // All 3 deterministic checks triggered with llmCost: 0.
+    expect(forecast.checks.map((c) => c.code)).toEqual([
+      'budget_overrun',
+      'payroll_revenue_ratio_spike',
+      'cash_cliff_60d',
+    ]);
+    for (const chk of forecast.checks) {
+      expect(chk.llmCost).toBe(0);
+      expect(chk.severity).toBe('warn');
+    }
+
+    // Turn Finance off in apps_off -> gracefully falls back to manual_target (200,000,000 VND).
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'finance') WHERE org_id = $1`,
+      [o.orgId],
+    );
+    const offForecast = await o.query<HrBudgetForecastResult>(o.owner, 'hr.budget.forecast.get', {
+      legalEntityId: o.legalEntityId,
+      startMonth: '2026-12',
+      horizonMonths: 3,
+    });
+    expect(offForecast.revenueBridge.financeAppEnabled).toBe(false);
+    expect(offForecast.revenueBridge.revenueSource).toBe('manual_target');
+    expect(offForecast.revenueBridge.monthlyRevenueVnd).toBe('200000000');
+    expect(offForecast.revenueBridge.cashBalanceVnd).toBeNull();
+
+    // 1-person OPC with 0 departments & 0 branches auto-omits splits cleanly.
+    const opc = await setupOrg('opc', { withDeptsAndBranches: false });
+    const opcForecast = await opc.query<HrBudgetForecastResult>(opc.owner, 'hr.budget.forecast.get', {
+      startMonth: '2026-12',
+      horizonMonths: 12,
+    });
+    expect(opcForecast.months).toHaveLength(12);
+    expect(opcForecast.hasDepartments).toBe(false);
+    expect(opcForecast.hasBranches).toBe(false);
+    expect(opcForecast.departmentSplits).toEqual([]);
+    expect(opcForecast.branchSplits).toEqual([]);
+    expect(opcForecast.revenueBridge.revenueSource).toBe('unavailable');
+  });
+
+  it('simulates "+1 Hire" cost + cash runway impact with Finance on and budget-only fallback when Finance is off', async () => {
+    const o = await setupOrg('sim');
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Su Hien Huu Sim',
+      departmentId: o.deptAId!,
+      effectiveFrom: '2026-10-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '20000000',
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '45000000',
+      employerBurdenIncluded: true,
+    });
+    await o.postRevenueVoucher('2026-12-05', '300000000');
+
+    // Non-admin denied.
+    await expect(
+      o.query(o.deptMgrA, 'hr.budget.simulate_hire', {
+        month: '2026-12',
+        monthlyGrossVnd: '20000000',
+      }),
+    ).rejects.toThrow();
+
+    const simLive = await o.query<HrBudgetSimulateHireResult>(o.owner, 'hr.budget.simulate_hire', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-12',
+      monthlyGrossVnd: '20000000',
+      count: 1,
+      region: 'I',
+    });
+    const expectedBurden = calculateEmployerStatutoryBurden({
+      month: '2026-12',
+      monthlyGrossVnd: '20000000',
+      region: 'I',
+    });
+    expect(simLive.cashReserveSource).toBe('finance_ledger');
+    expect(simLive.cashReserveVnd).toBe('300000000');
+    expect(simLive.simulation.perHireEmployerBurdenVnd).toBe(expectedBurden.employerBurdenTotalVnd);
+    expect(simLive.simulation.exceedsBudget).toBe(true);
+    expect(simLive.simulation.runwayMonthsBefore).not.toBeNull();
+    expect(simLive.simulation.runwayMonthsAfter).not.toBeNull();
+    expect(money(simLive.simulation.runwayDeltaMonths!).isNegative()).toBe(true);
+
+    // Disable Finance -> budget-only delta with null runway unless manualCashReserveVnd supplied.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'finance') WHERE org_id = $1`,
+      [o.orgId],
+    );
+    const simOff = await o.query<HrBudgetSimulateHireResult>(o.owner, 'hr.budget.simulate_hire', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-12',
+      monthlyGrossVnd: '20000000',
+    });
+    expect(simOff.cashReserveSource).toBe('unavailable');
+    expect(simOff.simulation.runwayMonthsAfter).toBeNull();
+    expect(simOff.simulation.exceedsBudget).toBe(true);
+  });
+
+  it('evaluates non-blocking advisory budget checks for job_opening and payroll_run without ever blocking', async () => {
+    const o = await setupOrg('advisory');
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Su Advisory',
+      departmentId: o.deptAId!,
+      effectiveFrom: '2026-10-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '20000000',
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '35000000',
+      employerBurdenIncluded: true,
+    });
+    await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'Engineer',
+      approvedHeadcount: 1,
+    });
+
+    const openId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, department_id, title, region, budget_min_wage, budget_max_wage, status)
+       VALUES ($1, $2, $3, $4, 'Extra Engineer', 'I', 18000000, 22000000, 'open')`,
+      [o.orgId, openId, o.legalEntityId, o.deptAId],
+    );
+
+    const openAdv = await o.query<HrBudgetAdvisoryCheckResult>(o.owner, 'hr.budget.advisory_check', {
+      legalEntityId: o.legalEntityId,
+      targetKind: 'job_opening',
+      month: '2026-12',
+      jobOpeningId: openId,
+      proposedHeadcount: 1,
+    });
+    expect(openAdv.advisoryOnly).toBe(true);
+    expect(openAdv.blocked).toBe(false);
+    expect(openAdv.advisoryStatus).toBe('over_budget');
+    expect(openAdv.exceedsPayrollCap).toBe(true);
+    expect(openAdv.exceedsHeadcountPlan).toBe(true);
+    expect(openAdv.reasons).toContain('payroll_cap_exceeded');
+    expect(openAdv.reasons).toContain('headcount_slots_exceeded');
+
+    // Payroll run advisory check (within cap after raising cap).
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.create', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-12',
+    });
+    await o.exec<HrRunSheet>(o.owner, 'hr.payroll.run.calculate', { runId: run.runId });
+
+    const runAdv = await o.query<HrBudgetAdvisoryCheckResult>(o.owner, 'hr.budget.advisory_check', {
+      legalEntityId: o.legalEntityId,
+      targetKind: 'payroll_run',
+      payrollRunId: run.runId,
+    });
+    expect(runAdv.advisoryOnly).toBe(true);
+    expect(runAdv.blocked).toBe(false);
+    expect(runAdv.month).toBe('2026-12');
+    expect(runAdv.advisoryStatus).toBe('within_budget');
+  });
+
+  it('exports formula-safe 3-sheet XLSX neutralizing formula prefixes with zero raw VND/PII in audit_event', async () => {
+    const o = await setupOrg('xlsx');
+    const evilDept = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: '=HYPERLINK("http://evil.test","Click")',
+      code: 'EVIL',
+      payFunction: 'admin',
+    });
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Su Bi Mat XLSX',
+      departmentId: evilDept.departmentId,
+      jobTitle: '\t=1+1',
+      effectiveFrom: '2026-10-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '25000000',
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '80000000',
+    });
+
+    // Non-admin denied.
+    for (const denied of [o.deptMgrA, o.branchMgrA, o.viewer]) {
+      await expect(
+        o.exec(denied, 'hr.budget.export_xlsx', { startMonth: '2026-12', horizonMonths: 6 }),
+      ).rejects.toThrow();
+    }
+
+    const exported = await o.exec<HrBudgetExportXlsxResult>(o.owner, 'hr.budget.export_xlsx', {
+      legalEntityId: o.legalEntityId,
+      startMonth: '2026-12',
+      horizonMonths: 6,
+      lang: 'vi',
+    });
+    expect(exported.sheetNames).toEqual([
+      'Budget vs Actual',
+      'Committed Pipeline',
+      '3-6-12M Cash Outflow',
+    ]);
+    expect(exported.monthCount).toBe(6);
+
+    const inspected = await inspectPayrollBudgetWorkbook(Buffer.from(exported.base64, 'base64'));
+    expect(inspected.sheetNames).toEqual([
+      'Budget vs Actual',
+      'Committed Pipeline',
+      '3-6-12M Cash Outflow',
+    ]);
+    expect(inspected.formulaCellCount).toBe(0);
+    expect(
+      inspected.stringValues.some((v) => v.startsWith("'=HYPERLINK")),
+    ).toBe(true);
+    expect(
+      inspected.stringValues.some((v) => /^[\s\t\r\n]*[=+\-@]/.test(v)),
+    ).toBe(false);
+
+    // Zero raw VND amounts or employee names in WORM audit_event.
+    const { rows: auditRows } = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.budget.export_xlsx'`,
+      [o.orgId],
+    );
+    expect(auditRows).toHaveLength(1);
+    const auditJson = JSON.stringify(auditRows[0]!.detail);
+    expect(auditJson).not.toContain('25000000');
+    expect(auditJson).not.toContain('80000000');
+    expect(auditJson).not.toContain('Nhan Su Bi Mat XLSX');
+  });
+
+  it('runs Ly hr.budget_brief outside DB trx with D1..Dn/B1..Bn aliases, meter tracking, and AI-off/kill-switch/budget fallbacks', async () => {
+    expect(AI_FEATURES['hr.budget_brief']).toBe('hr');
+    const o = await setupOrg('lybrief');
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Van Secret Name',
+      departmentId: o.deptAId!,
+      homeLocationId: o.locAId!,
+      effectiveFrom: '2026-10-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '30000000',
+    });
+    await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '25000000',
+      targetRevenueVnd: '100000000',
+      targetPayrollPctOfRevenue: '20',
+    });
+
+    const statusBefore = await o.query<HrBudgetAiStatusResult>(o.owner, 'hr.budget.ai_status', {});
+    expect(statusBefore.aiStopped).toBe(false);
+    expect(statusBefore.aiBudgetSpent).toBe(false);
+
+    // 1. AI-off deterministic fallback.
+    const aiOff = await generateHrBudgetBrief(
+      hrBudgetAi(null, new DraftBudget()),
+      o.budgetPorts(o.owner),
+      rt,
+      o.orgId,
+      asMfa(o.owner),
+      { legalEntityId: o.legalEntityId, startMonth: '2026-12', horizonMonths: 6, lang: 'vi' },
+    );
+    expect(aiOff.ai).toEqual({ ok: false, reason: 'off' });
+    expect(aiOff.tainted).toBe(true);
+    expect(aiOff.humanApprovalRequired).toBe(true);
+    expect(aiOff.checks).toHaveLength(3);
+    expect(aiOff.checks.every((c) => c.llmCost === 0)).toBe(true);
+    expect(aiOff.summary).not.toContain('Tran Van Secret Name');
+    expect(aiOff.summary).not.toContain('Ky Thuat San Pham');
+
+    // 2. Metered AI call with pseudonymized D1/B1 aliases.
+    const meterCalls: string[] = [];
+    const stubMeter: AiMeter = {
+      admit: async (_orgId, feature) => {
+        meterCalls.push(`admit:${feature}`);
+      },
+      record: async (_orgId, feature) => {
+        meterCalls.push(`record:${feature}`);
+      },
+    };
+    const meteredRes = await generateHrBudgetBrief(
+      hrBudgetAi(
+        {
+          hrBudgetBrief: async (briefInput, opts) =>
+            askBudgetBrief(briefInput, {
+              ...opts,
+              generate: async ({ prompt }) => {
+                // Verify zero real names entered the prompt.
+                expect(prompt).not.toContain('Tran Van Secret Name');
+                expect(prompt).not.toContain('Ky Thuat San Pham');
+                expect(prompt).not.toContain('Chi Nhanh Quan 1');
+                expect(prompt).toContain('D1');
+                expect(prompt).toContain('B1');
+                return metered('hr.budget_brief', async () => ({
+                  output: {
+                    summary: `Kỳ ${briefInput.source.startMonth}: quỹ lương cam kết đạt ${briefInput.source.summary.actualPlusCommittedVnd} VND vượt hạn mức ${briefInput.source.summary.budgetCapVnd} VND.`,
+                    highlights: [`D1 có ${briefInput.source.departmentScopes[0]!.activeHeadcount} nhân sự.`],
+                    nextActions: ['Quản trị viên rà soát hạn mức quỹ lương trước khi chốt kỳ.'],
+                  },
+                  usage: { inputTokens: 90, outputTokens: 45 },
+                }));
+              },
+            }),
+        },
+        new DraftBudget(),
+      ),
+      o.budgetPorts(o.owner),
+      rt,
+      o.orgId,
+      asMfa(o.owner),
+      { legalEntityId: o.legalEntityId, startMonth: '2026-12', horizonMonths: 6, lang: 'vi' },
+      stubMeter,
+    );
+    expect(meteredRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(meterCalls).toEqual(['admit:hr.budget_brief', 'record:hr.budget_brief']);
+
+    // 3. Budget exhausted fallback.
+    const exhaustedMeter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('hr', 'org');
+      },
+      record: async () => {},
+    };
+    const overBudgetRes = await generateHrBudgetBrief(
+      hrBudgetAi(
+        {
+          hrBudgetBrief: async (briefInput, opts) =>
+            askBudgetBrief(briefInput, {
+              ...opts,
+              generate: async () =>
+                metered('hr.budget_brief', async () => ({
+                  output: null,
+                  usage: { inputTokens: 0, outputTokens: 0 },
+                })),
+            }),
+        },
+        new DraftBudget(),
+      ),
+      o.budgetPorts(o.owner),
+      rt,
+      o.orgId,
+      asMfa(o.owner),
+      { legalEntityId: o.legalEntityId, startMonth: '2026-12', horizonMonths: 6, lang: 'en' },
+      exhaustedMeter,
+    );
+    expect(overBudgetRes.ai).toEqual({ ok: false, reason: 'budget' });
+
+    // Audit rows contain zero raw VND or employee PII.
+    const { rows: briefAudits } = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.budget.brief.audit'`,
+      [o.orgId],
+    );
+    expect(briefAudits.length).toBeGreaterThanOrEqual(2);
+    const briefAuditJson = JSON.stringify(briefAudits);
+    expect(briefAuditJson).not.toContain('30000000');
+    expect(briefAuditJson).not.toContain('Tran Van Secret Name');
+  });
+
+  it('emits content-free Vy watches (payroll-budget-overrun, hiring-budget-alert) and Stage 37 notifications with strict salary isolation', async () => {
+    const o = await setupOrg('watches');
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Su Watch Bi Mat',
+      departmentId: o.deptAId!,
+      homeLocationId: o.locAId!,
+      effectiveFrom: '2026-10-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '30000000',
+    });
+
+    // Save budget plan with cap below active run-rate -> triggers payroll_budget_overrun watch + Stage 37 alert.
+    const planRes = await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      periodMonth: '2026-12',
+      scopeType: 'org',
+      payrollCapVnd: '20000000',
+      employerBurdenIncluded: true,
+    });
+
+    // Add an open job opening + set approved headcount = 1 while 1 active + 1 open = 2 -> triggers hiring_budget_alert.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, legal_entity_id, department_id, title, region, status)
+       VALUES ($1, $2, $3, 'Dev 2', 'I', 'open')`,
+      [o.orgId, o.legalEntityId, o.deptAId],
+    );
+    const hcRes = await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      legalEntityId: o.legalEntityId,
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId!,
+      roleTitle: 'Engineer',
+      approvedHeadcount: 1,
+    });
+
+    const nowIso = '2026-12-15T09:00:00+07:00';
+
+    // Owner sees BOTH watches, zero VND/PII.
+    const ownerFeed = await o.query<HrActionFeedResult>(o.owner, 'hr.action_feed', { now: nowIso });
+    expect(ownerFeed.llmCost).toBe(0);
+    expect(ownerFeed.items.find((i) => i.id === 'payroll-budget-overrun')).toMatchObject({
+      category: 'payroll_budget_overrun',
+      href: '/hr/payroll',
+      tabHint: 'budget',
+      severity: 'critical',
+    });
+    expect(ownerFeed.items.find((i) => i.id === 'hiring-budget-alert')).toMatchObject({
+      category: 'hiring_budget_alert',
+      href: '/hr/payroll',
+      tabHint: 'budget',
+      severity: 'critical',
+    });
+    const ownerFeedJson = JSON.stringify(ownerFeed);
+    expect(ownerFeedJson).not.toContain('30000000');
+    expect(ownerFeedJson).not.toContain('20000000');
+    expect(ownerFeedJson).not.toContain('Nhan Su Watch Bi Mat');
+
+    // L1 Dept Manager sees ONLY hiring-budget-alert (href /hr/my, tabHint headcount_slots) and NEVER payroll-budget-overrun.
+    const mgrFeed = await o.query<HrActionFeedResult>(o.deptMgrA, 'hr.action_feed', {
+      now: nowIso,
+    });
+    expect(mgrFeed.llmCost).toBe(0);
+    expect(mgrFeed.items.find((i) => i.id === 'payroll-budget-overrun')).toBeUndefined();
+    expect(mgrFeed.items.find((i) => i.id === 'hiring-budget-alert')).toMatchObject({
+      category: 'hiring_budget_alert',
+      href: '/hr/my',
+      tabHint: 'headcount_slots',
+    });
+    const mgrFeedJson = JSON.stringify(mgrFeed);
+    expect(mgrFeedJson).not.toContain('30000000');
+    expect(mgrFeedJson).not.toContain('20000000');
+    expect(mgrFeedJson).not.toContain('Nhan Su Watch Bi Mat');
+
+    // Regular staff and viewer get empty watches.
+    const viewerFeed = await o.query<HrActionFeedResult>(o.viewer, 'hr.action_feed', {
+      now: nowIso,
+    });
+    expect(viewerFeed.items).toEqual([]);
+
+    // Stage 37 content-free notifications:
+    // 1. payroll_budget_overrun -> strictly admin (owner emitted it so actor skipped), NEVER deptMgrA or branchMgrA.
+    const { rows: overrunOutbox } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+       WHERE org_id = $1 AND type = 'hr.approval.waiting'
+         AND payload->>'requestKind' = 'payroll_budget_overrun'
+         AND payload->>'requestId' = $2`,
+      [o.orgId, planRes.plan.id],
+    );
+    expect(overrunOutbox).toHaveLength(1);
+    await workerRt.execute<{ sent: number }>(
+      'hr.notification.dispatch',
+      { eventId: overrunOutbox[0]!.id },
+      { actor: asSystem, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const { rows: overrunNotifs } = await adminPool.query<{
+      user_id: string;
+      detail: Record<string, unknown>;
+    }>(
+      `SELECT user_id, detail FROM ludy_kernel.notification
+       WHERE org_id = $1 AND dedupe_key = $2`,
+      [o.orgId, `hr_approval_waiting:payroll_budget_overrun:${planRes.plan.id}`],
+    );
+    const overrunUsers = new Set(overrunNotifs.map((r) => r.user_id));
+    expect(overrunUsers.has(o.admin)).toBe(true);
+    expect(overrunUsers.has(o.deptMgrA)).toBe(false);
+    expect(overrunUsers.has(o.branchMgrA)).toBe(false);
+    expect(overrunUsers.has(o.staff)).toBe(false);
+    for (const row of overrunNotifs) expect(row.detail).toEqual({});
+
+    // 2. hiring_budget_alert -> admin + scoped deptMgrA, NEVER branchMgrA or staff, detail strictly {}.
+    const { rows: hiringOutbox } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+       WHERE org_id = $1 AND type = 'hr.approval.waiting'
+         AND payload->>'requestKind' = 'hiring_budget_alert'
+         AND payload->>'requestId' = $2`,
+      [o.orgId, hcRes.line.id],
+    );
+    expect(hiringOutbox).toHaveLength(1);
+    await workerRt.execute<{ sent: number }>(
+      'hr.notification.dispatch',
+      { eventId: hiringOutbox[0]!.id },
+      { actor: asSystem, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const { rows: hiringNotifs } = await adminPool.query<{
+      user_id: string;
+      detail: Record<string, unknown>;
+    }>(
+      `SELECT user_id, detail FROM ludy_kernel.notification
+       WHERE org_id = $1 AND dedupe_key = $2`,
+      [o.orgId, `hr_approval_waiting:hiring_budget_alert:${hcRes.line.id}`],
+    );
+    const hiringUsers = new Set(hiringNotifs.map((r) => r.user_id));
+    expect(hiringUsers.has(o.admin)).toBe(true);
+    expect(hiringUsers.has(o.deptMgrA)).toBe(true);
+    expect(hiringUsers.has(o.branchMgrA)).toBe(false);
+    expect(hiringUsers.has(o.staff)).toBe(false);
+    for (const row of hiringNotifs) expect(row.detail).toEqual({});
+  });
+});

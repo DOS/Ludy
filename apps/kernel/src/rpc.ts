@@ -206,6 +206,11 @@ import {
   hrCommissionAi,
   type HrCommissionBriefPorts,
 } from './hr-commission-ai.ts';
+import {
+  generateHrBudgetBrief,
+  hrBudgetAi,
+  type HrBudgetBriefPorts,
+} from './hr-budget-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -404,6 +409,7 @@ import type {
   HrSelfPolicySearchContext,
   HrStaffExpenseBriefSourceData,
   HrCommissionBriefSourceData,
+  HrBudgetBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1704,6 +1710,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const budgetAi = hrBudgetAi(
+    conversationReader?.hrBudgetBrief
+      ? { hrBudgetBrief: conversationReader.hrBudgetBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2750,6 +2762,14 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.commission.brief.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.commission.brief.audit', input, { actor, orgId }),
+  });
+  const hrBudgetPorts = (orgId: string, actor: UserActor): HrBudgetBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrBudgetBriefSourceData>('hr.budget.brief.read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.budget.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.budget.brief.audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4269,6 +4289,27 @@ export function createRpcHandler(
           archive: os.hr.budget.headcount.archive.handler(hrCommand('hr.budget.headcount.archive')),
           slots: os.hr.budget.headcount.slots.handler(hrQuery('hr.budget.headcount.slots')),
         },
+        forecast: {
+          get: os.hr.budget.forecast.get.handler(hrQuery('hr.budget.forecast.get')),
+        },
+        simulateHire: os.hr.budget.simulateHire.handler(hrQuery('hr.budget.simulate_hire')),
+        advisoryCheck: os.hr.budget.advisoryCheck.handler(hrQuery('hr.budget.advisory_check')),
+        exportXlsx: os.hr.budget.exportXlsx.handler(hrCommand('hr.budget.export_xlsx')),
+        brief: os.hr.budget.brief.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrBudgetBrief(
+              budgetAi,
+              hrBudgetPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+        aiStatus: os.hr.budget.aiStatus.handler(hrQuery('hr.budget.ai_status')),
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),

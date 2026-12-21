@@ -5,44 +5,83 @@
 // approved headcount budget lines, and strictly salary-isolated manager headcount slot queries.
 import { sql } from 'kysely';
 import {
+  HR_ERASED_NAME,
   tableWrite,
   vietnamToday,
+  zHrBudgetAdvisoryCheck,
+  zHrBudgetAiStatusAsk,
+  zHrBudgetBriefAsk,
+  zHrBudgetBriefAuditInput,
+  zHrBudgetForecastGet,
   zHrBudgetPlanList,
   zHrBudgetPlanRef,
   zHrBudgetPlanSeedBaseline,
   zHrBudgetPlanUpsert,
+  zHrBudgetSimulateHire,
   zHrHeadcountLineList,
   zHrHeadcountLineRef,
   zHrHeadcountLineUpsert,
   zHrHeadcountSlotList,
+  type FinanceOverview,
+  type HrBudgetAdvisoryCheckResult,
+  type HrBudgetAdvisoryReasonValue,
+  type HrBudgetAdvisoryStatusValue,
+  type HrBudgetAiStatusResult,
   type HrBudgetBaselineSourceValue,
+  type HrBudgetCashCliffMarker,
+  type HrBudgetCashReserveSourceValue,
+  type HrBudgetCliffReasonValue,
+  type HrBudgetDeterministicCheck,
+  type HrBudgetForecastMonth,
+  type HrBudgetForecastResult,
+  type HrBudgetPipelineItem,
   type HrBudgetPlanActionResult,
   type HrBudgetPlanListResult,
   type HrBudgetPlanSeedBaselineResult,
   type HrBudgetPlanView,
+  type HrBudgetRevenueBridge,
+  type HrBudgetRevenueSourceValue,
   type HrBudgetScopeTypeValue,
+  type HrBudgetScopeVariance,
+  type HrBudgetSimulateHireResult,
   type HrBudgetStatusValue,
+  type HrBudgetVarianceStatusValue,
   type HrHeadcountLineActionResult,
   type HrHeadcountLineListResult,
   type HrHeadcountLineView,
   type HrHeadcountSlotListResult,
   type HrHeadcountSlotView,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import {
+  calculateBudgetVariance,
+  calculateEmployerStatutoryBurden,
+  calculatePayrollRevenueRatio,
+  money,
+  projectPayrollCashOutflow,
+  simulateHireImpact,
+  type BudgetForecastActiveEmployee,
+  type BudgetForecastCommittedOffer,
+  type BudgetForecastPlannedHire,
+  type Region,
+  type ScheduledRaiseEvent,
+} from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
   defineQuery,
+  type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import {
   MANAGERS,
   assertLegalEntityAllowed,
+  legalEntityScopeSql,
   resolveEntity,
   userOf,
 } from './employees.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
+import { isoDate } from './payroll-dates.ts';
 import {
   isoTimestamp,
   loadDepartmentNameMap,
@@ -602,6 +641,9 @@ export const budgetPlanUpsert = defineCommand({
         employerBurdenIncluded: saved.employer_burden_included,
       });
 
+      // Stage 39D S39D-2 (#11136): emit strictly content-free Stage 37 alert when saved active plan is already over cap.
+      await maybeEmitPayrollBudgetOverrunAlert(ctx, saved);
+
       const [plan] = await hydrateBudgetPlans(ctx.trx, ctx.orgId, [saved]);
       return { plan: plan! };
     } catch (err) {
@@ -1145,6 +1187,9 @@ export const headcountLineUpsert = defineCommand({
         hasPlannedGross: saved.planned_monthly_gross_vnd !== null,
       });
 
+      // Stage 39D S39D-2 (#11136): emit strictly content-free Stage 37 alert when headcount slots are exceeded.
+      await maybeEmitHiringBudgetAlert(ctx, saved);
+
       const [line] = await hydrateHeadcountLines(ctx.trx, ctx.orgId, [saved]);
       return { line: line! };
     } catch (err) {
@@ -1334,16 +1379,2530 @@ export const headcountManagerSlots = defineQuery({
   },
 });
 
+// ============================================================================
+// Stage 39D S39D-2 (#11136): 3/6/12M Payroll Cash-Outflow Engine, Read-Only
+// Finance Revenue Bridge, "+1 Hire" Simulator, Non-Blocking Advisory Checks,
+// Ly Brief Source / AI Status / Audit, Stage 37 Notifications & Vy Watches.
+// Strictly ZERO direct SQL reads into ludy_finance.*.
+// ============================================================================
+
+const NEAR_CAP_THRESHOLD_PCT = money('90');
+const RATIO_SPIKE_THRESHOLD_PP = money('5');
+const CASH_CLIFF_SPIKE_PCT = money('10');
+const CASH_CLIFF_MIN_ZERO_BASE_VND = money('5000000');
+const DEFAULT_PER_DAY_WORKDAYS = money('22');
+const SIGNAL_PARTIAL_VIEW_CODE = 'SIGNAL_PARTIAL_VIEW';
+const VALID_REGIONS = new Set<string>(['I', 'II', 'III', 'IV']);
+
+const BUDGET_BRIEF_SCHEMA_KEYWORDS = new Set<string>([
+  'org',
+  'department',
+  'work_location',
+  'summary',
+  'within_budget',
+  'near_cap',
+  'over_budget',
+  'no_budget',
+  'finance_ledger',
+  'manual_target',
+  'unavailable',
+  'tet_payout',
+  'committed_offers',
+  'scheduled_raises',
+  'status',
+  'month',
+  'count',
+  'reasons',
+]);
+
+interface FinanceStatementsPeriodLike {
+  b02?: {
+    lines?: ReadonlyArray<{ code: string; amount: string }>;
+  };
+}
+
+function currentVietnamMonth(): string {
+  return vietnamToday().slice(0, 7);
+}
+
+function addMonthsYm(ym: string, offset: number): string {
+  const [yStr, mStr] = ym.split('-');
+  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1 + offset, 1));
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthStartDate(ym: string): string {
+  return `${ym}-01`;
+}
+
+function monthEndDate(ym: string): string {
+  const [yStr, mStr] = ym.split('-');
+  const lastDay = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+  return `${ym}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function nextIsoDay(dateIso: string): string {
+  const [yStr, mStr, dStr] = dateIso.split('-');
+  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + 1));
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function normalizeRegion(raw: string | null | undefined): Region {
+  if (raw && VALID_REGIONS.has(raw)) return raw as Region;
+  return 'I';
+}
+
+function dongStr(val: ReturnType<typeof money>): string {
+  return val.toDecimalPlaces(0).toFixed(0);
+}
+
+function isSafeBudgetForbiddenTerm(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed === HR_ERASED_NAME) return false;
+  if (BUDGET_BRIEF_SCHEMA_KEYWORDS.has(trimmed.toLowerCase())) return false;
+  return true;
+}
+
+async function safeFinanceCrossQuery<T>(
+  ctx: Pick<QueryContext, 'query'>,
+  name: string,
+  input: Record<string, unknown>,
+): Promise<{ ok: true; value: T } | { ok: false; reason: 'off' | 'denied' }> {
+  try {
+    const res = await ctx.query<T>(name, input);
+    if (res.status === 'ok') {
+      return { ok: true, value: res.value };
+    }
+    return { ok: false, reason: 'off' };
+  } catch (error) {
+    if (error instanceof DomainError) {
+      if (
+        error.code === 'MODULE_OFF' ||
+        error.code === 'QUERY_NOT_FOUND' ||
+        error.code === 'UNKNOWN_QUERY'
+      ) {
+        return { ok: false, reason: 'off' };
+      }
+      if (error.code === SIGNAL_PARTIAL_VIEW_CODE || error.code === 'FORBIDDEN') {
+        return { ok: false, reason: 'denied' };
+      }
+    }
+    throw error;
+  }
+}
+
+interface ResolvedFinanceData {
+  financeAppEnabled: boolean;
+  cashBalanceVnd: string | null;
+  monthlyRevenueByMonth: Map<string, string>;
+  ytdLedgerRevenueVnd: string | null;
+}
+
+async function loadReadOnlyFinanceBridge(
+  ctx: QueryContext,
+  legalEntityId: string,
+  startMonth: string,
+  fiscalYear: number,
+): Promise<ResolvedFinanceData> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['status', 'apps_off'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+
+  if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('finance')) {
+    return {
+      financeAppEnabled: false,
+      cashBalanceVnd: null,
+      monthlyRevenueByMonth: new Map(),
+      ytdLedgerRevenueVnd: null,
+    };
+  }
+
+  const [overviewRes, statementsRes] = await Promise.all([
+    safeFinanceCrossQuery<FinanceOverview>(ctx, 'finance.overview', {
+      range: 'this_month',
+      asOf: monthEndDate(startMonth),
+      legalEntityId,
+    }),
+    safeFinanceCrossQuery<FinanceStatementsPeriodLike>(ctx, 'finance.statements.period', {
+      period: String(fiscalYear),
+      legalEntityId,
+    }),
+  ]);
+
+  if (!overviewRes.ok) {
+    return {
+      financeAppEnabled: false,
+      cashBalanceVnd: null,
+      monthlyRevenueByMonth: new Map(),
+      ytdLedgerRevenueVnd: null,
+    };
+  }
+
+  const overview = overviewRes.value;
+  const monthlyRevenueByMonth = new Map<string, string>();
+  for (const m of overview.months) {
+    const rev = money(m.revenue);
+    if (rev.greaterThan(ZERO)) {
+      monthlyRevenueByMonth.set(m.month, dongStr(rev));
+    }
+  }
+
+  let ytdLedgerRevenueVnd: string | null = null;
+  if (statementsRes.ok && statementsRes.value.b02?.lines) {
+    const netRevLine = statementsRes.value.b02.lines.find((line) => line.code === '10');
+    if (netRevLine) {
+      const ytd = money(netRevLine.amount);
+      if (ytd.greaterThan(ZERO)) {
+        ytdLedgerRevenueVnd = dongStr(ytd);
+      }
+    }
+  }
+
+  const cashBalanceVnd = overview.empty ? null : dongStr(money(overview.cash.amount));
+
+  return {
+    financeAppEnabled: true,
+    cashBalanceVnd,
+    monthlyRevenueByMonth,
+    ytdLedgerRevenueVnd,
+  };
+}
+
+interface ScopePlanResolution {
+  monthlyCapVnd: string | null;
+  monthlyTargetRevenueVnd: string | null;
+  annualTargetRevenueVnd: string | null;
+  targetPayrollPctOfRevenue: string | null;
+  employerBurdenIncluded: boolean;
+}
+
+function resolveScopePlanForMonth(
+  plans: readonly RawBudgetPlanRow[],
+  scopeType: HrBudgetScopeTypeValue,
+  scopeId: string | null,
+  month: string,
+): ScopePlanResolution {
+  const fy = Number(month.slice(0, 4));
+  const matching = plans.filter((p) => {
+    if (p.status !== 'active' || p.fiscal_year !== fy || p.scope_type !== scopeType) return false;
+    if (scopeType === 'department') return p.department_id === scopeId;
+    if (scopeType === 'work_location') return p.work_location_id === scopeId;
+    return p.department_id === null && p.work_location_id === null;
+  });
+
+  const exactMonth = matching.find((p) => p.period_month === month);
+  const annual = matching.find((p) => p.period_month === null);
+  const chosen = exactMonth ?? annual;
+
+  if (!chosen) {
+    return {
+      monthlyCapVnd: null,
+      monthlyTargetRevenueVnd: null,
+      annualTargetRevenueVnd: null,
+      targetPayrollPctOfRevenue: null,
+      employerBurdenIncluded: true,
+    };
+  }
+
+  const monthlyCap =
+    exactMonth !== undefined
+      ? money(exactMonth.payroll_cap_vnd).toDecimalPlaces(0)
+      : money(chosen.payroll_cap_vnd).div(MONTHS_PER_YEAR).toDecimalPlaces(0);
+
+  let monthlyTargetRev: string | null = null;
+  let annualTargetRev: string | null = null;
+  if (exactMonth?.target_revenue_vnd !== null && exactMonth?.target_revenue_vnd !== undefined) {
+    const mRev = money(exactMonth.target_revenue_vnd).toDecimalPlaces(0);
+    if (mRev.greaterThan(ZERO)) {
+      monthlyTargetRev = dongStr(mRev);
+      annualTargetRev = dongStr(mRev.times(MONTHS_PER_YEAR));
+    }
+  } else if (annual?.target_revenue_vnd !== null && annual?.target_revenue_vnd !== undefined) {
+    const aRev = money(annual.target_revenue_vnd).toDecimalPlaces(0);
+    if (aRev.greaterThan(ZERO)) {
+      annualTargetRev = dongStr(aRev);
+      monthlyTargetRev = dongStr(aRev.div(MONTHS_PER_YEAR).toDecimalPlaces(0));
+    }
+  }
+
+  const targetPct =
+    exactMonth?.target_payroll_pct_of_revenue ?? annual?.target_payroll_pct_of_revenue ?? null;
+
+  return {
+    monthlyCapVnd: dongStr(monthlyCap),
+    monthlyTargetRevenueVnd: monthlyTargetRev,
+    annualTargetRevenueVnd: annualTargetRev,
+    targetPayrollPctOfRevenue: targetPct !== null ? money(targetPct).toDecimalPlaces(2).toFixed(2) : null,
+    employerBurdenIncluded: chosen.employer_burden_included,
+  };
+}
+
+function buildBudgetDeterministicChecksLocal(input: {
+  orgStatus: HrBudgetVarianceStatusValue;
+  overBudgetScopeCount: number;
+  nearCapScopeCount: number;
+  utilizationCommittedPct: string | null;
+  revenueBridge: HrBudgetRevenueBridge;
+  cashCliffs60d: readonly HrBudgetCashCliffMarker[];
+}): HrBudgetDeterministicCheck[] {
+  const overCount = Math.max(0, Math.trunc(input.overBudgetScopeCount));
+  const nearCount = Math.max(0, Math.trunc(input.nearCapScopeCount));
+  const orgWarn = input.orgStatus === 'over_budget' || input.orgStatus === 'near_cap';
+  const budgetAlertCount = Math.max(overCount + nearCount, orgWarn ? 1 : 0);
+
+  let overrunVi = 'Quỹ lương thực tế và cam kết đang nằm trong hạn mức ngân sách đã cấu hình.';
+  let overrunEn = 'Actual and committed payroll is currently within the configured budget cap.';
+  if (input.orgStatus === 'no_budget' && budgetAlertCount === 0) {
+    overrunVi =
+      'Chưa thiết lập hạn mức quỹ lương cho kỳ này; nên khởi tạo kế hoạch định mức để theo dõi chênh lệch.';
+    overrunEn =
+      'No payroll budget cap is configured for this period yet; seed a baseline plan to track variance.';
+  } else if (overCount > 0 || input.orgStatus === 'over_budget') {
+    const scopes = Math.max(overCount, input.orgStatus === 'over_budget' ? 1 : 0);
+    const utilVi = input.utilizationCommittedPct !== null ? ` (${input.utilizationCommittedPct}% hạn mức)` : '';
+    const utilEn = input.utilizationCommittedPct !== null ? ` (${input.utilizationCommittedPct}% of cap)` : '';
+    overrunVi = `Cảnh báo vượt hạn mức quỹ lương ở ${scopes} phạm vi${utilVi}; cần rà soát trước khi chốt lương hoặc mở tuyển mới.`;
+    overrunEn = `Payroll budget overrun detected across ${scopes} scope(s)${utilEn}; review before closing payroll or opening new roles.`;
+  } else if (budgetAlertCount > 0) {
+    const utilVi = input.utilizationCommittedPct !== null ? ` (${input.utilizationCommittedPct}% hạn mức)` : '';
+    const utilEn = input.utilizationCommittedPct !== null ? ` (${input.utilizationCommittedPct}% of cap)` : '';
+    overrunVi = `Quỹ lương đã tiệm cận ngưỡng cảnh báo từ 90% trở lên ở ${budgetAlertCount} phạm vi${utilVi}; cần cân đối tuyển dụng và tăng lương sắp tới.`;
+    overrunEn = `Payroll utilization reached the 90% warning threshold across ${budgetAlertCount} scope(s)${utilEn}; review upcoming hires and raises.`;
+  }
+
+  const ratioSpikeFlag =
+    input.revenueBridge.exceedsTargetRatio ||
+    (input.revenueBridge.ratioSpikePp !== null &&
+      money(input.revenueBridge.ratioSpikePp).gte(RATIO_SPIKE_THRESHOLD_PP));
+
+  let ratioVi =
+    'Tỷ lệ quỹ lương trên doanh thu nằm trong ngưỡng mục tiêu và ổn định so với bình quân 3 tháng.';
+  let ratioEn =
+    'Payroll percentage of revenue is within target and stable versus the 3-month baseline.';
+  if (
+    input.revenueBridge.revenueSource === 'unavailable' ||
+    input.revenueBridge.payrollPctOfRevenue === null
+  ) {
+    ratioVi =
+      'Chưa có doanh thu sổ kế toán hoặc doanh thu mục tiêu thủ công để tính tỷ lệ quỹ lương trên doanh thu.';
+    ratioEn =
+      'No posted Finance revenue or manual target revenue is available yet to compute Payroll % of Revenue.';
+  } else if (ratioSpikeFlag) {
+    const partsVi: string[] = [];
+    const partsEn: string[] = [];
+    if (
+      input.revenueBridge.exceedsTargetRatio &&
+      input.revenueBridge.targetPayrollPctOfRevenue !== null
+    ) {
+      partsVi.push(
+        `đạt ${input.revenueBridge.payrollPctOfRevenue}% vượt mục tiêu ${input.revenueBridge.targetPayrollPctOfRevenue}%`,
+      );
+      partsEn.push(
+        `reached ${input.revenueBridge.payrollPctOfRevenue}% vs ${input.revenueBridge.targetPayrollPctOfRevenue}% target`,
+      );
+    }
+    if (
+      input.revenueBridge.ratioSpikePp !== null &&
+      money(input.revenueBridge.ratioSpikePp).gte(RATIO_SPIKE_THRESHOLD_PP)
+    ) {
+      partsVi.push(`tăng ${input.revenueBridge.ratioSpikePp} điểm % so với bình quân 3 tháng`);
+      partsEn.push(`rose ${input.revenueBridge.ratioSpikePp} pp vs the 3-month baseline`);
+    }
+    const detailVi = partsVi.length > 0 ? partsVi.join(' và ') : `${input.revenueBridge.payrollPctOfRevenue}%`;
+    const detailEn = partsEn.length > 0 ? partsEn.join(' and ') : `${input.revenueBridge.payrollPctOfRevenue}%`;
+    ratioVi = `Cảnh báo tỷ lệ quỹ lương trên doanh thu tăng đột biến (${detailVi}); cần kiểm tra kế hoạch doanh thu và định biên.`;
+    ratioEn = `Payroll % of Revenue spike alert (${detailEn}); review revenue outlook and headcount pacing.`;
+  }
+
+  const cliffCount = input.cashCliffs60d.length;
+  const cliffMonths = input.cashCliffs60d.map((c) => c.month).join(', ');
+
+  return [
+    {
+      code: 'budget_overrun',
+      severity: budgetAlertCount > 0 ? 'warn' : 'info',
+      count: budgetAlertCount,
+      llmCost: 0,
+      summaryVi: overrunVi,
+      summaryEn: overrunEn,
+    },
+    {
+      code: 'payroll_revenue_ratio_spike',
+      severity: ratioSpikeFlag ? 'warn' : 'info',
+      count: ratioSpikeFlag ? 1 : 0,
+      llmCost: 0,
+      summaryVi: ratioVi,
+      summaryEn: ratioEn,
+    },
+    {
+      code: 'cash_cliff_60d',
+      severity: cliffCount > 0 ? 'warn' : 'info',
+      count: cliffCount,
+      llmCost: 0,
+      summaryVi:
+        cliffCount > 0
+          ? `Phát hiện ${cliffCount} mốc tăng đột biến dòng tiền chi lương trong 60 ngày tới (${cliffMonths}) do thưởng Tết tháng 13, offer nhận việc hoặc lịch tăng lương; cần chuẩn bị nguồn tiền.`
+          : 'Không phát hiện đỉnh chi tiền mặt đột biến cho quỹ lương trong 60 ngày tới.',
+      summaryEn:
+        cliffCount > 0
+          ? `Detected ${cliffCount} upcoming 60-day payroll cash outflow cliff(s) (${cliffMonths}) driven by 13th-month Tet payout, starting offers, or scheduled raises; plan cash reserves.`
+          : 'No 60-day payroll cash outflow cliff is projected.',
+    },
+  ];
+}
+
+export interface ComputedBudgetForecastInternal {
+  result: HrBudgetForecastResult;
+  legalEntityName: string;
+  forbiddenTerms: string[];
+}
+
+export interface ComputeBudgetForecastOptions {
+  legalEntityId?: string | undefined;
+  startMonth?: string | undefined;
+  horizonMonths?: 3 | 6 | 12 | undefined;
+  includeTetAccrual?: boolean | undefined;
+  tetPayoutMonth?: string | null | undefined;
+  tetBonusMonths?: string | undefined;
+  includeUnionFee?: boolean | undefined;
+  includePendingOffers?: boolean | undefined;
+  includePlannedHeadcount?: boolean | undefined;
+}
+
+export async function computeBudgetForecastSnapshot(
+  ctx: QueryContext,
+  options: ComputeBudgetForecastOptions,
+): Promise<ComputedBudgetForecastInternal> {
+  const legalEntityId = await resolveEntity(ctx, options.legalEntityId);
+  await assertLegalEntityAllowed(ctx, legalEntityId);
+
+  const startMonth = options.startMonth ?? currentVietnamMonth();
+  const horizonMonths = options.horizonMonths ?? 6;
+  const includeTetAccrual = options.includeTetAccrual ?? true;
+  const tetPayoutMonth = options.tetPayoutMonth ?? null;
+  const tetBonusMonths = options.tetBonusMonths ?? '1';
+  const includeUnionFee = options.includeUnionFee ?? true;
+  const includePendingOffers = options.includePendingOffers ?? true;
+  const includePlannedHeadcount = options.includePlannedHeadcount ?? true;
+
+  const fiscalYear = Number(startMonth.slice(0, 4));
+  const horizonMonthKeys = Array.from({ length: horizonMonths }, (_, idx) =>
+    addMonthsYm(startMonth, idx),
+  );
+  const endMonth = horizonMonthKeys[horizonMonthKeys.length - 1]!;
+  const startMonthFirstDay = monthStartDate(startMonth);
+  const startMonthLastDay = monthEndDate(startMonth);
+  const horizonEndLastDay = monthEndDate(endMonth);
+  const prior3Months = [
+    addMonthsYm(startMonth, -3),
+    addMonthsYm(startMonth, -2),
+    addMonthsYm(startMonth, -1),
+  ];
+  const allRelevantMonths = [...prior3Months, ...horizonMonthKeys];
+  const touchedFiscalYears = [...new Set(horizonMonthKeys.map((ym) => Number(ym.slice(0, 4))))];
+
+  const offerStatuses = includePendingOffers
+    ? (['accepted', 'approved', 'sent'] as const)
+    : (['accepted'] as const);
+
+  const [
+    entityRow,
+    plansRaw,
+    headcountLinesRaw,
+    activeDepts,
+    activeLocs,
+    employees,
+    offersRaw,
+    runsRaw,
+    financeData,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_budget_plan')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('fiscal_year', 'in', touchedFiscalYears)
+      .where('status', '=', 'active')
+      .execute() as Promise<RawBudgetPlanRow[]>,
+    ctx.trx
+      .selectFrom('ludy_hr.headcount_budget_line')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('fiscal_year', 'in', touchedFiscalYears)
+      .where('status', '=', 'active')
+      .execute() as Promise<RawHeadcountLineRow[]>,
+    ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('archived_at', 'is', null)
+      .orderBy('name', 'asc')
+      .limit(200)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.work_location')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('archived_at', 'is', null)
+      .orderBy('name', 'asc')
+      .limit(200)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select([
+        'id',
+        'display_name',
+        'job_title',
+        'department_id',
+        'home_location_id',
+        'is_foreign',
+        'status',
+        'ended_on',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('erased_at', 'is', null)
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'active'),
+          eb.and([eb('ended_on', 'is not', null), eb('ended_on', '>=', startMonthFirstDay)]),
+        ]),
+      )
+      .orderBy('id', 'asc')
+      .limit(2000)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.job_offer as jo')
+      .innerJoin('ludy_hr.candidate as c', (j) =>
+        j.onRef('c.org_id', '=', 'jo.org_id').onRef('c.id', '=', 'jo.candidate_id'),
+      )
+      .leftJoin('ludy_hr.job_opening as op', (j) =>
+        j.onRef('op.org_id', '=', 'jo.org_id').onRef('op.id', '=', 'jo.opening_id'),
+      )
+      .select([
+        'jo.id',
+        'jo.job_title',
+        'jo.offered_base_wage',
+        'jo.probation_wage',
+        'jo.allowances_wage',
+        'jo.probation_months',
+        'jo.start_on',
+        'jo.status',
+        'jo.contract_type',
+        'op.department_id as opening_department_id',
+        'op.region as opening_region',
+      ])
+      .where('jo.org_id', '=', ctx.orgId)
+      .where('jo.legal_entity_id', '=', legalEntityId)
+      .where('jo.status', 'in', [...offerStatuses])
+      .where('jo.start_on', '<=', horizonEndLastDay)
+      .where('c.hired_employee_id', 'is', null)
+      .where('c.erased_at', 'is', null)
+      .orderBy('jo.start_on', 'asc')
+      .orderBy('jo.id', 'asc')
+      .limit(500)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'month', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', 'in', allRelevantMonths)
+      .execute(),
+    loadReadOnlyFinanceBridge(ctx, legalEntityId, startMonth, fiscalYear),
+  ]);
+
+  const employeeIds = employees.map((e) => e.id);
+  const runIds = runsRaw.map((r) => r.id);
+
+  const [employmentsRaw, allowancesRaw, probationReviewsRaw, addendaRaw, payrollLinesRaw] =
+    await Promise.all([
+      employeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select([
+              'id',
+              'employee_id',
+              'effective_from',
+              'contract_type',
+              'region',
+              'base_wage',
+              'probation_end_on',
+              'probation_wage',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('employee_id', 'in', employeeIds)
+            .orderBy('effective_from', 'asc')
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .execute()
+        : Promise.resolve([]),
+      employeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.recurring_allowance')
+            .select([
+              'employee_id',
+              'amount',
+              'calc_basis',
+              'prorate_cap_days',
+              'effective_from',
+              'effective_to',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('employee_id', 'in', employeeIds)
+            .where('active', '=', true)
+            .execute()
+        : Promise.resolve([]),
+      employeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.probation_review')
+            .select([
+              'employee_id',
+              'probation_end_on',
+              'period_end',
+              'decision',
+              'extended_until',
+              'decided_at',
+              'id',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('employee_id', 'in', employeeIds)
+            .orderBy('decided_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : Promise.resolve([]),
+      employeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.contract_addendum')
+            .select([
+              'id',
+              'employee_id',
+              'addendum_number',
+              'effective_on',
+              'new_pay_rate',
+              'new_title',
+              'status',
+              'synced_employment_id',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('employee_id', 'in', employeeIds)
+            .where('status', '=', 'issued')
+            .where('new_pay_rate', 'is not', null)
+            .where('effective_on', '>=', startMonthFirstDay)
+            .where('effective_on', '<=', horizonEndLastDay)
+            .where('synced_employment_id', 'is', null)
+            .orderBy('effective_on', 'asc')
+            .orderBy('id', 'asc')
+            .execute()
+        : Promise.resolve([]),
+      runIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_line as pl')
+            .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+              j.onRef('e.org_id', '=', 'pl.org_id').onRef('e.id', '=', 'pl.employee_id'),
+            )
+            .select([
+              'pl.run_id',
+              'pl.employee_id',
+              'pl.gross',
+              'pl.employer_cost',
+              'pl.status',
+              'e.department_id',
+              'e.home_location_id',
+            ])
+            .where('pl.org_id', '=', ctx.orgId)
+            .where('pl.legal_entity_id', '=', legalEntityId)
+            .where('pl.run_id', 'in', runIds)
+            .where('pl.status', '!=', 'refused')
+            .execute()
+        : Promise.resolve([]),
+    ]);
+
+  const deptNameMap = new Map<string, string>(activeDepts.map((d) => [d.id, d.name]));
+  const locNameMap = new Map<string, string>(activeLocs.map((l) => [l.id, l.name]));
+
+  // Aggregate recurring monthly allowance per employee active in startMonth.
+  const allowanceByEmp = new Map<string, ReturnType<typeof money>>();
+  for (const a of allowancesRaw) {
+    const effFrom = a.effective_from ? isoDate(a.effective_from) : null;
+    const effTo = a.effective_to ? isoDate(a.effective_to) : null;
+    if (effFrom !== null && effFrom > startMonthLastDay) continue;
+    if (effTo !== null && effTo < startMonthFirstDay) continue;
+    const monthlyAmt =
+      a.calc_basis === 'per_worked_day'
+        ? money(a.amount)
+            .times(a.prorate_cap_days ? money(a.prorate_cap_days) : DEFAULT_PER_DAY_WORKDAYS)
+            .toDecimalPlaces(0)
+        : money(a.amount).toDecimalPlaces(0);
+    allowanceByEmp.set(a.employee_id, (allowanceByEmp.get(a.employee_id) ?? ZERO).plus(monthlyAmt));
+  }
+
+  const employmentsByEmp = new Map<string, typeof employmentsRaw>();
+  for (const row of employmentsRaw) {
+    const list = employmentsByEmp.get(row.employee_id) ?? [];
+    list.push(row);
+    employmentsByEmp.set(row.employee_id, list);
+  }
+
+  const latestProbationByEmp = new Map<string, (typeof probationReviewsRaw)[number]>();
+  for (const row of probationReviewsRaw) {
+    if (!latestProbationByEmp.has(row.employee_id)) {
+      latestProbationByEmp.set(row.employee_id, row);
+    }
+  }
+
+  const addendaByEmp = new Map<string, typeof addendaRaw>();
+  for (const row of addendaRaw) {
+    const list = addendaByEmp.get(row.employee_id) ?? [];
+    list.push(row);
+    addendaByEmp.set(row.employee_id, list);
+  }
+
+  const committedPipeline: HrBudgetPipelineItem[] = [];
+  const raiseMonths = new Set<string>();
+  const offerStartMonths = new Set<string>();
+
+  interface ScopedActiveEmployee {
+    forecast: BudgetForecastActiveEmployee;
+    departmentId: string | null;
+    workLocationId: string | null;
+  }
+
+  const scopedEmployees: ScopedActiveEmployee[] = [];
+  for (const emp of employees) {
+    const history = employmentsByEmp.get(emp.id) ?? [];
+    if (history.length === 0) continue;
+
+    // Pick latest employment effective on or before startMonthLastDay (else earliest upcoming).
+    let current = history[0]!;
+    for (const h of history) {
+      if (isoDate(h.effective_from) <= startMonthLastDay) {
+        current = h;
+      }
+    }
+
+    const allowanceMonthly = allowanceByEmp.get(emp.id) ?? ZERO;
+    const baseGross = money(current.base_wage).plus(allowanceMonthly).toDecimalPlaces(0);
+    const region = normalizeRegion(current.region);
+    const insured = current.contract_type !== 'none';
+
+    let probationEndOn = current.probation_end_on ? isoDate(current.probation_end_on) : null;
+    const probationGross =
+      current.probation_wage !== null
+        ? money(current.probation_wage).plus(allowanceMonthly).toDecimalPlaces(0)
+        : null;
+
+    let endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
+    const probReview = latestProbationByEmp.get(emp.id);
+    if (probReview) {
+      if (probReview.decision === 'extend' && probReview.extended_until) {
+        const ext = isoDate(probReview.extended_until);
+        if (probationEndOn === null || ext > probationEndOn) {
+          probationEndOn = ext;
+        }
+      } else if (probReview.decision === 'terminate' && endedOn === null) {
+        const termDate = probReview.probation_end_on
+          ? isoDate(probReview.probation_end_on)
+          : isoDate(probReview.period_end);
+        endedOn = termDate;
+      }
+    }
+
+    const scheduledRaises: ScheduledRaiseEvent[] = [];
+    // Include future payroll_employment rows (synced addenda / scheduled contract steps).
+    const currentEff = isoDate(current.effective_from);
+    for (const h of history) {
+      const hEff = isoDate(h.effective_from);
+      if (hEff > currentEff && hEff >= startMonthFirstDay && hEff <= horizonEndLastDay) {
+        const nextGross = money(h.base_wage).plus(allowanceMonthly).toDecimalPlaces(0);
+        scheduledRaises.push({
+          effectiveOn: hEff,
+          newMonthlyGrossVnd: dongStr(nextGross),
+        });
+        if (nextGross.greaterThan(baseGross)) {
+          raiseMonths.add(hEff.slice(0, 7));
+        }
+      }
+    }
+
+    // Include unsynced issued contract addenda with new_pay_rate.
+    for (const add of addendaByEmp.get(emp.id) ?? []) {
+      if (add.new_pay_rate === null) continue;
+      const effOn = isoDate(add.effective_on);
+      const nextGross = money(add.new_pay_rate).plus(allowanceMonthly).toDecimalPlaces(0);
+      scheduledRaises.push({
+        effectiveOn: effOn,
+        newMonthlyGrossVnd: dongStr(nextGross),
+      });
+      const grossDelta = nextGross.minus(baseGross);
+      if (grossDelta.greaterThan(ZERO)) {
+        raiseMonths.add(effOn.slice(0, 7));
+      }
+      const beforeCost = calculateEmployerStatutoryBurden({
+        month: effOn.slice(0, 7),
+        monthlyGrossVnd: dongStr(baseGross),
+        region,
+        insured,
+        isForeign: emp.is_foreign,
+        includeUnionFee,
+      });
+      const afterCost = calculateEmployerStatutoryBurden({
+        month: effOn.slice(0, 7),
+        monthlyGrossVnd: dongStr(nextGross),
+        region,
+        insured,
+        isForeign: emp.is_foreign,
+        includeUnionFee,
+      });
+      const costDelta = money(afterCost.employerTotalCostVnd).minus(
+        money(beforeCost.employerTotalCostVnd),
+      );
+      committedPipeline.push({
+        itemKind: 'contract_addendum_raise',
+        id: add.id,
+        label: add.new_title ?? emp.job_title ?? add.addendum_number,
+        scopeType: emp.department_id
+          ? 'department'
+          : emp.home_location_id
+            ? 'work_location'
+            : 'org',
+        departmentId: emp.department_id,
+        departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
+        workLocationId: emp.home_location_id,
+        workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
+        effectiveOn: effOn,
+        monthlyGrossDeltaVnd: dongStr(grossDelta),
+        monthlyEmployerCostDeltaVnd: dongStr(costDelta),
+        status: add.status,
+      });
+    }
+
+    // Track probation step-up inside horizon window.
+    if (
+      probationEndOn !== null &&
+      probationGross !== null &&
+      probationEndOn >= startMonthFirstDay &&
+      probationEndOn <= horizonEndLastDay &&
+      baseGross.greaterThan(probationGross)
+    ) {
+      const stepUpDate = nextIsoDay(probationEndOn);
+      raiseMonths.add(stepUpDate.slice(0, 7));
+      const beforeCost = calculateEmployerStatutoryBurden({
+        month: stepUpDate.slice(0, 7),
+        monthlyGrossVnd: dongStr(probationGross),
+        region,
+        insured: false,
+        isForeign: emp.is_foreign,
+        includeUnionFee,
+      });
+      const afterCost = calculateEmployerStatutoryBurden({
+        month: stepUpDate.slice(0, 7),
+        monthlyGrossVnd: dongStr(baseGross),
+        region,
+        insured,
+        isForeign: emp.is_foreign,
+        includeUnionFee,
+      });
+      committedPipeline.push({
+        itemKind: 'probation_step_up',
+        id: emp.id,
+        label: emp.job_title ?? 'Probation conversion',
+        scopeType: emp.department_id
+          ? 'department'
+          : emp.home_location_id
+            ? 'work_location'
+            : 'org',
+        departmentId: emp.department_id,
+        departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
+        workLocationId: emp.home_location_id,
+        workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
+        effectiveOn: stepUpDate,
+        monthlyGrossDeltaVnd: dongStr(baseGross.minus(probationGross)),
+        monthlyEmployerCostDeltaVnd: dongStr(
+          money(afterCost.employerTotalCostVnd).minus(money(beforeCost.employerTotalCostVnd)),
+        ),
+        status: probReview?.decision ?? 'scheduled',
+      });
+    }
+
+    // Track scheduled exit inside horizon window.
+    if (endedOn !== null && endedOn >= startMonthFirstDay && endedOn <= horizonEndLastDay) {
+      const exitCost = calculateEmployerStatutoryBurden({
+        month: endedOn.slice(0, 7),
+        monthlyGrossVnd: dongStr(baseGross),
+        region,
+        insured,
+        isForeign: emp.is_foreign,
+        includeUnionFee,
+      });
+      committedPipeline.push({
+        itemKind: 'scheduled_exit',
+        id: emp.id,
+        label: emp.job_title ?? 'Scheduled offboarding',
+        scopeType: emp.department_id
+          ? 'department'
+          : emp.home_location_id
+            ? 'work_location'
+            : 'org',
+        departmentId: emp.department_id,
+        departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
+        workLocationId: emp.home_location_id,
+        workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
+        effectiveOn: endedOn,
+        monthlyGrossDeltaVnd: dongStr(baseGross.negated()),
+        monthlyEmployerCostDeltaVnd: dongStr(money(exitCost.employerTotalCostVnd).negated()),
+        status: emp.status,
+      });
+    }
+
+    scopedEmployees.push({
+      forecast: {
+        id: emp.id,
+        monthlyGrossVnd: dongStr(baseGross),
+        region,
+        insured,
+        isForeign: emp.is_foreign,
+        probationEndOn,
+        probationMonthlyGrossVnd: probationGross !== null ? dongStr(probationGross) : null,
+        probationInsured: false,
+        scheduledRaises,
+        endedOn,
+      },
+      departmentId: emp.department_id,
+      workLocationId: emp.home_location_id,
+    });
+  }
+
+  interface ScopedOffer {
+    forecast: BudgetForecastCommittedOffer;
+    departmentId: string | null;
+    workLocationId: string | null;
+  }
+
+  const scopedOffers: ScopedOffer[] = [];
+  for (const offer of offersRaw) {
+    const startOn = isoDate(offer.start_on);
+    const fullGross = money(offer.offered_base_wage)
+      .plus(money(offer.allowances_wage ?? '0'))
+      .toDecimalPlaces(0);
+    const probationMonths =
+      offer.probation_months !== null && offer.probation_months > 0
+        ? Math.min(12, offer.probation_months)
+        : 0;
+    let probationWagePct = '85';
+    if (probationMonths > 0 && offer.probation_wage !== null && fullGross.greaterThan(ZERO)) {
+      const probGross = money(offer.probation_wage)
+        .plus(money(offer.allowances_wage ?? '0'))
+        .toDecimalPlaces(0);
+      const computedPct = probGross.times(PERCENT_SCALE).div(fullGross);
+      probationWagePct = computedPct.greaterThan(PERCENT_SCALE)
+        ? '100'
+        : computedPct.toDecimalPlaces(2).toFixed(2);
+    }
+    const region = normalizeRegion(offer.opening_region);
+    const insured = offer.contract_type !== 'none';
+
+    offerStartMonths.add(startOn.slice(0, 7));
+
+    const offerBurden = calculateEmployerStatutoryBurden({
+      month: startOn.slice(0, 7) < startMonth ? startMonth : startOn.slice(0, 7),
+      monthlyGrossVnd: dongStr(fullGross),
+      region,
+      insured,
+      includeUnionFee,
+    });
+
+    committedPipeline.push({
+      itemKind: 'committed_offer',
+      id: offer.id,
+      label: offer.job_title,
+      scopeType: offer.opening_department_id ? 'department' : 'org',
+      departmentId: offer.opening_department_id,
+      departmentName: offer.opening_department_id
+        ? (deptNameMap.get(offer.opening_department_id) ?? null)
+        : null,
+      workLocationId: null,
+      workLocationName: null,
+      effectiveOn: startOn,
+      monthlyGrossDeltaVnd: dongStr(fullGross),
+      monthlyEmployerCostDeltaVnd: offerBurden.employerTotalCostVnd,
+      status: offer.status,
+    });
+
+    scopedOffers.push({
+      forecast: {
+        id: offer.id,
+        startOn,
+        monthlyGrossVnd: dongStr(fullGross),
+        region,
+        probationMonths,
+        probationWagePct,
+        probationInsured: false,
+        insured,
+      },
+      departmentId: offer.opening_department_id,
+      workLocationId: null,
+    });
+  }
+
+  // Unfilled planned hires from headcount_budget_line for startMonth's fiscal year.
+  const activeCountByDept = new Map<string, number>();
+  const activeCountByLoc = new Map<string, number>();
+  for (const se of scopedEmployees) {
+    if (se.departmentId) {
+      activeCountByDept.set(se.departmentId, (activeCountByDept.get(se.departmentId) ?? 0) + 1);
+    }
+    if (se.workLocationId) {
+      activeCountByLoc.set(se.workLocationId, (activeCountByLoc.get(se.workLocationId) ?? 0) + 1);
+    }
+  }
+  const offerCountByDept = new Map<string, number>();
+  for (const so of scopedOffers) {
+    if (so.departmentId) {
+      offerCountByDept.set(so.departmentId, (offerCountByDept.get(so.departmentId) ?? 0) + 1);
+    }
+  }
+
+  interface ScopedPlannedHire {
+    forecast: BudgetForecastPlannedHire;
+    departmentId: string | null;
+    workLocationId: string | null;
+  }
+
+  const scopedPlannedHires: ScopedPlannedHire[] = [];
+  if (includePlannedHeadcount) {
+    // Track remaining filled count per scope so we only project UNFILLED planned headcount slots.
+    const remainingFilledByScope = new Map<string, number>();
+    remainingFilledByScope.set('org::', scopedEmployees.length + scopedOffers.length);
+    for (const d of activeDepts) {
+      remainingFilledByScope.set(
+        `department:${d.id}:`,
+        (activeCountByDept.get(d.id) ?? 0) + (offerCountByDept.get(d.id) ?? 0),
+      );
+    }
+    for (const l of activeLocs) {
+      remainingFilledByScope.set(`work_location::${l.id}`, activeCountByLoc.get(l.id) ?? 0);
+    }
+
+    for (const hc of headcountLinesRaw) {
+      if (hc.fiscal_year !== fiscalYear) continue;
+      if (hc.approved_headcount <= 0 || hc.planned_monthly_gross_vnd === null) continue;
+      const scopeKey = `${hc.scope_type}:${hc.department_id ?? ''}:${hc.work_location_id ?? ''}`;
+      const filledLeft = remainingFilledByScope.get(scopeKey) ?? 0;
+      const consumed = Math.min(hc.approved_headcount, filledLeft);
+      remainingFilledByScope.set(scopeKey, Math.max(0, filledLeft - consumed));
+      const unfilled = hc.approved_headcount - consumed;
+      if (unfilled <= 0) continue;
+
+      scopedPlannedHires.push({
+        forecast: {
+          id: hc.id,
+          headcount: unfilled,
+          plannedStartMonth: hc.planned_start_month,
+          monthlyGrossVnd: dongStr(money(hc.planned_monthly_gross_vnd)),
+          region: 'I',
+          insured: true,
+        },
+        departmentId: hc.department_id,
+        workLocationId: hc.work_location_id,
+      });
+    }
+  }
+
+  // Resolve org monthly budget cap map across horizon months.
+  const orgCapByMonth: Record<string, string> = {};
+  for (const ym of horizonMonthKeys) {
+    const resolved = resolveScopePlanForMonth(plansRaw, 'org', null, ym);
+    if (resolved.monthlyCapVnd !== null) {
+      orgCapByMonth[ym] = resolved.monthlyCapVnd;
+    }
+  }
+  const startMonthOrgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, startMonth);
+
+  const orgProjection = projectPayrollCashOutflow({
+    startMonth,
+    horizonMonths,
+    activeEmployees: scopedEmployees.map((e) => e.forecast),
+    committedOffers: scopedOffers.map((o) => o.forecast),
+    plannedHires: scopedPlannedHires.map((h) => h.forecast),
+    includeTetAccrual,
+    tetPayoutMonth,
+    tetBonusMonths,
+    includeUnionFee,
+    monthlyBudgetCapByMonth: orgCapByMonth,
+  });
+
+  // Aggregate actual payroll_run totals by month (preferring locked runs over draft runs).
+  const runsByMonth = new Map<string, Array<{ id: string; status: string }>>();
+  for (const r of runsRaw) {
+    const list = runsByMonth.get(r.month) ?? [];
+    list.push(r);
+    runsByMonth.set(r.month, list);
+  }
+  const linesByRun = new Map<string, typeof payrollLinesRaw>();
+  for (const l of payrollLinesRaw) {
+    const list = linesByRun.get(l.run_id) ?? [];
+    list.push(l);
+    linesByRun.set(l.run_id, list);
+  }
+
+  const computeRunActualForMonth = (
+    ym: string,
+    employerBurdenIncluded: boolean,
+    filter?: { departmentId?: string; workLocationId?: string },
+  ): { totalVnd: string | null; status: 'locked' | 'draft' | 'none' } => {
+    const monthRuns = runsByMonth.get(ym) ?? [];
+    const lockedRuns = monthRuns.filter((r) =>
+      (LOCKED_RUN_STATUSES as readonly string[]).includes(r.status),
+    );
+    const draftRuns = monthRuns.filter((r) => r.status === 'draft');
+    const chosenRuns = lockedRuns.length > 0 ? lockedRuns : draftRuns;
+    const status: 'locked' | 'draft' | 'none' =
+      lockedRuns.length > 0 ? 'locked' : draftRuns.length > 0 ? 'draft' : 'none';
+    if (chosenRuns.length === 0) return { totalVnd: null, status: 'none' };
+
+    let total = ZERO;
+    let matchedAny = false;
+    for (const run of chosenRuns) {
+      for (const line of linesByRun.get(run.id) ?? []) {
+        if (filter?.departmentId && line.department_id !== filter.departmentId) continue;
+        if (filter?.workLocationId && line.home_location_id !== filter.workLocationId) continue;
+        const amt = employerBurdenIncluded ? line.employer_cost ?? line.gross : line.gross;
+        if (amt !== null) {
+          total = total.plus(money(amt));
+          matchedAny = true;
+        }
+      }
+    }
+    if (!matchedAny) return { totalVnd: null, status: 'none' };
+    return { totalVnd: dongStr(total), status };
+  };
+
+  // Build scope variance helper for org, department, and branch scopes.
+  const buildScopeVariance = (params: {
+    scopeType: HrBudgetScopeTypeValue;
+    scopeId: string | null;
+    scopeName: string;
+    month0: (typeof orgProjection.months)[number];
+    plan: ScopePlanResolution;
+    runActual: { totalVnd: string | null; status: 'locked' | 'draft' | 'none' };
+    approvedHeadcount: number;
+  }): HrBudgetScopeVariance => {
+    const { month0, plan, runActual } = params;
+    const activeRunRate = plan.employerBurdenIncluded
+      ? money(month0.activeGrossVnd).plus(money(month0.activeEmployerBurdenVnd))
+      : money(month0.activeGrossVnd);
+    const actualPayrollVnd =
+      runActual.totalVnd !== null ? runActual.totalVnd : dongStr(activeRunRate);
+    const actualSource: HrBudgetScopeVariance['actualSource'] =
+      runActual.status === 'locked'
+        ? 'locked_run'
+        : runActual.status === 'draft'
+          ? 'draft_run'
+          : 'active_run_rate';
+
+    const committedOffers = plan.employerBurdenIncluded
+      ? money(month0.committedOfferGrossVnd).plus(money(month0.committedOfferEmployerBurdenVnd))
+      : money(month0.committedOfferGrossVnd);
+    const plannedHires = plan.employerBurdenIncluded
+      ? money(month0.plannedHireGrossVnd).plus(money(month0.plannedHireEmployerBurdenVnd))
+      : money(month0.plannedHireGrossVnd);
+
+    const variance = calculateBudgetVariance({
+      budgetCapVnd: plan.monthlyCapVnd ?? '0',
+      actualPayrollVnd,
+      committedOffersVnd: dongStr(committedOffers),
+      plannedHiresVnd: dongStr(plannedHires),
+    });
+
+    const hasBudget = plan.monthlyCapVnd !== null && money(plan.monthlyCapVnd).greaterThan(ZERO);
+    return {
+      month: startMonth,
+      scopeType: params.scopeType,
+      scopeId: params.scopeId,
+      scopeName: params.scopeName,
+      budgetCapVnd: hasBudget ? variance.budgetCapVnd : null,
+      actualPayrollVnd: variance.actualPayrollVnd,
+      actualSource,
+      committedOffersVnd: variance.committedOffersVnd,
+      plannedHiresVnd: variance.plannedHiresVnd,
+      actualPlusCommittedVnd: variance.actualPlusCommittedVnd,
+      totalForecastVnd: variance.totalForecastVnd,
+      varianceVsActualVnd: hasBudget ? variance.varianceVsActualVnd : null,
+      varianceVsCommittedVnd: hasBudget ? variance.varianceVsCommittedVnd : null,
+      varianceVsForecastVnd: hasBudget ? variance.varianceVsForecastVnd : null,
+      utilizationActualPct: hasBudget ? variance.utilizationActualPct : null,
+      utilizationCommittedPct: hasBudget ? variance.utilizationCommittedPct : null,
+      utilizationForecastPct: hasBudget ? variance.utilizationForecastPct : null,
+      status: hasBudget ? variance.status : 'no_budget',
+      activeHeadcount: month0.activeHeadcount,
+      committedOfferHeadcount: month0.committedOfferHeadcount,
+      approvedHeadcount: params.approvedHeadcount,
+    };
+  };
+
+  const orgApprovedHeadcount = headcountLinesRaw
+    .filter((hc) => hc.fiscal_year === fiscalYear)
+    .reduce((acc, hc) => acc + hc.approved_headcount, 0);
+  const orgRunActual0 = computeRunActualForMonth(startMonth, startMonthOrgPlan.employerBurdenIncluded);
+  const currentMonthVariance = buildScopeVariance({
+    scopeType: 'org',
+    scopeId: null,
+    scopeName: entityRow?.name ?? 'Organization',
+    month0: orgProjection.months[0]!,
+    plan: startMonthOrgPlan,
+    runActual: orgRunActual0,
+    approvedHeadcount: orgApprovedHeadcount,
+  });
+
+  // Department splits (auto-omitted when 0 active departments exist).
+  const departmentSplits: HrBudgetScopeVariance[] = [];
+  if (activeDepts.length > 0) {
+    for (const dept of activeDepts) {
+      const deptPlan = resolveScopePlanForMonth(plansRaw, 'department', dept.id, startMonth);
+      const deptEmployees = scopedEmployees.filter((e) => e.departmentId === dept.id);
+      const deptOffers = scopedOffers.filter((o) => o.departmentId === dept.id);
+      const deptPlanned = scopedPlannedHires.filter((h) => h.departmentId === dept.id);
+      const deptProj = projectPayrollCashOutflow({
+        startMonth,
+        horizonMonths: 3,
+        activeEmployees: deptEmployees.map((e) => e.forecast),
+        committedOffers: deptOffers.map((o) => o.forecast),
+        plannedHires: deptPlanned.map((h) => h.forecast),
+        includeTetAccrual: false,
+        includeUnionFee,
+      });
+      const deptApproved = headcountLinesRaw
+        .filter((hc) => hc.fiscal_year === fiscalYear && hc.department_id === dept.id)
+        .reduce((acc, hc) => acc + hc.approved_headcount, 0);
+      const deptActual0 = computeRunActualForMonth(startMonth, deptPlan.employerBurdenIncluded, {
+        departmentId: dept.id,
+      });
+      departmentSplits.push(
+        buildScopeVariance({
+          scopeType: 'department',
+          scopeId: dept.id,
+          scopeName: dept.name,
+          month0: deptProj.months[0]!,
+          plan: deptPlan,
+          runActual: deptActual0,
+          approvedHeadcount: deptApproved,
+        }),
+      );
+    }
+  }
+
+  // Branch splits (auto-omitted when 0 active work locations exist).
+  const branchSplits: HrBudgetScopeVariance[] = [];
+  if (activeLocs.length > 0) {
+    for (const loc of activeLocs) {
+      const locPlan = resolveScopePlanForMonth(plansRaw, 'work_location', loc.id, startMonth);
+      const locEmployees = scopedEmployees.filter((e) => e.workLocationId === loc.id);
+      const locPlanned = scopedPlannedHires.filter((h) => h.workLocationId === loc.id);
+      const locProj = projectPayrollCashOutflow({
+        startMonth,
+        horizonMonths: 3,
+        activeEmployees: locEmployees.map((e) => e.forecast),
+        committedOffers: [],
+        plannedHires: locPlanned.map((h) => h.forecast),
+        includeTetAccrual: false,
+        includeUnionFee,
+      });
+      const locApproved = headcountLinesRaw
+        .filter((hc) => hc.fiscal_year === fiscalYear && hc.work_location_id === loc.id)
+        .reduce((acc, hc) => acc + hc.approved_headcount, 0);
+      const locActual0 = computeRunActualForMonth(startMonth, locPlan.employerBurdenIncluded, {
+        workLocationId: loc.id,
+      });
+      branchSplits.push(
+        buildScopeVariance({
+          scopeType: 'work_location',
+          scopeId: loc.id,
+          scopeName: loc.name,
+          month0: locProj.months[0]!,
+          plan: locPlan,
+          runActual: locActual0,
+          approvedHeadcount: locApproved,
+        }),
+      );
+    }
+  }
+
+  // Resolve revenue bridge (`finance_ledger` -> `manual_target` -> `unavailable`).
+  const ledgerCurrentRev = financeData.monthlyRevenueByMonth.get(startMonth) ?? null;
+  let revenueSource: HrBudgetRevenueSourceValue = 'unavailable';
+  let monthlyRevenueVnd: string | null = null;
+  let ytdRevenueVnd: string | null = null;
+
+  if (financeData.financeAppEnabled && ledgerCurrentRev !== null && money(ledgerCurrentRev).greaterThan(ZERO)) {
+    revenueSource = 'finance_ledger';
+    monthlyRevenueVnd = ledgerCurrentRev;
+    ytdRevenueVnd = financeData.ytdLedgerRevenueVnd ?? ledgerCurrentRev;
+  } else if (
+    startMonthOrgPlan.monthlyTargetRevenueVnd !== null &&
+    money(startMonthOrgPlan.monthlyTargetRevenueVnd).greaterThan(ZERO)
+  ) {
+    revenueSource = 'manual_target';
+    monthlyRevenueVnd = startMonthOrgPlan.monthlyTargetRevenueVnd;
+    ytdRevenueVnd = startMonthOrgPlan.annualTargetRevenueVnd ?? startMonthOrgPlan.monthlyTargetRevenueVnd;
+  }
+
+  const ratioResult =
+    monthlyRevenueVnd !== null
+      ? calculatePayrollRevenueRatio({
+          payrollCostVnd: currentMonthVariance.actualPlusCommittedVnd,
+          revenueVnd: monthlyRevenueVnd,
+          targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
+        })
+      : null;
+
+  // Compute 3-month prior baseline Payroll % of Revenue.
+  let priorRevSum = ZERO;
+  let priorPayrollSum = ZERO;
+  let priorRevMonthsCount = 0;
+  let priorPairMonthsCount = 0;
+  for (const pm of prior3Months) {
+    const pmPlan = resolveScopePlanForMonth(plansRaw, 'org', null, pm);
+    const pmRev =
+      financeData.financeAppEnabled && financeData.monthlyRevenueByMonth.has(pm)
+        ? financeData.monthlyRevenueByMonth.get(pm)!
+        : pmPlan.monthlyTargetRevenueVnd;
+    if (pmRev !== null && money(pmRev).greaterThan(ZERO)) {
+      priorRevSum = priorRevSum.plus(money(pmRev));
+      priorRevMonthsCount += 1;
+      const pmRun = computeRunActualForMonth(pm, pmPlan.employerBurdenIncluded);
+      if (pmRun.totalVnd !== null && money(pmRun.totalVnd).greaterThan(ZERO)) {
+        priorPayrollSum = priorPayrollSum.plus(money(pmRun.totalVnd));
+        priorPairMonthsCount += 1;
+      }
+    }
+  }
+
+  const prior3MonthAvgRevenueVnd =
+    priorRevMonthsCount > 0 ? dongStr(priorRevSum.div(priorRevMonthsCount).toDecimalPlaces(0)) : null;
+  const prior3MonthAvgPayrollPct =
+    priorPairMonthsCount > 0 && priorRevSum.greaterThan(ZERO)
+      ? priorPayrollSum.times(PERCENT_SCALE).div(priorRevSum).toDecimalPlaces(2).toFixed(2)
+      : null;
+  const ratioSpikePp =
+    ratioResult?.payrollPctOfRevenue !== null &&
+    ratioResult?.payrollPctOfRevenue !== undefined &&
+    prior3MonthAvgPayrollPct !== null
+      ? money(ratioResult.payrollPctOfRevenue)
+          .minus(money(prior3MonthAvgPayrollPct))
+          .toDecimalPlaces(2)
+          .toFixed(2)
+      : null;
+
+  const revenueBridge: HrBudgetRevenueBridge = {
+    revenueSource,
+    financeAppEnabled: financeData.financeAppEnabled,
+    monthlyRevenueVnd,
+    ytdRevenueVnd,
+    prior3MonthAvgRevenueVnd,
+    cashBalanceVnd: financeData.cashBalanceVnd,
+    payrollPctOfRevenue: ratioResult?.payrollPctOfRevenue ?? null,
+    targetPayrollPctOfRevenue: startMonthOrgPlan.targetPayrollPctOfRevenue,
+    variancePctPoints: ratioResult?.variancePctPoints ?? null,
+    exceedsTargetRatio: ratioResult?.exceedsTarget ?? false,
+    prior3MonthAvgPayrollPct,
+    ratioSpikePp,
+  };
+
+  // Detect 60-day cash cliffs across months[0..2].
+  const month0 = orgProjection.months[0]!;
+  const baselineMonthlyOutflow = money(month0.activeGrossVnd).plus(
+    money(month0.activeEmployerBurdenVnd),
+  );
+  const cashCliffs60d: HrBudgetCashCliffMarker[] = [];
+
+  const enrichedMonths: HrBudgetForecastMonth[] = orgProjection.months.map((m, idx) => {
+    const runActual = computeRunActualForMonth(m.month, startMonthOrgPlan.employerBurdenIncluded);
+    const monthPlan = resolveScopePlanForMonth(plansRaw, 'org', null, m.month);
+    const monthRev =
+      financeData.financeAppEnabled && financeData.monthlyRevenueByMonth.has(m.month)
+        ? financeData.monthlyRevenueByMonth.get(m.month)!
+        : monthPlan.monthlyTargetRevenueVnd ?? monthlyRevenueVnd;
+    const monthRatio =
+      monthRev !== null && money(monthRev).greaterThan(ZERO)
+        ? calculatePayrollRevenueRatio({
+            payrollCostVnd: m.totalCashOutflowVnd,
+            revenueVnd: monthRev,
+          }).payrollPctOfRevenue
+        : null;
+
+    const reasons: HrBudgetCliffReasonValue[] = [];
+    let isCashCliff60d = false;
+
+    if (idx <= 2) {
+      const outflow = money(m.totalCashOutflowVnd);
+      const spike = outflow.minus(baselineMonthlyOutflow);
+      const hasTetCliff = m.isTetPayoutMonth && money(m.tetPayoutCliffVnd).greaterThan(ZERO);
+      const hasOfferJump =
+        offerStartMonths.has(m.month) ||
+        (idx > 0 && money(m.committedOfferGrossVnd).greaterThan(money(month0.committedOfferGrossVnd)));
+      const hasRaiseJump =
+        raiseMonths.has(m.month) ||
+        (idx > 0 && money(m.activeGrossVnd).greaterThan(money(month0.activeGrossVnd)));
+
+      const pctSpike = baselineMonthlyOutflow.greaterThan(ZERO)
+        ? spike.times(PERCENT_SCALE).div(baselineMonthlyOutflow)
+        : null;
+
+      const exceedsCliffThreshold =
+        hasTetCliff ||
+        (baselineMonthlyOutflow.greaterThan(ZERO) &&
+          pctSpike !== null &&
+          pctSpike.gte(CASH_CLIFF_SPIKE_PCT)) ||
+        (baselineMonthlyOutflow.isZero() && spike.gte(CASH_CLIFF_MIN_ZERO_BASE_VND));
+
+      if (exceedsCliffThreshold) {
+        if (hasTetCliff) reasons.push('tet_payout');
+        if (hasOfferJump) reasons.push('committed_offers');
+        if (hasRaiseJump) reasons.push('scheduled_raises');
+        if (reasons.length === 0) reasons.push('committed_offers');
+        isCashCliff60d = true;
+        cashCliffs60d.push({
+          month: m.month,
+          projectedOutflowVnd: m.totalCashOutflowVnd,
+          baselineMonthlyOutflowVnd: dongStr(baselineMonthlyOutflow),
+          spikeVnd: dongStr(spike.greaterThan(ZERO) ? spike : outflow),
+          spikePct: pctSpike !== null ? pctSpike.toDecimalPlaces(2).toFixed(2) : null,
+          reasons,
+        });
+      }
+    }
+
+    return {
+      ...m,
+      actualPayrollVnd: runActual.totalVnd,
+      actualRunStatus: runActual.status,
+      revenueVnd: monthRev,
+      payrollPctOfRevenue: monthRatio,
+      isCashCliff60d,
+      cliffReasons: reasons,
+    };
+  });
+
+  const allScopes = [currentMonthVariance, ...departmentSplits, ...branchSplits];
+  const overBudgetScopeCount = allScopes.filter((s) => s.status === 'over_budget').length;
+  const nearCapScopeCount = allScopes.filter((s) => s.status === 'near_cap').length;
+
+  const checks = buildBudgetDeterministicChecksLocal({
+    orgStatus: currentMonthVariance.status,
+    overBudgetScopeCount,
+    nearCapScopeCount,
+    utilizationCommittedPct: currentMonthVariance.utilizationCommittedPct,
+    revenueBridge,
+    cashCliffs60d,
+  });
+
+  // Collect forbidden PII / real entity / scope names for Ly brief prompt-leak defense.
+  const forbiddenSet = new Set<string>();
+  if (entityRow?.name && isSafeBudgetForbiddenTerm(entityRow.name)) {
+    forbiddenSet.add(entityRow.name.trim());
+  }
+  for (const d of activeDepts) {
+    if (isSafeBudgetForbiddenTerm(d.name)) forbiddenSet.add(d.name.trim());
+  }
+  for (const l of activeLocs) {
+    if (isSafeBudgetForbiddenTerm(l.name)) forbiddenSet.add(l.name.trim());
+  }
+  for (const e of employees) {
+    if (isSafeBudgetForbiddenTerm(e.display_name)) forbiddenSet.add(e.display_name.trim());
+  }
+  for (const p of plansRaw) {
+    if (p.note && p.note.trim().length >= 4 && isSafeBudgetForbiddenTerm(p.note)) {
+      forbiddenSet.add(p.note.trim());
+    }
+  }
+
+  committedPipeline.sort((a, b) =>
+    a.effectiveOn !== b.effectiveOn
+      ? a.effectiveOn.localeCompare(b.effectiveOn)
+      : a.itemKind.localeCompare(b.itemKind),
+  );
+
+  return {
+    legalEntityName: entityRow?.name ?? legalEntityId,
+    forbiddenTerms: [...forbiddenSet].slice(0, 300),
+    result: {
+      legalEntityId,
+      fiscalYear,
+      startMonth,
+      horizonMonths,
+      revenueBridge,
+      currentMonthVariance,
+      departmentSplits,
+      branchSplits,
+      hasDepartments: activeDepts.length > 0,
+      hasBranches: activeLocs.length > 0,
+      months: enrichedMonths,
+      totals: orgProjection.totals,
+      cashCliffs60d,
+      committedPipeline,
+      checks,
+      hasCommentaryRules: orgProjection.hasCommentaryRules,
+    },
+  };
+}
+
+// ============================================================================
+// Stage 37 Content-Free Budget Alert Emitters (Zero VND, Zero Employee PII)
+// ============================================================================
+
+async function maybeEmitPayrollBudgetOverrunAlert(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'role' | 'query' | 'reviserOf' | 'agent' | 'emit'>,
+  saved: RawBudgetPlanRow,
+): Promise<void> {
+  if (saved.status !== 'active') return;
+  const capMonthly =
+    saved.period_month !== null
+      ? money(saved.payroll_cap_vnd).toDecimalPlaces(0)
+      : money(saved.payroll_cap_vnd).div(MONTHS_PER_YEAR).toDecimalPlaces(0);
+  if (!capMonthly.greaterThan(ZERO)) return;
+
+  const checkMonth = saved.period_month ?? currentVietnamMonth();
+  const checkMonthEnd = monthEndDate(checkMonth);
+  let empQ = ctx.trx
+    .selectFrom('ludy_hr.payroll_employee as e')
+    .select(['e.id', 'e.is_foreign'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', saved.legal_entity_id)
+    .where('e.erased_at', 'is', null)
+    .where('e.status', '=', 'active');
+  if (saved.scope_type === 'department' && saved.department_id) {
+    empQ = empQ.where('e.department_id', '=', saved.department_id);
+  } else if (saved.scope_type === 'work_location' && saved.work_location_id) {
+    empQ = empQ.where('e.home_location_id', '=', saved.work_location_id);
+  }
+  const emps = await empQ.limit(1000).execute();
+  if (emps.length === 0) return;
+
+  const empIds = emps.map((e) => e.id);
+  const employments = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employment')
+    .distinctOn('employee_id')
+    .select(['employee_id', 'base_wage', 'region', 'contract_type'])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', 'in', empIds)
+    .where('effective_from', '<=', checkMonthEnd)
+    .orderBy('employee_id', 'asc')
+    .orderBy('effective_from', 'desc')
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .execute();
+
+  const foreignById = new Map(emps.map((e) => [e.id, e.is_foreign]));
+  let totalRunRate = ZERO;
+  for (const row of employments) {
+    if (saved.employer_burden_included) {
+      const burden = calculateEmployerStatutoryBurden({
+        month: checkMonth,
+        monthlyGrossVnd: dongStr(money(row.base_wage)),
+        region: normalizeRegion(row.region),
+        insured: row.contract_type !== 'none',
+        isForeign: foreignById.get(row.employee_id) ?? false,
+        includeUnionFee: true,
+      });
+      totalRunRate = totalRunRate.plus(money(burden.employerTotalCostVnd));
+    } else {
+      totalRunRate = totalRunRate.plus(money(row.base_wage));
+    }
+  }
+
+  if (totalRunRate.greaterThan(capMonthly)) {
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'payroll_budget_overrun',
+      requestId: saved.id,
+      legalEntityId: saved.legal_entity_id,
+    });
+  }
+}
+
+async function maybeEmitHiringBudgetAlert(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'emit'>,
+  saved: RawHeadcountLineRow,
+): Promise<void> {
+  if (saved.status !== 'active') return;
+
+  let linesQ = ctx.trx
+    .selectFrom('ludy_hr.headcount_budget_line')
+    .select(sql<number>`COALESCE(SUM(approved_headcount), 0)::int`.as('approved_total'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', saved.legal_entity_id)
+    .where('fiscal_year', '=', saved.fiscal_year)
+    .where('scope_type', '=', saved.scope_type)
+    .where('status', '=', 'active');
+  let empQ = ctx.trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(sql<number>`COUNT(*)::int`.as('active_total'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', saved.legal_entity_id)
+    .where('erased_at', 'is', null)
+    .where('status', '=', 'active');
+  let openQ = ctx.trx
+    .selectFrom('ludy_hr.job_opening')
+    .select(sql<number>`COUNT(*)::int`.as('open_total'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', saved.legal_entity_id)
+    .where('status', '=', 'open');
+
+  if (saved.scope_type === 'department' && saved.department_id) {
+    linesQ = linesQ.where('department_id', '=', saved.department_id);
+    empQ = empQ.where('department_id', '=', saved.department_id);
+    openQ = openQ.where('department_id', '=', saved.department_id);
+  } else if (saved.scope_type === 'work_location' && saved.work_location_id) {
+    linesQ = linesQ.where('work_location_id', '=', saved.work_location_id);
+    empQ = empQ.where('home_location_id', '=', saved.work_location_id);
+  } else {
+    linesQ = linesQ.where('department_id', 'is', null).where('work_location_id', 'is', null);
+  }
+
+  const [linesAgg, empAgg, openAgg] = await Promise.all([
+    linesQ.executeTakeFirst(),
+    empQ.executeTakeFirst(),
+    openQ.executeTakeFirst(),
+  ]);
+  const approvedTotal = Number(linesAgg?.approved_total ?? 0);
+  const activeTotal = Number(empAgg?.active_total ?? 0);
+  const openTotal = saved.scope_type === 'work_location' ? 0 : Number(openAgg?.open_total ?? 0);
+
+  if (activeTotal + openTotal > approvedTotal) {
+    let departmentManagerUserId: string | null = null;
+    let branchManagerUserId: string | null = null;
+    if (saved.department_id) {
+      const dept = await ctx.trx
+        .selectFrom('ludy_hr.department')
+        .select(['manager_user_id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', saved.department_id)
+        .executeTakeFirst();
+      if (dept && dept.archived_at === null && dept.manager_user_id) {
+        departmentManagerUserId = dept.manager_user_id;
+      }
+    }
+    if (saved.work_location_id) {
+      const loc = await ctx.trx
+        .selectFrom('ludy_hr.work_location')
+        .select(['manager_user_id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', saved.work_location_id)
+        .executeTakeFirst();
+      if (loc && loc.archived_at === null && loc.manager_user_id) {
+        branchManagerUserId = loc.manager_user_id;
+      }
+    }
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'hiring_budget_alert',
+      requestId: saved.id,
+      legalEntityId: saved.legal_entity_id,
+      ...(departmentManagerUserId !== null ? { departmentManagerUserId } : {}),
+      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+    });
+  }
+}
+
+// ============================================================================
+// Forecast, "+1 Hire" Simulator & Non-Blocking Advisory Check Queries
+// ============================================================================
+
+export const budgetForecastGet = defineQuery({
+  name: 'hr.budget.forecast.get',
+  input: zHrBudgetForecastGet,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrBudgetForecastResult> => {
+    userOf(ctx.actor);
+    const computed = await computeBudgetForecastSnapshot(ctx, input);
+    return computed.result;
+  },
+});
+
+export const budgetSimulateHire = defineQuery({
+  name: 'hr.budget.simulate_hire',
+  input: zHrBudgetSimulateHire,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrBudgetSimulateHireResult> => {
+    userOf(ctx.actor);
+    const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+    await assertLegalEntityAllowed(ctx, legalEntityId);
+    const month = input.month ?? currentVietnamMonth();
+    const departmentId = input.departmentId ?? null;
+    const workLocationId = input.workLocationId ?? null;
+    if (departmentId !== null && workLocationId !== null) {
+      throw scopeInvalid('Chỉ chọn phòng ban hoặc chi nhánh khi mô phỏng tuyển thêm');
+    }
+    const scopeType: HrBudgetScopeTypeValue =
+      departmentId !== null
+        ? 'department'
+        : workLocationId !== null
+          ? 'work_location'
+          : 'org';
+
+    const computed = await computeBudgetForecastSnapshot(ctx, {
+      legalEntityId,
+      startMonth: month,
+      horizonMonths: 3,
+      includeTetAccrual: input.includeTetAccrual,
+      includeUnionFee: input.includeUnionFee,
+      includePendingOffers: true,
+      includePlannedHeadcount: false,
+    });
+
+    const scopeVariance =
+      scopeType === 'department'
+        ? computed.result.departmentSplits.find((d) => d.scopeId === departmentId) ??
+          computed.result.currentMonthVariance
+        : scopeType === 'work_location'
+          ? computed.result.branchSplits.find((b) => b.scopeId === workLocationId) ??
+            computed.result.currentMonthVariance
+          : computed.result.currentMonthVariance;
+
+    let cashReserveSource: HrBudgetCashReserveSourceValue = 'unavailable';
+    let cashReserveVnd: string | null = null;
+    let nonNegativeReserveForRunway: string | null = null;
+
+    if (input.manualCashReserveVnd !== undefined && input.manualCashReserveVnd !== null) {
+      cashReserveSource = 'manual_override';
+      cashReserveVnd = dongStr(money(input.manualCashReserveVnd));
+      nonNegativeReserveForRunway = cashReserveVnd;
+    } else if (
+      computed.result.revenueBridge.financeAppEnabled &&
+      computed.result.revenueBridge.cashBalanceVnd !== null
+    ) {
+      cashReserveSource = 'finance_ledger';
+      cashReserveVnd = computed.result.revenueBridge.cashBalanceVnd;
+      const cashDec = money(cashReserveVnd);
+      nonNegativeReserveForRunway = cashDec.isNegative() ? '0' : dongStr(cashDec);
+    }
+
+    const sim = simulateHireImpact({
+      month,
+      monthlyGrossVnd: input.monthlyGrossVnd,
+      count: input.count,
+      region: input.region,
+      insured: input.insured,
+      isForeign: input.isForeign,
+      includeUnionFee: input.includeUnionFee,
+      includeTetAccrual: input.includeTetAccrual,
+      currentMonthlyPayrollCostVnd: scopeVariance.actualPlusCommittedVnd,
+      monthlyBudgetCapVnd: scopeVariance.budgetCapVnd,
+      ...(input.currentMonthlyOtherBurnVnd !== undefined
+        ? { currentMonthlyOtherBurnVnd: input.currentMonthlyOtherBurnVnd }
+        : {}),
+      cashReserveVnd: nonNegativeReserveForRunway,
+    });
+
+    return {
+      legalEntityId,
+      month,
+      scopeType,
+      cashReserveSource,
+      cashReserveVnd,
+      currentMonthlyPayrollCostVnd: scopeVariance.actualPlusCommittedVnd,
+      simulation: {
+        count: sim.count,
+        perHireMonthlyGrossVnd: sim.perHireMonthlyGrossVnd,
+        perHireEmployerBurdenVnd: sim.perHireEmployerBurdenVnd,
+        perHireTetAccrualVnd: sim.perHireTetAccrualVnd,
+        perHireMonthlyCashCostVnd: sim.perHireMonthlyCashCostVnd,
+        perHireMonthlyAccruedCostVnd: sim.perHireMonthlyAccruedCostVnd,
+        incrementalMonthlyCashCostVnd: sim.incrementalMonthlyCashCostVnd,
+        incrementalMonthlyAccruedCostVnd: sim.incrementalMonthlyAccruedCostVnd,
+        incrementalAnnualCashCostVnd: sim.incrementalAnnualCashCostVnd,
+        projectedMonthlyPayrollCostVnd: sim.projectedMonthlyPayrollCostVnd,
+        monthlyBudgetCapVnd: sim.monthlyBudgetCapVnd,
+        budgetVarianceBeforeVnd: sim.budgetVarianceBeforeVnd,
+        budgetVarianceAfterVnd: sim.budgetVarianceAfterVnd,
+        exceedsBudget: sim.exceedsBudget,
+        runwayMonthsBefore: sim.runwayMonthsBefore,
+        runwayMonthsAfter: sim.runwayMonthsAfter,
+        runwayDeltaMonths: sim.runwayDeltaMonths,
+        employerInsuranceTotalVnd: sim.burdenBreakdown.employerInsuranceTotalVnd,
+        unionFeeEmployerVnd: sim.burdenBreakdown.unionFeeEmployerVnd,
+        effectiveBurdenRatePct: sim.burdenBreakdown.effectiveBurdenRatePct,
+      },
+    };
+  },
+});
+
+export const budgetAdvisoryCheck = defineQuery({
+  name: 'hr.budget.advisory_check',
+  input: zHrBudgetAdvisoryCheck,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrBudgetAdvisoryCheckResult> => {
+    userOf(ctx.actor);
+    let legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+    await assertLegalEntityAllowed(ctx, legalEntityId);
+
+    let month = input.month ?? currentVietnamMonth();
+    let departmentId = input.departmentId ?? null;
+    const workLocationId = input.workLocationId ?? null;
+    let region: Region = input.region;
+    let openingRow:
+      | {
+          id: string;
+          legal_entity_id: string;
+          department_id: string | null;
+          region: string;
+          budget_min_wage: string | null;
+          budget_max_wage: string | null;
+          status: string;
+        }
+      | undefined;
+    let runRow:
+      | {
+          id: string;
+          legal_entity_id: string;
+          month: string;
+          status: string;
+        }
+      | undefined;
+
+    if (input.targetKind === 'job_opening' && input.jobOpeningId) {
+      openingRow = await ctx.trx
+        .selectFrom('ludy_hr.job_opening')
+        .select([
+          'id',
+          'legal_entity_id',
+          'department_id',
+          'region',
+          'budget_min_wage',
+          'budget_max_wage',
+          'status',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.jobOpeningId)
+        .executeTakeFirst();
+      if (!openingRow) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tin tuyển dụng này');
+      }
+      legalEntityId = openingRow.legal_entity_id;
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+      if (departmentId === null) departmentId = openingRow.department_id;
+      region = normalizeRegion(openingRow.region);
+    }
+
+    if (input.targetKind === 'payroll_run' && input.payrollRunId) {
+      runRow = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'legal_entity_id', 'month', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.payrollRunId)
+        .executeTakeFirst();
+      if (!runRow) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kỳ lương này');
+      }
+      legalEntityId = runRow.legal_entity_id;
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+      month = runRow.month;
+    }
+
+    const fiscalYear = Number(month.slice(0, 4));
+    const [plansRaw, hcLinesRaw, computed] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_budget_plan')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('fiscal_year', '=', fiscalYear)
+        .where('status', '=', 'active')
+        .execute() as Promise<RawBudgetPlanRow[]>,
+      ctx.trx
+        .selectFrom('ludy_hr.headcount_budget_line')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('fiscal_year', '=', fiscalYear)
+        .where('status', '=', 'active')
+        .execute() as Promise<RawHeadcountLineRow[]>,
+      computeBudgetForecastSnapshot(ctx, {
+        legalEntityId,
+        startMonth: month,
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePendingOffers: true,
+        includePlannedHeadcount: false,
+      }),
+    ]);
+
+    // Prefer department/branch plan when configured for that scope, else fall back to org plan.
+    const deptPlan =
+      departmentId !== null
+        ? resolveScopePlanForMonth(plansRaw, 'department', departmentId, month)
+        : null;
+    const locPlan =
+      workLocationId !== null
+        ? resolveScopePlanForMonth(plansRaw, 'work_location', workLocationId, month)
+        : null;
+    const orgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, month);
+
+    const useDeptBudget = deptPlan !== null && deptPlan.monthlyCapVnd !== null;
+    const useLocBudget = !useDeptBudget && locPlan !== null && locPlan.monthlyCapVnd !== null;
+    const effectivePlan = useDeptBudget ? deptPlan! : useLocBudget ? locPlan! : orgPlan;
+
+    const effectiveScopeVariance = useDeptBudget
+      ? computed.result.departmentSplits.find((d) => d.scopeId === departmentId) ??
+        computed.result.currentMonthVariance
+      : useLocBudget
+        ? computed.result.branchSplits.find((b) => b.scopeId === workLocationId) ??
+          computed.result.currentMonthVariance
+        : computed.result.currentMonthVariance;
+
+    let currentCommittedPayroll = money(effectiveScopeVariance.actualPlusCommittedVnd);
+    let proposedIncrementalCost = ZERO;
+    let proposedHeadcountDelta = 0;
+
+    if (input.targetKind === 'job_opening') {
+      const unitGrossRaw =
+        input.proposedMonthlyGrossVnd ??
+        openingRow?.budget_max_wage ??
+        openingRow?.budget_min_wage ??
+        '0';
+      const unitGross = money(unitGrossRaw).toDecimalPlaces(0);
+      if (unitGross.greaterThan(ZERO)) {
+        const burden = calculateEmployerStatutoryBurden({
+          month,
+          monthlyGrossVnd: dongStr(unitGross),
+          region,
+          insured: true,
+          includeUnionFee: true,
+        });
+        const unitCost = effectivePlan.employerBurdenIncluded
+          ? money(burden.employerTotalCostVnd)
+          : unitGross;
+        proposedIncrementalCost = unitCost.times(input.proposedHeadcount);
+      }
+      // Avoid double-counting an already-open job opening row when checking headcount slots.
+      proposedHeadcountDelta =
+        openingRow?.status === 'open'
+          ? Math.max(0, input.proposedHeadcount - 1)
+          : input.proposedHeadcount;
+    } else if (runRow) {
+      const lines = await ctx.trx
+        .selectFrom('ludy_hr.payroll_line')
+        .select(['gross', 'employer_cost'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('run_id', '=', runRow.id)
+        .where('status', '!=', 'refused')
+        .execute();
+      let runTotal = ZERO;
+      for (const l of lines) {
+        const amt = effectivePlan.employerBurdenIncluded ? l.employer_cost ?? l.gross : l.gross;
+        if (amt !== null) runTotal = runTotal.plus(money(amt));
+      }
+      currentCommittedPayroll = runTotal;
+    }
+
+    const projectedTotal = currentCommittedPayroll.plus(proposedIncrementalCost);
+    const hasConfiguredBudget =
+      effectivePlan.monthlyCapVnd !== null && money(effectivePlan.monthlyCapVnd).greaterThan(ZERO);
+    const cap = hasConfiguredBudget ? money(effectivePlan.monthlyCapVnd!) : null;
+    const variance = cap !== null ? cap.minus(projectedTotal) : null;
+    const utilizationPct =
+      cap !== null
+        ? projectedTotal.times(PERCENT_SCALE).div(cap).toDecimalPlaces(2).toFixed(2)
+        : null;
+    const exceedsPayrollCap = variance !== null && variance.isNegative();
+    const nearPayrollCap =
+      !exceedsPayrollCap &&
+      utilizationPct !== null &&
+      money(utilizationPct).gte(NEAR_CAP_THRESHOLD_PCT);
+
+    // Evaluate headcount slots for the matching scope.
+    const scopedHcLines =
+      departmentId !== null && hcLinesRaw.some((l) => l.department_id === departmentId)
+        ? hcLinesRaw.filter((l) => l.department_id === departmentId)
+        : workLocationId !== null && hcLinesRaw.some((l) => l.work_location_id === workLocationId)
+          ? hcLinesRaw.filter((l) => l.work_location_id === workLocationId)
+          : hcLinesRaw;
+    const hasConfiguredHeadcount = scopedHcLines.length > 0;
+    const approvedHeadcount = scopedHcLines.reduce((acc, l) => acc + l.approved_headcount, 0);
+
+    let empCountQ = ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(sql<number>`COUNT(*)::int`.as('total'))
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('erased_at', 'is', null)
+      .where('status', '=', 'active');
+    let openCountQ = ctx.trx
+      .selectFrom('ludy_hr.job_opening')
+      .select(sql<number>`COUNT(*)::int`.as('total'))
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', '=', 'open');
+
+    const hcUsesDept =
+      departmentId !== null && hcLinesRaw.some((l) => l.department_id === departmentId);
+    const hcUsesLoc =
+      !hcUsesDept &&
+      workLocationId !== null &&
+      hcLinesRaw.some((l) => l.work_location_id === workLocationId);
+
+    if (hcUsesDept && departmentId) {
+      empCountQ = empCountQ.where('department_id', '=', departmentId);
+      openCountQ = openCountQ.where('department_id', '=', departmentId);
+    } else if (hcUsesLoc && workLocationId) {
+      empCountQ = empCountQ.where('home_location_id', '=', workLocationId);
+    }
+
+    const [empCountRow, openCountRow] = await Promise.all([
+      empCountQ.executeTakeFirst(),
+      openCountQ.executeTakeFirst(),
+    ]);
+    const activeHeadcount = Number(empCountRow?.total ?? 0);
+    const openJobOpeningCount = hcUsesLoc ? 0 : Number(openCountRow?.total ?? 0);
+    const remainingSlotsBefore = hasConfiguredHeadcount
+      ? approvedHeadcount - activeHeadcount - openJobOpeningCount
+      : 0;
+    const remainingSlotsAfter = hasConfiguredHeadcount
+      ? remainingSlotsBefore - proposedHeadcountDelta
+      : 0;
+    const exceedsHeadcountPlan = hasConfiguredHeadcount && remainingSlotsAfter < 0;
+    const headcountFull =
+      hasConfiguredHeadcount && !exceedsHeadcountPlan && remainingSlotsAfter === 0;
+
+    const reasons: HrBudgetAdvisoryReasonValue[] = [];
+    if (exceedsPayrollCap) reasons.push('payroll_cap_exceeded');
+    else if (nearPayrollCap) reasons.push('payroll_cap_near_limit');
+    if (exceedsHeadcountPlan) reasons.push('headcount_slots_exceeded');
+    else if (headcountFull) reasons.push('headcount_slots_full');
+
+    let advisoryStatus: HrBudgetAdvisoryStatusValue = 'within_budget';
+    if (exceedsPayrollCap || exceedsHeadcountPlan) {
+      advisoryStatus = 'over_budget';
+    } else if (nearPayrollCap || headcountFull) {
+      advisoryStatus = 'near_cap';
+    }
+
+    return {
+      legalEntityId,
+      targetKind: input.targetKind,
+      month,
+      advisoryOnly: true,
+      blocked: false,
+      advisoryStatus,
+      hasConfiguredBudget,
+      hasConfiguredHeadcount,
+      budgetCapVnd: cap !== null ? dongStr(cap) : null,
+      currentCommittedPayrollVnd: dongStr(currentCommittedPayroll),
+      proposedIncrementalCostVnd: dongStr(proposedIncrementalCost),
+      projectedTotalPayrollVnd: dongStr(projectedTotal),
+      varianceVnd: variance !== null ? dongStr(variance) : null,
+      utilizationPct,
+      approvedHeadcount,
+      activeHeadcount,
+      openJobOpeningCount,
+      proposedHeadcountDelta,
+      remainingSlotsBefore,
+      remainingSlotsAfter,
+      exceedsHeadcountPlan,
+      exceedsPayrollCap,
+      reasons,
+    };
+  },
+});
+
+// ============================================================================
+// Ly Payroll Budget Brief Source, AI Status & Audit (Pseudonymized D1..Dn / B1..Bn)
+// ============================================================================
+
+export interface HrBudgetBriefSourceData {
+  legalEntityId: string;
+  startMonth: string;
+  horizonMonths: 3 | 6 | 12;
+  lang: 'vi' | 'en';
+  revenueSource: HrBudgetRevenueSourceValue;
+  source: {
+    startMonth: string;
+    horizonMonths: 3 | 6 | 12;
+    summary: {
+      budgetCapVnd: string | null;
+      actualPayrollVnd: string;
+      committedOffersVnd: string;
+      actualPlusCommittedVnd: string;
+      varianceVsCommittedVnd: string | null;
+      utilizationCommittedPct: string | null;
+      orgStatus: HrBudgetVarianceStatusValue;
+      activeHeadcount: number;
+      committedOfferHeadcount: number;
+      approvedHeadcount: number;
+      overBudgetScopeCount: number;
+      nearCapScopeCount: number;
+      peakMonth: string;
+      peakCashOutflowVnd: string;
+      totalCashOutflowVnd: string;
+      totalTetPayoutCliffVnd: string;
+    };
+    revenueRatio: {
+      revenueSource: HrBudgetRevenueSourceValue;
+      monthlyRevenueVnd: string | null;
+      payrollPctOfRevenue: string | null;
+      targetPayrollPctOfRevenue: string | null;
+      variancePctPoints: string | null;
+      exceedsTargetRatio: boolean;
+      prior3MonthAvgPayrollPct: string | null;
+      ratioSpikePp: string | null;
+    };
+    departmentScopes: Array<{
+      scopeAlias: string;
+      budgetCapVnd: string | null;
+      actualPlusCommittedVnd: string;
+      varianceVsCommittedVnd: string | null;
+      utilizationCommittedPct: string | null;
+      status: HrBudgetVarianceStatusValue;
+      activeHeadcount: number;
+      approvedHeadcount: number;
+    }>;
+    branchScopes: Array<{
+      scopeAlias: string;
+      budgetCapVnd: string | null;
+      actualPlusCommittedVnd: string;
+      varianceVsCommittedVnd: string | null;
+      utilizationCommittedPct: string | null;
+      status: HrBudgetVarianceStatusValue;
+      activeHeadcount: number;
+      approvedHeadcount: number;
+    }>;
+    cashCliffs60d: Array<{
+      month: string;
+      projectedOutflowVnd: string;
+      baselineMonthlyOutflowVnd: string;
+      spikeVnd: string;
+      spikePct: string | null;
+      reasons: HrBudgetCliffReasonValue[];
+    }>;
+  };
+  forbiddenTerms: string[];
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+async function readHrBudgetAiGates(ctx: QueryContext): Promise<HrBudgetAiStatusResult> {
+  const { rows } = await sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+    SELECT
+      (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
+        )
+      ) AS ai_stopped,
+      ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'hr', NULL::uuid) AS budget_spent
+  `.execute(ctx.trx);
+  return {
+    aiStopped: rows[0]?.ai_stopped === true,
+    aiBudgetSpent: rows[0]?.budget_spent === true,
+  };
+}
+
+export const budgetBriefRead = defineQuery({
+  name: 'hr.budget.brief.read',
+  input: zHrBudgetBriefAsk,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrBudgetBriefSourceData> => {
+    userOf(ctx.actor);
+    const [computed, gates] = await Promise.all([
+      computeBudgetForecastSnapshot(ctx, {
+        legalEntityId: input.legalEntityId,
+        startMonth: input.startMonth,
+        horizonMonths: input.horizonMonths,
+        includeTetAccrual: input.includeTetAccrual,
+        tetPayoutMonth: input.tetPayoutMonth,
+      }),
+      readHrBudgetAiGates(ctx),
+    ]);
+
+    const r = computed.result;
+    const cm = r.currentMonthVariance;
+    const allScopes = [cm, ...r.departmentSplits, ...r.branchSplits];
+    const overBudgetScopeCount = allScopes.filter((s) => s.status === 'over_budget').length;
+    const nearCapScopeCount = allScopes.filter((s) => s.status === 'near_cap').length;
+
+    const departmentScopes = r.departmentSplits.slice(0, 40).map((d, idx) => ({
+      scopeAlias: `D${idx + 1}`,
+      budgetCapVnd: d.budgetCapVnd,
+      actualPlusCommittedVnd: d.actualPlusCommittedVnd,
+      varianceVsCommittedVnd: d.varianceVsCommittedVnd,
+      utilizationCommittedPct: d.utilizationCommittedPct,
+      status: d.status,
+      activeHeadcount: d.activeHeadcount,
+      approvedHeadcount: d.approvedHeadcount,
+    }));
+
+    const branchScopes = r.branchSplits.slice(0, 40).map((b, idx) => ({
+      scopeAlias: `B${idx + 1}`,
+      budgetCapVnd: b.budgetCapVnd,
+      actualPlusCommittedVnd: b.actualPlusCommittedVnd,
+      varianceVsCommittedVnd: b.varianceVsCommittedVnd,
+      utilizationCommittedPct: b.utilizationCommittedPct,
+      status: b.status,
+      activeHeadcount: b.activeHeadcount,
+      approvedHeadcount: b.approvedHeadcount,
+    }));
+
+    return {
+      legalEntityId: r.legalEntityId,
+      startMonth: r.startMonth,
+      horizonMonths: r.horizonMonths,
+      lang: input.lang,
+      revenueSource: r.revenueBridge.revenueSource,
+      source: {
+        startMonth: r.startMonth,
+        horizonMonths: r.horizonMonths,
+        summary: {
+          budgetCapVnd: cm.budgetCapVnd,
+          actualPayrollVnd: cm.actualPayrollVnd,
+          committedOffersVnd: cm.committedOffersVnd,
+          actualPlusCommittedVnd: cm.actualPlusCommittedVnd,
+          varianceVsCommittedVnd: cm.varianceVsCommittedVnd,
+          utilizationCommittedPct: cm.utilizationCommittedPct,
+          orgStatus: cm.status,
+          activeHeadcount: cm.activeHeadcount,
+          committedOfferHeadcount: cm.committedOfferHeadcount,
+          approvedHeadcount: cm.approvedHeadcount,
+          overBudgetScopeCount,
+          nearCapScopeCount,
+          peakMonth: r.totals.peakMonth,
+          peakCashOutflowVnd: r.totals.peakCashOutflowVnd,
+          totalCashOutflowVnd: r.totals.totalCashOutflowVnd,
+          totalTetPayoutCliffVnd: r.totals.totalTetPayoutCliffVnd,
+        },
+        revenueRatio: {
+          revenueSource: r.revenueBridge.revenueSource,
+          monthlyRevenueVnd: r.revenueBridge.monthlyRevenueVnd,
+          payrollPctOfRevenue: r.revenueBridge.payrollPctOfRevenue,
+          targetPayrollPctOfRevenue: r.revenueBridge.targetPayrollPctOfRevenue,
+          variancePctPoints: r.revenueBridge.variancePctPoints,
+          exceedsTargetRatio: r.revenueBridge.exceedsTargetRatio,
+          prior3MonthAvgPayrollPct: r.revenueBridge.prior3MonthAvgPayrollPct,
+          ratioSpikePp: r.revenueBridge.ratioSpikePp,
+        },
+        departmentScopes,
+        branchScopes,
+        cashCliffs60d: r.cashCliffs60d.slice(0, 40),
+      },
+      forbiddenTerms: computed.forbiddenTerms,
+      aiStopped: gates.aiStopped,
+      aiBudgetSpent: gates.aiBudgetSpent,
+    };
+  },
+});
+
+export const budgetAiStatus = defineQuery({
+  name: 'hr.budget.ai_status',
+  input: zHrBudgetAiStatusAsk,
+  access: MANAGERS,
+  handler: async (ctx): Promise<HrBudgetAiStatusResult> => {
+    userOf(ctx.actor);
+    return readHrBudgetAiGates(ctx);
+  },
+});
+
+export const budgetBriefAudit = defineCommand({
+  name: 'hr.budget.brief.audit',
+  input: zHrBudgetBriefAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: MANAGERS,
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    userOf(ctx.actor);
+    await assertLegalEntityAllowed(ctx, input.legalEntityId);
+    // Zero raw VND amounts or employee/scope PII in audit_event.
+    ctx.audit({
+      legalEntityId: input.legalEntityId,
+      startMonth: input.startMonth,
+      horizonMonths: input.horizonMonths,
+      lang: input.lang,
+      checkCount: input.checkCount,
+      flaggedCheckCount: input.flaggedCheckCount,
+      aiOk: input.aiOk,
+      aiOutcome: input.aiOutcome,
+    });
+    return { ok: true };
+  },
+});
+
+// ============================================================================
+// Content-Free VyTasksRail Budget & Headcount Watches (llmCost: 0)
+// ============================================================================
+
+export interface BudgetWatchesSummary {
+  payrollBudgetOverrunCount: number;
+  payrollBudgetExceededCount: number;
+  hiringBudgetAlertCount: number;
+  hiringBudgetExceededCount: number;
+}
+
+export async function loadBudgetWatchesForScope(
+  ctx: QueryContext,
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedDepartmentIds: ReadonlySet<string>;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<BudgetWatchesSummary> {
+  const month = todayVn.slice(0, 7);
+  const fiscalYear = Number(month.slice(0, 4));
+
+  if (!opts.isAdmin) {
+    // Active L1 department / branch managers NEVER receive payroll money watches.
+    // They see strictly headcount-slot alerts via DB-level salary-isolated SECURITY DEFINER RPC.
+    if (opts.managedDepartmentIds.size === 0 && opts.managedLocationIds.size === 0) {
+      return {
+        payrollBudgetOverrunCount: 0,
+        payrollBudgetExceededCount: 0,
+        hiringBudgetAlertCount: 0,
+        hiringBudgetExceededCount: 0,
+      };
+    }
+
+    const managedEntityIds = new Set<string>();
+    if (opts.legalEntityId) {
+      managedEntityIds.add(opts.legalEntityId);
+    } else {
+      const [deptRows, locRows] = await Promise.all([
+        opts.managedDepartmentIds.size > 0
+          ? ctx.trx
+              .selectFrom('ludy_hr.department')
+              .select('legal_entity_id')
+              .distinct()
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', [...opts.managedDepartmentIds])
+              .execute()
+          : Promise.resolve([]),
+        opts.managedLocationIds.size > 0
+          ? ctx.trx
+              .selectFrom('ludy_hr.work_location')
+              .select('legal_entity_id')
+              .distinct()
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', [...opts.managedLocationIds])
+              .execute()
+          : Promise.resolve([]),
+      ]);
+      for (const r of deptRows) managedEntityIds.add(r.legal_entity_id);
+      for (const r of locRows) managedEntityIds.add(r.legal_entity_id);
+    }
+
+    let hiringBudgetAlertCount = 0;
+    let hiringBudgetExceededCount = 0;
+
+    for (const leId of [...managedEntityIds].slice(0, 5)) {
+      const res = await sql<RawManagerSlotRow>`
+        SELECT
+          id,
+          legal_entity_id,
+          fiscal_year,
+          scope_type,
+          department_id,
+          work_location_id,
+          role_title,
+          approved_headcount,
+          planned_start_month,
+          status,
+          active_headcount,
+          open_job_opening_count
+        FROM ludy_hr.manager_headcount_budget_slots(${leId}::uuid, ${fiscalYear}::integer)
+      `.execute(ctx.trx);
+
+      const byScope = new Map<
+        string,
+        { approved: number; active: number; openJobs: number }
+      >();
+      for (const row of res.rows) {
+        const key = `${row.scope_type}:${row.department_id ?? ''}:${row.work_location_id ?? ''}`;
+        const prev = byScope.get(key) ?? {
+          approved: 0,
+          active: Number(row.active_headcount),
+          openJobs: Number(row.open_job_opening_count),
+        };
+        prev.approved += Number(row.approved_headcount);
+        byScope.set(key, prev);
+      }
+      for (const scope of byScope.values()) {
+        const used = scope.active + scope.openJobs;
+        if (used > scope.approved) {
+          hiringBudgetAlertCount += 1;
+          hiringBudgetExceededCount += 1;
+        } else if (scope.openJobs > 0 && used >= scope.approved) {
+          hiringBudgetAlertCount += 1;
+        }
+      }
+    }
+
+    return {
+      payrollBudgetOverrunCount: 0,
+      payrollBudgetExceededCount: 0,
+      hiringBudgetAlertCount,
+      hiringBudgetExceededCount,
+    };
+  }
+
+  // Owner / Admin path: inspect up to 5 legal entities with active budget plans or headcount lines.
+  const leFilter = opts.legalEntityId
+    ? sql<boolean>`(${legalEntityScopeSql('legal_entity_id')} AND legal_entity_id = ${opts.legalEntityId}::uuid)`
+    : legalEntityScopeSql('legal_entity_id');
+
+  const [planEntities, hcEntities] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_budget_plan')
+      .select('legal_entity_id')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('fiscal_year', '=', fiscalYear)
+      .where('status', '=', 'active')
+      .where(leFilter)
+      .limit(5)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.headcount_budget_line')
+      .select('legal_entity_id')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('fiscal_year', '=', fiscalYear)
+      .where('status', '=', 'active')
+      .where(leFilter)
+      .limit(5)
+      .execute(),
+  ]);
+
+  const entityIds = [
+    ...new Set([
+      ...planEntities.map((r) => r.legal_entity_id),
+      ...hcEntities.map((r) => r.legal_entity_id),
+    ]),
+  ].slice(0, 5);
+
+  if (entityIds.length === 0) {
+    return {
+      payrollBudgetOverrunCount: 0,
+      payrollBudgetExceededCount: 0,
+      hiringBudgetAlertCount: 0,
+      hiringBudgetExceededCount: 0,
+    };
+  }
+
+  let payrollBudgetOverrunCount = 0;
+  let payrollBudgetExceededCount = 0;
+  let hiringBudgetAlertCount = 0;
+  let hiringBudgetExceededCount = 0;
+
+  for (const leId of entityIds) {
+    if (planEntities.some((r) => r.legal_entity_id === leId)) {
+      const computed = await computeBudgetForecastSnapshot(ctx, {
+        legalEntityId: leId,
+        startMonth: month,
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePendingOffers: true,
+        includePlannedHeadcount: false,
+      });
+      const scopes = [
+        computed.result.currentMonthVariance,
+        ...computed.result.departmentSplits,
+        ...computed.result.branchSplits,
+      ];
+      for (const s of scopes) {
+        if (s.status === 'over_budget') {
+          payrollBudgetOverrunCount += 1;
+          payrollBudgetExceededCount += 1;
+        } else if (s.status === 'near_cap') {
+          payrollBudgetOverrunCount += 1;
+        }
+      }
+    }
+
+    if (hcEntities.some((r) => r.legal_entity_id === leId)) {
+      const res = await sql<RawManagerSlotRow>`
+        SELECT
+          id,
+          legal_entity_id,
+          fiscal_year,
+          scope_type,
+          department_id,
+          work_location_id,
+          role_title,
+          approved_headcount,
+          planned_start_month,
+          status,
+          active_headcount,
+          open_job_opening_count
+        FROM ludy_hr.manager_headcount_budget_slots(${leId}::uuid, ${fiscalYear}::integer)
+      `.execute(ctx.trx);
+
+      const byScope = new Map<
+        string,
+        { approved: number; active: number; openJobs: number }
+      >();
+      for (const row of res.rows) {
+        const key = `${row.scope_type}:${row.department_id ?? ''}:${row.work_location_id ?? ''}`;
+        const prev = byScope.get(key) ?? {
+          approved: 0,
+          active: Number(row.active_headcount),
+          openJobs: Number(row.open_job_opening_count),
+        };
+        prev.approved += Number(row.approved_headcount);
+        byScope.set(key, prev);
+      }
+      for (const scope of byScope.values()) {
+        const used = scope.active + scope.openJobs;
+        if (used > scope.approved) {
+          hiringBudgetAlertCount += 1;
+          hiringBudgetExceededCount += 1;
+        } else if (scope.openJobs > 0 && used >= scope.approved) {
+          hiringBudgetAlertCount += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    payrollBudgetOverrunCount,
+    payrollBudgetExceededCount,
+    hiringBudgetAlertCount,
+    hiringBudgetExceededCount,
+  };
+}
+
 export const hrPayrollBudgetCommands = [
   budgetPlanUpsert,
   budgetPlanArchive,
   budgetPlanSeedBaseline,
   headcountLineUpsert,
   headcountLineArchive,
+  budgetBriefAudit,
 ];
 
 export const hrPayrollBudgetQueries = [
   budgetPlanList,
   headcountLineList,
   headcountManagerSlots,
+  budgetForecastGet,
+  budgetSimulateHire,
+  budgetAdvisoryCheck,
+  budgetBriefRead,
+  budgetAiStatus,
 ];

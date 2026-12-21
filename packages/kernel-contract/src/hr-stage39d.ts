@@ -224,3 +224,400 @@ export const zHrHeadcountSlotListResult = z.strictObject({
   totalApprovedHeadcount: z.number().int().min(0),
 });
 export type HrHeadcountSlotListResult = z.infer<typeof zHrHeadcountSlotListResult>;
+
+// ============================================================================
+// Stage 39D S39D-2 (#11136): 3/6/12M Payroll Cash-Outflow Engine, Read-Only
+// Finance Revenue Bridge, "+1 Hire" Simulator, Non-Blocking Advisory Checks,
+// Formula-Safe 3-Sheet XLSX Export, Ly Deterministic Checks & Metered Brief.
+// ============================================================================
+
+export const HR_BUDGET_REVENUE_SOURCE_VALUES = [
+  'finance_ledger',
+  'manual_target',
+  'unavailable',
+] as const;
+export type HrBudgetRevenueSourceValue = (typeof HR_BUDGET_REVENUE_SOURCE_VALUES)[number];
+
+export const HR_BUDGET_CASH_RESERVE_SOURCE_VALUES = [
+  'finance_ledger',
+  'manual_override',
+  'unavailable',
+] as const;
+export type HrBudgetCashReserveSourceValue = (typeof HR_BUDGET_CASH_RESERVE_SOURCE_VALUES)[number];
+
+export const HR_BUDGET_VARIANCE_STATUS_VALUES = [
+  'within_budget',
+  'near_cap',
+  'over_budget',
+  'no_budget',
+] as const;
+export type HrBudgetVarianceStatusValue = (typeof HR_BUDGET_VARIANCE_STATUS_VALUES)[number];
+
+export const HR_BUDGET_ADVISORY_STATUS_VALUES = [
+  'within_budget',
+  'near_cap',
+  'over_budget',
+] as const;
+export type HrBudgetAdvisoryStatusValue = (typeof HR_BUDGET_ADVISORY_STATUS_VALUES)[number];
+
+export const HR_BUDGET_ADVISORY_TARGET_VALUES = ['job_opening', 'payroll_run'] as const;
+export type HrBudgetAdvisoryTargetValue = (typeof HR_BUDGET_ADVISORY_TARGET_VALUES)[number];
+
+export const HR_BUDGET_ADVISORY_REASON_VALUES = [
+  'payroll_cap_exceeded',
+  'payroll_cap_near_limit',
+  'headcount_slots_exceeded',
+  'headcount_slots_full',
+] as const;
+export type HrBudgetAdvisoryReasonValue = (typeof HR_BUDGET_ADVISORY_REASON_VALUES)[number];
+
+export const HR_BUDGET_CLIFF_REASON_VALUES = [
+  'tet_payout',
+  'committed_offers',
+  'scheduled_raises',
+] as const;
+export type HrBudgetCliffReasonValue = (typeof HR_BUDGET_CLIFF_REASON_VALUES)[number];
+
+export const HR_BUDGET_PIPELINE_KIND_VALUES = [
+  'committed_offer',
+  'probation_step_up',
+  'contract_addendum_raise',
+  'scheduled_exit',
+] as const;
+export type HrBudgetPipelineKindValue = (typeof HR_BUDGET_PIPELINE_KIND_VALUES)[number];
+
+export const HR_BUDGET_CHECK_CODES = [
+  'budget_overrun',
+  'payroll_revenue_ratio_spike',
+  'cash_cliff_60d',
+] as const;
+export type HrBudgetCheckCode = (typeof HR_BUDGET_CHECK_CODES)[number];
+
+export const HR_BUDGET_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+] as const;
+export type HrBudgetBriefAiReason = (typeof HR_BUDGET_BRIEF_AI_REASONS)[number];
+
+export const zHrBudgetHorizonMonths = z.union([z.literal(3), z.literal(6), z.literal(12)]);
+export type HrBudgetHorizonMonths = z.infer<typeof zHrBudgetHorizonMonths>;
+
+export const zHrBudgetRegion = z.enum(['I', 'II', 'III', 'IV']);
+export type HrBudgetRegion = z.infer<typeof zHrBudgetRegion>;
+
+export const zHrBudgetDeterministicCheck = z.object({
+  code: z.enum(HR_BUDGET_CHECK_CODES),
+  severity: z.enum(['info', 'warn']),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrBudgetDeterministicCheck = z.infer<typeof zHrBudgetDeterministicCheck>;
+
+export const zHrBudgetRevenueBridge = z.object({
+  revenueSource: z.enum(HR_BUDGET_REVENUE_SOURCE_VALUES),
+  financeAppEnabled: z.boolean(),
+  monthlyRevenueVnd: z.string().nullable(),
+  ytdRevenueVnd: z.string().nullable(),
+  prior3MonthAvgRevenueVnd: z.string().nullable(),
+  cashBalanceVnd: z.string().nullable(),
+  payrollPctOfRevenue: z.string().nullable(),
+  targetPayrollPctOfRevenue: z.string().nullable(),
+  variancePctPoints: z.string().nullable(),
+  exceedsTargetRatio: z.boolean(),
+  prior3MonthAvgPayrollPct: z.string().nullable(),
+  ratioSpikePp: z.string().nullable(),
+});
+export type HrBudgetRevenueBridge = z.infer<typeof zHrBudgetRevenueBridge>;
+
+export const zHrBudgetScopeVariance = z.object({
+  month: zHrMonth,
+  scopeType: z.enum(HR_BUDGET_SCOPE_TYPE_VALUES),
+  scopeId: zId.nullable(),
+  scopeName: z.string(),
+  budgetCapVnd: z.string().nullable(),
+  actualPayrollVnd: z.string(),
+  actualSource: z.enum(['locked_run', 'draft_run', 'active_run_rate']),
+  committedOffersVnd: z.string(),
+  plannedHiresVnd: z.string(),
+  actualPlusCommittedVnd: z.string(),
+  totalForecastVnd: z.string(),
+  varianceVsActualVnd: z.string().nullable(),
+  varianceVsCommittedVnd: z.string().nullable(),
+  varianceVsForecastVnd: z.string().nullable(),
+  utilizationActualPct: z.string().nullable(),
+  utilizationCommittedPct: z.string().nullable(),
+  utilizationForecastPct: z.string().nullable(),
+  status: z.enum(HR_BUDGET_VARIANCE_STATUS_VALUES),
+  activeHeadcount: z.number().int().nonnegative(),
+  committedOfferHeadcount: z.number().int().nonnegative(),
+  approvedHeadcount: z.number().int().nonnegative(),
+});
+export type HrBudgetScopeVariance = z.infer<typeof zHrBudgetScopeVariance>;
+
+export const zHrBudgetForecastMonth = z.object({
+  month: zHrMonth,
+  activeHeadcount: z.number().int().nonnegative(),
+  committedOfferHeadcount: z.number().int().nonnegative(),
+  plannedHireHeadcount: z.number().int().nonnegative(),
+  totalHeadcount: z.number().int().nonnegative(),
+  activeGrossVnd: z.string(),
+  activeEmployerBurdenVnd: z.string(),
+  committedOfferGrossVnd: z.string(),
+  committedOfferEmployerBurdenVnd: z.string(),
+  plannedHireGrossVnd: z.string(),
+  plannedHireEmployerBurdenVnd: z.string(),
+  totalGrossVnd: z.string(),
+  totalEmployerBurdenVnd: z.string(),
+  tetAccrualVnd: z.string(),
+  tetPayoutCliffVnd: z.string(),
+  totalCashOutflowVnd: z.string(),
+  totalAccruedCostVnd: z.string(),
+  budgetCapVnd: z.string().nullable(),
+  budgetVarianceVnd: z.string().nullable(),
+  actualPayrollVnd: z.string().nullable(),
+  actualRunStatus: z.enum(['locked', 'draft', 'none']),
+  revenueVnd: z.string().nullable(),
+  payrollPctOfRevenue: z.string().nullable(),
+  isTetPayoutMonth: z.boolean(),
+  isCashCliff60d: z.boolean(),
+  cliffReasons: z.array(z.enum(HR_BUDGET_CLIFF_REASON_VALUES)),
+});
+export type HrBudgetForecastMonth = z.infer<typeof zHrBudgetForecastMonth>;
+
+export const zHrBudgetCashCliffMarker = z.object({
+  month: zHrMonth,
+  projectedOutflowVnd: z.string(),
+  baselineMonthlyOutflowVnd: z.string(),
+  spikeVnd: z.string(),
+  spikePct: z.string().nullable(),
+  reasons: z.array(z.enum(HR_BUDGET_CLIFF_REASON_VALUES)),
+});
+export type HrBudgetCashCliffMarker = z.infer<typeof zHrBudgetCashCliffMarker>;
+
+export const zHrBudgetPipelineItem = z.object({
+  itemKind: z.enum(HR_BUDGET_PIPELINE_KIND_VALUES),
+  id: zId,
+  label: z.string(),
+  scopeType: z.enum(HR_BUDGET_SCOPE_TYPE_VALUES),
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  workLocationId: zId.nullable(),
+  workLocationName: z.string().nullable(),
+  effectiveOn: z.string(),
+  monthlyGrossDeltaVnd: z.string(),
+  monthlyEmployerCostDeltaVnd: z.string(),
+  status: z.string(),
+});
+export type HrBudgetPipelineItem = z.infer<typeof zHrBudgetPipelineItem>;
+
+export const zHrBudgetForecastGet = z.strictObject({
+  legalEntityId: zId.optional(),
+  startMonth: zHrMonth.optional(),
+  horizonMonths: zHrBudgetHorizonMonths.default(6),
+  includeTetAccrual: z.boolean().default(true),
+  tetPayoutMonth: zHrMonth.nullable().optional(),
+  tetBonusMonths: zHrBudgetNonNegativeMoney.optional(),
+  includeUnionFee: z.boolean().default(true),
+  includePendingOffers: z.boolean().default(true),
+  includePlannedHeadcount: z.boolean().default(true),
+});
+export type HrBudgetForecastGet = z.input<typeof zHrBudgetForecastGet>;
+
+export const zHrBudgetForecastResult = z.object({
+  legalEntityId: zId,
+  fiscalYear: zHrFiscalYear,
+  startMonth: zHrMonth,
+  horizonMonths: zHrBudgetHorizonMonths,
+  revenueBridge: zHrBudgetRevenueBridge,
+  currentMonthVariance: zHrBudgetScopeVariance,
+  departmentSplits: z.array(zHrBudgetScopeVariance),
+  branchSplits: z.array(zHrBudgetScopeVariance),
+  hasDepartments: z.boolean(),
+  hasBranches: z.boolean(),
+  months: z.array(zHrBudgetForecastMonth),
+  totals: z.object({
+    totalGrossVnd: z.string(),
+    totalEmployerBurdenVnd: z.string(),
+    totalTetAccrualVnd: z.string(),
+    totalTetPayoutCliffVnd: z.string(),
+    totalCashOutflowVnd: z.string(),
+    totalAccruedCostVnd: z.string(),
+    peakMonth: zHrMonth,
+    peakCashOutflowVnd: z.string(),
+  }),
+  cashCliffs60d: z.array(zHrBudgetCashCliffMarker),
+  committedPipeline: z.array(zHrBudgetPipelineItem),
+  checks: z.array(zHrBudgetDeterministicCheck),
+  hasCommentaryRules: z.boolean(),
+});
+export type HrBudgetForecastResult = z.infer<typeof zHrBudgetForecastResult>;
+
+export const zHrBudgetSimulateHire = z.strictObject({
+  legalEntityId: zId.optional(),
+  month: zHrMonth.optional(),
+  monthlyGrossVnd: zHrBudgetNonNegativeMoney,
+  count: z.number().int().min(1).max(1000).default(1),
+  region: zHrBudgetRegion.default('I'),
+  insured: z.boolean().default(true),
+  isForeign: z.boolean().default(false),
+  includeUnionFee: z.boolean().default(true),
+  includeTetAccrual: z.boolean().default(true),
+  departmentId: zId.nullable().optional(),
+  workLocationId: zId.nullable().optional(),
+  currentMonthlyOtherBurnVnd: zHrBudgetNonNegativeMoney.optional(),
+  manualCashReserveVnd: zHrBudgetNonNegativeMoney.nullable().optional(),
+});
+export type HrBudgetSimulateHire = z.input<typeof zHrBudgetSimulateHire>;
+
+export const zHrBudgetSimulateHireResult = z.object({
+  legalEntityId: zId,
+  month: zHrMonth,
+  scopeType: z.enum(HR_BUDGET_SCOPE_TYPE_VALUES),
+  cashReserveSource: z.enum(HR_BUDGET_CASH_RESERVE_SOURCE_VALUES),
+  cashReserveVnd: z.string().nullable(),
+  currentMonthlyPayrollCostVnd: z.string(),
+  simulation: z.object({
+    count: z.number().int().min(1),
+    perHireMonthlyGrossVnd: z.string(),
+    perHireEmployerBurdenVnd: z.string(),
+    perHireTetAccrualVnd: z.string(),
+    perHireMonthlyCashCostVnd: z.string(),
+    perHireMonthlyAccruedCostVnd: z.string(),
+    incrementalMonthlyCashCostVnd: z.string(),
+    incrementalMonthlyAccruedCostVnd: z.string(),
+    incrementalAnnualCashCostVnd: z.string(),
+    projectedMonthlyPayrollCostVnd: z.string(),
+    monthlyBudgetCapVnd: z.string().nullable(),
+    budgetVarianceBeforeVnd: z.string().nullable(),
+    budgetVarianceAfterVnd: z.string().nullable(),
+    exceedsBudget: z.boolean(),
+    runwayMonthsBefore: z.string().nullable(),
+    runwayMonthsAfter: z.string().nullable(),
+    runwayDeltaMonths: z.string().nullable(),
+    employerInsuranceTotalVnd: z.string(),
+    unionFeeEmployerVnd: z.string(),
+    effectiveBurdenRatePct: z.string(),
+  }),
+});
+export type HrBudgetSimulateHireResult = z.infer<typeof zHrBudgetSimulateHireResult>;
+
+export const zHrBudgetAdvisoryCheck = z.strictObject({
+  legalEntityId: zId.optional(),
+  targetKind: z.enum(HR_BUDGET_ADVISORY_TARGET_VALUES),
+  month: zHrMonth.optional(),
+  jobOpeningId: zId.optional(),
+  payrollRunId: zId.optional(),
+  departmentId: zId.nullable().optional(),
+  workLocationId: zId.nullable().optional(),
+  proposedMonthlyGrossVnd: zHrBudgetNonNegativeMoney.nullable().optional(),
+  proposedHeadcount: z.number().int().min(1).max(1000).default(1),
+  region: zHrBudgetRegion.default('I'),
+});
+export type HrBudgetAdvisoryCheck = z.input<typeof zHrBudgetAdvisoryCheck>;
+
+export const zHrBudgetAdvisoryCheckResult = z.object({
+  legalEntityId: zId,
+  targetKind: z.enum(HR_BUDGET_ADVISORY_TARGET_VALUES),
+  month: zHrMonth,
+  advisoryOnly: z.literal(true),
+  blocked: z.literal(false),
+  advisoryStatus: z.enum(HR_BUDGET_ADVISORY_STATUS_VALUES),
+  hasConfiguredBudget: z.boolean(),
+  hasConfiguredHeadcount: z.boolean(),
+  budgetCapVnd: z.string().nullable(),
+  currentCommittedPayrollVnd: z.string(),
+  proposedIncrementalCostVnd: z.string(),
+  projectedTotalPayrollVnd: z.string(),
+  varianceVnd: z.string().nullable(),
+  utilizationPct: z.string().nullable(),
+  approvedHeadcount: z.number().int().nonnegative(),
+  activeHeadcount: z.number().int().nonnegative(),
+  openJobOpeningCount: z.number().int().nonnegative(),
+  proposedHeadcountDelta: z.number().int().nonnegative(),
+  remainingSlotsBefore: z.number().int(),
+  remainingSlotsAfter: z.number().int(),
+  exceedsHeadcountPlan: z.boolean(),
+  exceedsPayrollCap: z.boolean(),
+  reasons: z.array(z.enum(HR_BUDGET_ADVISORY_REASON_VALUES)),
+});
+export type HrBudgetAdvisoryCheckResult = z.infer<typeof zHrBudgetAdvisoryCheckResult>;
+
+export const zHrBudgetExportXlsxAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  startMonth: zHrMonth.optional(),
+  horizonMonths: zHrBudgetHorizonMonths.default(6),
+  includeTetAccrual: z.boolean().default(true),
+  tetPayoutMonth: zHrMonth.nullable().optional(),
+  tetBonusMonths: zHrBudgetNonNegativeMoney.optional(),
+  includeUnionFee: z.boolean().default(true),
+  includePendingOffers: z.boolean().default(true),
+  includePlannedHeadcount: z.boolean().default(true),
+  lang: z.enum(['vi', 'en']).default('vi'),
+});
+export type HrBudgetExportXlsxAsk = z.input<typeof zHrBudgetExportXlsxAsk>;
+
+export const zHrBudgetExportXlsxResult = z.object({
+  filename: z.string(),
+  mimeType: z.literal('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+  base64: z.string(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sheetNames: z.array(z.string()).length(3),
+  monthCount: z.number().int().positive(),
+  pipelineCount: z.number().int().nonnegative(),
+});
+export type HrBudgetExportXlsxResult = z.infer<typeof zHrBudgetExportXlsxResult>;
+
+export const zHrBudgetBriefAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  startMonth: zHrMonth.optional(),
+  horizonMonths: zHrBudgetHorizonMonths.default(6),
+  includeTetAccrual: z.boolean().default(true),
+  tetPayoutMonth: zHrMonth.nullable().optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+});
+export type HrBudgetBriefAsk = z.input<typeof zHrBudgetBriefAsk>;
+
+export const zHrBudgetBriefResult = z.object({
+  legalEntityId: zId,
+  startMonth: zHrMonth,
+  horizonMonths: zHrBudgetHorizonMonths,
+  revenueSource: z.enum(HR_BUDGET_REVENUE_SOURCE_VALUES),
+  checks: z.array(zHrBudgetDeterministicCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  ai: z.object({
+    ok: z.boolean(),
+    reason: z.enum(HR_BUDGET_BRIEF_AI_REASONS),
+  }),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrBudgetBriefResult = z.infer<typeof zHrBudgetBriefResult>;
+
+export const zHrBudgetAiStatusAsk = z.strictObject({});
+export type HrBudgetAiStatusAsk = z.input<typeof zHrBudgetAiStatusAsk>;
+
+export const zHrBudgetAiStatusResult = z.object({
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type HrBudgetAiStatusResult = z.infer<typeof zHrBudgetAiStatusResult>;
+
+export const zHrBudgetBriefAuditInput = z.strictObject({
+  legalEntityId: zId,
+  startMonth: zHrMonth,
+  horizonMonths: zHrBudgetHorizonMonths,
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiOutcome: z.enum(HR_BUDGET_BRIEF_AI_REASONS),
+  checkCount: z.number().int().min(0),
+  flaggedCheckCount: z.number().int().min(0),
+});
+export type HrBudgetBriefAuditInput = z.input<typeof zHrBudgetBriefAuditInput>;
