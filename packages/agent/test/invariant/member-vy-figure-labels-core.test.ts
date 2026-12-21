@@ -15,6 +15,7 @@ const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000
 const PAYABLE = 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; 1 pending obligation; Giao bơ trước tám giờ due 2026-12-01)';
 
+const RECEIVABLE_3_2 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 const SIGN_MILK = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 2 of 2; expires: 2026-12-20)';
 const DECISION = 'Decision of the last meeting: họp với 2 người đã ký và 2 hóa đơn quá hạn';
 
@@ -60,6 +61,10 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   ['Khách sạn Biển Xanh: Quá hạn: 2 hóa đơn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh đã quá hạn thanh toán 2 hóa đơn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có 2 trong số các hóa đơn đã quá hạn.', [RECEIVABLE]],
+  // a wording that stands in the same clause but belongs to something else does not relabel the count: the nearest wording does, and a negation or a purpose ends what the wording says ("2 hóa đơn mở" is open here, and the fact has 3)
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở cần nhắc để tránh quá hạn.', [RECEIVABLE_3_2]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở chứ không quá hạn.', [RECEIVABLE_3_2]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở, không quá hạn.', [RECEIVABLE_3_2]],
   // "mười hai" is twelve, not the two in it
   ['Khách sạn Biển Xanh có mười hai hóa đơn quá hạn.', [RECEIVABLE]],
   // all of them signed needs a fact whose signed count is its total
@@ -72,23 +77,11 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm.', [RECEIVABLE]],
 ];
 
-// The figure rules read the sentence as written; only the count labels read counts in words as digits. Read as digits for every rule, the subject word "hai" of this sentence disappears, the cross-fact check changes its mind
-// and dev's drop is lost (dropped on dev, kept by the first version of #9403): the text of dev's rules must stay the original.
-const SUBJECT_IS_A_WORD: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
-  ['Còn hai hóa đơn mở 12.000.000 VND.', [RECEIVABLE, 'Decision of the last meeting: Khách sạn Biển Xanh hai 5%']],
-];
-
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
 
 describe('the count labels of a brief sentence', () => {
   it('drops a count that the cited fact gives to another label, through the check of the brief', () => {
     for (const [text, facts] of WRONG_LABEL) {
-      expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
-    }
-  });
-
-  it('keeps dev\'s drops: the figure rules read the sentence as written, not with its counts in words as digits', () => {
-    for (const [text, facts] of SUBJECT_IS_A_WORD) {
       expect(checkBrief(reply(text, facts.map((_, i) => i + 1)), facts.map((fact) => ({ text: fact }))).sentences, text).toEqual([]);
     }
   });

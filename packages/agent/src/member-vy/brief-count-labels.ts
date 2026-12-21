@@ -79,14 +79,14 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
   ['all_signed', ['deu ky', 'deu da ky', 'ky het', 'da ky het', 'all signed']],
   ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'signed']],
   ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'nghia vu', 'pending', 'obligations', 'obligation']],
-  ['open_docs', ['hoa don', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
+  ['open_docs', ['hoa don', 'mo', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
   ['other_currencies', ['loai tien khac', 'tien te khac', 'other currencies', 'other currency']],
   ['signers', ['tong', 'signers', 'signer']],
   ['signing', ['nguoi ky', 'ben ky']],
 ];
 const PHRASES: ReadonlyArray<readonly [SentenceClass, readonly string[]]> = WORDINGS.flatMap(([cls, list]) => list.map((phrase) => [cls, phrase.split(' ')] as const));
 
-// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "và", and "trong đó", "nhưng", "còn", which open another count).
+// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "và"; "trong đó", "nhưng", "còn", which open another count; "không", "chứ", "chưa", and the purpose words "để", "tránh", "nhằm", "nếu", which end what the wording says of the count).
 const AFTER = 12;
 const BEFORE = 6;
 // A digit word is an ordinary word unless its wording is close: up to four words after it, up to three before it.
@@ -119,9 +119,18 @@ function tokensOf(clause: string): Token[] {
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
     const word = figure ? match[0] : fold(match[0]);
-    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but';
+    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'khong' || word === 'chu' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
     tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
+  // "chưa" (not yet) ends a window like "không", except where it is part of a wording ("chưa trả", "chưa thanh toán").
+  tokens.forEach((token, i) => {
+    if (token.text !== 'chua' || token.figure) return;
+    for (let start = Math.max(0, i - 2); start <= i; start += 1) {
+      const hit = phraseAt(tokens, start);
+      if (hit !== null && start + hit.length > i) return;
+    }
+    tokens[i] = { ...token, barrier: true };
+  });
   // "trong đó" ("of which") opens another count: it ends the window of the count before it.
   tokens.forEach((token, i) => {
     if (token.text === 'trong' && tokens[i + 1]?.text === 'do' && !token.figure) tokens[i] = { ...token, barrier: true };
@@ -129,37 +138,50 @@ function tokensOf(clause: string): Token[] {
   return tokens;
 }
 
-function phraseAt(tokens: readonly Token[], at: number): SentenceClass | null {
+function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; length: number } | null {
   for (const [cls, phrase] of PHRASES) {
-    if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return cls;
+    if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return { cls, length: phrase.length };
   }
   return null;
 }
 
-// The classes of the wordings found in a window, which ends at a figure or at the end of the clause.
-function classesIn(tokens: readonly Token[], from: number, to: number, found: Set<SentenceClass>): void {
+// A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
+const NOUNS = new Set(['hoa don', 'invoices', 'invoice', 'bills', 'bill']);
+
+interface Found {
+  readonly cls: SentenceClass;
+  /** Words from the figure: 1 is the word next to it. */
+  readonly distance: number;
+  readonly noun: boolean;
+}
+
+// The wordings in a window, which ends at a figure or at the end of the clause.
+function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: number, out: Found[]): void {
   for (let at = from; at <= to; at += 1) {
     if (tokens[at] === undefined || tokens[at]!.figure || tokens[at]!.barrier) break;
-    const cls = phraseAt(tokens, at);
-    if (cls !== null) found.add(cls);
+    const hit = phraseAt(tokens, at);
+    if (hit === null) continue;
+    const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun });
   }
 }
 
-// The wording of the figure at `i`: the wordings after it and before it (a qualifier may come first: "quá hạn 2 hóa đơn"), the first class of WORDINGS among them. A window ends at another figure or the end of the clause.
+// The wording of the figure at `i`: the NEAREST wording after it or before it that is not a head noun (a qualifier may come first: "quá hạn 2 hóa đơn"), the head noun only when there is none; as near, the class listed first in
+// WORDINGS. A window ends at another figure or at the end of the clause, and an unrelated wording behind "trong đó", "nhưng", "không", "để", "tránh" is out of reach ("2 hóa đơn mở cần nhắc để tránh quá hạn" is open).
 // "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them.
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass | null {
-  const found = new Set<SentenceClass>();
-  classesIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, found);
+  const found: Found[] = [];
+  foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
   for (let k = from; k < i; k += 1) if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
-  if (from < i) classesIn(tokens, from, i - 1, found);
-  let cls: SentenceClass | null = null;
-  for (const [candidate] of WORDINGS) {
-    if (found.has(candidate)) {
-      cls = candidate;
-      break;
-    }
+  if (from < i) foundIn(tokens, from, i - 1, i, found);
+  const order = (cls: SentenceClass): number => WORDINGS.findIndex(([candidate]) => candidate === cls);
+  let best: Found | null = null;
+  for (const hit of found) {
+    if (best === null || (best.noun && !hit.noun) || (best.noun === hit.noun && (hit.distance < best.distance || (hit.distance === best.distance && order(hit.cls) < order(best.cls))))) best = hit;
   }
+  if (best === null) return null;
+  const cls = best.cls;
   if (quantifier && (cls === 'signed' || cls === 'signing') && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) return 'all_signed';
   return cls;
 }

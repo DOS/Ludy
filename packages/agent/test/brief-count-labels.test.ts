@@ -93,6 +93,11 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh: quá hạn: 1 hóa đơn.', RECEIVABLE],
     ['Khách sạn Biển Xanh còn 2 hóa đơn mở trong đó 1 quá hạn.', RECEIVABLE],
     ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng 1 đã quá hạn.', RECEIVABLE],
+    ['Khách sạn Biển Xanh có 2 hóa đơn đã quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
+    ['Khách sạn Biển Xanh còn 3 hóa đơn mở cần nhắc để tránh quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
+    ['Khách sạn Biển Xanh có 3 hóa đơn mở chứ không quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
+    ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm thanh toán.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
+    ['Còn 2 việc chưa xong.', OBLIGATION],
     ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
     // a number the title writes, with a wording that is not on the list, is left to the other rules
     ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],
@@ -132,6 +137,13 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
 
   // Written down, not hidden: wordings that are honest but give a count with no wording of the list ("mới có 1", "còn 1 người chưa ký", "2 chữ ký"). They are dropped, as every count of a labelled fact without a
   // wording of the allow-list is (fail closed); a model that is asked to repeat the fact's own counts writes the wordings above. The list grows where a measured honest wording is dropped.
+  // dev's own rule, kept as it is (not changed by the count labels): the figure rules read the sentence as written, so a sentence in which a digit word is the subject word of the cross-fact check stays dropped, as on dev, even
+  // where the sentence is true. The count labels read the counts in words from a rewrite and never feed it to those rules.
+  it('reads the figure rules on the sentence as written', () => {
+    const decision = 'Decision of the last meeting: Khách sạn Biển Xanh hai 5%';
+    expect(briefFiguresPaired('Còn hai hóa đơn mở 12.000.000 VND.', [RECEIVABLE, decision])).toBe(false);
+  });
+
   it('drops a count that has no wording of the list: a second count of the same fact without its own wording, a count "of signatures"', () => {
     expect(briefFiguresPaired('Mới 1 người ký, còn 1 người chưa ký.', [SIGN])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng cần 2 chữ ký, mới có 1.', [SIGN])).toBe(false);
