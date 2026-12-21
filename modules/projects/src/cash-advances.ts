@@ -2227,10 +2227,15 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         : allUnbridgedReceipts.filter((s) => requestedSet.has(canonicalUuid(s.id)));
     if (matched.length === 0) {
       if (requestedSet === null && unbridgedCashReturns.length > 0) {
+        // Cross-line boundary (#11438, line:accounting): Finance's expense-claim command enforces
+        // total_amount > 0 and lines.min(1) and has no return-only TK 141 refund command yet.
+        // Projects intentionally fails closed (409) instead of fabricating dummy expense lines or
+        // silently pretending Finance TK 141 settled; receipts + cash returns settled together
+        // reconcile atomically via deltaMode='refund_now'.
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_RETURN_ONLY_FINANCE_REQUIRES_RECEIPT',
           409,
-          'Phiếu quyết toán TK 141 bên Tài chính cần ít nhất một chứng từ chi phí; khoản chỉ hoàn tiền mặt cần xử lý hoàn ứng trực tiếp tại Tài chính',
+          'Phiếu quyết toán TK 141 bên Tài chính cần ít nhất một chứng từ chi phí (hoàn quỹ chỉ tiền mặt chưa có lệnh riêng, xem #11438); vui lòng lập phiếu thu hoàn ứng (Nợ 111/112, Có 141) tại Tài chính hoặc quyết toán cùng chứng từ chi phí',
         );
       }
       throw new DomainError(

@@ -1091,8 +1091,8 @@ export function ProjectCashAdvancesCard({
               advance.financeAdvanceId !== null &&
               advance.unbridgedReceiptCount === 0 &&
               money(advance.returnedCashAmount).greaterThan(ZERO) &&
-              liveItem !== null &&
-              (liveItem.financeAdvanceStatus === 'disbursed' ||
+              (liveItem === null ||
+                liveItem.financeAdvanceStatus === 'disbursed' ||
                 liveItem.financeAdvanceStatus === 'partially_settled');
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
             const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
@@ -1596,6 +1596,14 @@ export function ProjectCashAdvancesCard({
                     data-testid={`cash-advance-return-form-${advance.id}`}
                   >
                     <p className="text-xs font-semibold text-foreground">{t('returnFormTitle')}</p>
+                    {effectiveFinanceEnabled && advance.financeAdvanceId !== null && (
+                      <p
+                        className="text-xs text-muted-foreground"
+                        data-testid={`cash-advance-return-finance-hint-${advance.id}`}
+                      >
+                        {t('returnFinanceGuidanceHint')}
+                      </p>
+                    )}
                     <div className="grid gap-2.5 sm:grid-cols-2">
                       <div className="space-y-1">
                         <Label htmlFor={`${idPrefix}-return-amount`} className="text-xs">
