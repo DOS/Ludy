@@ -413,7 +413,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsManage]: ['provider:ad_platform'],
   // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
   [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
-  // eSign jobs talk only to the internal crove-extract service or the database, never to an external origin (#3323).
+  // eSign jobs talk only to internal crove-extract/DB or pinned CA adapters in @ludy/sign (#3323, #11286).
   [QUEUES.signPdfInspect]: 'none',
   [QUEUES.signPdfSeal]: 'none',
   [QUEUES.signCaReconcile]: 'none',

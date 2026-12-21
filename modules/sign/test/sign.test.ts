@@ -392,6 +392,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'member_signature',
       'messaging_delivery',
       'messaging_settings',
+      'org_seal_config',
       'org_stamp',
       'playbook_check',
       'playbook_rule',
