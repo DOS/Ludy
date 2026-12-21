@@ -302,6 +302,67 @@ describe('the numbers of the report', () => {
     expect(matchSentences([], [{ cites: [1] }])).toEqual({ gold: 0, sentences: 1, matched: 0 });
   });
 
+  it('keep the tokens of a call that threw after the model answered, and count them in the mean (a run that never reached the model has none)', async () => {
+    const c = asked[0] as DigestGoldCase;
+    // The clock throws once, after the model has answered (the first read of it is the start of the run, the second is inside the try).
+    let reads = 0;
+    const clock = () => {
+      reads += 1;
+      if (reads === 2) throw new Error('clock failed');
+      return reads * 1000;
+    };
+    const result = await runDigestCase(c, ports(() => goldReply(c)), clock);
+    expect(result.state).toBe('failed');
+    expect(result.inputTokens).toBe(USAGE.inputTokens);
+    expect(result.outputTokens).toBe(USAGE.outputTokens);
+    const never: DigestGoldResult = { caseId: c.id, state: 'failed', answer: { sentences: [], dropped: 0 }, inputTokens: 0, outputTokens: 0, seconds: 0, error: 'Error' };
+    const summary = summarizeDigestGold([c], [result, never]);
+    expect(summary.failed).toBe(2);
+    expect(summary.meanInputTokens).toBe(USAGE.inputTokens);
+    expect(summary.meanOutputTokens).toBe(USAGE.outputTokens);
+  });
+
+  it('leave an unreadable reply out of the quiet-week count (it is reported on its own, no miss and no hit)', async () => {
+    const [q] = quiet as [DigestGoldCase];
+    const unreadable = await runDigestCase(q, ports(() => 'Xin lỗi, tôi không biết.'));
+    expect(unreadable.state).toBe('unreadable');
+    const none = await runDigestCase(q, ports(() => replyOf([])));
+    const alone = summarizeDigestGold([q], [unreadable]);
+    expect(alone.unreadable).toBe(1);
+    expect(alone.quietCases).toBe(0);
+    expect(alone.quietNone).toBe(0);
+    const both = summarizeDigestGold([q, { ...q, id: 'quiet-again' }], [unreadable, { ...none, caseId: 'quiet-again' }]);
+    expect(both.quietCases).toBe(1);
+    expect(both.quietNone).toBe(1);
+  });
+
+  it('match the most gold sentences that can be paired, in any order of the answer (week-bakery cites [1], [2, 3] and [4, 5])', () => {
+    const gold = [
+      { text: 'a', cites: [1] },
+      { text: 'b', cites: [2, 3] },
+      { text: 'c', cites: [4, 5] },
+    ];
+    const answers = [{ cites: [1, 2] }, { cites: [1] }, { cites: [4, 5] }];
+    expect(matchSentences(gold, answers)).toEqual({ gold: 3, sentences: 3, matched: 3 });
+    expect(matchSentences(gold, [...answers].reverse())).toEqual({ gold: 3, sentences: 3, matched: 3 });
+    // A sentence is paired once, a gold sentence once: three sentences on two gold sentences match two.
+    expect(matchSentences(gold.slice(0, 2), [{ cites: [1, 2] }, { cites: [1] }, { cites: [2] }]).matched).toBe(2);
+    // Every order of four sentences gives the same count.
+    const four = [{ cites: [1, 2] }, { cites: [2, 4] }, { cites: [1] }, { cites: [5] }];
+    const orders = [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2], [2, 1, 0, 3]];
+    for (const order of orders) expect(matchSentences(gold, order.map((i) => four[i] as { cites: number[] })).matched).toBe(3);
+  });
+
+  it('count a case where the model kept nothing in the share of both kinds cited (one case citing both and four empty ones read 20%, never 100%)', () => {
+    const both = asked.filter((c) => c.facts.some((f) => f.kind === 'decision') && c.facts.some((f) => f.kind === 'item') && c.gold.length > 0);
+    expect(both.length).toBeGreaterThanOrEqual(2);
+    const cited = (c: DigestGoldCase): DigestGoldResult => ({ caseId: c.id, state: 'answered', answer: { sentences: c.gold.map((g) => ({ text: g.text, cites: g.cites })), dropped: 0 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
+    const empty = (c: DigestGoldCase): DigestGoldResult => ({ caseId: c.id, state: 'none', answer: { sentences: [], dropped: 2 }, inputTokens: 1, outputTokens: 1, seconds: 1 });
+    const summary = summarizeDigestGold(both, [cited(both[0] as DigestGoldCase), ...both.slice(1).map(empty)]);
+    expect(summary.bothKindsCases).toBe(both.length);
+    expect(summary.bothKindsShare).toBe(1 / both.length);
+  });
+
   it('measure the clock of a run with the time function it is given', async () => {
     let t = 0;
     const clock = () => (t += 500);
