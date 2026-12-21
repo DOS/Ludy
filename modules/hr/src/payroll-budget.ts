@@ -1476,6 +1476,7 @@ function monthlyWageFromTerms(
   terms: PayBasisTerms,
   overrideRate?: string | null,
   latestLockedPieceBasePay?: string | null,
+  lockedPieceRate?: string | null,
 ): ReturnType<typeof money> {
   if (terms.pay_basis === 'hourly') {
     const hourly = money(overrideRate ?? terms.hourly_rate ?? '0');
@@ -1490,13 +1491,14 @@ function monthlyWageFromTerms(
         ? money(latestLockedPieceBasePay).toDecimalPlaces(0)
         : ZERO;
     if (lockedBase.greaterThan(ZERO)) {
+      const targetRate = overrideRate ?? terms.piece_rate;
+      const denomRate = lockedPieceRate ?? terms.piece_rate;
       if (
-        overrideRate !== undefined &&
-        overrideRate !== null &&
-        terms.piece_rate !== null &&
-        money(terms.piece_rate).greaterThan(ZERO)
+        targetRate !== null &&
+        denomRate !== null &&
+        money(denomRate).greaterThan(ZERO)
       ) {
-        return lockedBase.times(money(overrideRate)).div(money(terms.piece_rate)).toDecimalPlaces(0);
+        return lockedBase.times(money(targetRate)).div(money(denomRate)).toDecimalPlaces(0);
       }
       return lockedBase;
     }
@@ -1509,12 +1511,13 @@ function monthlyProbationWageFromTerms(
   terms: PayBasisTerms,
   probationWage: string,
   latestLockedPieceBasePay?: string | null,
+  lockedPieceRate?: string | null,
 ): ReturnType<typeof money> {
   if (terms.pay_basis === 'hourly') {
     return monthlyWageFromTerms(terms, probationWage);
   }
   if (terms.pay_basis === 'piece_rate') {
-    return monthlyWageFromTerms(terms, probationWage, latestLockedPieceBasePay);
+    return monthlyWageFromTerms(terms, probationWage, latestLockedPieceBasePay, lockedPieceRate);
   }
   return money(probationWage).toDecimalPlaces(0);
 }
@@ -2284,7 +2287,14 @@ async function computeBudgetForecastSnapshotInner(
             j.onRef('pr.org_id', '=', 'pl.org_id').onRef('pr.id', '=', 'pl.run_id'),
           )
           .distinctOn('pl.employee_id')
-          .select(['pl.employee_id', 'pl.gross', 'pl.breakdown', 'pl.inputs'])
+          .select([
+            'pl.employee_id',
+            'pl.employment_id',
+            'pl.gross',
+            'pl.breakdown',
+            'pl.inputs',
+            'pr.month as run_month',
+          ])
           .where('pl.org_id', '=', ctx.orgId)
           .where('pl.legal_entity_id', '=', legalEntityId)
           .where('pl.employee_id', 'in', employeeIds)
@@ -2300,13 +2310,21 @@ async function computeBudgetForecastSnapshotInner(
 
   const latestLockedLineByEmp = new Map<
     string,
-    { gross: string | null; breakdown: unknown; inputs: unknown }
+    {
+      employment_id: string | null;
+      gross: string | null;
+      breakdown: unknown;
+      inputs: unknown;
+      run_month: string;
+    }
   >();
   for (const row of latestLockedPieceLinesRaw) {
     latestLockedLineByEmp.set(row.employee_id, {
+      employment_id: row.employment_id,
       gross: row.gross,
       breakdown: row.breakdown,
       inputs: row.inputs,
+      run_month: row.run_month,
     });
   }
 
@@ -2394,9 +2412,25 @@ async function computeBudgetForecastSnapshotInner(
       }
     }
 
+    const termsOnDate = (onDate: string) => {
+      let activeRow = history[0]!;
+      for (const h of history) {
+        if (isoDate(h.effective_from) <= onDate) {
+          activeRow = h;
+        }
+      }
+      return activeRow;
+    };
+
     const lockedLine = latestLockedLineByEmp.get(emp.id);
+    const lockedEmploymentRow = lockedLine
+      ? (lockedLine.employment_id
+          ? history.find((h) => h.id === lockedLine.employment_id)
+          : undefined) ?? termsOnDate(monthEndDate(lockedLine.run_month))
+      : null;
+    const lockedPieceRate = lockedEmploymentRow?.piece_rate ?? current.piece_rate;
     const latestPieceBasePay = lockedLine
-      ? extractLockedPieceBasePay(lockedLine, current.piece_rate)
+      ? extractLockedPieceBasePay(lockedLine, lockedPieceRate)
       : null;
     const empAddenda = addendaByEmp.get(emp.id) ?? [];
     const empAllowances = allowanceRowsByEmp.get(emp.id) ?? [];
@@ -2418,26 +2452,19 @@ async function computeBudgetForecastSnapshotInner(
       }
     }
 
-    const termsOnDate = (onDate: string) => {
-      let activeRow = history[0]!;
-      for (const h of history) {
-        if (isoDate(h.effective_from) <= onDate) {
-          activeRow = h;
-        }
-      }
-      return activeRow;
-    };
+    const insuredOnDate = (onDate: string): boolean => termsOnDate(onDate).contract_type !== 'none';
+    const regionOnDate = (onDate: string): Region => normalizeRegion(termsOnDate(onDate).region);
 
     const baseWageOnDate = (onDate: string): ReturnType<typeof money> => {
       const activeRow = termsOnDate(onDate);
       const activeEff = isoDate(activeRow.effective_from);
-      let wage = monthlyWageFromTerms(activeRow, null, latestPieceBasePay);
+      let wage = monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate);
       for (const add of empAddenda) {
         if (add.new_pay_rate === null) continue;
         const addEff = isoDate(add.effective_on);
         if (addEff <= activeEff || addEff > onDate) continue;
         if (endedOn !== null && addEff > endedOn) continue;
-        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceBasePay);
+        wage = monthlyWageFromTerms(activeRow, add.new_pay_rate, latestPieceBasePay, lockedPieceRate);
       }
       return wage;
     };
@@ -2452,11 +2479,16 @@ async function computeBudgetForecastSnapshotInner(
     const baseInsurableAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate, true);
     const baseGross = totalGrossOnDate(baseRefDate);
     const baseInsurableGross = insurableGrossOnDate(baseRefDate);
-    const region = normalizeRegion(current.region);
-    const insured = current.contract_type !== 'none';
+    const region = regionOnDate(baseRefDate);
+    const insured = insuredOnDate(baseRefDate);
     const probationBaseMonthly =
       current.probation_wage !== null
-        ? monthlyProbationWageFromTerms(current, current.probation_wage, latestPieceBasePay)
+        ? monthlyProbationWageFromTerms(
+            current,
+            current.probation_wage,
+            latestPieceBasePay,
+            lockedPieceRate,
+          )
         : null;
     const probationGross =
       probationBaseMonthly !== null
@@ -2468,7 +2500,7 @@ async function computeBudgetForecastSnapshotInner(
         : null;
 
     // Collect every exact date inside (baseRefDate..horizonEndLastDay] where pay terms,
-    // unsynced addenda, or recurring allowance windows change gross or insurable pay.
+    // contract insurance eligibility, region, unsynced addenda, or recurring allowance windows change.
     const changeDates = new Set<string>();
     const addChangeDate = (d: string) => {
       if (d > baseRefDate && d <= horizonEndLastDay && (endedOn === null || d <= endedOn)) {
@@ -2489,17 +2521,29 @@ async function computeBudgetForecastSnapshotInner(
     const sortedChangeDates = [...changeDates].sort();
     const scheduledRaises: ScheduledRaiseEvent[] = [];
     for (const d of sortedChangeDates) {
-      const prevGross = totalGrossOnDate(prevIsoDay(d));
+      const prevDay = prevIsoDay(d);
+      const prevGross = totalGrossOnDate(prevDay);
       const nextGross = totalGrossOnDate(d);
-      const prevIns = insurableGrossOnDate(prevIsoDay(d));
+      const prevIns = insurableGrossOnDate(prevDay);
       const nextIns = insurableGrossOnDate(d);
-      if (!nextGross.equals(prevGross) || !nextIns.equals(prevIns)) {
+      const prevInsured = insuredOnDate(prevDay);
+      const nextInsured = insuredOnDate(d);
+      const prevRegion = regionOnDate(prevDay);
+      const nextRegion = regionOnDate(d);
+      if (
+        !nextGross.equals(prevGross) ||
+        !nextIns.equals(prevIns) ||
+        nextInsured !== prevInsured ||
+        nextRegion !== prevRegion
+      ) {
         scheduledRaises.push({
           effectiveOn: d,
           newMonthlyGrossVnd: dongStr(nextGross),
           newInsurableMonthlyGrossVnd: dongStr(nextIns),
+          insured: nextInsured,
+          region: nextRegion,
         });
-        if (nextGross.greaterThan(prevGross)) {
+        if (nextGross.greaterThan(prevGross) || (!prevInsured && nextInsured)) {
           raiseMonths.add(d.slice(0, 7));
         }
       }
@@ -2514,21 +2558,25 @@ async function computeBudgetForecastSnapshotInner(
       nextGross: ReturnType<typeof money>;
       prevInsurable: ReturnType<typeof money>;
       nextInsurable: ReturnType<typeof money>;
+      prevInsured: boolean;
+      nextInsured: boolean;
+      prevRegion: Region;
+      nextRegion: Region;
     }) => {
       const grossDelta = params.nextGross.minus(params.prevGross);
       const beforeBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
         monthlyGrossVnd: dongStr(params.prevInsurable),
-        region,
-        insured,
+        region: params.prevRegion,
+        insured: params.prevInsured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
       const afterBurden = calculateEmployerStatutoryBurden({
         month: params.effectiveOn.slice(0, 7),
         monthlyGrossVnd: dongStr(params.nextInsurable),
-        region,
-        insured,
+        region: params.nextRegion,
+        insured: params.nextInsured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
@@ -2555,14 +2603,21 @@ async function computeBudgetForecastSnapshotInner(
       });
     };
 
-    // Include synced future payroll_employment changes in Committed Pipeline using exact prior wage.
+    // Include synced future payroll_employment changes in Committed Pipeline using exact prior terms.
     for (const h of history) {
       const hEff = isoDate(h.effective_from);
       if (hEff <= baseRefDate || hEff > horizonEndLastDay) continue;
       if (endedOn !== null && hEff > endedOn) continue;
-      const prevGross = totalGrossOnDate(prevIsoDay(hEff));
+      const prevDay = prevIsoDay(hEff);
+      const prevGross = totalGrossOnDate(prevDay);
       const nextGross = totalGrossOnDate(hEff);
-      if (nextGross.equals(prevGross)) continue;
+      const prevInsured = insuredOnDate(prevDay);
+      const nextInsured = insuredOnDate(hEff);
+      const prevRegion = regionOnDate(prevDay);
+      const nextRegion = regionOnDate(hEff);
+      if (nextGross.equals(prevGross) && prevInsured === nextInsured && prevRegion === nextRegion) {
+        continue;
+      }
       pushRaisePipelineItem({
         id: h.id,
         label: emp.job_title ?? 'Scheduled salary change',
@@ -2570,18 +2625,23 @@ async function computeBudgetForecastSnapshotInner(
         status: 'synced',
         prevGross,
         nextGross,
-        prevInsurable: insurableGrossOnDate(prevIsoDay(hEff)),
+        prevInsurable: insurableGrossOnDate(prevDay),
         nextInsurable: insurableGrossOnDate(hEff),
+        prevInsured,
+        nextInsured,
+        prevRegion,
+        nextRegion,
       });
     }
 
-    // Include unsynced issued contract addenda in Committed Pipeline using exact prior wage.
+    // Include unsynced issued contract addenda in Committed Pipeline using exact prior terms.
     for (const add of empAddenda) {
       if (add.new_pay_rate === null) continue;
       const effOn = isoDate(add.effective_on);
       if (effOn < startMonthFirstDay || effOn <= baseRefDate || effOn > horizonEndLastDay) continue;
       if (endedOn !== null && effOn > endedOn) continue;
-      const prevGross = totalGrossOnDate(prevIsoDay(effOn));
+      const prevDay = prevIsoDay(effOn);
+      const prevGross = totalGrossOnDate(prevDay);
       const nextGross = totalGrossOnDate(effOn);
       pushRaisePipelineItem({
         id: add.id,
@@ -2590,8 +2650,12 @@ async function computeBudgetForecastSnapshotInner(
         status: add.status,
         prevGross,
         nextGross,
-        prevInsurable: insurableGrossOnDate(prevIsoDay(effOn)),
+        prevInsurable: insurableGrossOnDate(prevDay),
         nextInsurable: insurableGrossOnDate(effOn),
+        prevInsured: insuredOnDate(prevDay),
+        nextInsured: insuredOnDate(effOn),
+        prevRegion: regionOnDate(prevDay),
+        nextRegion: regionOnDate(effOn),
       });
     }
 
@@ -2608,6 +2672,8 @@ async function computeBudgetForecastSnapshotInner(
     ) {
       const stepUpDate = nextIsoDay(probationEndOn);
       raiseMonths.add(stepUpDate.slice(0, 7));
+      const stepUpInsured = insuredOnDate(stepUpDate);
+      const stepUpRegion = regionOnDate(stepUpDate);
       const beforeBurden = calculateEmployerStatutoryBurden({
         month: stepUpDate.slice(0, 7),
         monthlyGrossVnd: dongStr(probationInsurableGross),
@@ -2619,8 +2685,8 @@ async function computeBudgetForecastSnapshotInner(
       const afterBurden = calculateEmployerStatutoryBurden({
         month: stepUpDate.slice(0, 7),
         monthlyGrossVnd: dongStr(baseInsurableGross),
-        region,
-        insured,
+        region: stepUpRegion,
+        insured: stepUpInsured,
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
@@ -2655,8 +2721,8 @@ async function computeBudgetForecastSnapshotInner(
       const exitBurden = calculateEmployerStatutoryBurden({
         month: endedOn.slice(0, 7),
         monthlyGrossVnd: dongStr(exitInsurable),
-        region,
-        insured,
+        region: regionOnDate(endedOn),
+        insured: insuredOnDate(endedOn),
         isForeign: emp.is_foreign,
         includeUnionFee,
       });
@@ -3266,13 +3332,17 @@ async function computeBudgetForecastSnapshotInner(
   );
   const cashCliffs60d: HrBudgetCashCliffMarker[] = [];
 
+  const fallbackFutureRev = isUnfinishedCurrentMonthLedger
+    ? prior3MonthAvgRevenueVnd
+    : monthlyRevenueVnd;
+
   const enrichedMonths: HrBudgetForecastMonth[] = orgProjection.months.map((m, idx) => {
     const monthPlan = resolveScopePlanForMonth(plansRaw, 'org', null, m.month);
     const runActual = computeRunActualForMonth(m.month, monthPlan.employerBurdenIncluded);
     const monthRev =
       financeData.financeAppEnabled && financeData.monthlyRevenueByMonth.has(m.month)
         ? financeData.monthlyRevenueByMonth.get(m.month)!
-        : monthPlan.monthlyTargetRevenueVnd ?? monthlyRevenueVnd;
+        : monthPlan.monthlyTargetRevenueVnd ?? (idx === 0 ? monthlyRevenueVnd : fallbackFutureRev);
     const monthRatio =
       monthRev !== null && money(monthRev).greaterThan(ZERO)
         ? calculatePayrollRevenueRatio({
@@ -3833,16 +3903,28 @@ export const budgetAdvisoryCheck = defineQuery({
         : null;
     const orgPlan = resolveScopePlanForMonth(plansRaw, 'org', null, month);
 
-    const useDeptBudget = deptPlan !== null && deptPlan.monthlyCapVnd !== null;
-    const useLocBudget = !useDeptBudget && locPlan !== null && locPlan.monthlyCapVnd !== null;
+    const matchedDeptSplit =
+      departmentId !== null
+        ? computed.result.departmentSplits.find((d) => d.scopeId === departmentId)
+        : undefined;
+    const matchedLocSplit =
+      workLocationId !== null
+        ? computed.result.branchSplits.find((b) => b.scopeId === workLocationId)
+        : undefined;
+
+    const useDeptBudget =
+      deptPlan !== null && deptPlan.monthlyCapVnd !== null && matchedDeptSplit !== undefined;
+    const useLocBudget =
+      !useDeptBudget &&
+      locPlan !== null &&
+      locPlan.monthlyCapVnd !== null &&
+      matchedLocSplit !== undefined;
     const effectivePlan = useDeptBudget ? deptPlan! : useLocBudget ? locPlan! : orgPlan;
 
     const effectiveScopeVariance = useDeptBudget
-      ? computed.result.departmentSplits.find((d) => d.scopeId === departmentId) ??
-        computed.result.currentMonthVariance
+      ? matchedDeptSplit!
       : useLocBudget
-        ? computed.result.branchSplits.find((b) => b.scopeId === workLocationId) ??
-          computed.result.currentMonthVariance
+        ? matchedLocSplit!
         : computed.result.currentMonthVariance;
 
     let currentCommittedPayroll = money(effectiveScopeVariance.actualPlusCommittedVnd);

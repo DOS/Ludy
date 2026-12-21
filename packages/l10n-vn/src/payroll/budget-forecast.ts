@@ -86,6 +86,10 @@ export interface ScheduledRaiseEvent {
   newMonthlyGrossVnd: Money;
   /** Optional insurable monthly wage basis in VND (base + contract-named allowances only); defaults to newMonthlyGrossVnd. */
   newInsurableMonthlyGrossVnd?: Money | null;
+  /** Optional updated compulsory-insurance flag (e.g. contract_type changing between 'none' and 'fixed_term'). */
+  insured?: boolean;
+  /** Optional updated regional minimum wage zone ('I'..'IV'). */
+  region?: Region;
 }
 
 export interface BudgetForecastActiveEmployee {
@@ -565,10 +569,15 @@ export function projectPayrollCashOutflow(
           r.newInsurableMonthlyGrossVnd !== undefined && r.newInsurableMonthlyGrossVnd !== null
             ? parseNonNegative(`activeEmployees[${emp.id}].scheduledRaises[${idx}].newInsurableMonthlyGrossVnd`, r.newInsurableMonthlyGrossVnd).toDecimalPlaces(0)
             : newGross;
+        if (r.region !== undefined && !REGIONS.includes(r.region)) {
+          throw invalid(`activeEmployees[${emp.id}].scheduledRaises[${idx}].region unknown region ${String(r.region)}`);
+        }
         return {
           effective: validateIsoDate(`activeEmployees[${emp.id}].scheduledRaises[${idx}].effectiveOn`, r.effectiveOn),
           newGross,
           newInsurable,
+          insured: r.insured,
+          region: r.region,
         };
       })
       .sort((a, b) => (a.effective.monthKey < b.effective.monthKey ? -1 : a.effective.monthKey > b.effective.monthKey ? 1 : a.effective.day - b.effective.day));
@@ -683,7 +692,8 @@ export function projectPayrollCashOutflow(
       const formalStartDay =
         probationDays > 0 ? probationLastDayInMonth + 1 : activeStartDay;
       const fullyInProbation = hasProbationSpec && formalStartDay > activeEndDay;
-      const empInsured = fullyInProbation ? emp.probationInsured : emp.insured;
+      let empInsured = fullyInProbation ? emp.probationInsured : emp.insured;
+      let empRegion = emp.region;
 
       let actualMonthlyGross: Decimal;
       let insurableMonthlyGross: Decimal;
@@ -694,23 +704,37 @@ export function projectPayrollCashOutflow(
         actualMonthlyGross =
           activeDays < ymDays ? probWage.times(activeDays).div(ymDays).toDecimalPlaces(0) : probWage;
       } else {
-        // Determine formal wage effective at formalStartDay (either activeStartDay, or probationEnd.day + 1
-        // when probation ends mid-month before activeEndDay), then split any later mid-month raises
-        // inside (formalStartDay + 1)..activeEndDay (raises after endedOn are excluded).
+        // Determine formal wage, insurance status, and region effective at formalStartDay (either
+        // activeStartDay, or probationEnd.day + 1 when probation ends mid-month before activeEndDay),
+        // then split any later mid-month changes inside (formalStartDay + 1)..activeEndDay.
         let formalStartGross = emp.baseGross;
         let formalStartInsurable = emp.baseInsurable;
-        const midMonthRaiseByDay = new Map<number, { gross: Decimal; insurable: Decimal }>();
+        let formalStartInsured = emp.insured;
+        let formalStartRegion = emp.region;
+        const midMonthRaiseByDay = new Map<
+          number,
+          { gross: Decimal; insurable: Decimal; insured?: boolean; region?: Region }
+        >();
         for (const r of emp.raises) {
           if (r.effective.monthKey < ym || (r.effective.monthKey === ym && r.effective.day <= formalStartDay)) {
             formalStartGross = r.newGross;
             formalStartInsurable = r.newInsurable;
+            if (r.insured !== undefined) formalStartInsured = r.insured;
+            if (r.region !== undefined) formalStartRegion = r.region;
           } else if (r.effective.monthKey === ym && r.effective.day > formalStartDay && r.effective.day <= activeEndDay) {
-            midMonthRaiseByDay.set(r.effective.day, { gross: r.newGross, insurable: r.newInsurable });
+            midMonthRaiseByDay.set(r.effective.day, {
+              gross: r.newGross,
+              insurable: r.newInsurable,
+              insured: r.insured,
+              region: r.region,
+            });
           }
         }
 
         if (probationDays === 0 && midMonthRaiseByDay.size === 0) {
           insurableMonthlyGross = formalStartInsurable;
+          empInsured = formalStartInsured;
+          empRegion = formalStartRegion;
           actualMonthlyGross =
             activeDays < ymDays ? formalStartGross.times(activeDays).div(ymDays).toDecimalPlaces(0) : formalStartGross;
         } else {
@@ -719,6 +743,8 @@ export function projectPayrollCashOutflow(
           let segStart = formalStartDay;
           let segGross = formalStartGross;
           let segInsurable = formalStartInsurable;
+          let segInsured = formalStartInsured;
+          let segRegion = formalStartRegion;
           for (const changeDay of sortedDays) {
             const segDays = changeDay - segStart;
             if (segDays > 0) {
@@ -728,6 +754,8 @@ export function projectPayrollCashOutflow(
             const nextSeg = midMonthRaiseByDay.get(changeDay)!;
             segGross = nextSeg.gross;
             segInsurable = nextSeg.insurable;
+            if (nextSeg.insured !== undefined) segInsured = nextSeg.insured;
+            if (nextSeg.region !== undefined) segRegion = nextSeg.region;
           }
           const finalSegDays = activeEndDay - segStart + 1;
           if (finalSegDays > 0) {
@@ -735,6 +763,8 @@ export function projectPayrollCashOutflow(
           }
           actualMonthlyGross = weightedSum.div(ymDays).toDecimalPlaces(0);
           insurableMonthlyGross = segInsurable;
+          empInsured = segInsured;
+          empRegion = segRegion;
         }
       }
 
@@ -744,7 +774,7 @@ export function projectPayrollCashOutflow(
         {
           month: ym,
           monthlyGrossVnd: dong(insurableMonthlyGross),
-          region: emp.region,
+          region: empRegion,
           insured: empInsured,
           isForeign: emp.isForeign,
           includeUnionFee,

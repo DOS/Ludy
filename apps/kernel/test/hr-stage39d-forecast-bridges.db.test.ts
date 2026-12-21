@@ -1410,5 +1410,57 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       [o.orgId, plan2027.plan.id],
     );
     expect(spurious2027Alerts).toHaveLength(0);
+
+    // 6. Contract transition 'none' -> 'fixed_term' at the SAME wage starts employer burden on effective date,
+    //    and a synced piece-rate employment raise (10,000 -> 12,000) scales locked base pay to 14,400,000!
+    const convEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nhan Vien Chuyen Hop Dong',
+      departmentId: o.deptAId!,
+      jobTitle: 'Contractor To Staff',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'none',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    await o.exec(o.owner, 'hr.payroll.employment.add', {
+      employeeId: convEmp.employeeId,
+      effectiveFrom: '2027-01-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      baseWage: '20000000',
+    });
+    await o.exec(o.owner, 'hr.payroll.employment.add', {
+      employeeId: pieceEmp.employeeId,
+      effectiveFrom: '2027-01-01',
+      contractType: 'fixed_term',
+      region: 'I',
+      payBasis: 'piece_rate',
+      pieceRate: '12000',
+    });
+
+    const transitionForecast = await o.query<HrBudgetForecastResult>(
+      o.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: o.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    // Dec 2026: convEmp has contract_type='none' -> 0 burden added (still 6,984,200); active gross + 20,000,000 = 50,720,000.
+    expect(transitionForecast.months[0]!.activeGrossVnd).toBe('50720000');
+    expect(transitionForecast.months[0]!.activeEmployerBurdenVnd).toBe('6984200');
+    // Jan 2027:
+    // - pieceEmp scaled from 12,000,000 * (12,000 / 10,000) = 14,400,000 (+ 1M non-contract allowance = 15,400,000 gross)
+    // - convEmp now fixed_term -> adds 23.5% * 20,000,000 = 4,700,000 burden!
+    // Total Jan gross = 16,080,000 (hourlyEmp) + 15,400,000 (pieceEmp) + 8,800,000 (hourlyProb) + 20,000,000 (convEmp) = 60,280,000.
+    // Total Jan insurable = 16,080,000 + 14,400,000 + 8,800,000 + 20,000,000 = 59,280,000 -> 23.5% = 13,930,800.
+    expect(transitionForecast.months[1]!.activeGrossVnd).toBe('60280000');
+    expect(transitionForecast.months[1]!.activeEmployerBurdenVnd).toBe('13930800');
   });
 });
