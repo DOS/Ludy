@@ -780,7 +780,7 @@ describe('PlatformRecordings & ImportForm StrictMode DOM hardening (#10946)', ()
     // 1. Standard policy: NFD + bidi/invisible title submits NFC clean title with platform_notice (1-click preserved).
     const qcStd = makeQueryClient({ connections: [sampleConnection()], policy: 'standard' });
     const onDoneStd = vi.fn();
-    await renderNode(qcStd, <ImportForm recording={sampleRecording({ title: '  \u202EHo\u0323p\u200B kha\u0301ch A\u2028 ' })} onDone={onDoneStd} onCancel={() => undefined} />);
+    await renderNode(qcStd, <ImportForm key="std" recording={sampleRecording({ title: '  \u202EHo\u0323p\u200B kha\u0301ch A\u2028 ' })} onDone={onDoneStd} onCancel={() => undefined} />);
 
     const titleInput = container.querySelector('[data-testid="meeting-import-title"]');
     expect(titleInput?.value).toBe('Họp khách A');
@@ -823,7 +823,7 @@ describe('PlatformRecordings & ImportForm StrictMode DOM hardening (#10946)', ()
     state.importStartCalls = [];
     const qcStrict = makeQueryClient({ connections: [sampleConnection()], policy: 'strict' });
     const onDoneStrict = vi.fn();
-    await renderNode(qcStrict, <ImportForm recording={sampleRecording()} onDone={onDoneStrict} onCancel={() => undefined} />);
+    await renderNode(qcStrict, <ImportForm key="strict" recording={sampleRecording()} onDone={onDoneStrict} onCancel={() => undefined} />);
 
     const consentSelect = container.querySelector('[data-testid="meeting-import-consent-method"]');
     expect(consentSelect?.getAttribute('aria-invalid')).toBe('true');
