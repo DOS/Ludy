@@ -15,6 +15,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { bankLineStates } from './bank-match.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import {
@@ -37,6 +38,7 @@ import { latestRevision, reversedSource } from './source-entry.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const INVOICE_SOURCE = 'finance.purchase_document';
 const CANDIDATE_BANK_LINES_CAP = 1000;
+const DIRECT_INTAKE_ROWS_CAP = 5000;
 const SUPPORT_ROWS_CAP = 500;
 const EXPLANATION_ROWS_CAP = 200;
 const RECEIPT_ROWS_CAP = 200;
@@ -173,10 +175,10 @@ function matchesReceiptForDoc(
   receiptNorm: string,
   docInvoiceNeedles: readonly string[],
   sellerTaxDigits: string,
-): boolean {
-  if (hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles)) return true;
-  if (sellerTaxDigits.length >= 10 && hasBoundedDigits(receiptRaw, sellerTaxDigits)) return true;
-  return false;
+): 'exact' | 'mst_only' | null {
+  if (hasAnyInvoiceToken(receiptNorm, docInvoiceNeedles)) return 'exact';
+  if (sellerTaxDigits.length >= 10 && hasBoundedDigits(receiptRaw, sellerTaxDigits)) return 'mst_only';
+  return null;
 }
 
 function pickCandidateBankLine(
@@ -797,38 +799,102 @@ export async function evaluateCitExpenseEvidencePeriod(
       ORDER BY e.finding_key, e.version DESC
       LIMIT ${EXPLANATION_ROWS_CAP}`.execute(ctx.trx);
 
-  // Hits intake_item_org_le_status_idx (org_id, legal_entity_id, status, created_at DESC)
-  const intakeItemsRes = await sql<{
+  // Direct routed intake items scoped strictly to our scanned docIds (never silently dropped by heuristic rows),
+  // plus bounded unrouted supporting_doc items for heuristic fallback. Truncation in either sets sourceTruncated.
+  const directIntakeRes = await sql<{
     file_id: string;
     filename: string;
     status: string;
-    target_kind: string;
-    routed_entity_id: string | null;
+    routed_entity_id: string;
+  }>`
+      SELECT
+        i.file_id::text AS file_id,
+        i.filename,
+        i.status,
+        i.routed_entity_id::text AS routed_entity_id
+      FROM ludy_finance.intake_item i
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.legal_entity_id = ${entity}::uuid
+        AND i.status IN ('approved', 'routed', 'classified', 'pending')
+        AND i.routed_entity_id = ANY(${docIds}::uuid[])
+      ORDER BY i.created_at DESC
+      LIMIT ${DIRECT_INTAKE_ROWS_CAP + 1}`.execute(ctx.trx);
+  const directIntakeTruncated = directIntakeRes.rows.length > DIRECT_INTAKE_ROWS_CAP;
+  const directIntakeRows = directIntakeTruncated
+    ? directIntakeRes.rows.slice(0, DIRECT_INTAKE_ROWS_CAP)
+    : directIntakeRes.rows;
+
+  const heuristicIntakeRes = await sql<{
+    file_id: string;
+    filename: string;
+    status: string;
     extracted_preview: unknown;
   }>`
       SELECT
         i.file_id::text AS file_id,
         i.filename,
         i.status,
-        i.target_kind,
-        i.routed_entity_id::text AS routed_entity_id,
         i.extracted_preview
       FROM ludy_finance.intake_item i
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.legal_entity_id = ${entity}::uuid
         AND i.status IN ('approved', 'routed', 'classified', 'pending')
-        AND (
-          i.routed_entity_id = ANY(${docIds}::uuid[])
-          OR (
-            i.target_kind = 'supporting_doc'
-            AND i.created_at >= (${b.from}::date - 35)
-            AND i.created_at < (${b.next}::date + 35)
-          )
-        )
-      ORDER BY
-        CASE WHEN i.routed_entity_id = ANY(${docIds}::uuid[]) THEN 0 ELSE 1 END ASC,
-        i.created_at DESC
-      LIMIT ${SUPPORT_ROWS_CAP}`.execute(ctx.trx);
+        AND i.routed_entity_id IS NULL
+        AND i.target_kind = 'supporting_doc'
+        AND i.created_at >= (${b.from}::date - 35)
+        AND i.created_at < (${b.next}::date + 35)
+      ORDER BY i.created_at DESC
+      LIMIT ${SUPPORT_ROWS_CAP + 1}`.execute(ctx.trx);
+  const heuristicIntakeTruncated = heuristicIntakeRes.rows.length > SUPPORT_ROWS_CAP;
+  const heuristicIntakeRows = heuristicIntakeTruncated
+    ? heuristicIntakeRes.rows.slice(0, SUPPORT_ROWS_CAP)
+    : heuristicIntakeRes.rows;
+
+  // For cross-period invoices (invoice_date outside selected YYYY-MM), fetch full same-day seller totals
+  // across ALL non-voided purchase documents on those exact dates so split invoices posted in another
+  // month still contribute to the 5M / 20M same-day seller aggregate.
+  const crossPeriodDates = [
+    ...new Set(docs.filter((d) => d.invoice_date < b.from || d.invoice_date > b.last).map((d) => d.invoice_date)),
+  ];
+  const crossPeriodSameDayTotals = new Map<string, string>();
+  if (crossPeriodDates.length > 0) {
+    const crossDayDocsRes = await sql<{
+      invoice_date: string;
+      canonical_party_id: string | null;
+      tax_code: string | null;
+      total: string;
+    }>`
+      SELECT
+        pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+        COALESCE(p.duplicate_of, d.party_id)::text AS canonical_party_id,
+        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS tax_code,
+        d.total::text AS total
+      FROM ludy_finance.purchase_document d
+      LEFT JOIN ludy_kernel.party p
+        ON p.org_id = d.org_id AND p.id = d.party_id
+      LEFT JOIN ludy_kernel.party kp
+        ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.legal_entity_id = ${entity}::uuid
+        AND d.direction = 'purchase'
+        AND d.invoice_date = ANY(${crossPeriodDates}::date[])
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = d.org_id AND v.document_id = d.id
+        )`.execute(ctx.trx);
+    const accum = new Map<string, ReturnType<typeof money>>();
+    for (const row of crossDayDocsRes.rows) {
+      const totalDec = money(row.total);
+      if (!totalDec.greaterThan(0)) continue;
+      const seller = normalizeSellerKey(row.tax_code, row.canonical_party_id);
+      if (!seller) continue;
+      const key = `${seller.key}\0${row.invoice_date}`;
+      accum.set(key, (accum.get(key) ?? money(0)).plus(totalDec));
+    }
+    for (const [key, dec] of accum.entries()) {
+      crossPeriodSameDayTotals.set(key, canonical(dec));
+    }
+  }
 
   const taxReceiptsRes = await sql<{
     file_id: string;
@@ -1080,8 +1146,19 @@ export async function evaluateCitExpenseEvidencePeriod(
             ORDER BY item.created_at DESC`.execute(ctx.trx)
         ).rows;
 
+  // Filter out stale historical document_request_items whose bank line was subsequently unlinked
+  // (mirrors documentRequestByBankLines in document-request.ts).
+  const matchedDocReqLineIds = [
+    ...new Set(docReqRows.filter((r) => r.item_status === 'matched').map((r) => r.bank_line_id)),
+  ];
+  const matchedLineStates =
+    matchedDocReqLineIds.length > 0 ? await bankLineStates(ctx, matchedDocReqLineIds) : undefined;
+  const liveDocReqRows = docReqRows.filter(
+    (row) => row.item_status !== 'matched' || matchedLineStates?.get(row.bank_line_id)?.status === 'matched',
+  );
+
   const allDocReqFileIds = new Set<string>();
-  for (const row of docReqRows) {
+  for (const row of liveDocReqRows) {
     for (const fid of row.received_file_ids ?? []) allDocReqFileIds.add(fid);
     for (const fid of row.general_file_ids ?? []) allDocReqFileIds.add(fid);
   }
@@ -1099,9 +1176,9 @@ export async function evaluateCitExpenseEvidencePeriod(
     }
   }
 
-  const docReqByBankLine = new Map<string, (typeof docReqRows)[number]>();
-  const docReqByMatchedDoc = new Map<string, (typeof docReqRows)[number]>();
-  for (const row of docReqRows) {
+  const docReqByBankLine = new Map<string, (typeof liveDocReqRows)[number]>();
+  const docReqByMatchedDoc = new Map<string, (typeof liveDocReqRows)[number]>();
+  for (const row of liveDocReqRows) {
     if (!docReqByBankLine.has(row.bank_line_id)) {
       docReqByBankLine.set(row.bank_line_id, row);
     }
@@ -1124,6 +1201,14 @@ export async function evaluateCitExpenseEvidencePeriod(
     string,
     Array<{ fileId: string; filename: string; verified: boolean }>
   >();
+  for (const item of directIntakeRows) {
+    const verified = item.status === 'approved' || item.status === 'routed';
+    const list = intakeByRoutedDoc.get(item.routed_entity_id);
+    const entry = { fileId: item.file_id, filename: item.filename, verified };
+    if (list) list.push(entry);
+    else intakeByRoutedDoc.set(item.routed_entity_id, [entry]);
+  }
+
   const supportingIntakeItems: Array<{
     fileId: string;
     filename: string;
@@ -1131,26 +1216,18 @@ export async function evaluateCitExpenseEvidencePeriod(
     rawCombined: string;
     fnameNorm: string;
     previewNorm: string;
-  }> = [];
-  for (const item of intakeItemsRes.rows) {
+  }> = heuristicIntakeRows.map((item) => {
     const verified = item.status === 'approved' || item.status === 'routed';
-    if (item.routed_entity_id) {
-      const list = intakeByRoutedDoc.get(item.routed_entity_id);
-      const entry = { fileId: item.file_id, filename: item.filename, verified };
-      if (list) list.push(entry);
-      else intakeByRoutedDoc.set(item.routed_entity_id, [entry]);
-    } else if (item.target_kind === 'supporting_doc') {
-      const previewStr = item.extracted_preview ? JSON.stringify(item.extracted_preview) : '';
-      supportingIntakeItems.push({
-        fileId: item.file_id,
-        filename: item.filename,
-        verified,
-        rawCombined: `${item.filename} ${previewStr}`,
-        fnameNorm: normalizeToken(item.filename),
-        previewNorm: previewStr ? normalizeToken(previewStr) : '',
-      });
-    }
-  }
+    const previewStr = item.extracted_preview ? JSON.stringify(item.extracted_preview) : '';
+    return {
+      fileId: item.file_id,
+      filename: item.filename,
+      verified,
+      rawCombined: `${item.filename} ${previewStr}`,
+      fnameNorm: normalizeToken(item.filename),
+      previewNorm: previewStr ? normalizeToken(previewStr) : '',
+    };
+  });
 
   const preppedReceipts = taxReceiptsRes.rows.map((r) => {
     const combined = `${r.file_name} ${r.receipt_number ?? ''}`;
@@ -1189,7 +1266,10 @@ export async function evaluateCitExpenseEvidencePeriod(
           requestStatus: docReqRow.request_status as CitEvidenceDocumentRequest['requestStatus'],
           itemStatus: docReqRow.item_status as CitEvidenceDocumentRequest['itemStatus'],
           dueDate: docReqRow.due_date,
-          receivedCount: (docReqRow.received_file_ids ?? []).length,
+          receivedCount: new Set([
+            ...(docReqRow.received_file_ids ?? []),
+            ...(docReqRow.general_file_ids ?? []),
+          ]).size,
           hasActiveLink: computeHasActiveLink(docReqRow, nowMs),
         }
       : null;
@@ -1224,15 +1304,14 @@ export async function evaluateCitExpenseEvidencePeriod(
 
     const invNeedles = invoiceNumberNeedles(d.invoice_number);
     const sellerTaxDigits = d.tax_code?.replace(/\D/g, '') ?? '';
-    const sellerKey = normalizeSellerKey(d.tax_code, d.canonical_party_id)?.key.toLowerCase() ?? null;
     const docIdLower = d.id.toLowerCase();
 
-    // 2. tax_risk_explanation attachment_file_id (exact docId / sellerKey / token-bounded invoice number)
+    // 2. tax_risk_explanation attachment_file_id (strictly document-specific: exact docId or invoice number token,
+    //    never sellerKey alone so one seller's explanation does not satisfy other invoices of the same seller)
     for (const exp of preppedExplanations) {
       const matchesDoc =
         exp.keyLower.includes(docIdLower) ||
         exp.snapshotLower.includes(docIdLower) ||
-        (sellerKey !== null && exp.keyLower.includes(sellerKey)) ||
         hasAnyInvoiceToken(exp.keyNorm, invNeedles) ||
         hasAnyInvoiceToken(exp.fnameNorm, invNeedles);
       if (matchesDoc) {
@@ -1279,15 +1358,17 @@ export async function evaluateCitExpenseEvidencePeriod(
       }
     }
 
-    // 4. tax_filing_receipt (matched strictly via invoice number token or bounded seller MST, never period-wide)
+    // 4. tax_filing_receipt (exact invoice number token -> verified; bounded seller MST alone ->
+    //    received_pending_review so one receipt never auto-verifies multiple invoices of the same seller)
     if (invNeedles.length > 0 || sellerTaxDigits.length >= 10) {
       for (const receipt of preppedReceipts) {
-        if (matchesReceiptForDoc(receipt.raw, receipt.norm, invNeedles, sellerTaxDigits)) {
+        const matchKind = matchesReceiptForDoc(receipt.raw, receipt.norm, invNeedles, sellerTaxDigits);
+        if (matchKind !== null) {
           pushFile({
             fileId: receipt.fileId,
             filename: receipt.filename,
             source: 'tax_filing_receipt',
-            verified: true,
+            verified: matchKind === 'exact',
           });
         }
       }
@@ -1335,7 +1416,8 @@ export async function evaluateCitExpenseEvidencePeriod(
     ...(input.category !== undefined ? { category: input.category } : {}),
     ...(input.status !== undefined ? { status: input.status } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
-    sourceTruncated,
+    ...(crossPeriodSameDayTotals.size > 0 ? { sameDaySellerTotals: crossPeriodSameDayTotals } : {}),
+    sourceTruncated: sourceTruncated || directIntakeTruncated || heuristicIntakeTruncated,
   });
 }
 

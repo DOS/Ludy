@@ -521,4 +521,53 @@ describe('cit-expense-evidence domain engine (#11093)', () => {
     expect(fxSettled.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.state).toBe('uploaded');
     expect(fxSettled.invoices[0]!.items.find((i) => i.kind === 'fx_bank_transfer')?.autoDetected).toBe(true);
   });
+
+  it('does not classify USD service invoices as import_goods, preserves reminder drafts across limit, and honors cross-period sameDaySellerTotals', () => {
+    const res = evaluateCitExpenseEvidence(
+      [
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000091',
+          partyId: '00000000-0000-4000-8000-000000000991',
+          sellerName: 'Acme SaaS Inc',
+          sellerTaxCode: null,
+          currency: 'USD',
+          foreignTotal: '500',
+          debitAccounts: ['6422'],
+          lineDescriptions: ['Dịch vụ tư vấn phần mềm SaaS'],
+          subtotal: '12500000',
+          vatAmount: '0',
+          total: '12500000',
+        }),
+        makeDoc({
+          id: '00000000-0000-4000-8000-000000000092',
+          partyId: '00000000-0000-4000-8000-000000000992',
+          sellerName: 'Công ty Cross Period',
+          sellerTaxCode: '0109997777',
+          invoiceDate: '2026-06-30',
+          entryDate: '2026-07-02',
+          debitAccounts: ['6422'],
+          lineDescriptions: ['Chi phí giao hàng tháng 6'],
+          subtotal: '3000000',
+          vatAmount: '0',
+          total: '3000000',
+        }),
+      ],
+      {
+        ...BASE_OPTS,
+        limit: 1,
+        sameDaySellerTotals: new Map([['mst:0109997777\u00002026-06-30', '6000000']]),
+      },
+    );
+
+    expect(res.invoices).toHaveLength(1);
+    const saasRow = res.invoices[0]!;
+    expect(saasRow.categories).toContain('services_consulting_marketing');
+    expect(saasRow.categories).not.toContain('import_goods');
+    // Both non-bank missing suppliers must remain in reminderDrafts even when limit=1
+    expect(res.reminderDrafts).toHaveLength(2);
+    expect(res.reminderDraftVi).toContain('Acme SaaS Inc');
+    expect(res.reminderDraftVi).toContain('Công ty Cross Period');
+    // Cross-period 3M invoice with 6M sameDaySellerTotals must be flagged for non_cash_over_threshold
+    expect(res.summary.byCategory.non_cash_over_threshold).toBe(2);
+  });
 });

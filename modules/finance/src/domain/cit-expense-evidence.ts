@@ -101,6 +101,11 @@ export interface EvaluateCitEvidenceOptions {
   status?: CitEvidenceInvoiceStatus | undefined;
   limit?: number | undefined;
   sourceTruncated?: boolean | undefined;
+  /**
+   * Optional pre-aggregated full same-day seller totals (keyed by `${sellerKey}\0${invoiceDate}`)
+   * covering cross-period invoices whose sibling same-day invoices were posted in another month.
+   */
+  sameDaySellerTotals?: ReadonlyMap<string, Money> | undefined;
 }
 
 export interface CitEvidenceChecklistResult {
@@ -339,7 +344,6 @@ const EVIDENCE_FILE_PATTERNS: Readonly<Record<CitEvidenceItemKind, readonly RegE
     /\bqdsd\b/,
     /\bcommissioning\b/,
     /\bput into use\b/,
-    /\bban giao tscd\b/,
     /\btang tscd\b/,
   ],
   depreciation_schedule: [
@@ -661,7 +665,8 @@ export function evaluateCitExpenseEvidence(
   const citRate = money(options.citRate ?? DEFAULT_CIT_EXPOSURE_RATE);
   const liveDocs = documents.filter((d) => d.voided !== true && money(d.total).greaterThan(0));
 
-  // Pre-compute same-day seller aggregate totals across all non-voided positive-total invoices.
+  // Pre-compute same-day seller aggregate totals across all non-voided positive-total invoices,
+  // preferring caller-provided full cross-period same-day totals when present.
   const sameDayTotals = new Map<string, DecimalValue>();
   for (const doc of liveDocs) {
     const seller = normalizeSellerKey(doc.sellerTaxCode, doc.partyId);
@@ -669,6 +674,15 @@ export function evaluateCitExpenseEvidence(
     const key = `${seller.key}\0${doc.invoiceDate}`;
     const prev = sameDayTotals.get(key) ?? money(0);
     sameDayTotals.set(key, prev.plus(money(doc.total)));
+  }
+  if (options.sameDaySellerTotals) {
+    for (const [key, totalStr] of options.sameDaySellerTotals.entries()) {
+      const provided = money(totalStr);
+      const current = sameDayTotals.get(key) ?? money(0);
+      if (provided.greaterThan(current)) {
+        sameDayTotals.set(key, provided);
+      }
+    }
   }
 
   const allEvaluatedRows: CitEvidenceInvoiceRow[] = [];
@@ -701,11 +715,16 @@ export function evaluateCitExpenseEvidence(
     const hasImportKeyword = matchesAnyPattern(combinedText, IMPORT_KEYWORDS);
     const hasAccrualKeyword = matchesAnyPattern(combinedText, ACCRUAL_KEYWORDS);
 
-    const isImport = normalizedCurrency !== 'VND' || hasImportKeyword;
     const isRent =
       hasRentKeyword &&
       (hasExpenseAccount || has242 || doc.debitAccounts.length === 0);
     const isService = hasExpenseAccount && hasServiceKeyword && !isRent;
+    // Foreign-currency service/rent invoices (e.g. USD SaaS/consulting booked to 642) are NOT physical
+    // goods imports unless explicit import/customs keywords or inventory/asset indicators are present.
+    const isImport =
+      hasImportKeyword ||
+      (normalizedCurrency !== 'VND' &&
+        (hasInventoryAccount || has211Or213 || hasAssetKeyword || (!isService && !isRent)));
     const isCrossPeriod =
       doc.invoiceDate.slice(0, 7) !== options.month ||
       ((has335 || has242) && hasAccrualKeyword);
@@ -1076,7 +1095,8 @@ export function evaluateCitExpenseEvidence(
   const cap = Math.max(1, Math.min(options.limit ?? CIT_EVIDENCE_SCAN_DOC_LIMIT, CIT_EVIDENCE_SCAN_DOC_LIMIT));
   const invoices = filtered.slice(0, cap);
 
-  const { groups: reminderDrafts, combinedDraftVi: reminderDraftVi } = buildCitEvidenceReminderDraftVi(invoices);
+  const { groups: reminderDrafts, combinedDraftVi: reminderDraftVi } =
+    buildCitEvidenceReminderDraftVi(allEvaluatedRows);
   const sourceTruncated = options.sourceTruncated === true;
 
   return {
