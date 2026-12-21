@@ -237,6 +237,8 @@ const PUBLIC: Record<string, string> = {
     'public Projects subcontractor work order delivery submission (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST JSON with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits and body size cap, and writes exclusively via ludy_projects.work_order_public_submit with tainted = true',
   '/api/projects/work-order/attachment':
     'public Projects subcontractor work order deliverable attachment upload (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST upload with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits, preflight quota check via ludy_projects.work_order_public_preflight_attachment, MIME/size validation, and tainted = true metadata recording via ludy_projects.work_order_public_record_attachment',
+  '/api/public/sign/engagement':
+    'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105, graduated from Step 0b #11292): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
@@ -245,8 +247,6 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/projects/work-order/attachments/:id':
     'public Projects subcontractor work order pending attachment removal (#11080, Step 0 #11199): DELETE with 43-char 256-bit capability token in x-work-order-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and removes only unsubmitted pending attachments (submission_id IS NULL) via ludy_projects.work_order_public_delete_attachment before blob cleanup',
-  '/api/public/sign/engagement':
-    'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105 Step 0b): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
