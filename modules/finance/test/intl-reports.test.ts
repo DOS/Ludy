@@ -13,6 +13,7 @@ import {
   intlStatementLabels,
   trialBalanceFromEntries,
   type IntlAccountBalance,
+  type IntlCashFlowEntry,
   type IntlReportLine,
 } from '../src/domain/intl-reports.ts';
 import type { ReportEntry } from '../src/domain/tt133-reports.ts';
@@ -42,6 +43,7 @@ describe('International Financial Statements domain builders (#11394)', () => {
       expect(uk.balanceSheet.equity.en).toBe('Capital and Reserves');
       expect(uk.incomeStatement.title.en).toBe('Profit and Loss Account');
       expect(uk.incomeStatement.lines.revenue.en).toBe('Turnover');
+      expect(uk.incomeStatement.lines.other_income.en).toBe('Other Income');
 
       expect(ifrs.balanceSheet.title.en).toBe('Statement of Financial Position');
       expect(ifrs.balanceSheet.title.vi).toContain('IFRS for SMEs');
@@ -183,6 +185,41 @@ describe('International Financial Statements domain builders (#11394)', () => {
       );
       expect(negativeDiff.balanced).toBe(false);
       expect(negativeDiff.diff).toBe('-250.25');
+    });
+
+    it('splits customer credit advances on AR and supplier debit advances on AP by party without netting', () => {
+      // Customer A owes 100 (debit 1100), Customer B prepaid 40 (credit 1100)
+      // Supplier X owed 200 (credit 2000), Supplier Y prepaid 50 (debit 2000)
+      // Balanced with Cash 90 (debit 1010) and Equity 0:
+      // Debits: 1010(90) + 1100-A(100) + 2000-Y(50) = 240
+      // Credits: 1100-B(40) + 2000-X(200) = 240
+      const entries: ReportEntry[] = [
+        {
+          legalEntityId: 'le-1',
+          entryDate: '2026-07-01',
+          currency: 'USD',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', partyId: null, debit: '90', credit: '0' },
+            { accountCode: '1100', partyId: 'cust-a', debit: '100', credit: '0' },
+            { accountCode: '1100', partyId: 'cust-b', debit: '0', credit: '40' },
+            { accountCode: '2000', partyId: 'supp-x', debit: '0', credit: '200' },
+            { accountCode: '2000', partyId: 'supp-y', debit: '50', credit: '0' },
+          ],
+        },
+      ];
+      const tb = trialBalanceFromEntries(entries, { legalEntityId: 'le-1', asOf: '2026-07-31', bookCurrency: 'USD' });
+      const bs = buildInternationalBalanceSheet('us_gaap', tb, { currency: 'USD' });
+
+      expect(lineByKey(bs.currentAssets.lines, 'accounts_receivable').amount).toBe('100');
+      expect(lineByKey(bs.currentAssets.lines, 'prepaid_and_deposits').amount).toBe('50');
+      expect(lineByKey(bs.currentLiabilities.lines, 'accounts_payable').amount).toBe('200');
+      expect(lineByKey(bs.currentLiabilities.lines, 'customer_deposits').amount).toBe('40');
+      expect(bs.totalAssets).toBe('240');
+      expect(bs.totalLiabilities).toBe('240');
+      expect(bs.balanced).toBe(true);
+      expect(bs.diff).toBe('0');
+      expect(bs.unmapped).toEqual([]);
     });
 
     it('maps custom 3xxx equity sub-accounts cleanly without leaving unmapped gaps', () => {
@@ -597,6 +634,73 @@ describe('International Financial Statements domain builders (#11394)', () => {
       expect(cf.fxEffectOnCash).toBe('50');
       expect(cf.netChangeInCash).toBe('90');
       expect(cf.closingCash).toBe('590');
+      expect(cf.balanced).toBe(true);
+      expect(cf.diff).toBe('0');
+    });
+
+    it('routes combined cash+AR/AP FX revaluations to fxEffectOnCash and keeps customer prepayment tax in customer receipts', () => {
+      const entries: IntlCashFlowEntry[] = [
+        // Combined cash + AR FX revaluation gain: Dr 1010 50, Dr 1100 30 / Cr 7050 80 -> +50 in fxEffectOnCash
+        {
+          entryId: 'reval-gain-cash-ar',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '50.00', credit: '0' },
+            { accountCode: '1100', debit: '30.00', credit: '0' },
+            { accountCode: '7050', debit: '0', credit: '80.00' },
+          ],
+        },
+        // Combined cash + AR FX revaluation loss: Dr 7150 40 / Cr 1010 25, Cr 1100 15 -> -25 in fxEffectOnCash
+        {
+          entryId: 'reval-loss-cash-ar',
+          reversal: false,
+          lines: [
+            { accountCode: '7150', debit: '40.00', credit: '0' },
+            { accountCode: '1010', debit: '0', credit: '25.00' },
+            { accountCode: '1100', debit: '0', credit: '15.00' },
+          ],
+        },
+        // Reversal of a +10 cash+AR revaluation gain (swapped sides, reversal: true) -> -10 in fxEffectOnCash
+        {
+          entryId: 'reval-gain-reversal',
+          reversal: true,
+          lines: [
+            { accountCode: '7050', debit: '15.00', credit: '0' },
+            { accountCode: '1010', debit: '0', credit: '10.00' },
+            { accountCode: '1100', debit: '0', credit: '5.00' },
+          ],
+        },
+        // Explicit fxRevaluation voucher combining cash + AP: Dr 1010 20 / Cr 2000 5, Cr 7050 15 -> +20 in fxEffectOnCash
+        {
+          entryId: 'reval-explicit-cash-ap',
+          reversal: false,
+          fxRevaluation: true,
+          lines: [
+            { accountCode: '1010', debit: '20.00', credit: '0' },
+            { accountCode: '2000', debit: '0', credit: '5.00' },
+            { accountCode: '7050', debit: '0', credit: '15.00' },
+          ],
+        },
+        // Customer prepayment with output tax: Dr 1010 110 / Cr 2300 100, Cr 2200 10 -> all +110 in op_receipts_customers
+        {
+          entryId: 'cust-prepay-vat',
+          reversal: false,
+          lines: [
+            { accountCode: '1010', debit: '110.00', credit: '0' },
+            { accountCode: '2300', debit: '0', credit: '100.00' },
+            { accountCode: '2200', debit: '0', credit: '10.00' },
+          ],
+        },
+      ];
+
+      const cf = buildInternationalCashFlowDirect('ifrs_sme', '1000.00', entries, { currency: 'USD' });
+      expect(lineByKey(cf.operating.lines, 'op_receipts_customers').amount).toBe('110');
+      expect(lineByKey(cf.operating.lines, 'op_other_receipts').amount).toBe('0');
+      expect(cf.operating.total).toBe('110');
+      // fxEffectOnCash = +50 - 25 - 10 + 20 = +35
+      expect(cf.fxEffectOnCash).toBe('35');
+      expect(cf.netChangeInCash).toBe('145');
+      expect(cf.closingCash).toBe('1145');
       expect(cf.balanced).toBe(true);
       expect(cf.diff).toBe('0');
     });

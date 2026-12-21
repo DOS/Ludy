@@ -301,7 +301,7 @@ export const INTL_STATEMENT_LABELS: Readonly<Record<InternationalAccountingRegim
         finance_expense: { en: 'Interest Payable and Similar Expenses', vi: 'Chi phí lãi vay và tài chính' },
         fx_loss: { en: 'Foreign Exchange Loss', vi: 'Lỗ chênh lệch tỷ giá' },
         net_finance_and_fx: { en: 'Net Interest and Foreign Exchange', vi: 'Lãi (Lỗ) tài chính và tỷ giá thuần' },
-        other_income: { en: 'Other Operating Income', vi: 'Thu nhập khác' },
+        other_income: { en: 'Other Income', vi: 'Thu nhập khác' },
         other_expense: { en: 'Other Expenses', vi: 'Chi phí khác' },
         net_other_income: { en: 'Net Other Income (Expense)', vi: 'Thu nhập (Chi phí) khác thuần' },
         profit_before_tax: { en: 'Profit Before Taxation', vi: 'Lợi nhuận trước thuế' },
@@ -452,6 +452,11 @@ export interface IntlAccountBalance {
   readonly accountCode: string;
   readonly debit: Money;
   readonly credit: Money;
+  readonly partyId?: string | null;
+}
+
+export interface IntlCashFlowEntry extends CashFlowEntry {
+  readonly fxRevaluation?: boolean;
 }
 
 export interface IntlReportLine {
@@ -578,30 +583,38 @@ export function intlStatementLabels(regime: InternationalAccountingRegime): Intl
 
 interface AggregatedBalance {
   readonly accountCode: string;
+  readonly partyId: string | null;
   readonly debit: DecimalValue;
   readonly credit: DecimalValue;
   readonly netDebit: DecimalValue;
   readonly netCredit: DecimalValue;
 }
 
-function aggregateBalances(rows: ReadonlyArray<IntlAccountBalance>): AggregatedBalance[] {
-  const byCode = new Map<string, { debit: DecimalValue; credit: DecimalValue }>();
+function aggregateBalances(
+  rows: ReadonlyArray<IntlAccountBalance>,
+  partyAwarePrefixes: readonly string[] = [],
+): AggregatedBalance[] {
+  const byKey = new Map<string, { accountCode: string; partyId: string | null; debit: DecimalValue; credit: DecimalValue }>();
   for (const row of rows) {
     const code = row.accountCode.trim();
+    const keepParty = partyAwarePrefixes.some((p) => code.startsWith(p));
+    const partyId = keepParty ? (row.partyId ?? null) : null;
+    const key = `${code}\0${partyId ?? ''}`;
     const debit = parseDecimal(row.debit);
     const credit = parseDecimal(row.credit);
-    const existing = byCode.get(code);
+    const existing = byKey.get(key);
     if (existing) {
       existing.debit = existing.debit.plus(debit);
       existing.credit = existing.credit.plus(credit);
     } else {
-      byCode.set(code, { debit, credit });
+      byKey.set(key, { accountCode: code, partyId, debit, credit });
     }
   }
-  return [...byCode.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([accountCode, { debit, credit }]) => ({
+  return [...byKey.values()]
+    .sort((a, b) => a.accountCode.localeCompare(b.accountCode) || (a.partyId ?? '').localeCompare(b.partyId ?? ''))
+    .map(({ accountCode, partyId, debit, credit }) => ({
       accountCode,
+      partyId,
       debit,
       credit,
       netDebit: debit.minus(credit),
@@ -645,13 +658,15 @@ export function trialBalanceFromEntries(
     }
   }
 
-  const byCode = new Map<string, { debit: DecimalValue; credit: DecimalValue }>();
+  const byKey = new Map<string, { accountCode: string; partyId: string | null; debit: DecimalValue; credit: DecimalValue }>();
   for (const entry of filtered) {
     for (const line of entry.lines) {
       const code = line.accountCode.trim();
+      const partyId = line.partyId ?? null;
+      const key = `${code}\0${partyId ?? ''}`;
       const debit = parseDecimal(line.debit);
       const credit = parseDecimal(line.credit);
-      const existing = byCode.get(code) ?? { debit: money(0), credit: money(0) };
+      const existing = byKey.get(key) ?? { accountCode: code, partyId, debit: money(0), credit: money(0) };
       if (entry.reversal) {
         existing.debit = existing.debit.minus(credit);
         existing.credit = existing.credit.minus(debit);
@@ -659,14 +674,15 @@ export function trialBalanceFromEntries(
         existing.debit = existing.debit.plus(debit);
         existing.credit = existing.credit.plus(credit);
       }
-      byCode.set(code, existing);
+      byKey.set(key, existing);
     }
   }
 
-  return [...byCode.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([accountCode, { debit, credit }]) => ({
+  return [...byKey.values()]
+    .sort((a, b) => a.accountCode.localeCompare(b.accountCode) || (a.partyId ?? '').localeCompare(b.partyId ?? ''))
+    .map(({ accountCode, partyId, debit, credit }) => ({
       accountCode,
+      ...(partyId !== null ? { partyId } : {}),
       debit: canonical(debit),
       credit: canonical(credit),
     }));
@@ -692,11 +708,15 @@ function seedNameMap(regime: InternationalAccountingRegime): Map<AccountRole, st
 
 interface BalanceSheetLineSpec {
   readonly key: keyof IntlStatementLabels['balanceSheet']['lines'];
-  readonly match: (code: string) => boolean;
+  readonly match: (balance: AggregatedBalance) => boolean;
   readonly side: 'netDebit' | 'netCredit';
   readonly contra?: boolean;
   readonly accountCodes?: readonly string[];
   readonly seedRoleForEnLabel?: AccountRole;
+}
+
+function balanceKey(balance: AggregatedBalance): string {
+  return `${balance.accountCode}\0${balance.partyId ?? ''}`;
 }
 
 function evaluateSection(
@@ -714,9 +734,10 @@ function evaluateSection(
   for (const spec of specs) {
     let lineSum = money(0);
     for (const balance of balances) {
-      if (consumed.has(balance.accountCode)) continue;
-      if (!spec.match(balance.accountCode)) continue;
-      consumed.add(balance.accountCode);
+      const bKey = balanceKey(balance);
+      if (consumed.has(bKey)) continue;
+      if (!spec.match(balance)) continue;
+      consumed.add(bKey);
       lineSum = lineSum.plus(spec.side === 'netDebit' ? balance.netDebit : balance.netCredit);
     }
     sectionTotal = sectionTotal.plus(lineSum);
@@ -765,12 +786,13 @@ export function buildInternationalBalanceSheet(
   const currency = normalizeCurrency(options.currency);
   const labels = INTL_STATEMENT_LABELS[regime].balanceSheet;
   const seedNames = seedNameMap(regime);
-  const aggregated = aggregateBalances(balances);
+  const arCodes = roleCodes(regime, ['accounts_receivable']);
+  const apCodes = roleCodes(regime, ['accounts_payable']);
+  const aggregated = aggregateBalances(balances, [...arCodes, ...apCodes]);
   const consumed = new Set<string>();
 
   const cashCodes = roleCodes(regime, ['cash_on_hand', 'bank_account', 'cash_in_transit']);
   const shortTermInvCodes = roleCodes(regime, ['short_term_investments']);
-  const arCodes = roleCodes(regime, ['accounts_receivable']);
   const allowanceArCodes = roleCodes(regime, ['allowance_doubtful_accounts']);
   const otherReceivablesCodes = roleCodes(regime, ['other_receivables', 'employee_advances']);
   const vatInputCodes = roleCodes(regime, ['vat_input']);
@@ -789,7 +811,6 @@ export function buildInternationalBalanceSheet(
   const accumAmortCodes = roleCodes(regime, ['accumulated_amortization']);
   const cipCodes = roleCodes(regime, ['construction_in_progress']);
 
-  const apCodes = roleCodes(regime, ['accounts_payable']);
   const accruedCodes = roleCodes(regime, ['accrued_expenses']);
   const payrollCodes = roleCodes(regime, ['payroll_payable', 'social_insurance_payable']);
   const taxPayableCodes = roleCodes(regime, ['vat_output', 'income_tax_payable', 'withholding_tax_payable']);
@@ -805,61 +826,68 @@ export function buildInternationalBalanceSheet(
   const fxReserveCodes = roleCodes(regime, ['fx_translation_reserve']);
 
   const currentAssetSpecs: BalanceSheetLineSpec[] = [
-    { key: 'cash_and_equivalents', match: (c) => matchesAnyPrefix(c, cashCodes), side: 'netDebit', accountCodes: cashCodes },
+    { key: 'cash_and_equivalents', match: (b) => matchesAnyPrefix(b.accountCode, cashCodes), side: 'netDebit', accountCodes: cashCodes },
     {
       key: 'short_term_investments',
-      match: (c) => matchesAnyPrefix(c, shortTermInvCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, shortTermInvCodes),
       side: 'netDebit',
       accountCodes: shortTermInvCodes,
       seedRoleForEnLabel: 'short_term_investments',
     },
     {
       key: 'accounts_receivable',
-      match: (c) => matchesAnyPrefix(c, arCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, arCodes) && b.netDebit.greaterThanOrEqualTo(0),
       side: 'netDebit',
       accountCodes: arCodes,
       seedRoleForEnLabel: 'accounts_receivable',
     },
     {
       key: 'allowance_doubtful_accounts',
-      match: (c) => matchesAnyPrefix(c, allowanceArCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, allowanceArCodes),
       side: 'netDebit',
       contra: true,
       accountCodes: allowanceArCodes,
       seedRoleForEnLabel: 'allowance_doubtful_accounts',
     },
-    { key: 'other_receivables', match: (c) => matchesAnyPrefix(c, otherReceivablesCodes), side: 'netDebit', accountCodes: otherReceivablesCodes },
+    { key: 'other_receivables', match: (b) => matchesAnyPrefix(b.accountCode, otherReceivablesCodes), side: 'netDebit', accountCodes: otherReceivablesCodes },
     {
       key: 'vat_input',
-      match: (c) => matchesAnyPrefix(c, vatInputCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, vatInputCodes),
       side: 'netDebit',
       accountCodes: vatInputCodes,
       seedRoleForEnLabel: 'vat_input',
     },
-    { key: 'inventory', match: (c) => matchesAnyPrefix(c, inventoryCodes), side: 'netDebit', accountCodes: inventoryCodes },
+    { key: 'inventory', match: (b) => matchesAnyPrefix(b.accountCode, inventoryCodes), side: 'netDebit', accountCodes: inventoryCodes },
     {
       key: 'inventory_provision',
-      match: (c) => matchesAnyPrefix(c, inventoryProvCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, inventoryProvCodes),
       side: 'netDebit',
       contra: true,
       accountCodes: inventoryProvCodes,
       seedRoleForEnLabel: 'inventory_provision',
     },
-    { key: 'prepaid_and_deposits', match: (c) => matchesAnyPrefix(c, prepaidDepositCodes), side: 'netDebit', accountCodes: prepaidDepositCodes },
-    { key: 'other_current_assets', match: (c) => /^1[0-4]/.test(c), side: 'netDebit' },
+    {
+      key: 'prepaid_and_deposits',
+      match: (b) =>
+        matchesAnyPrefix(b.accountCode, prepaidDepositCodes) ||
+        (matchesAnyPrefix(b.accountCode, apCodes) && b.netDebit.greaterThan(0)),
+      side: 'netDebit',
+      accountCodes: prepaidDepositCodes,
+    },
+    { key: 'other_current_assets', match: (b) => /^1[0-4]/.test(b.accountCode) && !matchesAnyPrefix(b.accountCode, arCodes), side: 'netDebit' },
   ];
 
   const nonCurrentAssetSpecs: BalanceSheetLineSpec[] = [
     {
       key: 'fixed_assets',
-      match: (c) => matchesAnyPrefix(c, fixedAssetCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, fixedAssetCodes),
       side: 'netDebit',
       accountCodes: fixedAssetCodes,
       seedRoleForEnLabel: 'fixed_assets',
     },
     {
       key: 'accumulated_depreciation',
-      match: (c) => matchesAnyPrefix(c, accumDepCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, accumDepCodes),
       side: 'netDebit',
       contra: true,
       accountCodes: accumDepCodes,
@@ -867,14 +895,14 @@ export function buildInternationalBalanceSheet(
     },
     {
       key: 'intangible_assets',
-      match: (c) => matchesAnyPrefix(c, intangibleCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, intangibleCodes),
       side: 'netDebit',
       accountCodes: intangibleCodes,
       seedRoleForEnLabel: 'intangible_assets',
     },
     {
       key: 'accumulated_amortization',
-      match: (c) => matchesAnyPrefix(c, accumAmortCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, accumAmortCodes),
       side: 'netDebit',
       contra: true,
       accountCodes: accumAmortCodes,
@@ -882,55 +910,57 @@ export function buildInternationalBalanceSheet(
     },
     {
       key: 'construction_in_progress',
-      match: (c) => matchesAnyPrefix(c, cipCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, cipCodes),
       side: 'netDebit',
       accountCodes: cipCodes,
       seedRoleForEnLabel: 'construction_in_progress',
     },
-    { key: 'other_non_current_assets', match: (c) => /^1[5-9]/.test(c), side: 'netDebit' },
+    { key: 'other_non_current_assets', match: (b) => /^1[5-9]/.test(b.accountCode), side: 'netDebit' },
   ];
 
   const currentLiabilitySpecs: BalanceSheetLineSpec[] = [
     {
       key: 'accounts_payable',
-      match: (c) => matchesAnyPrefix(c, apCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, apCodes) && b.netCredit.greaterThanOrEqualTo(0),
       side: 'netCredit',
       accountCodes: apCodes,
       seedRoleForEnLabel: 'accounts_payable',
     },
     {
       key: 'accrued_expenses',
-      match: (c) => matchesAnyPrefix(c, accruedCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, accruedCodes),
       side: 'netCredit',
       accountCodes: accruedCodes,
       seedRoleForEnLabel: 'accrued_expenses',
     },
-    { key: 'payroll_and_benefits_payable', match: (c) => matchesAnyPrefix(c, payrollCodes), side: 'netCredit', accountCodes: payrollCodes },
-    { key: 'tax_payable', match: (c) => matchesAnyPrefix(c, taxPayableCodes), side: 'netCredit', accountCodes: taxPayableCodes },
+    { key: 'payroll_and_benefits_payable', match: (b) => matchesAnyPrefix(b.accountCode, payrollCodes), side: 'netCredit', accountCodes: payrollCodes },
+    { key: 'tax_payable', match: (b) => matchesAnyPrefix(b.accountCode, taxPayableCodes), side: 'netCredit', accountCodes: taxPayableCodes },
     {
       key: 'unearned_revenue',
-      match: (c) => matchesAnyPrefix(c, unearnedCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, unearnedCodes),
       side: 'netCredit',
       accountCodes: unearnedCodes,
       seedRoleForEnLabel: 'unearned_revenue',
     },
     {
       key: 'customer_deposits',
-      match: (c) => matchesAnyPrefix(c, custDepositCodes),
+      match: (b) =>
+        matchesAnyPrefix(b.accountCode, custDepositCodes) ||
+        (matchesAnyPrefix(b.accountCode, arCodes) && b.netCredit.greaterThan(0)),
       side: 'netCredit',
       accountCodes: custDepositCodes,
       seedRoleForEnLabel: 'security_deposits_received',
     },
     {
       key: 'short_term_loans',
-      match: (c) => matchesAnyPrefix(c, stLoanCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, stLoanCodes),
       side: 'netCredit',
       accountCodes: stLoanCodes,
       seedRoleForEnLabel: 'short_term_loans',
     },
     {
       key: 'other_current_liabilities',
-      match: (c) => matchesAnyPrefix(c, otherPayableCodes) || /^2[0-4]/.test(c),
+      match: (b) => matchesAnyPrefix(b.accountCode, otherPayableCodes) || /^2[0-4]/.test(b.accountCode),
       side: 'netCredit',
       accountCodes: otherPayableCodes,
     },
@@ -939,42 +969,42 @@ export function buildInternationalBalanceSheet(
   const nonCurrentLiabilitySpecs: BalanceSheetLineSpec[] = [
     {
       key: 'long_term_loans',
-      match: (c) => matchesAnyPrefix(c, ltLoanCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, ltLoanCodes),
       side: 'netCredit',
       accountCodes: ltLoanCodes,
       seedRoleForEnLabel: 'long_term_loans',
     },
-    { key: 'other_non_current_liabilities', match: (c) => /^2[5-9]/.test(c), side: 'netCredit' },
+    { key: 'other_non_current_liabilities', match: (b) => /^2[5-9]/.test(b.accountCode), side: 'netCredit' },
   ];
 
   const equitySpecs: BalanceSheetLineSpec[] = [
     {
       key: 'share_capital',
-      match: (c) => matchesAnyPrefix(c, shareCapitalCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, shareCapitalCodes),
       side: 'netCredit',
       accountCodes: shareCapitalCodes,
     },
     {
       key: 'additional_paid_in_capital',
-      match: (c) => /^30[1-9]/.test(c),
+      match: (b) => /^30[1-9]/.test(b.accountCode),
       side: 'netCredit',
     },
     {
       key: 'retained_earnings',
-      match: (c) => matchesAnyPrefix(c, retainedEarningsCodes),
+      match: (b) => matchesAnyPrefix(b.accountCode, retainedEarningsCodes),
       side: 'netCredit',
       accountCodes: retainedEarningsCodes,
       seedRoleForEnLabel: 'retained_earnings',
     },
     {
       key: 'current_period_net_income',
-      match: (c) => matchesAnyPrefix(c, currentYearEarningsCodes) || /^[4-8]/.test(c),
+      match: (b) => matchesAnyPrefix(b.accountCode, currentYearEarningsCodes) || /^[4-8]/.test(b.accountCode),
       side: 'netCredit',
       accountCodes: currentYearEarningsCodes,
     },
     {
       key: 'reserves_and_drawings',
-      match: (c) => matchesAnyPrefix(c, fxReserveCodes) || c.startsWith('3'),
+      match: (b) => matchesAnyPrefix(b.accountCode, fxReserveCodes) || b.accountCode.startsWith('3'),
       side: 'netCredit',
       accountCodes: fxReserveCodes,
     },
@@ -1034,10 +1064,10 @@ export function buildInternationalBalanceSheet(
 
   const unmapped: UnmappedBalance[] = [];
   for (const balance of aggregated) {
-    if (consumed.has(balance.accountCode) || balance.netDebit.isZero()) continue;
+    if (consumed.has(balanceKey(balance)) || balance.netDebit.isZero()) continue;
     unmapped.push({
       accountCode: balance.accountCode,
-      partyId: null,
+      partyId: balance.partyId,
       amount: canonical(balance.netDebit),
     });
   }
@@ -1361,9 +1391,6 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
   const employeePrefixes = roleCodes(regime, ['payroll_payable', 'social_insurance_payable', 'employee_advances']);
   const incomeTaxPrefixes = roleCodes(regime, ['income_tax_payable', 'income_tax_expense']);
 
-  const arCode = accountFor(regime, 'accounts_receivable');
-  const revenueCode = accountFor(regime, 'operating_revenue');
-  const salesDedCode = accountFor(regime, 'sales_deductions');
   const vatInputCode = accountFor(regime, 'vat_input');
   const vatOutputCode = accountFor(regime, 'vat_output');
   const otherIncomeCode = accountFor(regime, 'other_income');
@@ -1390,12 +1417,7 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
 
     for (const code of entryAccounts) {
       if (!hasPpe && matchesAnyPrefix(code, ppePrefixes)) hasPpe = true;
-      if (
-        !hasSales &&
-        (code.startsWith(arCode) || code.startsWith(revenueCode) || code.startsWith(salesDedCode))
-      ) {
-        hasSales = true;
-      }
+      if (!hasSales && matchesAnyPrefix(code, customerPrefixes)) hasSales = true;
       if (!hasSupplier && matchesAnyPrefix(code, supplierPrefixes)) hasSupplier = true;
       if (allNonCashAreFx && !isAnyFxAccount(code)) allNonCashAreFx = false;
     }
@@ -1462,7 +1484,7 @@ function createCashClassifier(regime: InternationalAccountingRegime) {
 export function buildInternationalCashFlowDirect(
   regime: InternationalAccountingRegime,
   openingCash: Money,
-  entries: ReadonlyArray<CashFlowEntry>,
+  entries: ReadonlyArray<IntlCashFlowEntry>,
   options: BuildIntlCashFlowOptions = {},
 ): InternationalCashFlowDirect {
   assertInternationalRegime(regime);
@@ -1502,6 +1524,16 @@ export function buildInternationalCashFlowDirect(
     }
 
     if (entryAccounts.size === 0) continue;
+
+    // Explicit FX revaluation vouchers (e.g. combined cash + AR/AP period-end FX revaluation)
+    // route their entire net cash effect to fx_effect_on_cash.
+    if (entry.fxRevaluation) {
+      const netCashEffect = origCashInflow.minus(origCashOutflow).times(entry.reversal ? -1 : 1);
+      if (!netCashEffect.isZero()) {
+        addBucket('fx_effect_on_cash', netCashEffect);
+      }
+      continue;
+    }
 
     const flags = computeEntryFlags(entryAccounts);
     const creditWeights = new Map<CashFlowBucketKey, DecimalValue>();
@@ -1546,13 +1578,15 @@ export function buildInternationalCashFlowDirect(
     };
 
     if (deferredFxCredits.length > 0) {
-      const targetKey = dominantKey(creditWeights) ?? dominantKey(debitWeights) ?? 'op_other_receipts';
+      // Only attribute deferred FX to a non-FX counterpart on the SAME side; when the credit side
+      // has only FX lines (e.g. combined cash + AR revaluation Dr 1010, Dr 1100 / Cr 7050), it is fx_effect_on_cash.
+      const targetKey = dominantKey(creditWeights) ?? 'fx_effect_on_cash';
       for (const amt of deferredFxCredits) {
         creditWeights.set(targetKey, (creditWeights.get(targetKey) ?? money(0)).plus(amt));
       }
     }
     if (deferredFxDebits.length > 0) {
-      const targetKey = dominantKey(debitWeights) ?? dominantKey(creditWeights) ?? 'op_other_payments';
+      const targetKey = dominantKey(debitWeights) ?? 'fx_effect_on_cash';
       for (const amt of deferredFxDebits) {
         debitWeights.set(targetKey, (debitWeights.get(targetKey) ?? money(0)).plus(amt));
       }
