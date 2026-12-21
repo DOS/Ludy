@@ -396,6 +396,9 @@ const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
 const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn' };
 const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
 const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
+// "năm" after one of these and in front of one of these time words is the year ("ba tỷ năm nay", "hai triệu năm ngoái"): a whitelist of both, nothing else changes.
+const YEAR_AFTER_SCALE: ReadonlySet<string> = new Set(['trăm', 'nghìn', 'ngàn', 'triệu', 'tỷ', 'tỉ']);
+const TIME_WORD_AFTER_RE = /^\s+(?:nay|ngoái|tới|trước|sau|qua|này|kia|rồi)(?![\p{L}\p{N}])/iu;
 const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
 // A number ENDS where the text ends, at a mark, at a digit, at another number word or at a unit of a count or of money. "tỉ" is "tỷ", and "tư" or "mốt" after "mươi" is "bốn" or "một", only when the word ends the number: the
 // same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
@@ -436,6 +439,8 @@ export function spokenNumbersIn(text: string): string[] {
     let to = raw.length;
     while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
     if (to <= from) continue;
+    // "năm" after a scale word and in front of a time word is the year, not the digit five ("ba tỷ năm nay" is three billion, this year): the number ends before it. Only these words: "ba tỷ năm trăm" is 3,500,000,000.
+    if (to === raw.length && to - from > 1 && raw[to - 1] === 'năm' && YEAR_AFTER_SCALE.has(raw[to - 2] as string) && TIME_WORD_AFTER_RE.test(read.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + UNIT_WINDOW))) to -= 1;
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
     NUMBER_ENDS_RE.lastIndex = end;
@@ -463,7 +468,9 @@ export function numberWordsGrounded(text: string, citedText: string): boolean {
   const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
   if (said.length === 0) return true;
   const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...spokenNumbersIn(citedText)]);
-  return said.every((w) => held.has(w));
+  // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
+  // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
+  return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
 }
 
 export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';

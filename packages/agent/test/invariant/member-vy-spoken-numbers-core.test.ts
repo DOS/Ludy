@@ -27,6 +27,13 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Mua tám cái.', 'Mua chín cái.'],
   ['Lấy ba mươi ký.', 'Lấy bốn mươi ký.'],
   ['Giảm sáu phần trăm.', 'Giảm 6 phần trăm.'],
+  // "năm" before a time word is the year, nothing else: it never cuts "năm trăm", and a sentence that writes "năm" itself is not grounded by a cited "năm nay"
+  ['Doanh thu ba tỷ.', 'Doanh thu ba tỷ năm trăm.'],
+  ['Doanh thu ba tỷ năm.', 'Doanh thu ba tỷ năm nay.'],
+  ['Doanh thu ba tỷ năm trăm.', 'Doanh thu ba tỷ năm nay.'],
+  // "tỉ" left as it is in a sentence is the cited "tỷ" of the same words and no other number
+  ['Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.'],
+  ['Cần hai tỉ để mua máy.', 'Cần hai mươi tỷ để mua máy.'],
   // an invisible filler, a fullwidth or a zero-width character between the words of the number
   ['Giá là hai mươi\u3164triệu.', 'Giá là ba mươi triệu.'],
   ['Giá là hai\u3000mươi triệu.', 'Giá là ba mươi triệu.'],

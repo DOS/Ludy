@@ -106,6 +106,24 @@ describe('meeting grounding checks', () => {
     expect(spokenNumbersIn('Giảm sáu\u2800phần trăm')).toEqual(['sáu phần trăm', 'trăm']);
   });
 
+  it('keeps the honest phrasings of the Codex review: "năm nay" after a scale word, and "tỉ" in front of a word that does not end the number (#9390)', () => {
+    // "năm" after a scale word and before a time word is the year: the number is "ba tỷ"
+    expect(spokenNumbersIn('Doanh thu ba tỷ năm nay.')).toEqual(['ba tỷ']);
+    expect(spokenNumbersIn('Lãi hai triệu năm ngoái, ba trăm nghìn năm tới.')).toEqual(['hai triệu', 'ba trăm nghìn']);
+    expect(numberWordsGrounded('Doanh thu ba tỷ.', 'Doanh thu ba tỷ năm nay.')).toBe(true);
+    expect(numberWordsGrounded('Doanh thu ba tỷ năm nay.', 'Doanh thu ba tỷ.')).toBe(true);
+    // but "năm" is the digit where a number word or a mark follows, and never cut from "năm trăm"
+    expect(spokenNumbersIn('Doanh thu ba tỷ năm trăm.')).toEqual(['ba tỷ năm trăm']);
+    expect(spokenNumbersIn('Doanh thu ba tỷ năm.')).toEqual(['ba tỷ năm']);
+    // "tỉ" of a sentence, left as it is where the word after it does not end a number, is the cited "tỷ"
+    expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi hai tỷ cho thiết bị.')).toBe(true);
+    expect(numberWordsGrounded('Cần hai tỉ để mua máy.', 'Cần hai tỷ để mua máy.')).toBe(true);
+    expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(true);
+    // the sentence's side only: a cited "tỉ" in front of such a word is not read as "tỷ" (a known limit, as before), and no other number is tied
+    expect(numberWordsGrounded('Chi hai tỷ cho thiết bị.', 'Chi hai tỉ cho thiết bị.')).toBe(false);
+    expect(numberWordsGrounded('Chi hai tỉ cho thiết bị.', 'Chi ba tỷ cho thiết bị.')).toBe(false);
+  });
+
   it('unifies "mốt", "tư", "tỉ" only where they are a number, and "lăm" and "năm" never (#9390)', () => {
     // a lone "tư" or "mốt" is not a count; "tư" and "mốt" after "mươi" are; "tỉ" is "tỷ" after a number only; "lăm" stays "lăm"
     expect(spokenNumbersIn('Họp thứ tư ngày 5, tháng tư năm nay, quý tư, đầu tư năm ngoái, trường tư ngày mai.')).toEqual(['tư năm', 'tư năm']);
