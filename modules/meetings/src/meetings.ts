@@ -7,7 +7,7 @@ import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { labelsOfMeetings } from './labels.ts';
-import { transcriptCorrect, transcriptDraftStore, transcriptGet, transcriptMergeLines } from './transcript.ts';
+import { clockNow, transcriptCorrect, transcriptDraftStore, transcriptGet, transcriptMergeLines } from './transcript.ts';
 import {
   transcriptReplaceWord,
   transcriptWordLookalikesStart,
@@ -92,7 +92,7 @@ import { portalUpdateQueries } from './portal-update.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
-import { dropFollowupPayloads, lockDyBundleMeeting } from './followup-erase.ts';
+import { dropFollowupPayloads, lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { dyBundleSourceQueries } from './dy-bundle-source.ts';
 import { preMeetingBriefSourceQueries } from './pre-meeting-brief-source.ts';
@@ -198,9 +198,13 @@ export function detectMediaContainer(bytes: Uint8Array, kind: 'audio' | 'video')
     if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
       return 'audio/mpeg';
     }
-    // MP3 raw frame sync
-    const b1 = bytes[1];
-    if (bytes[0] === 0xff && b1 !== undefined && (b1 & 0xe0) === 0xe0) {
+    // MP3 raw frame: the 11-bit sync, then a header with no reserved MPEG version, layer, bitrate or sample rate, so a run of 0xFF bytes is not taken for audio.
+    const b1 = bytes[1] ?? 0;
+    const b2 = bytes[2] ?? 0xff;
+    if (
+      bytes[0] === 0xff && (b1 & 0xe0) === 0xe0 && ((b1 >> 3) & 0x03) !== 1 && ((b1 >> 1) & 0x03) !== 0 &&
+      ((b2 >> 4) & 0x0f) !== 0x0f && ((b2 >> 2) & 0x03) !== 0x03
+    ) {
       return 'audio/mpeg';
     }
   }
@@ -500,11 +504,12 @@ export const meetingRecordingStopped = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MeetingRecordingStoppedDone> => {
     const userId = userOf(ctx.actor);
+    const meetingId = input.meetingId.toLowerCase();
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['recorder_user_id', 'extension_token_id', 'started_at', 'ended_at', 'recording_stop_reason'])
+      .select(['recorder_user_id', 'extension_token_id'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
+      .where('id', '=', meetingId)
       .executeTakeFirst();
     if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may end its recording');
@@ -513,25 +518,36 @@ export const meetingRecordingStopped = defineCommand({
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
     // The media lock first, so a recording being stored at this moment either commits before the checks below or waits for this transaction.
-    await lockMeetingMedia(ctx, input.meetingId);
+    await lockMeetingMedia(ctx, meetingId);
+    // Read again under the lock: a meeting deleted, or past its text day, while this call waited is not found, never reported as ended.
+    const current = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['started_at', 'ended_at', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', meetingId)
+      .executeTakeFirst();
+    if (!current || (current.text_day !== null && dayText(current.text_day) <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     // The recorder says the recording is over, whether or not anything was recorded: the call is free again (ADR-0055 slice 1, #4123).
-    await endCapture(ctx, input.meetingId, 'stopped');
-    const { rows: held } = await sql<{ recorded: boolean; ended: boolean }>`
-      SELECT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid)
-          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid) AS recorded,
-             (SELECT ended_at IS NOT NULL FROM ludy_meetings.meeting WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid) AS ended`.execute(ctx.trx);
-    const changed = held[0]?.recorded !== true && held[0]?.ended !== true;
+    await endCapture(ctx, meetingId, 'stopped');
+    const { rows: held } = await sql<{ recorded: boolean }>`
+      SELECT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)
+          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid) AS recorded`.execute(ctx.trx);
+    let changed = held[0]?.recorded !== true && current.ended_at === null;
     if (changed) {
-      const length = input.lengthSeconds === undefined || meeting.started_at === null ? null : input.lengthSeconds;
-      await sql`
+      // Never before the start, whatever the two clocks say (GREATEST and LEAST skip a null start).
+      const length = input.lengthSeconds === undefined || current.started_at === null ? null : input.lengthSeconds;
+      const { rows: ended } = await sql<{ id: string }>`
         UPDATE ludy_meetings.meeting
-        SET ended_at = CASE WHEN ${length}::int IS NULL THEN ${ctx.now}::timestamptz ELSE LEAST(started_at + (${length}::int * interval '1 second'), ${ctx.now}::timestamptz) END,
+        SET ended_at = GREATEST(started_at, CASE WHEN ${length}::int IS NULL THEN ${ctx.now}::timestamptz ELSE LEAST(started_at + (${length}::int * interval '1 second'), ${ctx.now}::timestamptz) END),
             recording_stop_reason = COALESCE(recording_stop_reason, ${input.reason ?? null}::text),
             updated_at = ${ctx.now}::timestamptz
-        WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid AND ended_at IS NULL`.execute(ctx.trx);
+        WHERE org_id = ${ctx.orgId}::uuid AND id = ${meetingId}::uuid AND ended_at IS NULL
+        RETURNING id`.execute(ctx.trx);
+      // A delete that takes no media lock (the owner's, the retention purge) can still win: what was not written is not reported.
+      changed = ended.length > 0;
     }
-    ctx.audit({ meetingId: input.meetingId, changed, ...(input.reason !== undefined ? { reason: input.reason } : {}) });
-    return zMeetingRecordingStoppedDone.parse({ meetingId: input.meetingId, ended: changed });
+    ctx.audit({ meetingId, changed, ...(input.reason !== undefined ? { reason: input.reason } : {}) });
+    return zMeetingRecordingStoppedDone.parse({ meetingId, ended: changed });
   },
 });
 
@@ -545,33 +561,41 @@ export const meetingDelete = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'recorder_user_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
+    const meetingId = input.meetingId.toLowerCase();
+    // The recorder's own meeting, or a refusal. No text day is checked: a meeting past it may still be deleted before the nightly job does.
+    const ownMeeting = async (): Promise<void> => {
+      const meeting = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['id', 'recorder_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', meetingId)
+        .executeTakeFirst();
+      if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+      if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can delete this meeting');
+    };
+    await ownMeeting();
 
-    if (!meeting) {
-      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    }
+    // The media lock first, so a recording being stored commits before the keys go or waits and finds no meeting; then the follow-up lock and the Dy bundle lock, in the
+    // order of followup-erase.ts. The meeting is read again under them: one deleted while this call waited is not found.
+    await lockMeetingMedia(ctx, meetingId);
+    await lockFollowup(ctx, meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, meetingId, 'write');
+    await ownMeeting();
 
-    if (meeting.recorder_user_id !== userId) {
-      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can delete this meeting');
-    }
-
-    await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
+    await sql`SELECT ludy_meetings.media_key_shred(${ctx.orgId}::uuid, ${meetingId}::uuid)`.execute(ctx.trx);
     // The follow-up mails hold a copy of the shared text: it goes with the meeting (#3016).
-    const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
-    await ctx.trx
+    const mailPayloads = await dropFollowupPayloads(ctx, meetingId);
+    const deleted = await ctx.trx
       .deleteFrom('ludy_meetings.meeting')
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .execute();
+      .where('id', '=', meetingId)
+      .returning('id')
+      .executeTakeFirst();
+    // The owner's delete and the retention purge do not take the media lock, so the row itself has the last word; the refusal rolls back the lines above.
+    if (!deleted) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 
-    ctx.audit({ meetingId: input.meetingId, shredded: true, mailPayloads });
-    return { meetingId: input.meetingId, shredded: true };
+    ctx.audit({ meetingId, shredded: true, mailPayloads });
+    return { meetingId, shredded: true };
   },
 });
 
@@ -666,13 +690,16 @@ export const meetingReaderAdd = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const meetingId = input.meetingId.toLowerCase();
+    const readerId = input.userId.toLowerCase();
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'recorder_user_id'])
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
+      .where('id', '=', meetingId)
       .executeTakeFirst();
-    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    // A meeting past its text day is gone from its day, not from the nightly job's run (#2579).
+    if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     if (meeting.recorder_user_id !== userId) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can add readers');
     }
@@ -681,7 +708,7 @@ export const meetingReaderAdd = defineCommand({
       .selectFrom('ludy_kernel.tenant_member')
       .select(['role'])
       .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', input.userId)
+      .where('user_id', '=', readerId)
       .where('role', 'in', ['owner', 'admin', 'member'])
       .executeTakeFirst();
     if (!member) {
@@ -693,14 +720,14 @@ export const meetingReaderAdd = defineCommand({
       .values({
         org_id: ctx.orgId,
         id: randomUUID(),
-        meeting_id: input.meetingId,
-        user_id: input.userId,
+        meeting_id: meetingId,
+        user_id: readerId,
       })
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id', 'user_id']).doNothing())
       .execute();
 
-    ctx.audit({ meetingId: input.meetingId, addedUserId: input.userId });
-    return { meetingId: input.meetingId, userId: input.userId };
+    ctx.audit({ meetingId, addedUserId: readerId });
+    return { meetingId, userId: readerId };
   },
 });
 
@@ -713,13 +740,16 @@ export const meetingReaderRemove = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const meetingId = input.meetingId.toLowerCase();
+    const readerId = input.userId.toLowerCase();
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'recorder_user_id'])
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
+      .where('id', '=', meetingId)
       .executeTakeFirst();
-    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    // A meeting past its text day is gone from its day, not from the nightly job's run (#2579).
+    if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     if (meeting.recorder_user_id !== userId) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can remove readers');
     }
@@ -727,12 +757,12 @@ export const meetingReaderRemove = defineCommand({
     await ctx.trx
       .deleteFrom('ludy_meetings.meeting_reader')
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('user_id', '=', input.userId)
+      .where('meeting_id', '=', meetingId)
+      .where('user_id', '=', readerId)
       .execute();
 
-    ctx.audit({ meetingId: input.meetingId, removedUserId: input.userId });
-    return { meetingId: input.meetingId, userId: input.userId };
+    ctx.audit({ meetingId, removedUserId: readerId });
+    return { meetingId, userId: readerId };
   },
 });
 
@@ -773,7 +803,7 @@ export const meetingRecordingNow = defineQuery({
   access: READERS,
   handler: async (ctx): Promise<MeetingRecordingNow> => {
     const userId = userOf(ctx.actor);
-    const now = new Date();
+    const now = clockNow(ctx);
     const since = new Date(now.getTime() - RECORDING_NOW_WINDOW_HOURS * 3_600_000);
     const row = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
@@ -879,7 +909,7 @@ export const meetingList = defineQuery({
     if (input.partyId !== undefined || input.dealId !== undefined || input.projectId !== undefined) {
       if (!(await canReadFilterTargets(ctx, input))) return [];
     }
-    const today = vnDay(new Date());
+    const today = vnDay(clockNow(ctx));
     const rows = (await buildMeetingListQuery(ctx.trx, ctx.orgId, today, input).execute()) as unknown as MeetingRow[];
 
     if (rows.length === 0) return [];
@@ -898,21 +928,15 @@ export const meetingList = defineQuery({
       .execute();
     const readersMap = new Map(readers.map((r) => [r.meeting_id, Number(r.count)]));
 
-    const audioSegments = await ctx.trx
-      .selectFrom('ludy_meetings.audio_segment')
-      .select(['meeting_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', 'in', meetingIds)
-      .execute();
-    const audioSet = new Set(audioSegments.map((a) => a.meeting_id));
-
-    const videos = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_video')
-      .select(['meeting_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', 'in', meetingIds)
-      .execute();
-    const videoSet = new Set(videos.map((v) => v.meeting_id));
+    // Which meetings of the page have a recording: EXISTS stops at the first row of each, so a recording of many segments is not read whole.
+    const mediaMeetings = await sql<{ meeting_id: string; has_audio: boolean; has_video: boolean }>`
+      SELECT m.id AS meeting_id,
+             EXISTS (SELECT 1 FROM ludy_meetings.audio_segment a WHERE a.org_id = ${ctx.orgId}::uuid AND a.meeting_id = m.id) AS has_audio,
+             EXISTS (SELECT 1 FROM ludy_meetings.meeting_video v WHERE v.org_id = ${ctx.orgId}::uuid AND v.meeting_id = m.id) AS has_video
+      FROM pg_catalog.unnest(${meetingIds}::uuid[]) AS m(id)
+    `.execute(ctx.trx);
+    const audioSet = new Set(mediaMeetings.rows.filter((m) => m.has_audio).map((m) => m.meeting_id));
+    const videoSet = new Set(mediaMeetings.rows.filter((m) => m.has_video).map((m) => m.meeting_id));
 
     // transcript_segment_read RESTRICTIVE RLS ensures recorders see drafts/published while readers only see published.
     // EXISTS stops at the first visible segment per meeting instead of evaluating RLS on every row.
@@ -932,10 +956,13 @@ export const meetingList = defineQuery({
     const agendaPlatforms = await readableAgendaPlatforms(ctx.trx, ctx.orgId, userId)
       .select(['a.meeting_id', 'a.join_url'])
       .where('a.meeting_id', 'in', meetingIds)
+      .orderBy('a.starts_at', 'desc')
+      .orderBy('a.id', 'desc')
       .execute();
     const platformMap = new Map<string, MeetingPlatform>();
     for (const row of agendaPlatforms) {
-      if (!row.meeting_id) continue;
+      // The latest event with a known platform names it.
+      if (!row.meeting_id || platformMap.has(row.meeting_id)) continue;
       const platform = joinServiceFromUrl(row.join_url);
       if (platform !== null) platformMap.set(row.meeting_id, platform);
     }
@@ -981,7 +1008,7 @@ export const meetingGet = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .executeTakeFirst()) as unknown as MeetingRow | undefined;
-    if (!meeting || (meeting.text_retention_date !== null && dayText(meeting.text_retention_date) <= vnDay(new Date()))) {
+    if (!meeting || (meeting.text_retention_date !== null && dayText(meeting.text_retention_date) <= vnDay(clockNow(ctx)))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
 
@@ -998,6 +1025,7 @@ export const meetingGet = defineQuery({
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .limit(1)
       .executeTakeFirst();
 
     const video = await ctx.trx
@@ -1005,6 +1033,7 @@ export const meetingGet = defineQuery({
       .select(['id', 'video_retention_date'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .limit(1)
       .executeTakeFirst();
 
     const transcriptSegment = await ctx.trx
@@ -1018,14 +1047,12 @@ export const meetingGet = defineQuery({
     const agendaPlatform = await readableAgendaPlatforms(ctx.trx, ctx.orgId, userId)
       .select(['a.join_url'])
       .where('a.meeting_id', '=', input.meetingId)
+      .orderBy('a.starts_at', 'desc')
+      .orderBy('a.id', 'desc')
       .limit(1)
       .executeTakeFirst();
 
-    const videoRetentionDate = video?.video_retention_date
-      ? typeof video.video_retention_date === 'string'
-        ? video.video_retention_date.slice(0, 10)
-        : new Date(video.video_retention_date).toISOString().slice(0, 10)
-      : null;
+    const videoRetentionDate = video?.video_retention_date ? dayText(video.video_retention_date) : null;
 
     const summary = toSummary(
       meeting,
@@ -1061,12 +1088,14 @@ export const meetingVisibleIds = defineQuery({
   handler: async (ctx, input): Promise<{ visibleIds: string[] }> => {
     userOf(ctx.actor);
     if (input.meetingIds.length === 0) return { visibleIds: [] };
+    const meetingIds = [...new Set(input.meetingIds.map((id) => id.toLowerCase()))];
+    const today = vnDay(clockNow(ctx));
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', input.meetingIds)
-      .where((eb) => eb.or([eb('text_retention_date', 'is', null), eb('text_retention_date', '>', vnDay(new Date()))]))
+      .where('id', 'in', meetingIds)
+      .where((eb) => eb.or([eb('text_retention_date', 'is', null), eb('text_retention_date', '>', today)]))
       .execute();
     return { visibleIds: rows.map((r) => r.id) };
   },
@@ -1085,6 +1114,7 @@ export const meetingExtensionStatus = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<MeetingExtensionStatus> => {
     const userId = userOf(ctx.actor);
+    const today = vnDay(clockNow(ctx));
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', 'recorder_user_id', 'status', 'keep_video', 'live_notes', 'length_seconds', 'extension_token_id', sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -1096,7 +1126,7 @@ export const meetingExtensionStatus = defineQuery({
       !meeting ||
       meeting.recorder_user_id !== userId ||
       (tokenId !== null && meeting.extension_token_id !== tokenId) ||
-      (meeting.text_day !== null && meeting.text_day <= vnDay(new Date()))
+      (meeting.text_day !== null && meeting.text_day <= today)
     ) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
@@ -1105,12 +1135,14 @@ export const meetingExtensionStatus = defineQuery({
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .limit(1)
       .executeTakeFirst();
     const video = await ctx.trx
       .selectFrom('ludy_meetings.meeting_video')
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .limit(1)
       .executeTakeFirst();
     return zMeetingExtensionStatus.parse({
       meetingId: input.meetingId,
@@ -1132,6 +1164,7 @@ export const meetingAudioRead = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const today = vnDay(clockNow(ctx));
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', sql<string>`audio_retention_date::text`.as('audio_day'), sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -1142,7 +1175,7 @@ export const meetingAudioRead = defineQuery({
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
     // A period that has ended is final from its day, not from the nightly job's run (#2579).
-    if (meeting.audio_day <= vnDay(new Date()) || (meeting.text_day !== null && meeting.text_day <= vnDay(new Date()))) {
+    if (meeting.audio_day <= today || (meeting.text_day !== null && meeting.text_day <= today)) {
       throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
     }
 
@@ -1168,6 +1201,9 @@ export const meetingAudioRead = defineQuery({
       .select(['f.id as fileId', 'f.storage_key as storageKey', 'f.generation as generation', 'f.size_bytes as sizeBytes', 'f.sha256', 'f.content_type as contentType'])
       .where('s.org_id', '=', ctx.orgId)
       .where('s.meeting_id', '=', input.meetingId)
+      .orderBy('s.segment_order', 'asc')
+      .orderBy('s.id', 'asc')
+      .limit(1)
       .executeTakeFirst();
     if (!segment) {
       throw new DomainError('AUDIO_NOT_FOUND', 404, 'Meeting audio segment not found');
@@ -1195,6 +1231,7 @@ export const meetingVideoRead = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const today = vnDay(clockNow(ctx));
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', sql<string>`audio_retention_date::text`.as('audio_day'), sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -1205,7 +1242,7 @@ export const meetingVideoRead = defineQuery({
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
     // A period that has ended is final from its day, not from the nightly job's run (#2579).
-    if (meeting.text_day !== null && meeting.text_day <= vnDay(new Date())) {
+    if (meeting.text_day !== null && meeting.text_day <= today) {
       throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
     }
 
@@ -1235,7 +1272,7 @@ export const meetingVideoRead = defineQuery({
     if (!video) {
       throw new DomainError('VIDEO_NOT_FOUND', 404, 'Meeting video not found');
     }
-    if (video.videoDay <= vnDay(new Date())) throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
+    if (video.videoDay <= today) throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
 
     return {
       meetingId: input.meetingId,
@@ -1258,6 +1295,7 @@ export const meetingMediaMeta = defineQuery({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const today = vnDay(clockNow(ctx));
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', sql<string>`audio_retention_date::text`.as('audio_day'), sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -1268,7 +1306,7 @@ export const meetingMediaMeta = defineQuery({
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
     }
     // A period that has ended is final from its day, not from the nightly job's run (#2579).
-    if ((input.kind === 'audio' && meeting.audio_day <= vnDay(new Date())) || (meeting.text_day !== null && meeting.text_day <= vnDay(new Date()))) {
+    if ((input.kind === 'audio' && meeting.audio_day <= today) || (meeting.text_day !== null && meeting.text_day <= today)) {
       throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
     }
 
@@ -1295,6 +1333,9 @@ export const meetingMediaMeta = defineQuery({
         .select(['f.id as fileId', 'f.storage_key as storageKey', 'f.generation as generation', 'f.size_bytes as sizeBytes', 'f.sha256', 'f.content_type as contentType'])
         .where('s.org_id', '=', ctx.orgId)
         .where('s.meeting_id', '=', input.meetingId)
+        .orderBy('s.segment_order', 'asc')
+        .orderBy('s.id', 'asc')
+        .limit(1)
         .executeTakeFirst();
       if (!segment) {
         throw new DomainError('AUDIO_NOT_FOUND', 404, 'Meeting audio segment not found');
@@ -1323,7 +1364,7 @@ export const meetingMediaMeta = defineQuery({
       if (!video) {
         throw new DomainError('VIDEO_NOT_FOUND', 404, 'Meeting video not found');
       }
-      if (video.videoDay <= vnDay(new Date())) throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
+      if (video.videoDay <= today) throw new DomainError('MEDIA_KEY_SHREDDED', 404, 'Meeting media retention has ended');
       return {
         meetingId: input.meetingId,
         fileId: video.fileId,
