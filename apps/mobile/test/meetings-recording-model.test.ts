@@ -367,7 +367,7 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('strictFallbackAfterReject');
     expect(recordScreenSource).toContain('DEFAULT_STANDARD_CONSENT_METHOD');
     expect(recordScreenSource).toContain('collectNewConsentRejectionIds');
-    expect(recordScreenSource).toContain("queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug]");
+    expect(recordScreenSource).toContain("queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug, normalizedUserId, queueEpoch]");
     expect(recordScreenSource).toContain('invalidateQueries');
     expect(recordScreenSource).toContain('meetings.record.setupHeading');
     expect(recordScreenSource).toContain('!consentCheck.ok');
@@ -381,7 +381,7 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('enableBackgroundRecording: true');
     expect(recordScreenSource).toContain('activeRecordingStore');
     expect(recordScreenSource).not.toContain('recorder.dispose()');
-    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
+    expect(recordScreenSource).toContain('accessibilityLiveRegion');
     expect(listScreenSource).toContain("role !== 'viewer'");
     expect(listScreenSource).toContain('RecordMeetingScreen');
     expect(listScreenSource).toContain('activeRecordingStore');
@@ -495,7 +495,7 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('appendPendingRecordingNote');
     expect(recordScreenSource).toContain('recorderStatus.durationMs');
     expect(recordScreenSource).toContain('minHeight: 48');
-    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
+    expect(recordScreenSource).toContain('accessibilityLiveRegion');
   });
 
   it('normalizes the 5 Vietnamese summary templates, maps i18n keys, persists selection in activeRecordingStore, and wires Slice 3d picker', () => {
