@@ -267,6 +267,10 @@ const PENDING_TABLES = new Set<string>([
   // #10401 Step 0 (#10407) -> Slice 1 (Wave 33B): ludy_projects.project_change_order graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true.
   // #10803 Step 0 (#10807) -> Slice 1 (Wave 35A): ludy_projects.portal_csat_rating graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #11031 Step 0 (#10977) -> Slice 1 (Wave 36A): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #11199 Step 0 -> #11180 (Projects Wave 36B Slice 1): client portal messaging settings, notification queue, and PDPL ZNS consent tables. Land before their migration.
+  'ludy_projects.portal_messaging_settings',
+  'ludy_projects.portal_notification',
+  'ludy_projects.portal_zns_consent',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -507,8 +511,11 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_document_request', () => 'false'], // Projects Client Portal Document Requests (#10250, Wave 32B Slice 1); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_messaging_settings', () => 'false'], // Projects Wave 36B Step 0 (#11199 -> #11180); per-org portal notification & BYO Zalo ZNS settings, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_notification', () => 'false'], // Projects Wave 36B Step 0 (#11199 -> #11180); per-project portal notification & approval-reminder queue, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_zns_consent', () => 'false'], // Projects Wave 36B Step 0 (#11199 -> #11180); per-org per-party PDPL ZNS consent ledger, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_proposal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -948,6 +955,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
   'ludy_projects.portal_csat_rating',
   'ludy_projects.portal_document_request',
+  'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_change_order',
   'ludy_projects.project_comms_attachment',
@@ -978,6 +986,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4, docs/plan/projects-pro-goals-fields-automations.md) limits management
 // to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
+  'ludy_projects.portal_notification',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
@@ -1008,6 +1017,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.portal_notification', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_change_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
@@ -9055,6 +9065,54 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 36B Step 0 (#11199 -> #11180): per-org opt-in Client Portal notification & BYO Zalo ZNS settings (UNIQUE (org_id), ZNS disabled by default); user or system context only, owner/admin writes, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_projects.portal_messaging_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin writes it through its command',
+    update: { set: 'reminder_stale_days = reminder_stale_days', blindSet: 'reminder_stale_days = 3' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        zns_enabled: 'false',
+        zns_unit_cost_vnd: '0.0000',
+        zns_monthly_cap_vnd: '0.0000',
+        reminder_sweep_enabled: 'true',
+        reminder_stale_days: 3,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // Projects Wave 36B Step 0 (#11199 -> #11180): per-project Client Portal notification & approval-reminder queue under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.portal_notification': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          portal_link_id: link.id,
+          target_kind: 'deliverable_approval',
+          target_id: randomUUID(),
+          channel: 'email',
+          status: 'queued',
+          source: 'manual',
+          recipient_hash: hex64(),
+          recipient_masked: 'cl***@example.com',
+          month_key: '2026-12',
+          cost_vnd: '0.0000',
+          tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Definer-only machinery (Projects Client Portals Slice 2, #2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): short-lived hashed email OTP challenges.
   'ludy_projects.portal_otp': {
     make: (o) => {
@@ -9125,6 +9183,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           status: 'draft',
           ai_assisted: 'false',
           created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 36B Step 0 (#11199 -> #11180): per-org per-party proven PDPL consent for Client Portal Zalo ZNS (UNIQUE (org_id, party_id), bound to org-keyed phone_hash + last 3 digits); user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_projects.portal_zns_consent': {
+    update: { set: 'consent_version = consent_version', blindSet: "consent_version = '2026-12-portal-zns-v1'" },
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS portal ZNS consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          phone_hash: hex64(),
+          phone_last3: '123',
+          consent_version: '2026-12-portal-zns-v1',
+          confirmed_by: o.owner,
+          confirmed_at: '2026-12-21T00:00:00Z',
         },
       };
     },

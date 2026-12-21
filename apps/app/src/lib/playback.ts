@@ -9,7 +9,7 @@ export const DEFAULT_RATE: PlaybackRate = 1;
 const STORAGE_KEY = 'ludy.meetings.playbackRate';
 
 /** "1x", "1.25x": the speed as written on its button. */
-export const rateLabel = (rate: PlaybackRate): string => `${rate}x`;
+export const rateLabel = (rate: PlaybackRate): string => `${asRate(rate) ?? DEFAULT_RATE}x`;
 
 /** A stored or typed value as a speed the player offers, else null. */
 export function asRate(value: unknown): PlaybackRate | null {
@@ -40,8 +40,10 @@ export function readStoredRate(store: RateStore | null = browserStore()): Playba
 }
 /** Remembers the speed in this browser; a refusal of the storage changes nothing else. */
 export function storeRate(rate: PlaybackRate, store: RateStore | null = browserStore()): void {
+  const valid = asRate(rate);
+  if (valid === null) return;
   try {
-    store?.setItem(STORAGE_KEY, String(rate));
+    store?.setItem(STORAGE_KEY, String(valid));
   } catch {
     // Not remembered; the speed still applies to this page.
   }
@@ -56,10 +58,16 @@ export interface MediaLike {
 
 /** Sets the speed on each player that is there. A browser resets it when a new source loads, so the page calls this again then. */
 export function applyRate(rate: PlaybackRate, players: ReadonlyArray<MediaLike | null | undefined>): void {
+  const valid = asRate(rate);
+  if (valid === null) return;
   for (const player of players) {
     if (!player) continue;
-    player.defaultPlaybackRate = rate;
-    player.playbackRate = rate;
+    try {
+      player.defaultPlaybackRate = valid;
+      player.playbackRate = valid;
+    } catch {
+      // Ignore unready or detached media elements so sibling players still update.
+    }
   }
 }
 
@@ -69,11 +77,16 @@ export function applyRate(rate: PlaybackRate, players: ReadonlyArray<MediaLike |
  */
 export function seekPlayers(players: ReadonlyArray<MediaLike | null | undefined>, second: number): boolean {
   if (!Number.isFinite(second) || second < 0) return false;
+  const target = second === 0 ? 0 : second;
   let moved = false;
   for (const player of players) {
     if (!player) continue;
-    player.currentTime = second;
-    moved = true;
+    try {
+      player.currentTime = target;
+      moved = true;
+    } catch {
+      // Ignore unready or detached media elements so sibling players still seek.
+    }
   }
   return moved;
 }

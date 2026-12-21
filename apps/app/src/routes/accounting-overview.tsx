@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { OVERVIEW_RANGES, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
+import { OVERVIEW_RANGES, isGlobalPack, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
@@ -35,6 +35,7 @@ import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -280,6 +281,8 @@ export function AccountingOverviewPage() {
   const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
   const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 
@@ -303,6 +306,7 @@ export function AccountingOverviewPage() {
         }
       />
       <BooksHealthCard slug={slug} />
+      {isGlobalOrg && <GlobalFinanceInfoNote className="mb-4" />}
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
@@ -364,7 +368,7 @@ export function AccountingOverviewPage() {
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <FrequentReportsCard slug={slug} />
+                <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} />
               </TabsContent>
               <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
                 <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
@@ -375,8 +379,8 @@ export function AccountingOverviewPage() {
               {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
               {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. */}
-              {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. Hidden for Global orgs (#11156). */}
+              {!isGlobalOrg && chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The year-end bad-debt provision worksheet and its draft entry (#8159); a household has no such list. */}

@@ -210,6 +210,7 @@ export interface ShellNavProps {
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
   secondaryRef?: Ref<HTMLDivElement>;
+  isGlobalPack?: boolean | undefined;
 }
 
 export type ClickModifierEvent = Pick<
@@ -294,6 +295,7 @@ export function ShellNav({
   mode = 'sidebar',
   secondaryCollapsed = false,
   secondaryRef,
+  isGlobalPack = false,
 }: ShellNavProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
@@ -811,7 +813,9 @@ export function ShellNav({
             { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
             { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
             { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
-            { key: 'riskControl', to: '/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
+            ...(!isGlobalPack
+              ? [{ key: 'riskControl', to: '/$slug/accounting/risk-control' as const, label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' }]
+              : []),
           ],
         });
       }

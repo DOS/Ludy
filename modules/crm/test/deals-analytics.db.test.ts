@@ -42,9 +42,9 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
       name: null,
     });
 
-  async function org() {
+  async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Analytics Org ${randomUUID().slice(0, 6)}`);
+    const { orgId } = await createOrg(rt, asUser(owner), `Analytics Org ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const member = await identity('member');
     const viewer = await identity('viewer');
     await adminPool.query(
@@ -268,5 +268,43 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
     expect(byId.get(s3.id)?.reachedAmount).toBe('4000000');
     expect(byId.get(s4.id)?.reachedCount).toBe(0);
     expect(byId.get(sLost.id)?.currentCount).toBe(1);
+  });
+
+  it('scopes deal analytics totals to org base_currency for USD Global Mode orgs and reports other currencies (#11193)', async () => {
+    const usdOrg = await org({ localizationPack: 'global', countryCode: 'US', baseCurrency: 'USD' });
+    const stages = await exec<PipelineStage[]>(usdOrg, 'crm.pipeline.setup', {});
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const lostStage = stages.find((s) => s.kind === 'lost')!;
+    const party = await exec<{ partyId: string }>(usdOrg, 'kernel.party.create', { kind: 'organization', name: 'Global Funnel Co' });
+
+    const dUsd = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'US Subscription',
+      amount: '3200.50',
+      expectedClose: null,
+      stageId: openStage.id,
+    });
+    const dEur = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'EU Subscription',
+      amount: '5000.00',
+      currency: 'EUR',
+      expectedClose: null,
+      stageId: openStage.id,
+    });
+    await exec<Deal>(usdOrg, 'crm.deal.move', {
+      dealId: dEur.id,
+      version: dEur.version,
+      stageId: lostStage.id,
+      lostReason: 'Budget mismatch',
+    });
+
+    const analytics = await rt.query<DealAnalytics>('crm.deal.analytics', { days: 90 }, { actor: asUser(usdOrg.owner), orgId: usdOrg.orgId });
+    expect(analytics.currency).toBe('USD');
+    expect(analytics.otherCurrencyCount).toBe(1);
+    expect(analytics.otherCurrencies).toEqual(['EUR']);
+    expect(analytics.totalDeals).toBe(1);
+    expect(analytics.totalAmount).toBe('3200.5');
+    expect(dUsd.currency).toBe('USD');
   });
 });

@@ -19,6 +19,7 @@ import {
   WORK_ORDER_TOKEN_HEADER,
   type ProjectExpense,
   type ProjectExpenseListResult,
+  type ProjectExpenseLiveFinanceStatusResult,
   type ProjectMarginSummary,
   type ProjectWorkOrderDetail,
   type ProjectWorkOrderGetResult,
@@ -837,6 +838,144 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     expect(html).toContain(`data-testid="expense-work-order-locked-badge-${EXPENSE_ID}"`);
     expect(html).not.toContain(`data-testid="edit-project-expense-${EXPENSE_ID}"`);
     expect(html).not.toContain(`data-testid="delete-project-expense-${EXPENSE_ID}"`);
+  });
+
+  it('hides Finance voucher proposal and reset-proposal buttons for work-order-linked rows when Finance is enabled (#11142)', () => {
+    const linkedOpenId = '01900000-0000-7000-8000-000000000711';
+    const linkedRejectedId = '01900000-0000-7000-8000-000000000712';
+    const unlinkedOpenId = '01900000-0000-7000-8000-000000000713';
+    const unlinkedRejectedId = '01900000-0000-7000-8000-000000000714';
+    const rejectedProposalId1 = '01900000-0000-7000-8000-000000000811';
+    const rejectedProposalId2 = '01900000-0000-7000-8000-000000000812';
+
+    const listData: ProjectExpenseListResult = {
+      projectId: PROJECT_ID,
+      projectCurrency: 'VND',
+      defaultHourlyCostRate: null,
+      totalCount: 4,
+      hasMore: false,
+      canManageProject: true,
+      canWrite: true,
+      marginSummary: sampleMargin,
+      expenses: [
+        makeExpense({
+          id: linkedOpenId,
+          title: 'Work order open expense',
+          voucherHandoffStatus: 'none',
+          financeVoucherProposalId: null,
+        }),
+        makeExpense({
+          id: linkedRejectedId,
+          title: 'Work order rejected proposal expense',
+          voucherHandoffStatus: 'proposed',
+          financeVoucherProposalId: rejectedProposalId1,
+        }),
+        makeExpense({
+          id: unlinkedOpenId,
+          title: 'Regular open expense',
+          voucherHandoffStatus: 'none',
+          financeVoucherProposalId: null,
+        }),
+        makeExpense({
+          id: unlinkedRejectedId,
+          title: 'Regular rejected proposal expense',
+          voucherHandoffStatus: 'proposed',
+          financeVoucherProposalId: rejectedProposalId2,
+        }),
+      ],
+    };
+
+    const liveStatus: ProjectExpenseLiveFinanceStatusResult = {
+      projectId: PROJECT_ID,
+      financeEnabled: true,
+      items: [
+        {
+          expenseId: linkedRejectedId,
+          voucherHandoffStatus: 'proposed',
+          effectiveVoucherStatus: 'rejected',
+          financeVoucherProposalId: rejectedProposalId1,
+          proposalStatus: 'rejected',
+          proposalCommand: 'finance.voucher.record',
+          proposalDecidedAt: '2026-12-16T01:00:00.000Z',
+          proposalDecisionNote: 'Incorrect account',
+          voucherId: null,
+          voucherCode: null,
+          journalEntryId: null,
+          voucherVoided: false,
+          canResetProposal: true,
+          financeInvoiceDraftId: null,
+          invoiceRef: null,
+          billedAt: null,
+          financeDraftState: null,
+          financeDraftTotal: null,
+          financeDraftInvoiceNumber: null,
+        },
+        {
+          expenseId: unlinkedRejectedId,
+          voucherHandoffStatus: 'proposed',
+          effectiveVoucherStatus: 'rejected',
+          financeVoucherProposalId: rejectedProposalId2,
+          proposalStatus: 'rejected',
+          proposalCommand: 'finance.voucher.record',
+          proposalDecidedAt: '2026-12-16T01:00:00.000Z',
+          proposalDecisionNote: 'Incorrect account',
+          voucherId: null,
+          voucherCode: null,
+          journalEntryId: null,
+          voucherVoided: false,
+          canResetProposal: true,
+          financeInvoiceDraftId: null,
+          invoiceRef: null,
+          billedAt: null,
+          financeDraftState: null,
+          financeDraftTotal: null,
+          financeDraftInvoiceNumber: null,
+        },
+      ],
+    };
+
+    const { queryKey } = orpc.projects.expenses.list.queryOptions({
+      input: { projectId: PROJECT_ID, limit: PROJECT_EXPENSE_LIST_LIMIT, offset: 0 },
+    });
+    queryClientState.current.setQueryData(queryKey, listData);
+
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectExpensesCard
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          project={{ id: PROJECT_ID, name: 'Website Redesign', status: 'active', clientPartyId: null }}
+          canManage={true}
+          marginSummary={sampleMargin}
+          financeEnabled={true}
+          initialLiveFinanceStatus={liveStatus}
+          workOrderLinkedExpenseIds={new Set([linkedOpenId, linkedRejectedId])}
+        />,
+      ),
+    );
+
+    // Work-order-linked rows show read-only lock badge and hide edit, delete, propose-voucher, and reset-proposal buttons
+    expect(html).toContain(`data-testid="expense-work-order-locked-badge-${linkedOpenId}"`);
+    expect(html).not.toContain(`data-testid="propose-expense-voucher-${linkedOpenId}"`);
+    expect(html).not.toContain(`data-testid="reset-expense-proposal-${linkedOpenId}"`);
+    expect(html).not.toContain(`data-testid="edit-project-expense-${linkedOpenId}"`);
+    expect(html).not.toContain(`data-testid="delete-project-expense-${linkedOpenId}"`);
+
+    expect(html).toContain(`data-testid="expense-work-order-locked-badge-${linkedRejectedId}"`);
+    expect(html).not.toContain(`data-testid="propose-expense-voucher-${linkedRejectedId}"`);
+    expect(html).not.toContain(`data-testid="reset-expense-proposal-${linkedRejectedId}"`);
+    expect(html).not.toContain(`data-testid="edit-project-expense-${linkedRejectedId}"`);
+    expect(html).not.toContain(`data-testid="delete-project-expense-${linkedRejectedId}"`);
+
+    // Unlinked rows in the same card still render propose-voucher and reset-proposal controls when Finance is enabled
+    expect(html).not.toContain(`data-testid="expense-work-order-locked-badge-${unlinkedOpenId}"`);
+    expect(html).toContain(`data-testid="propose-expense-voucher-${unlinkedOpenId}"`);
+    expect(html).toContain(`data-testid="edit-project-expense-${unlinkedOpenId}"`);
+    expect(html).toContain(`data-testid="delete-project-expense-${unlinkedOpenId}"`);
+
+    expect(html).not.toContain(`data-testid="expense-work-order-locked-badge-${unlinkedRejectedId}"`);
+    expect(html).toContain(`data-testid="reset-expense-proposal-${unlinkedRejectedId}"`);
   });
 
   it('renders PublicWorkOrderView states safely without raw HTML injection', () => {

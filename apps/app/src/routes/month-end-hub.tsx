@@ -56,6 +56,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -2238,7 +2239,13 @@ export function MonthEndHubView({
         className="gap-4"
         value={activeTab}
         onValueChange={(next) => {
-          if (next === 'checklist' || next === 'cross_audit' || next === 'managerial_pnl' || next === 'receipts') {
+          if (
+            next === 'checklist' ||
+            next === 'cross_audit' ||
+            next === 'managerial_pnl' ||
+            next === 'receipts' ||
+            next === 'dossier'
+          ) {
             setActiveTab(next);
           }
         }}
@@ -2258,7 +2265,9 @@ export function MonthEndHubView({
                     ? 'tabs.crossAudit'
                     : tab === 'managerial_pnl'
                       ? 'tabs.managerialPnl'
-                      : 'tabs.receipts';
+                      : tab === 'receipts'
+                        ? 'tabs.receipts'
+                        : 'tabs.dossier';
               return (
                 <TabsTrigger
                   key={tab}
@@ -2432,6 +2441,22 @@ export function MonthEndHubView({
                 />
               )}
             </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-dossier"
+          value="dossier"
+          aria-labelledby="month-end-tab-dossier"
+          data-testid="month-end-tabpanel-dossier"
+        >
+          {activeTab === 'dossier' && (
+            <TbSupportingDossierPanel
+              slug={slug}
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              ready={entity.ready}
+            />
           )}
         </TabsContent>
       </Tabs>

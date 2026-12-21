@@ -8,6 +8,7 @@ import type { MemberRole } from '@ludy/db';
 import { zFinanceOverviewInput, type FinanceOverview } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { buildOverview, overviewMonths, overviewPeriods, overviewSpans } from './domain/overview.ts';
@@ -48,7 +49,10 @@ async function overviewRows(ctx: QueryContext, entity: string, periods: ReturnTy
 }
 
 export async function financeOverview(ctx: QueryContext, input: { range: FinanceOverview['range']; asOf?: string | undefined; legalEntityId?: string | undefined }): Promise<FinanceOverview> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
   const today = input.asOf ?? (await databaseToday(ctx.trx));
   const fyEndMonth = input.range === 'this_year' ? await readFiscalYearEndMonth(ctx, entity) : 12;
   const periods = overviewPeriods(input.range, today, fyEndMonth);
@@ -61,14 +65,15 @@ export async function financeOverview(ctx: QueryContext, input: { range: Finance
     range: input.range,
     periods,
     legalEntityId: entity,
-    balancesNow: asEntries(rows.bal_now ?? [], periods.to, entity),
-    balancesBefore: asEntries(rows.bal_before ?? [], periods.previousTo, entity),
-    resultsNow: asEntries(rows.res_now ?? [], periods.from, entity),
-    resultsBefore: asEntries(rows.res_before ?? [], periods.previousFrom, entity),
-    monthly: months.map((m, i) => ({ ...m, entries: asEntries(rows[`month_${i}`] ?? [], m.from, entity) })),
+    balancesNow: asEntries(rows.bal_now ?? [], periods.to, entity, bookCurrency),
+    balancesBefore: asEntries(rows.bal_before ?? [], periods.previousTo, entity, bookCurrency),
+    resultsNow: asEntries(rows.res_now ?? [], periods.from, entity, bookCurrency),
+    resultsBefore: asEntries(rows.res_before ?? [], periods.previousFrom, entity, bookCurrency),
+    monthly: months.map((m, i) => ({ ...m, entries: asEntries(rows[`month_${i}`] ?? [], m.from, entity, bookCurrency) })),
     empty: any === undefined,
     regime: books.regime,
     mixedCharts: books.mixedCharts,
+    bookCurrency,
   });
 }
 

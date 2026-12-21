@@ -104,6 +104,17 @@ describe('normalizeDealAmount', () => {
     expect(normalizeDealAmount('15.1234')).toBeNull();
     expect(normalizeDealAmount('15.00.000')).toBeNull();
   });
+
+  it('strips currency markers matching org baseCurrency and rejects mismatched currencies (#11193)', () => {
+    expect(normalizeDealAmount('$1,250.50', 'USD')).toBe('1250.50');
+    expect(normalizeDealAmount('US$ 2,500', 'USD')).toBe('2500');
+    expect(normalizeDealAmount('USD 1250', 'USD')).toBe('1250');
+    expect(normalizeDealAmount('EUR 1250', 'USD')).toBeNull();
+    expect(normalizeDealAmount('€1250', 'USD')).toBeNull();
+    expect(normalizeDealAmount('$500', 'VND')).toBeNull();
+    expect(guessDealMapping(['Deal Name', 'Amount USD'], 'USD')).toEqual(['title', 'amount']);
+    expect(guessDealMapping(['Deal Name', 'Amount USD'], 'VND')).toEqual(['title', null]);
+  });
 });
 
 describe('normalizeDealCloseDate', () => {

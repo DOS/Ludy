@@ -712,4 +712,28 @@ describe('MonthEndHubView rendering', () => {
     });
     expect(cleanHtml).not.toContain('data-testid="month-end-cap-guard-alert"');
   });
+
+  it('registers the dossier tab in MONTH_END_HUB_TABS and mounts TbSupportingDossierPanel only when active (#11097)', async () => {
+    expect(resolveMonthEndHubTab('?tab=dossier', '')).toBe('dossier');
+    expect(resolveMonthEndHashTab('#dossier')).toBe('dossier');
+
+    const dossierHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'dossier',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(dossierHtml).toContain('id="month-end-tab-dossier"');
+    expect(dossierHtml).toContain('aria-controls="month-end-tabpanel-dossier"');
+    expect(dossierHtml).toContain('data-testid="tb-supporting-dossier-panel"');
+
+    const crossAuditHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(crossAuditHtml).toContain('id="month-end-tab-dossier"');
+    expect(crossAuditHtml).not.toContain('data-testid="tb-supporting-dossier-panel"');
+  });
 });

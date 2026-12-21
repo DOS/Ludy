@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl, parseAppUrlAliases } from './config.ts';
+import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl, parseAppUrlAliases, parsePublicUrlAliases } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { parseExportKey } from './export-seal.ts';
@@ -464,6 +464,14 @@ export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
   const tls: (string | null)[] = [];
   const publicUrl = value(env, 'PUBLIC_URL');
   tls.push(publicUrl ? httpsProblem('PUBLIC_URL', publicUrl) : 'PUBLIC_URL is unset (docker compose then uses http://localhost:8080)');
+  const rawPublicAliases = value(env, 'PUBLIC_URL_ALIASES');
+  if (rawPublicAliases) {
+    try {
+      for (const alias of parsePublicUrlAliases(rawPublicAliases)) tls.push(httpsProblem('PUBLIC_URL_ALIASES', alias));
+    } catch (error) {
+      tls.push(error instanceof Error ? error.message : String(error));
+    }
+  }
   const authUrl = value(env, 'PUBLIC_AUTH_URL');
   if (authUrl) tls.push(httpsProblem('PUBLIC_AUTH_URL', authUrl));
   // A split deployment (#2261, #11158) serves the web app from its own origin(s): people open APP_URL or APP_URL_ALIASES.

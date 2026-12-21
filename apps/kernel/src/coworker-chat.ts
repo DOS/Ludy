@@ -441,6 +441,23 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
       }
       const title = sanitizeCoworkerThreadTitle(parsed.data.title);
+      let localeMetadata: Record<string, string> | undefined;
+      try {
+        const org = await runtime.query<{ countryCode?: string; localizationPack?: string; baseCurrency?: string }>(
+          'kernel.org.get',
+          {},
+          { actor, orgId },
+        );
+        if (org?.countryCode && org?.localizationPack && org?.baseCurrency) {
+          localeMetadata = {
+            countryCode: org.countryCode,
+            localizationPack: org.localizationPack,
+            baseCurrency: org.baseCurrency,
+          };
+        }
+      } catch {
+        // Non-fatal: external agent can still inspect locale via MCP ludy_about.
+      }
       const session = await externalAgentChat.createSession({
         agentId: entitlement.externalAgentId,
         scope: {
@@ -448,6 +465,7 @@ export function mountCoworkerChatRoutes(
           memberId: verified.subject,
         },
         ...(title !== null ? { title } : {}),
+        ...(localeMetadata ? { metadata: localeMetadata } : {}),
         signal: c.req.raw.signal,
       });
       const thread = await runtime.execute<CoworkerThreadView>(

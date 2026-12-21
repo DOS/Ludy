@@ -8,6 +8,7 @@ import {
   HR_LEAVE_REQUEST_KINDS,
   HR_UNPAID_LEAVE_PRECISION_RE,
   countEffectiveLeaveWorkdays,
+  isGlobalPack,
   vietnamToday,
   type HrAttendanceLogView,
   type HrLeaveRequestKind,
@@ -444,6 +445,8 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const managesTeamConsole = managerConsoleProbeQ.data?.managesTeam === true;
   const effectiveManagesTeam = managesTeam || managesTeamConsole;
 
+  const orgDetailQ = useQuery({ ...orpc.org.get.queryOptions(), ...ONCE });
+  const isGlobalOrg = orgDetailQ.data?.slug === slug && isGlobalPack(orgDetailQ.data);
   const balanceQ = useQuery({
     ...orpc.hr.self.leave.balance.queryOptions({ input: { year } }),
     ...ONCE,
@@ -1508,12 +1511,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               />
             )}
             {linked && <HrSelfCompensationCard />}
-            {linked && (
+            {linked && !isGlobalOrg && (
               <div id="hr-my-pit" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfPitAuthorizationCard />
               </div>
             )}
-            {linked && <HrSelfDependentsCard linked={linked} />}
+            {linked && !isGlobalOrg && <HrSelfDependentsCard linked={linked} />}
             {(linked || managesTeam || managesBranch) && (
               <HrSelfAdvanceTripCards
                 key={slug || 'default'}

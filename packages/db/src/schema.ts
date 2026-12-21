@@ -1597,11 +1597,10 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
-// The CRM pipeline (#2225): a stage is open, or closes its deals as won or lost; a deal's amount is in VND for now.
+// The CRM pipeline (#2225, #11193): a stage is open, or closes its deals as won or lost; currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
-export const DEAL_CURRENCIES = ['VND'] as const;
 export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
-export type CrmDealTable = Refine<G.CrmDealTable, { currency: Generated<(typeof DEAL_CURRENCIES)[number]>; actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
+export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -1647,7 +1646,6 @@ export type CrmSalesTargetTable = Refine<
   {
     period_kind: (typeof SALES_TARGET_PERIOD_KINDS)[number];
     scope_kind: (typeof SALES_TARGET_SCOPE_KINDS)[number];
-    currency: Generated<(typeof DEAL_CURRENCIES)[number]>;
   }
 >;
 export const DEAL_NEXT_STEP_STATUSES = ['open', 'done', 'closed'] as const;

@@ -2,8 +2,8 @@
 // Tests pre-recording UX helpers (#7919): clean default titles from allowlisted active meeting tabs, 1-click quick titles,
 // and remembered consent method storage with strict-org enforcement.
 import { describe, expect, it, vi } from 'vitest';
-import type { ConsentMethod } from '../src/consent.ts';
-import type { DetectedMeeting } from '../src/meeting-detect.ts';
+import type { BuiltInSummaryTemplate, ConsentMethod } from '../src/consent.ts';
+import type { DetectedMeeting, MeetingPlatform } from '../src/meeting-detect.ts';
 import {
   clearLastConsentMethod,
   clearLastSummaryTemplate,
@@ -21,6 +21,7 @@ import {
   saveLastConsentMethod,
   saveLastSummaryTemplate,
   suggestMeetingTitle,
+  type RedetectTitleParams,
 } from '../src/meeting-prefill.ts';
 import type { StorageArea } from '../src/state.ts';
 
@@ -568,5 +569,208 @@ describe('meeting prefill helpers (#7919)', () => {
         lang: 'vi',
       }),
     ).toEqual({ status: 'kept_manual', detectedTitle: nfcTitle });
+  });
+
+  it('strips lone surrogates, invisible fillers, and Unicode Tags, normalizes NFC, and truncates without orphaned marks (#11188)', () => {
+    const meetTab = { url: 'https://meet.google.com/upq-uhaz-ibm', title: 'Meet - upq-uhaz-ibm' };
+    const makeDetected = (roomCode: string | null): DetectedMeeting => ({
+      platform: 'google_meet',
+      roomCode,
+      url: 'https://meet.google.com/upq-uhaz-ibm',
+    });
+
+    // Lone surrogates are stripped instead of converted into U+FFFD in sanitizeRoomCode.
+    for (const lone of ['\uD800', '\uDC00', '\uDC00\uD800', ' \uD800 \uDC00 ']) {
+      expect(resolveLiveBannerDetail(makeDetected(lone), 'Meet - upq-uhaz-ibm', null)).toBeNull();
+    }
+    const embeddedSurrogate = resolveLiveBannerDetail(makeDetected('upq\uD800-uhaz\uDC00-ibm'), 'Meet - upq-uhaz-ibm', null);
+    expect(embeddedSurrogate).toBe('upq-uhaz-ibm');
+    expect(embeddedSurrogate).not.toContain('\uFFFD');
+
+    // Invisible fillers, variation selectors, and Unicode Tags alone return null.
+    const fillerOnly = '\u034F\u115F\u1160\u180B\u180C\u180D\u180E\u2800\u3164\uFE0F\uFFA0\u{E0000}\u{E0041}\u{E007F}\u{E0100}';
+    expect(resolveLiveBannerDetail(makeDetected(fillerOnly), 'Meet - upq-uhaz-ibm', null)).toBeNull();
+
+    // Vietnamese NFD room code is NFC-normalized; 200 NFD syllables stay full length after NFC composition.
+    const nfdRoom = 'Pho\u0300ng ho\u0323p 1';
+    expect(resolveLiveBannerDetail(makeDetected(nfdRoom), 'Meet - upq-uhaz-ibm', null)).toBe('Phòng họp 1');
+
+    const twoHundredNfd = 'o\u031B\u0323'.repeat(200);
+    const boundedNfd = resolveLiveBannerDetail(makeDetected(twoHundredNfd), 'Meet - upq-uhaz-ibm', null);
+    expect(boundedNfd).toBe('ợ'.repeat(200));
+    expect(Array.from(boundedNfd!).length).toBe(200);
+
+    // Truncating across a base + combining mark sequence backs off cleanly without orphaned marks.
+    const splitMark = `${'a'.repeat(199)}e\u0301\u0323`;
+    const boundedSplitMark = resolveLiveBannerDetail(makeDetected(splitMark), 'Meet - upq-uhaz-ibm', null);
+    expect(boundedSplitMark).toBe('a'.repeat(199));
+
+    const multiMarkSplit = `${'a'.repeat(198)}x\u0301\u0323`;
+    const boundedMultiMark = resolveLiveBannerDetail(makeDetected(multiMarkSplit), 'Meet - upq-uhaz-ibm', null);
+    expect(boundedMultiMark).toBe('a'.repeat(198));
+
+    // A complete combining cluster that ends right at the 200-code-point boundary stays intact.
+    const intactClusterAtBoundary = `${'a'.repeat(198)}e\u0301\u0323z`;
+    const boundedIntact = resolveLiveBannerDetail(makeDetected(intactClusterAtBoundary), 'Meet - upq-uhaz-ibm', null);
+    expect(boundedIntact).toBe(`${'a'.repeat(198)}e\u0301\u0323`.normalize('NFC'));
+    expect(Array.from(boundedIntact!).length).toBe(200);
+
+    // Combining-mark-only oversized string backs off completely to null.
+    expect(resolveLiveBannerDetail(makeDetected('\u0301'.repeat(250)), 'Meet - upq-uhaz-ibm', null)).toBeNull();
+
+    // Lone surrogates and invisible fillers in currentTitle are treated as empty in resolveRedetectTitle (not kept_manual).
+    for (const emptyCurrent of ['\uD800', '\uDC00', '\uDC00\uD800', fillerOnly]) {
+      expect(
+        resolveRedetectTitle({
+          currentTitle: emptyCurrent,
+          titleEditedByUser: true,
+          extractedRoomTitle: 'BD Meeting',
+          tab: meetTab,
+          now: fixedNow,
+          lang: 'vi',
+        }),
+      ).toEqual({ status: 'updated', title: 'BD Meeting', isFallback: false });
+    }
+
+    // Vietnamese NFD title wrapped with lone surrogates, fillers, and Unicode Tags compares equal to NFC room title.
+    expect(
+      resolveRedetectTitle({
+        currentTitle: `\uD800Ho\u0323p\u3164 tua\u0302\u0300n\u{E0041}\uDC00`,
+        titleEditedByUser: true,
+        extractedRoomTitle: 'Họp tuần',
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'updated', title: 'Họp tuần', isFallback: false });
+  });
+
+  it('guards storage writers/clearers on invalid areas, ignores invalid summary templates, and preserves real rejections (#11188)', async () => {
+    const throwingArea = {
+      get get(): never {
+        throw new Error('get getter boom');
+      },
+      get set(): never {
+        throw new Error('set getter boom');
+      },
+      get remove(): never {
+        throw new Error('remove getter boom');
+      },
+    };
+    const invalidAreas: unknown[] = [
+      null,
+      undefined,
+      'storage',
+      123,
+      true,
+      [],
+      {},
+      { get: 'not-fn', set: null, remove: 42 },
+      throwingArea,
+    ];
+    for (const bad of invalidAreas) {
+      const area = bad as StorageArea;
+      expect(await loadLastConsentMethod(area)).toBe('');
+      expect(await loadLastSummaryTemplate(area)).toBe('general');
+      await expect(saveLastConsentMethod(area, 'in_call_chat')).resolves.toBeUndefined();
+      await expect(clearLastConsentMethod(area)).resolves.toBeUndefined();
+      await expect(saveLastSummaryTemplate(area, 'customer')).resolves.toBeUndefined();
+      await expect(clearLastSummaryTemplate(area)).resolves.toBeUndefined();
+    }
+
+    // Invalid summary templates are ignored (no-op) instead of writing 'general' or clobbering a valid value.
+    const area = memoryStorage();
+    const setSpy = vi.spyOn(area, 'set');
+    for (const invalid of ['custom', 'org:abc', '', '__proto__', 'constructor', null, undefined, 123, {}]) {
+      await saveLastSummaryTemplate(area, invalid as unknown as BuiltInSummaryTemplate);
+    }
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(LAST_SUMMARY_TEMPLATE_KEY in area.data).toBe(false);
+
+    await saveLastSummaryTemplate(area, 'customer');
+    await saveLastSummaryTemplate(area, 'unknown_template' as unknown as BuiltInSummaryTemplate);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(area.data[LAST_SUMMARY_TEMPLATE_KEY]).toBe('customer');
+
+    // A real rejection from a valid area.set still surfaces to callers.
+    const quotaArea: StorageArea = {
+      get: async () => ({}),
+      set: async () => {
+        throw new Error('quota exceeded');
+      },
+      remove: async () => undefined,
+    };
+    await expect(saveLastConsentMethod(quotaArea, 'in_call_chat')).rejects.toThrow('quota exceeded');
+    await expect(saveLastSummaryTemplate(quotaArea, 'briefing')).rejects.toThrow('quota exceeded');
+  });
+
+  it('guards nullish/malformed inputs in resolveLiveBannerDetail and resolveRedetectTitle and falls back cleanly on unknown platforms (#11188)', () => {
+    const malformedDetected: unknown[] = [
+      null,
+      undefined,
+      'google_meet',
+      123,
+      [],
+      { platform: 'webex', roomCode: 'abc-123', url: 'https://webex.com/meet/abc' },
+      {
+        get platform(): never {
+          throw new Error('platform getter boom');
+        },
+        roomCode: 'abc',
+      },
+      {
+        platform: 'google_meet',
+        get roomCode(): never {
+          throw new Error('roomCode getter boom');
+        },
+        url: 'https://meet.google.com/upq-uhaz-ibm',
+      },
+    ];
+    for (const bad of malformedDetected) {
+      expect(resolveLiveBannerDetail(bad as DetectedMeeting, 'Meet - upq-uhaz-ibm', null)).toBeNull();
+    }
+
+    const malformedParams: unknown[] = [
+      null,
+      undefined,
+      'bad',
+      123,
+      [],
+      {
+        get tab(): never {
+          throw new Error('tab getter boom');
+        },
+      },
+      {
+        tab: {
+          get url(): never {
+            throw new Error('url getter boom');
+          },
+          get title(): never {
+            throw new Error('title getter boom');
+          },
+        },
+        currentTitle: '',
+        titleEditedByUser: false,
+        extractedRoomTitle: null,
+        now: fixedNow,
+        lang: 'vi',
+      },
+    ];
+    for (const bad of malformedParams) {
+      expect(resolveRedetectTitle(bad as RedetectTitleParams)).toEqual({ status: 'not_found' });
+    }
+
+    // Known platforms produce their specific labels; unknown platforms fall back to quickMeetingTitle, never Teams.
+    expect(fallbackMeetingTitle('teams', fixedNow, 'vi')).toBe('Họp Teams 12:01 10/12');
+    expect(fallbackMeetingTitle('teams', fixedNow, 'en')).toBe('Teams Meeting 12:01 10/12');
+    for (const unknownPlatform of ['webex', 'slack', '', null, undefined, 123]) {
+      expect(fallbackMeetingTitle(unknownPlatform as unknown as MeetingPlatform, fixedNow, 'vi')).toBe(
+        quickMeetingTitle(fixedNow, 'vi'),
+      );
+      expect(fallbackMeetingTitle(unknownPlatform as unknown as MeetingPlatform, fixedNow, 'en')).toBe(
+        quickMeetingTitle(fixedNow, 'en'),
+      );
+    }
   });
 });

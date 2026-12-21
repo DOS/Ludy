@@ -180,6 +180,7 @@ services:
       LUDY_CONTEXT_TOKEN_KEY: ${LUDY_CONTEXT_TOKEN_KEY:-}
       LUDY_CONTEXT_TOKEN_KEY_FILE: /data/context-token/key
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      PUBLIC_URL_ALIASES: ${PUBLIC_URL_ALIASES:-}
       # A web app served from another origin (#2261): where people open it, and the origins the API answers CORS for.
       # Both empty (self-host): the app is served from PUBLIC_URL and no CORS header is sent.
       APP_URL: ${APP_URL:-}

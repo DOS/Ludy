@@ -377,6 +377,17 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
   },
 ];
 
+export const VN_ONLY_FINANCE_REPORT_IDS: ReadonlySet<string> = new Set([
+  'vat_return',
+  'portal_invoices',
+  'form_01_tndn',
+  'fct_01_ntnn',
+  'tax_calendar',
+  'balance_sheet_b01',
+  'income_cashflow_b02_b03',
+  'month_end_close',
+]);
+
 export const FREQUENT_FINANCE_REPORT_IDS = [
   'purchase_invoices',
   'sales_invoices',
@@ -431,12 +442,15 @@ export function filterFinanceReports(
   query: string,
   category: FinanceReportCategory | 'all' = 'all',
   pinnedIds: readonly string[] = [],
+  options?: { readonly isGlobalPack?: boolean | undefined },
 ): FinanceReportItem[] {
+  const isGlobal = options?.isGlobalPack === true;
   const normalizedQuery = normalizeVietnameseSearch(query);
   const tokens = normalizedQuery.length > 0 ? normalizedQuery.split(' ') : [];
   const pinnedSet = new Set(pinnedIds);
 
   const matched = FINANCE_REPORTS_CATALOG.filter((item) => {
+    if (isGlobal && VN_ONLY_FINANCE_REPORT_IDS.has(item.id)) return false;
     if (category !== 'all' && item.category !== category) return false;
     if (tokens.length === 0) return true;
     const haystack = NORMALIZED_HAYSTACK.get(item.id) ?? '';
@@ -457,9 +471,13 @@ export function filterFinanceReports(
   return [...pinned, ...rest];
 }
 
-export function getFrequentFinanceReports(): FinanceReportItem[] {
+export function getFrequentFinanceReports(
+  options?: { readonly isGlobalPack?: boolean | undefined },
+): FinanceReportItem[] {
+  const isGlobal = options?.isGlobalPack === true;
   const out: FinanceReportItem[] = [];
   for (const id of FREQUENT_FINANCE_REPORT_IDS) {
+    if (isGlobal && VN_ONLY_FINANCE_REPORT_IDS.has(id)) continue;
     const item = REPORT_BY_ID.get(id);
     if (item) out.push(item);
   }

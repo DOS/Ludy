@@ -134,6 +134,18 @@ const schema = z.object({
       return z.NEVER;
     }
   }),
+  // Additional API origins serving this same kernel deployment (dual-domain deployment, #11196: for example
+  // https://api.ludy.so alongside PUBLIC_URL=https://api.ludy.vn). Comma-separated strict origin-only http(s) URLs;
+  // https is required on public deployments. Used only for host-aware developer metadata such as OpenAPI servers;
+  // PUBLIC_URL remains the single canonical OAuth/MCP issuer and webhook origin.
+  PUBLIC_URL_ALIASES: optional.transform((v, ctx) => {
+    try {
+      return parsePublicUrlAliases(v);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : String(error) });
+      return z.NEVER;
+    }
+  }),
   // Dedicated user-content origin for untrusted sandboxed HTML previews (e.g. email template previews, #541). Unset: PUBLIC_URL.
   USER_CONTENT_URL: optional.pipe(
     z
@@ -2008,6 +2020,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.APP_URL_ALIASES.some((origin) => !origin.startsWith('https://'))) {
       throw new Error('APP_URL_ALIASES lists an http origin on a public deployment; list https origins only');
     }
+    if (config.PUBLIC_URL_ALIASES.some((origin) => !origin.startsWith('https://'))) {
+      throw new Error('PUBLIC_URL_ALIASES lists an http origin on a public deployment; list https origins only');
+    }
     if (config.USER_CONTENT_URL !== undefined && !config.USER_CONTENT_URL.startsWith('https://')) {
       throw new Error('USER_CONTENT_URL serves sandboxed user-content previews on a public deployment; it must be https');
     }
@@ -2271,31 +2286,109 @@ export function isLocalUrl(url: string): boolean {
   }
 }
 
-// APP_URL_ALIASES: comma-separated strict origin-only http(s) URLs (#11158).
-// Wildcards, paths, queries, fragments, userinfo, trailing slashes or non-http(s) schemes fail boot.
-export function parseAppUrlAliases(value: string | undefined): readonly string[] {
+function parseOriginAliases(value: string | undefined, envName: 'APP_URL_ALIASES' | 'PUBLIC_URL_ALIASES'): readonly string[] {
   if (value === undefined) return [];
   const origins: string[] = [];
   for (const raw of value.split(',')) {
     const entry = raw.trim();
     if (entry === '') continue;
-    if (entry.includes('*')) throw new Error('APP_URL_ALIASES lists exact origins; a wildcard is not accepted');
+    if (entry.includes('*')) throw new Error(`${envName} lists exact origins; a wildcard is not accepted`);
     let url: URL;
     try {
       url = new URL(entry);
     } catch {
-      throw new Error(`APP_URL_ALIASES entry "${entry}" is not an origin such as https://app.example.com`);
+      throw new Error(`${envName} entry "${entry}" is not an origin such as https://app.example.com`);
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new Error(`APP_URL_ALIASES entry "${entry}" must use http or https`);
+      throw new Error(`${envName} entry "${entry}" must use http or https`);
     }
     if (url.origin !== entry || url.username !== '' || url.password !== '') {
-      throw new Error(`APP_URL_ALIASES entry "${entry}" must be an origin only (scheme, host, optional port; no path, query, fragment, user information or trailing slash)`);
+      throw new Error(`${envName} entry "${entry}" must be an origin only (scheme, host, optional port; no path, query, fragment, user information or trailing slash)`);
     }
     if (!origins.includes(entry)) origins.push(entry);
   }
-  if (origins.length > CORS_MAX_ORIGINS) throw new Error(`APP_URL_ALIASES lists at most ${CORS_MAX_ORIGINS} origins`);
+  if (origins.length > CORS_MAX_ORIGINS) throw new Error(`${envName} lists at most ${CORS_MAX_ORIGINS} origins`);
   return origins;
+}
+
+// APP_URL_ALIASES: comma-separated strict origin-only http(s) URLs (#11158).
+// Wildcards, paths, queries, fragments, userinfo, trailing slashes or non-http(s) schemes fail boot.
+export function parseAppUrlAliases(value: string | undefined): readonly string[] {
+  return parseOriginAliases(value, 'APP_URL_ALIASES');
+}
+
+// PUBLIC_URL_ALIASES: comma-separated strict origin-only http(s) URLs (#11196).
+// Wildcards, paths, queries, fragments, userinfo, trailing slashes or non-http(s) schemes fail boot.
+export function parsePublicUrlAliases(value: string | undefined): readonly string[] {
+  return parseOriginAliases(value, 'PUBLIC_URL_ALIASES');
+}
+
+// All recognized API origins: canonical PUBLIC_URL first, followed by explicitly configured PUBLIC_URL_ALIASES (#11196).
+// Never synthesizes API origins from APP_URL_ALIASES so OpenAPI servers never advertise an unprovisioned or third-party host.
+export function apiOrigins(
+  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES'>,
+): readonly string[] {
+  const origins: string[] = [];
+  const publicUrl = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL) : null;
+  if (publicUrl !== null) origins.push(publicUrl.origin);
+  for (const alias of config.PUBLIC_URL_ALIASES) {
+    if (!origins.includes(alias)) origins.push(alias);
+  }
+  return origins;
+}
+
+const HOST_HEADER_FORBIDDEN_RE = /[\s/\\@?#,]|\p{Cc}/u;
+
+function matchAllowedApiHost(rawHost: string | null | undefined, allowedOrigins: readonly string[]): string | null {
+  if (!rawHost) return null;
+  const trimmed = rawHost.trim();
+  if (trimmed === '' || trimmed.length > 255 || HOST_HEADER_FORBIDDEN_RE.test(trimmed)) return null;
+  for (const allowedOrigin of allowedOrigins) {
+    const expected = new URL(allowedOrigin);
+    const candidateRaw = `${expected.protocol}//${trimmed}`;
+    if (!URL.canParse(candidateRaw)) continue;
+    const candidate = new URL(candidateRaw);
+    if (
+      candidate.username === '' &&
+      candidate.password === '' &&
+      candidate.pathname === '/' &&
+      candidate.search === '' &&
+      candidate.hash === '' &&
+      candidate.origin === expected.origin
+    ) {
+      return expected.origin;
+    }
+  }
+  return null;
+}
+
+// Resolves the active API origin strictly against apiOrigins(config) (#11196).
+// Never trusts arbitrary Host or X-Forwarded-Host headers; X-Forwarded-Host is consulted only when
+// TRUSTED_PROXY_HOPS > 0 and at least TRUSTED_PROXY_HOPS entries exist (matching clientIp() in http.ts),
+// and any unlisted, incomplete, malformed, or spoofed host falls back to canonical PUBLIC_URL.
+export function resolveAllowedApiOrigin(
+  config: Pick<Config, 'PUBLIC_URL' | 'PUBLIC_URL_ALIASES' | 'TRUSTED_PROXY_HOPS'>,
+  headers: { host?: string | null | undefined; xForwardedHost?: string | null | undefined },
+  precomputedAllowedOrigins?: readonly string[],
+): string {
+  const allowed = precomputedAllowedOrigins ?? apiOrigins(config);
+  const canonical = allowed[0] ?? config.PUBLIC_URL.replace(/\/+$/, '');
+  if (allowed.length <= 1) return canonical;
+
+  if (config.TRUSTED_PROXY_HOPS > 0 && headers.xForwardedHost !== undefined && headers.xForwardedHost !== null) {
+    const trimmedHeader = headers.xForwardedHost.trim();
+    if (trimmedHeader !== '') {
+      const entries = trimmedHeader
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part !== '');
+      if (entries.length < config.TRUSTED_PROXY_HOPS) return canonical;
+      const trustedEntry = entries[entries.length - config.TRUSTED_PROXY_HOPS];
+      return matchAllowedApiHost(trustedEntry, allowed) ?? canonical;
+    }
+  }
+
+  return matchAllowedApiHost(headers.host, allowed) ?? canonical;
 }
 
 // Where people open the web app (#2261): APP_URL in a split deployment, else PUBLIC_URL, which then serves both.

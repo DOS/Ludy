@@ -1478,6 +1478,12 @@ export function EmailPage() {
   const canManage = role === 'owner' || role === 'admin';
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
   const [watchUntil, setWatchUntil] = useState(0);
+  const orgDetail = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: canUseEmail,
+  });
+  const orgLocalizationPack =
+    orgDetail.data && orgDetail.data.slug === slug ? orgDetail.data.localizationPack : undefined;
 
   const setTab = (next: EmailTab) => {
     if (next === tab) return;
@@ -1606,10 +1612,10 @@ export function EmailPage() {
             </TabsList>
           </div>
           <TabsContent value="campaigns" keepMounted>
-            <EmailCampaignsPanel topics={topics} role={memberRole} active={tab === 'campaigns'} orgSlug={slug} />
+            <EmailCampaignsPanel topics={topics} role={memberRole} active={tab === 'campaigns'} orgSlug={slug} localizationPack={orgLocalizationPack} />
           </TabsContent>
           <TabsContent value="sequences" keepMounted>
-            <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} />
+            <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} localizationPack={orgLocalizationPack} />
           </TabsContent>
         </Tabs>
       ) : isAudiencesGroup ? (
@@ -1645,7 +1651,7 @@ export function EmailPage() {
             {t('managersOnly')}
           </p>
         ) : (
-          <EmailTemplatesPanel />
+          <EmailTemplatesPanel localizationPack={orgLocalizationPack} />
         )
       ) : tab === 'messages' ? (
         !canManage ? (

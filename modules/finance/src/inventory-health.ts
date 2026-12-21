@@ -22,6 +22,7 @@ import {
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import {
   buildInventoryHealthWorkbench,
   resolveUnclosedUpperMonth,
@@ -29,7 +30,7 @@ import {
   type InventoryHealthSkuInput,
 } from './domain/inventory-health.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
-import { canonical } from './domain/money.ts';
+import { canonical, minorUnits } from './domain/money.ts';
 import { monthEnd } from './domain/stock-close.ts';
 import {
   monthFiguresWithLayers,
@@ -465,7 +466,11 @@ export async function financeInventoryHealthWorkbench(
   ctx: QueryContext,
   input: FinanceInventoryHealthInput,
 ): Promise<FinanceInventoryHealthOut> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
+  const bookScale = minorUnits(bookCurrency);
   const today = await databaseToday(ctx.trx);
   const periodStr = input.period ?? today.slice(0, 7);
   const fyEndMonth = await fiscalYearEndMonthForPeriod(ctx, periodStr, entity);
@@ -542,6 +547,7 @@ export async function financeInventoryHealthWorkbench(
       pendingProposalId,
       itemsScanned: 0,
       itemsTruncated: false,
+      bookCurrency,
     });
   }
 
@@ -634,7 +640,7 @@ export async function financeInventoryHealthWorkbench(
       for (const uMonth of unclosedMonths) {
         if (!itemMoveMonths.has(uMonth)) continue;
         const uRes = monthFiguresWithLayers(ownMoves, uMonth, {
-          scale: 0,
+          scale: bookScale,
           method: effectiveMethod,
           ...(opening ? { opening } : {}),
           ...(openingLayers ? { openingLayers } : {}),
@@ -718,12 +724,13 @@ export async function financeInventoryHealthWorkbench(
     lastClosedMonth: closedMeta.lastClosedMonth,
     unclosedMonths,
     unpostedProvisionalCogsVnd: canonical(
-      unpostedProvisionalCogsDec.toDecimalPlaces(0, Decimal.ROUND_HALF_UP),
+      unpostedProvisionalCogsDec.toDecimalPlaces(bookScale, Decimal.ROUND_HALF_UP),
     ),
     lockedThrough,
     pendingProposalId,
     itemsScanned: items.length,
     itemsTruncated,
+    bookCurrency,
   });
 }
 

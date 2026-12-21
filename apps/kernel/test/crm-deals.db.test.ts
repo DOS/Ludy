@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, DealPage, PipelineStage } from '@ludy/kernel-contract';
+import { vietnamToday, type Board, type Deal, type DealPage, type NextStepPage, type PipelineStage, type SalesWeekSummary, type TodayItem } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -39,9 +39,9 @@ suite('crm deals on PostgreSQL (#2225)', () => {
 
   const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@crm.test`, name: null });
 
-  async function org() {
+  async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await person('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`);
+    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`, undefined, 'team', locale);
     const member = await person('member');
     const other = await person('other');
     const viewer = await person('viewer');
@@ -404,5 +404,95 @@ suite('crm deals on PostgreSQL (#2225)', () => {
     const o = await org();
     const party = await o.party('Công ty ABC');
     await expect(rt.execute('crm.deal.create', { partyId: party, title: 'x', amount: '1', expectedClose: null }, { actor: { type: 'system', component: 'test' }, orgId: o.orgId })).rejects.toBeDefined();
+  });
+
+  it('uses org base_currency across deals, board, next steps, today, sales week, and CRM MCP for USD Global Mode orgs (#11193)', async () => {
+    const usd = await org({ localizationPack: 'global', countryCode: 'US', baseCurrency: 'USD' });
+    const stages = await usd.stages();
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const party = await usd.party('Acme Global LLC');
+    const todayVn = vietnamToday();
+
+    // Default deal currency inherits the org's base_currency (USD).
+    const usdDeal = await usd.newDeal(usd.member, party, {
+      title: 'US Core Retainer',
+      amount: '1250.50',
+      expectedClose: todayVn,
+      stageId: openStage.id,
+    });
+    expect(usdDeal.currency).toBe('USD');
+
+    // Explicit supported currency (EUR) is stored without mixing into USD board sums.
+    const eurDeal = await usd.newDeal(usd.member, party, {
+      title: 'EU Pilot',
+      amount: '4000.00',
+      currency: 'EUR',
+      expectedClose: todayVn,
+      stageId: openStage.id,
+    });
+    expect(eurDeal.currency).toBe('EUR');
+
+    // Unknown currency is refused by input validation.
+    await expect(
+      usd.newDeal(usd.member, party, { title: 'Bad Currency', amount: '100', currency: 'ZZZ', stageId: openStage.id }),
+    ).rejects.toBeDefined();
+
+    // Board totals sum USD deals only and report the excluded EUR deal.
+    const board = await usd.query<Board>(usd.owner, 'crm.deal.board', {});
+    expect(board.currency).toBe('USD');
+    expect(board.otherCurrencyCount).toBe(1);
+    expect(board.otherCurrencies).toEqual(['EUR']);
+    const openCol = board.columns.find((c) => c.stage.id === openStage.id)!;
+    expect(openCol.count).toBe(2);
+    expect(openCol.total).toBe('1250.50');
+    expect(openCol.otherCurrencyCount).toBe(1);
+
+    // Next steps preserve each deal's actual currency.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.deal_next_step (org_id, deal_id, assignee_user_id, reason, status, since_on)
+         VALUES ($1, $2, $4, 'no_activity', 'open', $5), ($1, $3, $4, 'no_activity', 'open', $5)`,
+        [usd.orgId, usdDeal.id, eurDeal.id, usd.member, todayVn],
+      ),
+    );
+    const steps = await usd.query<NextStepPage>(usd.owner, 'crm.next_step.list', { scope: 'all' });
+    const stepByDeal = new Map(steps.items.map((s) => [s.dealId, s]));
+    expect(stepByDeal.get(usdDeal.id)?.currency).toBe('USD');
+    expect(stepByDeal.get(eurDeal.id)?.currency).toBe('EUR');
+
+    // Today returns both next steps and deals closing today with their stored currencies.
+    const todayItems = await usd.query<TodayItem[]>(usd.member, 'crm.today', {});
+    expect(todayItems.some((item) => item.id === `deal-closes:${usdDeal.id}` && item.currency === 'USD')).toBe(true);
+    expect(todayItems.some((item) => item.id === `deal-closes:${eurDeal.id}` && item.currency === 'EUR')).toBe(true);
+    expect(todayItems.some((item) => item.id === `next-step:${stepByDeal.get(usdDeal.id)?.id}` && item.currency === 'USD')).toBe(true);
+    expect(todayItems.some((item) => item.id === `next-step:${stepByDeal.get(eurDeal.id)?.id}` && item.currency === 'EUR')).toBe(true);
+
+    // Sales week reports the org's baseCurrency.
+    const week = await usd.query<SalesWeekSummary>(usd.owner, 'crm.sales_week.summary', {});
+    expect(week.baseCurrency).toBe('USD');
+
+    // CRM MCP returns each deal's stored currency instead of hardcoded VND.
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+        [usd.orgId, grantId, usd.owner, `client-${grantId}`, `oauth-${grantId}`],
+      ),
+    );
+    const mcpDeals = await rt.query<{ deals: Array<{ id: string; currency: string }> }>(
+      'crm.mcp.deals',
+      {},
+      {
+        actor: {
+          ...asUser(usd.owner),
+          mcp: { grantId, clientId: 'test', clientName: 'Test', kind: 'company', scopes: ['ludy.read'] },
+        },
+        orgId: usd.orgId,
+      },
+    );
+    const mcpById = new Map(mcpDeals.deals.map((d) => [d.id, d.currency]));
+    expect(mcpById.get(usdDeal.id)).toBe('USD');
+    expect(mcpById.get(eurDeal.id)).toBe('EUR');
   });
 });

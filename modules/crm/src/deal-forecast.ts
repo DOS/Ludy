@@ -21,6 +21,7 @@ import type { MemberRole } from '@ludy/db';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { stageWinProbability } from './deals.ts';
+import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DEFAULT_DAYS = 90;
@@ -75,6 +76,9 @@ export function computeDealForecast(params: {
   days: number | null;
   ownerUserId: string | null;
   todayVn: string;
+  currency?: string;
+  otherCurrencyCount?: number;
+  otherCurrencies?: readonly string[];
   stages: readonly PipelineStage[];
   rows: readonly DealForecastAggRow[];
   ownerNames: ReadonlyMap<string, string>;
@@ -273,11 +277,17 @@ export function computeDealForecast(params: {
 
   const avgOpenDealSize = totalOpenCount > 0 ? formatMoney(totalOpenValue.dividedBy(totalOpenCount)) : '0';
 
+  const currency = params.currency ?? DEFAULT_CRM_CURRENCY;
+  const otherCurrencyCount = params.otherCurrencyCount ?? 0;
+  const otherCurrencies = params.otherCurrencies ? [...params.otherCurrencies] : [];
+
   return {
     days: params.days,
     ownerUserId: params.ownerUserId,
     asOfDate: params.todayVn,
-    currency: 'VND',
+    currency,
+    otherCurrencyCount,
+    otherCurrencies,
     pipelineByStage,
     forecastByMonth,
     ownerBreakdown,
@@ -307,9 +317,11 @@ export async function loadDealForecast(
   const todayVn = vietnamToday(now);
   const nowIso = now.toISOString();
   const { lastMonthEnd } = forecastMonthSequence(todayVn);
+  const baseCurrency = await loadOrgBaseCurrency(ctx);
 
   // Single MVCC snapshot reading pipeline stages together with open-pipeline and closed-period deal aggregates,
   // avoiding cross-statement READ COMMITTED skew if a stage is created, retyped, or removed concurrently.
+  // Sums are strictly scoped to the org's base_currency; deals in other currencies are counted separately (#11193).
   const snapshotRes = await sql<{
     stage_id: string;
     stage_name: string;
@@ -318,6 +330,7 @@ export async function loadDealForecast(
     stage_win_probability: number | null;
     owner_user_id: string | null;
     bucket_key: string | null;
+    other_currency: string | null;
     deal_count: number;
     raw_amount: string;
   }>`
@@ -329,6 +342,7 @@ export async function loadDealForecast(
       s.win_probability AS stage_win_probability,
       agg.owner_user_id,
       agg.bucket_key,
+      agg.other_currency,
       coalesce(agg.deal_count, 0)::int AS deal_count,
       coalesce(agg.raw_amount, 0)::text AS raw_amount
     FROM ludy_crm.pipeline_stage s
@@ -337,20 +351,21 @@ export async function loadDealForecast(
         d.stage_id,
         d.owner_user_id,
         CASE
+          WHEN d.currency <> ${baseCurrency} THEN 'other_currency'
           WHEN ps.kind <> 'open' THEN 'closed'
           WHEN d.expected_close IS NULL THEN 'unscheduled'
           WHEN d.expected_close < ${todayVn}::date THEN 'overdue'
           WHEN d.expected_close > ${lastMonthEnd}::date THEN 'later'
           ELSE pg_catalog.to_char(d.expected_close, 'YYYY-MM')
         END AS bucket_key,
+        CASE WHEN d.currency <> ${baseCurrency} THEN d.currency ELSE NULL END AS other_currency,
         pg_catalog.count(*)::int AS deal_count,
-        coalesce(pg_catalog.sum(d.amount), 0) AS raw_amount
+        coalesce(pg_catalog.sum(d.amount) FILTER (WHERE d.currency = ${baseCurrency}), 0) AS raw_amount
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage ps
         ON ps.org_id = d.org_id
        AND ps.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
-        AND d.currency = 'VND'
         AND (${ownerUserId}::uuid IS NULL OR d.owner_user_id = ${ownerUserId}::uuid)
         AND (
           ps.kind = 'open'
@@ -359,7 +374,7 @@ export async function loadDealForecast(
             OR coalesce(d.closed_at, d.updated_at) >= ${nowIso}::timestamptz - pg_catalog.make_interval(days => ${days}::int)
           )
         )
-      GROUP BY d.stage_id, d.owner_user_id, 3
+      GROUP BY d.stage_id, d.owner_user_id, 3, 4
     ) agg ON agg.stage_id = s.id
     WHERE s.org_id = ${ctx.orgId}::uuid
     ORDER BY s.position ASC, s.id ASC
@@ -367,6 +382,8 @@ export async function loadDealForecast(
 
   const stageMap = new Map<string, PipelineStage>();
   const aggRows: DealForecastAggRow[] = [];
+  let otherCurrencyCount = 0;
+  const otherCurrencySet = new Set<string>();
   for (const row of snapshotRes.rows) {
     if (!stageMap.has(row.stage_id)) {
       const kind = row.stage_kind as DealStageKind;
@@ -378,7 +395,10 @@ export async function loadDealForecast(
         winProbability: stageWinProbability(kind, row.stage_name, row.stage_win_probability),
       });
     }
-    if (row.deal_count > 0 && row.bucket_key !== null) {
+    if (row.deal_count > 0 && row.bucket_key === 'other_currency') {
+      otherCurrencyCount += row.deal_count;
+      if (row.other_currency) otherCurrencySet.add(row.other_currency);
+    } else if (row.deal_count > 0 && row.bucket_key !== null) {
       aggRows.push({
         stage_kind: row.stage_kind,
         stage_id: row.stage_id,
@@ -408,6 +428,9 @@ export async function loadDealForecast(
     days,
     ownerUserId,
     todayVn,
+    currency: baseCurrency,
+    otherCurrencyCount,
+    otherCurrencies: [...otherCurrencySet].sort(),
     stages,
     rows: aggRows,
     ownerNames,

@@ -616,6 +616,15 @@ export function DealBoard({
           {t('calc.sortedNotice')}
         </p>
       )}
+      {(board.data?.otherCurrencyCount ?? 0) > 0 && (
+        <p data-testid="deal-board-other-currency-notice" role="status" className="shrink-0 text-xs text-muted-foreground">
+          {t('board.otherCurrencyNotice', {
+            currency: board.data?.currency ?? 'VND',
+            count: board.data?.otherCurrencyCount ?? 0,
+            currencies: (board.data?.otherCurrencies ?? []).join(', '),
+          })}
+        </p>
+      )}
       <div
         ref={scroller}
         className={cn('scroll-fade-x flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2', !dragging && 'snap-x')}
@@ -623,8 +632,9 @@ export function DealBoard({
         onDragOver={(e) => scrollNearEdge(e.clientX)}
       >
         {displayedColumns.map((column) => {
+          const boardCurrency = board.data?.currency ?? 'VND';
           const style = stageColumnStyle(column.stage.kind, column.stage.kind === 'open' ? openStageIndex++ : 0);
-          const calcRaw = columnCalcValue(column, activeCalc);
+          const calcRaw = columnCalcValue(column, activeCalc, boardCurrency);
           const calcTriggerLabel =
             activeCalc === 'total'
               ? t('board.totalLabel')
@@ -642,7 +652,7 @@ export function DealBoard({
               </span>
             ) : (
               <MoneyText className="font-medium text-foreground" data-testid="deal-column-calc-value">
-                {formatMoney(calcRaw, locale)}
+                {formatMoney(calcRaw, locale, boardCurrency)}
               </MoneyText>
             );
           const calcSelector = (
@@ -788,7 +798,7 @@ export function DealBoard({
                     {activeCalc === 'total' && (
                       <div className="flex items-baseline justify-between gap-2 text-muted-foreground tabular-nums" data-testid="deal-column-forecast">
                         <span>{t('board.forecastLabel', { probability: String(column.stage.winProbability) })}</span>
-                        <MoneyText>{formatMoney(columnForecast(column), locale)}</MoneyText>
+                        <MoneyText>{formatMoney(columnForecast(column, boardCurrency), locale, boardCurrency)}</MoneyText>
                       </div>
                     )}
                   </>
