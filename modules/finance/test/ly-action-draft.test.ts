@@ -262,4 +262,34 @@ describe('Wave 68a Tier 1 deterministic Ly action draft parser', () => {
     expect(draft!.summaryEn.length).toBeLessThanOrEqual(240);
     expect(draft!.prefill.memo?.length).toBeLessThanOrEqual(200);
   });
+
+  it('parses USD/JPY amounts for non-VND orgs and never stamps VND scaled units as USD (#11184)', () => {
+    const usdDollar = parseLyActionDraftDeterministic('cash payment $1,250.50 office supplies', TODAY, 'USD');
+    expect(usdDollar?.prefill.amount).toBe('1250.50');
+    expect(usdDollar?.prefill.currency).toBe('USD');
+
+    const usdViGrouped = parseLyActionDraftDeterministic('tạo phiếu chi 1.250,50 USD mua thiết bị', TODAY, 'USD');
+    expect(usdViGrouped?.prefill.amount).toBe('1250.50');
+    expect(usdViGrouped?.prefill.currency).toBe('USD');
+
+    const jpyWhole = parseLyActionDraftDeterministic('cash receipt 5,000 JPY consulting fee', TODAY, 'JPY');
+    expect(jpyWhole?.prefill.amount).toBe('5000');
+    expect(jpyWhole?.prefill.currency).toBe('JPY');
+
+    // 3-decimal currency (KWD): leading zero is unambiguous decimal; "1.250 KWD" is ambiguous and fails closed.
+    const kwdSubUnit = parseLyActionDraftDeterministic('cash payment 0.125 KWD stamp fee', TODAY, 'KWD');
+    expect(kwdSubUnit?.prefill.amount).toBe('0.125');
+    expect(kwdSubUnit?.prefill.currency).toBe('KWD');
+
+    const kwdAmbiguous = parseLyActionDraftDeterministic('cash payment 1.250 KWD supplies', TODAY, 'KWD');
+    expect(kwdAmbiguous?.prefill.amount).toBeUndefined();
+    expect(kwdAmbiguous?.prefill.currency).toBeUndefined();
+
+    // Guard: VND scaled-unit tokens must never be re-labeled as USD on a USD org.
+    const vndInUsdOrg = parseLyActionDraftDeterministic('tạo phiếu chi 5 triệu trả tiền điện', TODAY, 'USD');
+    expect(vndInUsdOrg?.intent).toBe('prefill_cash_voucher');
+    expect(vndInUsdOrg?.prefill.amount).toBeUndefined();
+    expect(vndInUsdOrg?.prefill.currency).toBeUndefined();
+    expect(vndInUsdOrg?.confidence).toBe('medium');
+  });
 });

@@ -23,7 +23,7 @@ import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
@@ -141,6 +141,7 @@ export function OrgLayout() {
   const org = me.data?.orgs.find((o) => o.slug === slug);
   const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
   const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
+  const bookCurrency = normalizeOrgCurrency(orgDetail.data?.slug === slug ? orgDetail.data.baseCurrency : undefined);
   const roleHere = org?.role;
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
@@ -594,7 +595,7 @@ export function OrgLayout() {
         id: `proposal:${item.id}`,
         group: 'proposals' as const,
         label: proposalName(item),
-        detail: `${item.title}, ${f.money(item.total)}`,
+        detail: `${item.title}, ${f.money(item.total, bookCurrency)}`,
         run: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: item.id } }),
       })),
       ...buildQuickActionEntries({
@@ -663,7 +664,7 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, bookCurrency, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
@@ -766,7 +767,7 @@ export function OrgLayout() {
         const detail = [
           d.direction === 'sale' ? tp('saleDocument') : null,
           d.voided ? tp('voidedDocument') : null,
-          tp('documentDetail', { party: d.partyName, date: f.date(d.issueDate), total: f.money(d.total) }),
+          tp('documentDetail', { party: d.partyName, date: f.date(d.issueDate), total: f.money(d.total, bookCurrency) }),
         ]
           .filter(Boolean)
           .join(', ');
@@ -787,7 +788,7 @@ export function OrgLayout() {
         };
       }),
       ...data.entries.map((e) => {
-        const detail = tp('entryDetail', { date: f.date(e.entryDate), amount: f.money(e.amount) });
+        const detail = tp('entryDetail', { date: f.date(e.entryDate), amount: f.money(e.amount, bookCurrency) });
         return {
           id: `entry:${e.id}`,
           group: 'entries' as const,
@@ -807,7 +808,7 @@ export function OrgLayout() {
       ...commsEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,
@@ -858,6 +859,7 @@ export function OrgLayout() {
   );
 
   return (
+    <OrgCurrencyProvider currency={bookCurrency}>
     <TooltipProvider>
     <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
@@ -1034,5 +1036,6 @@ export function OrgLayout() {
       </div>
     </div>
     </TooltipProvider>
+    </OrgCurrencyProvider>
   );
 }

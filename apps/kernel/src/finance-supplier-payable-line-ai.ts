@@ -8,7 +8,15 @@
 // member's calls are too frequent, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen shows the facts alone. An answer is kept for a while by its facts,
 // so reopening the screen does not pay for the same line twice. A failure is named, never quoted: neither the facts nor the model's answer is logged.
 import { Decimal } from '@ludy/l10n-vn';
-import { AiBudgetExhaustedError, supplierPayableLineFactsText, supplierPayableLineHasNews, type InboxReader, type SupplierPayableLineFacts } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  agentCurrencyMinorUnits,
+  normalizeAgentCurrency,
+  supplierPayableLineFactsText,
+  supplierPayableLineHasNews,
+  type InboxReader,
+  type SupplierPayableLineFacts,
+} from '@ludy/agent';
 import type { SupplierPayableFacts, SupplierPayableLine, SupplierPayableList } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -27,18 +35,20 @@ export function supplierPayableLineAi(reader: SupplierPayableLineAi['reader'], b
   return { reader, budget, kept: new Map() };
 }
 
-/** The facts of the list, by code. Null when there is no line to give: nothing waits, the list was cut short (a total or an oldest date would not be the books' own) or an invoice is not in dong.
+/** The facts of the list, by code. Null when there is no line to give: nothing waits, the list was cut short (a total or an oldest date would not be the books' own) or an invoice is not in the book currency.
  * The invoice suggested first is the one with the oldest invoice date among those a person can ask for now (the supplier has one active account); ties go to the lower id, so the answer is stable. */
-export function supplierPayableFacts(list: SupplierPayableList): SupplierPayableFacts | null {
+export function supplierPayableFacts(list: SupplierPayableList, currency: string = 'VND'): SupplierPayableFacts | null {
   const items = list.items;
-  if (items.length === 0 || list.more || items.some((i) => i.currency !== 'VND')) return null;
+  const bookCurrency = normalizeAgentCurrency(currency);
+  if (items.length === 0 || list.more || items.some((i) => i.currency.trim().toUpperCase() !== bookCurrency)) return null;
   const older = (a: (typeof items)[number], b: (typeof items)[number]) => a.invoiceDate < b.invoiceDate || (a.invoiceDate === b.invoiceDate && a.purchaseDocumentId < b.purchaseDocumentId);
   const oldest = items.reduce((best, i) => (older(i, best) ? i : best));
   const askable = items.filter((i) => i.account === 'ready');
   const first = askable.length === 0 ? null : askable.reduce((best, i) => (older(i, best) ? i : best));
+  const minor = agentCurrencyMinorUnits(bookCurrency);
   return {
     invoices: items.length,
-    total: items.reduce((sum, i) => sum.plus(i.amount), new Decimal(0)).toFixed(0),
+    total: items.reduce((sum, i) => sum.plus(i.amount), new Decimal(0)).toFixed(minor),
     oldestDate: oldest.invoiceDate,
     onChangedAccount: items.filter((i) => i.accountChangedOn !== null).length,
     suggestedPurchaseDocumentId: first?.purchaseDocumentId ?? null,
@@ -46,8 +56,20 @@ export function supplierPayableFacts(list: SupplierPayableList): SupplierPayable
 }
 
 // The facts the sentence is written from: the four numbers, nothing else (not the suggested invoice, which is shown by code).
-export function supplierPayableLineFacts(facts: SupplierPayableFacts, language: 'vi' | 'en'): SupplierPayableLineFacts {
-  return { language, invoices: facts.invoices, total: facts.total, oldestDate: facts.oldestDate, onChangedAccount: facts.onChangedAccount };
+export function supplierPayableLineFacts(
+  facts: SupplierPayableFacts,
+  language: 'vi' | 'en',
+  currency: string = 'VND',
+): SupplierPayableLineFacts {
+  const bookCurrency = normalizeAgentCurrency(currency);
+  return {
+    language,
+    invoices: facts.invoices,
+    total: facts.total,
+    oldestDate: facts.oldestDate,
+    onChangedAccount: facts.onChangedAccount,
+    ...(bookCurrency !== 'VND' ? { currency: bookCurrency } : {}),
+  };
 }
 
 export async function explainSupplierPayableLine(
@@ -57,11 +79,13 @@ export async function explainSupplierPayableLine(
   list: SupplierPayableList,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  currency: string = 'VND',
 ): Promise<SupplierPayableLine> {
-  const facts = supplierPayableFacts(list);
+  const bookCurrency = normalizeAgentCurrency(currency);
+  const facts = supplierPayableFacts(list, bookCurrency);
   const answer = (state: SupplierPayableLine['ai'], text: string | null = null): SupplierPayableLine => ({ facts, ai: state, text });
   if (facts === null) return answer('none');
-  const told = supplierPayableLineFacts(facts, language);
+  const told = supplierPayableLineFacts(facts, language, bookCurrency);
   if (!supplierPayableLineHasNews(told)) return answer('none');
   if (!ai.reader) return answer('off');
   const key = `${orgId}\n${language}\n${supplierPayableLineFactsText(told)}`;
