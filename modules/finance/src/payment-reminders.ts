@@ -116,8 +116,8 @@ export interface CustomerBounds {
   entriesTo?: string;
   // At most this many customers are read, the largest balances first, and at most `documents` of their invoices, newest first (the cash forecast bounds its reads). `seen.documents` is
   // set to how many invoice rows the read found (the limit is one more than `documents`, so a caller can tell the bound was hit); only `documents` of them are laid under the balances.
-  customers: number;
-  documents: number;
+  customers?: number;
+  documents?: number;
   seen?: { documents: number };
 }
 
@@ -143,7 +143,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
       .innerJoin('ludy_finance.journal_entry as je', (join) => join.onRef('je.org_id', '=', 'l.org_id').onRef('je.id', '=', 'l.entry_id'))
       .where('je.entry_date', '<=', bounds.entriesTo);
   }
-  if (bounds !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
+  if (bounds?.customers !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
   if (typeof only === 'string') {
     balances = balances.where(
       sql<boolean>`coalesce(x.duplicate_of, x.id) = coalesce((SELECT p.duplicate_of FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${only}::uuid), ${only}::uuid)`,
@@ -177,16 +177,16 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
           sql<boolean>`exists (select 1 from ludy_finance.journal_entry e where e.org_id = d.org_id and e.source_type = 'finance.purchase_document' and e.source_id = d.id and e.entry_date <= ${bounds?.entriesTo ?? ''})`,
         ),
     )
-    .$if(bounds !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
+    .$if(bounds?.documents !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
     .execute();
   if (bounds?.seen) bounds.seen.documents = invoiceRows.length;
-  const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
+  const shownInvoiceRows = bounds?.documents !== undefined ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
   // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
   // and the balance settles them first.
-  const room = bounds ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
+  const room = bounds?.documents !== undefined ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
   const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
   const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
-  if (hit && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
+  if (hit && bounds?.seen && bounds.documents !== undefined) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();
   if (openingRows.length > 0) {
     const currency = await bookCurrency(ctx);

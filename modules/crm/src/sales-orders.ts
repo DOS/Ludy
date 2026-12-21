@@ -1105,13 +1105,21 @@ export const salesOrderCommissionFacts = defineQuery({
       const uniqueExclude = [...new Set(input.excludeOrderIds)];
       q = q.where('o.id', 'not in', uniqueExclude);
     }
+    if (input.cursor) {
+      const { orderDate: cursorDate, orderId: cursorId } = input.cursor;
+      q = q.where((eb) =>
+        eb.or([
+          eb('o.order_date', '>', cursorDate),
+          eb.and([eb('o.order_date', '=', cursorDate), eb('o.id', '>', cursorId)]),
+        ]),
+      );
+    }
     if (!input.includeCancelled) {
       q = q.where('o.status', '=', 'confirmed');
     }
 
     const rows = await q
       .orderBy('o.order_date', 'asc')
-      .orderBy('o.created_at', 'asc')
       .orderBy('o.id', 'asc')
       .limit(limit + 1)
       .execute();

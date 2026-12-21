@@ -63,7 +63,10 @@ export const SALES_ORDER_SETTLEMENT_ORDERS_MAX = 100;
 export const SALES_ORDER_INVOICED = ['none', 'draft', 'issued', 'partly'] as const;
 export const SALES_ORDER_SETTLEMENT_STATES = ['not_invoiced', 'unpaid', 'partly_paid', 'paid', 'overdue'] as const;
 const zSettlementMoney = z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/);
-export const zSalesOrderSettlementInput = z.strictObject({ orderIds: z.array(zId).min(1).max(SALES_ORDER_SETTLEMENT_ORDERS_MAX) });
+export const zSalesOrderSettlementInput = z.strictObject({
+  orderIds: z.array(zId).min(1).max(SALES_ORDER_SETTLEMENT_ORDERS_MAX),
+  asOfDate: zLocalDate.optional(),
+});
 export type SalesOrderSettlementInput = z.infer<typeof zSalesOrderSettlementInput>;
 export const zSalesOrderSettlementItem = z.strictObject({
   orderId: zId,

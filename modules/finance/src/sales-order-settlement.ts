@@ -103,6 +103,17 @@ export const salesOrderSettlementQuery = defineQuery({
     // The buyers' sale documents in the books whose lines carry one of the orders; a party and the parties marked as its duplicates are one customer.
     const documents: OrderDocument[] = [];
     if (orderIds.length > 0) {
+      const asOfFilter =
+        input.asOfDate !== undefined
+          ? sql`AND d.invoice_date <= ${input.asOfDate}::date
+                AND EXISTS (
+                  SELECT 1 FROM ludy_finance.journal_entry e
+                   WHERE e.org_id = d.org_id
+                     AND e.source_type = 'finance.purchase_document'
+                     AND e.source_id = d.id
+                     AND e.entry_date <= ${input.asOfDate}::date
+                )`
+          : sql``;
       const { rows } = await sql<{ order_id: string; document_id: string; legal_entity_id: string; party_id: string; total: string }>`
         SELECT DISTINCT pl.source_id AS order_id, d.id AS document_id, d.legal_entity_id, coalesce(x.duplicate_of, x.id) AS party_id, d.total
         FROM ludy_finance.purchase_document d
@@ -113,6 +124,7 @@ export const salesOrderSettlementQuery = defineQuery({
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
+          ${asOfFilter}
       `.execute(ctx.trx);
       for (const r of rows) {
         documents.push({ orderId: r.order_id.toLowerCase(), documentId: r.document_id.toLowerCase(), legalEntityId: r.legal_entity_id, partyId: r.party_id, total: r.total });
@@ -123,10 +135,11 @@ export const salesOrderSettlementQuery = defineQuery({
     const openByDocument = new Map<string, OpenOnDocument>();
     const undatedByCustomer = new Map<string, InstanceType<typeof Decimal>>();
     if (documents.length > 0) {
-      const today = await databaseToday(ctx.trx);
+      const asOf = input.asOfDate ?? (await databaseToday(ctx.trx));
+      const bounds = input.asOfDate !== undefined ? { entriesTo: input.asOfDate } : undefined;
       const parties = [...new Set(documents.map((d) => d.partyId))];
       for (const entity of [...new Set(documents.map((d) => d.legalEntityId))].sort()) {
-        for (const customer of await loadCustomers(ctx, entity, today, parties)) {
+        for (const customer of await loadCustomers(ctx, entity, asOf, parties, bounds)) {
           for (const inv of customer.receivable.open) {
             openByDocument.set(inv.id.toLowerCase(), { amountDue: inv.amountDue, dueDate: inv.dueDate, daysOverdue: inv.daysOverdue });
           }
