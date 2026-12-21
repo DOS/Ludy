@@ -22,6 +22,8 @@ export const PROJECT_WORK_ORDER_SUBMITS_PER_MINUTE = 15;
 export const PROJECT_WORK_ORDER_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const PROJECT_WORK_ORDER_UPLOADS_PER_MINUTE = 20;
 export const PROJECT_WORK_ORDER_TOKEN_UPLOADS_PER_MINUTE = 15;
+export const PROJECT_WORK_ORDER_ATTACHMENT_DELETES_PER_MINUTE = 30;
+export const PROJECT_WORK_ORDER_TOKEN_ATTACHMENT_DELETES_PER_MINUTE = 20;
 
 export const PROJECT_WORK_ORDER_VENDOR_NAME_MAX = 120;
 export const PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX = 200;
@@ -568,6 +570,14 @@ export const zProjectWorkOrderPublicAttachmentResult = z.object({
 });
 export type ProjectWorkOrderPublicAttachmentResult = z.infer<
   typeof zProjectWorkOrderPublicAttachmentResult
+>;
+
+export const zProjectWorkOrderPublicDeleteAttachmentResult = z.object({
+  ok: z.literal(true),
+  id: zId,
+});
+export type ProjectWorkOrderPublicDeleteAttachmentResult = z.infer<
+  typeof zProjectWorkOrderPublicDeleteAttachmentResult
 >;
 
 // Wave 36A Slice 3 (#11108): Metered @Vy Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor.
