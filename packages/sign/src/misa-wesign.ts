@@ -128,6 +128,9 @@ interface MisaWeSignCredentials {
   userId?: string;
   taxCode?: string;
   baseUrl?: string;
+  sessionToken?: string;
+  sessionUserId?: string;
+  sessionTokenExpiresAtMs?: number;
 }
 
 interface MisaCertificateRecord {
@@ -152,6 +155,11 @@ function parseMisaCredentials(secret: string): MisaWeSignCredentials {
   const userId = optionalCredentialField(obj, 'userId');
   const taxCode = optionalCredentialField(obj, 'taxCode');
   const baseUrl = optionalCredentialField(obj, 'baseUrl');
+  const sessionToken = optionalCredentialField(obj, 'sessionToken');
+  const sessionUserId = optionalCredentialField(obj, 'sessionUserId');
+  const rawExpires = obj.sessionTokenExpiresAtMs;
+  const sessionTokenExpiresAtMs =
+    typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : undefined;
   return {
     clientId,
     clientKey,
@@ -160,6 +168,9 @@ function parseMisaCredentials(secret: string): MisaWeSignCredentials {
     ...(userId !== undefined ? { userId } : {}),
     ...(taxCode !== undefined ? { taxCode } : {}),
     ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(sessionToken !== undefined ? { sessionToken } : {}),
+    ...(sessionUserId !== undefined ? { sessionUserId } : {}),
+    ...(sessionTokenExpiresAtMs !== undefined ? { sessionTokenExpiresAtMs } : {}),
   };
 }
 
@@ -449,6 +460,20 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
     const currentMs = now().getTime();
     if (!forceFresh && cached && cached.expiresAtMs > currentMs) {
       return { token: cached.token, userId: cached.userId };
+    }
+    if (
+      !forceFresh &&
+      creds.sessionToken &&
+      creds.sessionTokenExpiresAtMs !== undefined &&
+      creds.sessionTokenExpiresAtMs > currentMs
+    ) {
+      const uid = creds.sessionUserId ?? creds.userId ?? creds.username;
+      tokens.set(secretKey, {
+        token: creds.sessionToken,
+        userId: uid,
+        expiresAtMs: creds.sessionTokenExpiresAtMs,
+      });
+      return { token: creds.sessionToken, userId: uid };
     }
     tokens.delete(secretKey);
     const result = await login(creds);
@@ -919,4 +944,158 @@ export function createMisaWeSignAdapter(options: CaAdapterOptions = {}): CaSigni
       };
     },
   };
+}
+
+export interface MisaTwoFactorVerifyResult {
+  readonly state: CaConnectionState;
+  readonly updatedSecret?: string;
+}
+
+export async function verifyMisaTwoFactorOtpSession(
+  secret: string,
+  otp: string,
+  options: CaAdapterOptions & { challengeId?: string } = {},
+): Promise<MisaTwoFactorVerifyResult> {
+  const fetchImpl = options.fetch ?? defaultPinnedCaFetch;
+  const now = options.now ?? (() => new Date());
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CA_TIMEOUT_MS;
+  const allowedHosts = assertSafeHostAllowlist(options.allowedHosts ?? MISA_WESIGN_HOSTS);
+  const defaultEndpoint = resolveMisaEndpoint(options.baseUrl ?? MISA_WESIGN_BASE_URL, allowedHosts);
+
+  let creds: MisaWeSignCredentials;
+  let rawObj: Record<string, unknown>;
+  try {
+    rawObj = parseCredentialObject(secret);
+    creds = parseMisaCredentials(secret);
+    if (creds.baseUrl) resolveMisaEndpoint(creds.baseUrl, allowedHosts);
+  } catch (error) {
+    if (error instanceof CaProviderError && error.kind === 'usb_token_unsupported') {
+      return { state: 'usb_token_unsupported' };
+    }
+    if (error instanceof CaProviderError && error.kind === 'unsafe_url') throw error;
+    return { state: 'wrong_credentials' };
+  }
+
+  const cleanOtp = otp.trim();
+  if (!/^[A-Za-z0-9]{4,16}$/.test(cleanOtp)) {
+    return { state: 'wrong_credentials' };
+  }
+
+  const endpoint = creds.baseUrl ? resolveMisaEndpoint(creds.baseUrl, allowedHosts) : defaultEndpoint;
+  const cleanChallengeId = options.challengeId?.trim() || undefined;
+  try {
+    const res = await postCaJson({
+      fetchImpl,
+      url: `${endpoint.baseUrl}${endpoint.paths.twoFactorAuth}`,
+      allowedHosts,
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        ...buildMisaClientAuthHeaders(creds, endpoint.isGateway),
+      },
+      body: endpoint.isGateway
+        ? {
+            userName: creds.username,
+            otp: cleanOtp,
+            ...(creds.taxCode ? { taxCode: creds.taxCode } : {}),
+            ...(cleanChallengeId ? { id: cleanChallengeId } : {}),
+          }
+        : {
+            userName: creds.username,
+            username: creds.username,
+            otp: cleanOtp,
+            code: cleanOtp,
+            ...(creds.taxCode ? { taxCode: creds.taxCode } : {}),
+            ...(cleanChallengeId ? { id: cleanChallengeId } : {}),
+          },
+      write: false,
+      timeoutMs,
+    });
+    if (res.status === 429 || res.status >= 500) return { state: 'unreachable' };
+    if (res.status === 401 || res.status === 403) return { state: 'wrong_credentials' };
+    if (!isRecord(res.json)) return { state: 'unreachable' };
+    const code = readMisaErrorCode(res.json);
+    if (code === '122') return { state: 'signing_needs_person' };
+    if (code === 'UnAuthorize' || code === 'InvalidCredentials') return { state: 'wrong_credentials' };
+    if (code === 'InActiveAppID') return { state: 'api_not_enabled' };
+    if (code === 'IpNotAllowed') return { state: 'ip_not_allowed' };
+    if (extractMisaEnvelopeSuccess(res.json) === false) return { state: 'wrong_credentials' };
+    if (res.status >= 400) return { state: 'unreachable' };
+
+    const data = pickCaseInsensitive(res.json, 'Data');
+    const hasRemoteTokenField =
+      (isRecord(data) && pickCaseInsensitive(data, 'remoteSigningAccessToken') !== undefined) ||
+      pickCaseInsensitive(res.json, 'remoteSigningAccessToken') !== undefined;
+    const remoteToken =
+      readText(pickCaseInsensitive(data, 'remoteSigningAccessToken')) ??
+      readText(pickCaseInsensitive(res.json, 'remoteSigningAccessToken'));
+    const token =
+      remoteToken ??
+      (hasRemoteTokenField
+        ? null
+        : (readText(data) ??
+          readText(pickCaseInsensitive(data, 'AccessToken')) ??
+          readText(pickCaseInsensitive(data, 'Token')) ??
+          readText(pickCaseInsensitive(res.json, 'AccessToken'))));
+    if (!token) return { state: 'wrong_credentials' };
+
+    const expiresInSec = Number(pickCaseInsensitive(data, 'ExpiresIn'));
+    const ttlMs =
+      Number.isFinite(expiresInSec) && expiresInSec > 60 ? (expiresInSec - 30) * 1000 : DEFAULT_TOKEN_TTL_MS;
+    const userObj = pickCaseInsensitive(data, 'user');
+    const userInfo = pickCaseInsensitive(data, 'userInfo');
+    const userId =
+      readText(pickCaseInsensitive(userObj, 'id')) ??
+      readText(pickCaseInsensitive(userObj, 'userId')) ??
+      readText(pickCaseInsensitive(data, 'userId')) ??
+      readText(pickCaseInsensitive(userInfo, 'userId')) ??
+      readText(pickCaseInsensitive(userInfo, 'id')) ??
+      creds.userId ??
+      creds.username;
+
+    const certsRes = await postCaJson({
+      fetchImpl,
+      method: 'GET',
+      url: `${endpoint.baseUrl}${endpoint.paths.certificatesByUserId}`,
+      allowedHosts,
+      headers: {
+        accept: 'application/json',
+        ...buildMisaClientAuthHeaders(creds, endpoint.isGateway),
+        AuthorizationRM: `Bearer ${token}`,
+      },
+      body: undefined,
+      write: false,
+      timeoutMs,
+    });
+    if (certsRes.status === 429 || certsRes.status >= 500) return { state: 'unreachable' };
+    if (certsRes.status === 401 || certsRes.status === 403) return { state: 'wrong_credentials' };
+    if (
+      certsRes.status >= 400 ||
+      !(Array.isArray(certsRes.json) || isRecord(certsRes.json)) ||
+      (isRecord(certsRes.json) && extractMisaEnvelopeSuccess(certsRes.json) === false)
+    ) {
+      return { state: 'unreachable' };
+    }
+    const records = extractMisaCertificates(certsRes.json);
+    if (records.length === 0) return { state: 'signing_needs_person' };
+    const activeRemote = records.filter((r) => !r.isUsbOnly && r.isActive);
+    if (activeRemote.length === 0) {
+      return { state: records.some((r) => r.isUsbOnly) ? 'usb_token_unsupported' : 'signing_needs_person' };
+    }
+
+    const updatedSecret = JSON.stringify({
+      ...rawObj,
+      sessionToken: token,
+      sessionUserId: userId,
+      sessionTokenExpiresAtMs: now().getTime() + ttlMs,
+    });
+    return { state: 'works', updatedSecret };
+  } catch (error) {
+    if (error instanceof CaProviderError) {
+      if (error.kind === 'unsafe_url') throw error;
+      if (error.kind === 'credentials') return { state: 'wrong_credentials' };
+      if (error.kind === 'usb_token_unsupported') return { state: 'usb_token_unsupported' };
+    }
+    return { state: 'unreachable' };
+  }
 }

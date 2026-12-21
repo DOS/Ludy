@@ -38,7 +38,7 @@ import {
   type SealedCaConnectionSecret,
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
-import { SANDBOX_CA_SECRET, createMisaWeSignAdapter, createSandboxCaAdapter } from '@ludy/sign';
+import { SANDBOX_CA_SECRET, createSandboxCaAdapter, verifyMisaTwoFactorOtpSession } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
@@ -16498,11 +16498,34 @@ export function createRpcHandler(
                 externalAccountId: conn.id,
               },
             );
-            const misaAdapter = createMisaWeSignAdapter();
-            const state = await misaAdapter.verifyTwoFactorOtp!(rawSecret, input.otp, input.challengeId);
+            const verified = await verifyMisaTwoFactorOtpSession(
+              rawSecret,
+              input.otp,
+              input.challengeId ? { challengeId: input.challengeId } : {},
+            );
+            if (verified.state === 'works' && verified.updatedSecret) {
+              const resealed = broker.seal(verified.updatedSecret, {
+                orgId,
+                provider: 'sign_ca:misa_wesign',
+                externalAccountId: conn.id,
+              });
+              await runtime.execute<SignCaConnectionRecord>(
+                'sign.ca.connection.save',
+                {
+                  id: conn.id,
+                  provider: 'misa_wesign',
+                  label: conn.label,
+                  certRef: conn.certRef,
+                  status: conn.status,
+                  keyId: resealed.keyId,
+                  secretEnvelope: resealed.envelope.toString('base64'),
+                },
+                { actor, orgId },
+              );
+            }
             return runtime.execute<SignCaConnectionRecord>(
               'sign.ca.connection.record_test',
-              { connectionId: conn.id, state },
+              { connectionId: conn.id, state: verified.state },
               { actor, orgId },
             );
           }),
@@ -16932,7 +16955,7 @@ export function createRpcHandler(
               credentialHint?: string;
             } = {};
 
-            if (rest.mode === 'pkcs12' && (pkcs12Base64 || privateKeyPem)) {
+            if (rest.mode === 'pkcs12' && (pkcs12Base64 || privateKeyPem || certPem)) {
               const broker = channels?.broker;
               if (!broker || broker.id === 'none') {
                 throw new DomainError(
@@ -16941,11 +16964,37 @@ export function createRpcHandler(
                   'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
                 );
               }
+              let effectivePrivateKeyPem = privateKeyPem;
+              let effectivePkcs12Base64 = pkcs12Base64;
+              let effectivePassphrase = pkcs12Passphrase;
+              if (!effectivePrivateKeyPem && certPem && !rest.clearCredential) {
+                const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
+                  'sign.seal_config.system_get',
+                  {},
+                  { actor: { type: 'system', component: 'sign.seal_config.merge_pkcs12' }, orgId },
+                );
+                if (
+                  existingSys &&
+                  existingSys.mode === 'pkcs12' &&
+                  existingSys.credentialKeyId &&
+                  existingSys.credentialEnvelopeBase64
+                ) {
+                  const existingPayload = openOrgSealCredential(
+                    broker,
+                    orgId,
+                    existingSys.credentialKeyId,
+                    existingSys.credentialEnvelopeBase64,
+                  );
+                  effectivePrivateKeyPem = existingPayload.privateKeyPem;
+                  effectivePkcs12Base64 = effectivePkcs12Base64 ?? existingPayload.pkcs12Base64;
+                  effectivePassphrase = effectivePassphrase ?? existingPayload.pkcs12Passphrase;
+                }
+              }
               const validated = validatePkcs12Bundle({
-                pkcs12Base64,
-                pkcs12Passphrase,
+                pkcs12Base64: effectivePkcs12Base64,
+                pkcs12Passphrase: effectivePassphrase,
                 certPem,
-                privateKeyPem,
+                privateKeyPem: effectivePrivateKeyPem,
               });
               const sealed = sealOrgSealCredential(
                 broker,
@@ -16969,6 +17018,24 @@ export function createRpcHandler(
                 };
               }
             } else if (rest.mode === 'csc') {
+              const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
+                'sign.seal_config.system_get',
+                {},
+                { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
+              );
+              if (
+                existingSys?.cscBaseUrl &&
+                safeCscUrl &&
+                existingSys.cscBaseUrl !== safeCscUrl &&
+                !cscApiSecret &&
+                !rest.clearCredential
+              ) {
+                throw new DomainError(
+                  'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE',
+                  422,
+                  'Khi thay đổi URL CSC Cloud HSM, bắt buộc nhập lại mã bí mật API mới để bảo vệ khóa hiện tại',
+                );
+              }
               if (certPem) {
                 const certMeta = parseAndValidateSealCertPem(certPem);
                 certPatch = {
@@ -16988,11 +17055,6 @@ export function createRpcHandler(
                     'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
                   );
                 }
-                const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
-                  'sign.seal_config.system_get',
-                  {},
-                  { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
-                );
                 const existingCscPayload =
                   existingSys &&
                   existingSys.mode === 'csc' &&

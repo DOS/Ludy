@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MISA_DEVELOPER_GATEWAY_BASE_URL,
   createMisaWeSignAdapter,
+  verifyMisaTwoFactorOtpSession,
 } from '../src/index.ts';
 
 const DIGEST = createHash('sha256').update('misa-2fa-test-doc').digest('hex');
@@ -164,5 +165,60 @@ describe('MISA eSign 2FA OTP (122) flow', () => {
     };
     const leakyAdapter = createMisaWeSignAdapter({ fetch: leakyFetch });
     expect(await leakyAdapter.verifyTwoFactorOtp!(GATEWAY_SECRET, '998877')).toBe('unreachable');
+  });
+
+  it('persists verified 2FA sessionToken via verifyMisaTwoFactorOtpSession so a fresh worker adapter signs without re-login', async () => {
+    const seenUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url.endsWith('/esign/v1/auth/two-factor-auth')) {
+        return new Response(
+          JSON.stringify({
+            status: { code: 200, error: false },
+            data: { remoteSigningAccessToken: 'persisted-rm-token', expiresIn: 3600, user: { id: 'u-99' } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/esign/v1/certificates/by-userId')) {
+        return new Response(
+          JSON.stringify({
+            status: { code: 200, error: false },
+            data: [{ keyAlias: 'misa-cert-99', keyStatus: 'ACTIVE', certStatus: 'ACTIVE' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/esign/v1/signing/hash')) {
+        return new Response(
+          JSON.stringify({
+            status: { code: 200, error: false },
+            data: { transactionId: 'misa-tx-cross-proc', status: 0 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const verified = await verifyMisaTwoFactorOtpSession(GATEWAY_SECRET, '654321', { fetch: fetchImpl });
+    expect(verified.state).toBe('works');
+    expect(verified.updatedSecret).toBeDefined();
+
+    // Brand-new adapter instance (simulating separate worker process) signs directly using persisted token.
+    const workerAdapter = createMisaWeSignAdapter({ fetch: fetchImpl });
+    const session = await workerAdapter.initiateSign(verified.updatedSecret!, {
+      idempotencyKey: 'misa-2fa-cross-proc-1',
+      digestSha256: DIGEST,
+      certRef: 'misa-cert-99',
+    });
+    expect(session.status).toBe('pending');
+    expect(session.externalTxId).toBe('misa-tx-cross-proc');
+    expect(seenUrls).toEqual([
+      'https://developer.misa.vn/apis/esign/v1/auth/two-factor-auth',
+      'https://developer.misa.vn/apis/esign/v1/certificates/by-userId',
+      'https://developer.misa.vn/apis/esign/v1/signing/hash',
+    ]);
   });
 });

@@ -568,10 +568,10 @@ const signSealConfigDisable = defineCommand({
       await ctx.trx
         .updateTable('ludy_sign.org_seal_config')
         .set({
-          mode: 'self_signed',
           enabled: false,
           ...(input.clearCredential
             ? {
+                mode: 'self_signed',
                 csc_base_url: null,
                 csc_credential_id: null,
                 credential_key_id: null,

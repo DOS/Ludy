@@ -29,6 +29,7 @@ export {
   isCmsSignedDataDer,
   prepareCadesSignedAttrs,
   preparePadesSignedAttrs,
+  resolveCmsOrWrapRawSignature,
 } from './cms-der.ts';
 export {
   assertSafeCaBaseUrl,

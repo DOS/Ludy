@@ -720,7 +720,14 @@ export async function runSignPdfSealJob(
       });
       const prepRes = await deps.extract.extract('pdf_embed_cms', prepPayload);
       if (!prepRes.ok) {
-        throw new Error(`pdf_embed_cms placeholder failed (${prepRes.code}): ${prepRes.message}`);
+        if (INPUT_ERROR_CODES.includes(prepRes.code)) {
+          throw new DomainError(
+            `PDF_EMBED_${prepRes.code.toUpperCase()}`,
+            422,
+            `pdf_embed_cms placeholder rejected PDF (${prepRes.code}): ${prepRes.message}`,
+          );
+        }
+        throw new Error(`pdf_embed_cms placeholder transient failure (${prepRes.code}): ${prepRes.message}`);
       }
       const prepBytes = Uint8Array.from(Buffer.from(prepRes.pdfBase64, 'base64'));
       const digestSha256 = byteRangeSha256Hex(prepBytes, prepRes.byteRange);
@@ -750,7 +757,14 @@ export async function runSignPdfSealJob(
       });
       const finalRes = await deps.extract.extract('pdf_embed_cms', finalPayload);
       if (!finalRes.ok) {
-        throw new Error(`pdf_embed_cms final embed failed (${finalRes.code}): ${finalRes.message}`);
+        if (INPUT_ERROR_CODES.includes(finalRes.code)) {
+          throw new DomainError(
+            `PDF_EMBED_${finalRes.code.toUpperCase()}`,
+            422,
+            `pdf_embed_cms final embed rejected PDF (${finalRes.code}): ${finalRes.message}`,
+          );
+        }
+        throw new Error(`pdf_embed_cms final embed transient failure (${finalRes.code}): ${finalRes.message}`);
       }
       const byoSealedBytes = Uint8Array.from(Buffer.from(finalRes.pdfBase64, 'base64'));
       const verifiedDigest = byteRangeSha256Hex(byoSealedBytes, finalRes.byteRange);
@@ -758,17 +772,21 @@ export async function runSignPdfSealJob(
         throw new Error('BYO seal ByteRange digest mismatch after CMS embedding');
       }
       if (byoSealedBytes.byteLength > EXTRACT_LIMITS.maxFileBytes) {
-        throw new Error('BYO sealed PDF exceeds maximum allowed file size');
+        throw new DomainError('SIGN_SEAL_PDF_TOO_LARGE', 422, 'BYO sealed PDF exceeds maximum allowed file size');
       }
       sealedBytes = byoSealedBytes;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'BYO PDF sealing failed';
-      await deps.runtime.execute(
-        'sign.envelope.seal_complete',
-        { envelopeId: job.envelopeId, outcome: 'failed', error: msg.slice(0, 500) },
-        options,
-      );
-      return { status: 'failed' };
+      // Only permanent 4xx configuration/certificate/input errors fail the envelope;
+      // transient CSC 5xx, network/egress timeouts, or extract busy errors rethrow for pg-boss retry.
+      if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
+        await deps.runtime.execute(
+          'sign.envelope.seal_complete',
+          { envelopeId: job.envelopeId, outcome: 'failed', error: error.message.slice(0, 500) },
+          options,
+        );
+        return { status: 'failed' };
+      }
+      throw error;
     }
   }
 
