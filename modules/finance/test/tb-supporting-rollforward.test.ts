@@ -601,6 +601,17 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
       }),
     ).toBe('settled_zero');
 
+    // Equal aggregate gross (100M -> 100M) with counterparty turnover (partyBalanceChanged = true) => new_balance
+    expect(
+      classifyTwoSidedBalanceChange({
+        priorGrossDebit: '100000000',
+        priorGrossCredit: '0',
+        currentGrossDebit: '100000000',
+        currentGrossCredit: '0',
+        partyBalanceChanged: true,
+      }),
+    ).toBe('new_balance');
+
     const out = evaluateTbSupportingRollForward({
       month: '2026-07',
       legalEntityId: ENTITY_ID,

@@ -592,6 +592,21 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
       expect(isSafeTaxDossierZipPath(entry.path)).toBe(true);
     }
 
+    // Extreme dirLen near MAX_PATH_CHARS still preserves unique -N suffixes cleanly
+    const deepMaxLenPath = `${'d'.repeat(60)}/${'e'.repeat(60)}/${'g'.repeat(53)}/a.xml`;
+    expect(Array.from(deepMaxLenPath).length).toBe(180);
+    const deepCollidingZip = buildDeterministicZip([
+      { path: deepMaxLenPath, data: Buffer.from('1', 'utf8') },
+      { path: deepMaxLenPath, data: Buffer.from('2', 'utf8') },
+      { path: deepMaxLenPath, data: Buffer.from('3', 'utf8') },
+    ]);
+    const parsedDeep = parseDeterministicZip(deepCollidingZip.bytes);
+    expect(parsedDeep).toHaveLength(3);
+    for (const entry of parsedDeep) {
+      expect(Array.from(entry.path).length).toBeLessThanOrEqual(180);
+      expect(isSafeTaxDossierZipPath(entry.path)).toBe(true);
+    }
+
     // CSV formula neutralization after leading control chars and invisible Unicode chars
     expect(neutralizeCsvCell('\x00=1+1')).toBe("'\x00=1+1");
     expect(neutralizeCsvCell('\u200B=HYPERLINK("https://evil.example")')).toBe(

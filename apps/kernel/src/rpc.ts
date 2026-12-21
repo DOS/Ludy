@@ -9122,16 +9122,26 @@ export function createRpcHandler(
             }
 
             if (prefiltered.length > 0) {
-              // Single batched RLS-scoped metadata verification query instead of sequential per-file transactions.
+              // Single batched RLS-scoped metadata verification query (chunked at max entry limit for safety)
+              // instead of up to 2,000 sequential per-file transactions.
               const uniqueFileIds = [...new Set(prefiltered.map((c) => c.fileId))];
-              const verifiedMetaRows = await runtime.query<TaxAuditDossierVerifiedFileMeta[]>(
-                'finance.tax_audit_dossier.verify_original_files',
-                { legalEntityId: origMeta.legalEntityId, fileIds: uniqueFileIds },
-                { actor, orgId },
-              );
-              const verifiedMetaById = new Map(
-                verifiedMetaRows.map((row) => [row.id.toLowerCase(), row]),
-              );
+              const verifiedMetaById = new Map<string, TaxAuditDossierVerifiedFileMeta>();
+              const VERIFY_BATCH_SIZE = 1_000;
+              for (let start = 0; start < uniqueFileIds.length; start += VERIFY_BATCH_SIZE) {
+                const chunk = uniqueFileIds.slice(start, start + VERIFY_BATCH_SIZE);
+                try {
+                  const rows = await runtime.query<TaxAuditDossierVerifiedFileMeta[]>(
+                    'finance.tax_audit_dossier.verify_original_files',
+                    { legalEntityId: origMeta.legalEntityId, fileIds: chunk },
+                    { actor, orgId },
+                  );
+                  for (const row of rows) {
+                    verifiedMetaById.set(row.id.toLowerCase(), row);
+                  }
+                } catch {
+                  // Fail closed for this chunk: candidates missing from verifiedMetaById are skipped below.
+                }
+              }
 
               const eligible: Array<{
                 candidate: TaxAuditDossierOriginalFilesMeta['candidates'][number];

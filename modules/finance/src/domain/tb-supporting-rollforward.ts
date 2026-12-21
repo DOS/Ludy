@@ -189,6 +189,9 @@ export function classifyTwoSidedBalanceChange(
 
   if (currTotal.greaterThan(priorTotal)) return 'increased';
   if (currTotal.lessThan(priorTotal)) return 'decreased';
+  // Same aggregate gross exposure, but counterparty composition or side mix changed
+  // (e.g. Customer A settled 100M while Customer B opened a new 100M balance): treat as
+  // new_balance so fresh supporting confirmation is required instead of silent carry-forward.
   return 'new_balance';
 }
 

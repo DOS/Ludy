@@ -721,11 +721,18 @@ export async function evaluateTbSupportingRollForwardPeriod(
      AND cv.org_id = ${ctx.orgId}::uuid
      AND cv.legal_entity_id = ${entity}::uuid
      AND cv.id = ml.source_id
-    LEFT JOIN ludy_finance.bank_line_voucher_link blvl
-      ON blvl.org_id = cv.org_id
-     AND blvl.legal_entity_id = cv.legal_entity_id
-     AND blvl.voucher_id = cv.id
-     AND blvl.unlinked_at IS NULL
+    LEFT JOIN LATERAL (
+      -- bank_line_voucher_link_active_voucher_uq enforces at most one active link per voucher;
+      -- LATERAL LIMIT 1 keeps the join strictly 1:1 so openSourcesRes row count matches ml.
+      SELECT b.bank_line_id
+      FROM ludy_finance.bank_line_voucher_link b
+      WHERE b.org_id = cv.org_id
+        AND b.legal_entity_id = cv.legal_entity_id
+        AND b.voucher_id = cv.id
+        AND b.unlinked_at IS NULL
+      ORDER BY b.id ASC
+      LIMIT 1
+    ) blvl ON cv.id IS NOT NULL
     LEFT JOIN ludy_finance.purchase_document pd
       ON ml.source_type = 'finance.purchase_document'
      AND pd.org_id = ${ctx.orgId}::uuid

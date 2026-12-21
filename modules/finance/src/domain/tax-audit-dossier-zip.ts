@@ -469,7 +469,32 @@ export function dedupeTaxDossierPath(
       }
       candidate = `${dir}${leaf}`;
     } else {
-      candidate = sanitizeTaxDossierZipPath(`${dir}${stem}${suffix}`);
+      const maxLeafChars = Math.min(TAX_DOSSIER_MAX_SEGMENT_CHARS, 64);
+      const leafStemBudget = Math.max(1, maxLeafChars - suffixLen);
+      const clippedStem =
+        Array.from(stem).slice(0, leafStemBudget).join('').replace(/[. ]+$/g, '') || 'f';
+      let safeLeaf = guardWindowsReservedSegment(`${clippedStem}${suffix}`);
+      if (Array.from(safeLeaf).length > maxLeafChars) {
+        const overflow = Array.from(safeLeaf).length - maxLeafChars;
+        const shrunk =
+          Array.from(clippedStem)
+            .slice(0, Math.max(0, Array.from(clippedStem).length - overflow))
+            .join('')
+            .replace(/[. ]+$/g, '') || 'f';
+        safeLeaf = `${shrunk}${suffix}`;
+      }
+      const maxPrefixChars = MAX_PATH_CHARS - Array.from(safeLeaf).length - 1;
+      if (maxPrefixChars <= 8 || !dir) {
+        candidate = safeLeaf;
+      } else {
+        const trimmedPrefix = sanitizeTaxDossierZipPath(
+          Array.from(dir.replace(/\/+$/g, '')).slice(0, maxPrefixChars).join(''),
+        );
+        candidate =
+          trimmedPrefix && Array.from(`${trimmedPrefix}/${safeLeaf}`).length <= MAX_PATH_CHARS
+            ? `${trimmedPrefix}/${safeLeaf}`
+            : safeLeaf;
+      }
     }
     if (Array.from(candidate).length <= MAX_PATH_CHARS && !usedLower.has(candidate.toLowerCase())) {
       usedLower.add(candidate.toLowerCase());
