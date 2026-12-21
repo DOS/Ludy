@@ -77,6 +77,7 @@ function createHarness(
     omitNow?: boolean;
     orgId?: string;
     onRun?: (name: string, input: unknown) => Promise<unknown>;
+    onAdvisoryLock?: () => void;
   } = {},
 ) {
   const queries: CompiledQuery[] = [];
@@ -99,6 +100,7 @@ function createHarness(
 
         if (lower.includes('pg_advisory_xact_lock')) {
           events.push('advisory_lock');
+          opts.onAdvisoryLock?.();
           return { rows: [] as R[] };
         }
 
@@ -494,13 +496,13 @@ describe('ask.ts hardening (#10915)', () => {
       ];
 
       const h = createHarness({ segments: badRows });
-      const lines = await linesOfMeeting(h.trx, ORG_ID, meetingId(1), ['chiết'], new Date('2026-11-16T08:00:00.000Z'));
-      expect(lines.map((l) => ({ id: l.segmentId, heldAt: l.heldAt, start: l.startSeconds }))).toEqual([
+      const res = await askLines.handler(h.queryCtx, { question: 'chiết khấu bao nhiêu?', meetingId: meetingId(1) });
+      expect(res.lines.map((l) => ({ id: l.segmentId, heldAt: l.heldAt, start: l.startSeconds }))).toEqual([
         { id: segmentId(1), heldAt: '', start: 0 },
         { id: segmentId(2), heldAt: '', start: 0 },
         { id: segmentId(3), heldAt: '2026-11-14T05:31:00.000Z', start: 15.25 },
       ]);
-      expect(lines.every((l) => Number.isFinite(l.startSeconds) && l.startSeconds >= 0)).toBe(true);
+      expect(res.lines.every((l) => Number.isFinite(l.startSeconds) && l.startSeconds >= 0)).toBe(true);
     });
   });
 
@@ -598,7 +600,17 @@ describe('ask.ts hardening (#10915)', () => {
       const out = await askStart.handler(h.ctx, {});
 
       expect(out).toEqual({ runId: RUN_ID });
-      expect(h.events).toEqual(['vy_use', 'kill_switch', 'budget_check', 'advisory_lock', 'run:kernel.member_vy.run.start', 'audit']);
+      expect(h.events).toEqual([
+        'vy_use',
+        'kill_switch',
+        'budget_check',
+        'advisory_lock',
+        'vy_use',
+        'kill_switch',
+        'budget_check',
+        'run:kernel.member_vy.run.start',
+        'audit',
+      ]);
       expect(h.getMaxInFlight()).toBe(1);
 
       const lockQuery = h.queries.find((q) => q.sql.toLowerCase().includes('pg_advisory_xact_lock'));
@@ -614,6 +626,20 @@ describe('ask.ts hardening (#10915)', () => {
       });
       // Audit facts contain only runId (zero user text/questions/answers).
       expect(h.audits).toEqual([{ runId: RUN_ID }]);
+    });
+
+    it('re-verifies vyReason after acquiring the advisory lock so a concurrent budget/kill-switch change blocks run.start', async () => {
+      const state: MockDbState = { vyUse: true, killSwitch: false, budgetExhausted: false };
+      const h = createHarness(state, {
+        onAdvisoryLock: () => {
+          state.budgetExhausted = true;
+        },
+      });
+
+      await expect(askStart.handler(h.ctx, {})).rejects.toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+      expect(h.events).toEqual(['vy_use', 'kill_switch', 'budget_check', 'advisory_lock', 'vy_use', 'kill_switch', 'budget_check']);
+      expect(h.runCalls).toHaveLength(0);
+      expect(h.audits).toHaveLength(0);
     });
 
     it('keeps deterministic askLines working when AI is turned off', async () => {

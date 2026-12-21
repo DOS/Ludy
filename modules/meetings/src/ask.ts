@@ -487,9 +487,11 @@ export const askStart = defineCommand({
   access: ROLES,
   handler: async (ctx) => {
     const userId = directUserOf(ctx.actor);
+    // Reject off/forbidden/paused/spent callers before taking the advisory lock so blocked calls never contend on locks.
     assertAskVyAllowed(await vyReason(ctx));
     await lockAskStart(ctx.trx, ctx.orgId, userId);
-    if (!isSummaryEnabled()) throw new DomainError('ASK_OFF', 422, 'Asking Vy about meetings is not turned on here');
+    // Re-check under the advisory lock so a kill switch, permission change, or budget exhaustion while waiting cannot start a run.
+    assertAskVyAllowed(await vyReason(ctx));
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: ASK_FEATURE, subjectType: ASK_FEATURE, subjectId: randomUUID() });
     ctx.audit({ runId: started.runId });
     return zAskStarted.parse({ runId: started.runId });
