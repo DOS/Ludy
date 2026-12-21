@@ -87,9 +87,9 @@ export interface ScheduledRaiseEvent {
   /** Optional insurable monthly wage basis in VND (base + contract-named allowances only); defaults to newMonthlyGrossVnd. */
   newInsurableMonthlyGrossVnd?: Money | null;
   /** Optional updated compulsory-insurance flag (e.g. contract_type changing between 'none' and 'fixed_term'). */
-  insured?: boolean;
+  insured?: boolean | undefined;
   /** Optional updated regional minimum wage zone ('I'..'IV'). */
-  region?: Region;
+  region?: Region | undefined;
 }
 
 export interface BudgetForecastActiveEmployee {
@@ -718,7 +718,7 @@ export function projectPayrollCashOutflow(
         let formalStartRegion = emp.region;
         const midMonthRaiseByDay = new Map<
           number,
-          { gross: Decimal; insurable: Decimal; insured?: boolean; region?: Region }
+          { gross: Decimal; insurable: Decimal; insured?: boolean | undefined; region?: Region | undefined }
         >();
         for (const r of emp.raises) {
           if (r.effective.monthKey < ym || (r.effective.monthKey === ym && r.effective.day <= formalStartDay)) {

@@ -657,7 +657,7 @@ export function buildBudgetBriefPrompt(
       baselineMonthlyOutflowVnd: requireDecimal(row.baselineMonthlyOutflowVnd),
       spikeVnd: requireDecimal(row.spikeVnd),
       spikePct: requireOptionalDecimal(row.spikePct),
-      reasons: row.reasons.map((code) =>
+      reasons: row.reasons.map((code: unknown) =>
         requireEnum<HrBudgetCliffReasonCode>(code, ALLOWED_CLIFF_REASONS),
       ),
     };

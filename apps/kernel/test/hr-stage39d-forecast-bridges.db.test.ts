@@ -278,7 +278,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       manifests: TEST_MANIFESTS,
       subjectVault,
       readAuditKey: randomBytes(32),
-      sessions: createSessionStatusSource(appDb),
+      sessions: createSessionStatusSource('off'),
     }).register({
       commands: [...kernelCommands, ...financeCommands, ...hrCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries],
@@ -1861,5 +1861,57 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(futureLineForecast.months[0]!.plannedHireHeadcount).toBe(0);
     // In 2026-12: both lines active (3 total approved - 1 existing = 2 planned hires).
     expect(futureLineForecast.months[1]!.plannedHireHeadcount).toBe(2);
+
+    // 13. Recurring allowance expiring mid-probation updates remaining probation months AND post-probation step-up cleanly.
+    const probAllowOrg = await setupOrg('prob-allow-exp', { withDeptsAndBranches: false });
+    const probAllowEmp = await probAllowOrg.exec<HrWritten>(
+      probAllowOrg.owner,
+      'hr.payroll.employee.add',
+      {
+        legalEntityId: probAllowOrg.legalEntityId,
+        displayName: 'Nhan Su Thu Viec Phu Cap Han',
+        jobTitle: 'Director',
+        employment: {
+          effectiveFrom: '2026-12-01',
+          contractType: 'fixed_term',
+          region: 'I',
+          baseWage: '20000000',
+          probationRoleTier: 'enterprise_manager',
+          probationEndOn: '2027-01-31',
+          probationWage: '17000000',
+        },
+      },
+    );
+    await probAllowOrg.exec(probAllowOrg.owner, 'hr.payroll.allowance.create', {
+      employeeId: probAllowEmp.employeeId,
+      code: 'transport',
+      label: 'Phu cap xang xe thu viec',
+      amount: '2000000',
+      namedInContract: true,
+      effectiveFrom: '2026-12-01',
+      effectiveTo: '2026-12-31',
+    });
+    const probAllowForecast = await probAllowOrg.query<HrBudgetForecastResult>(
+      probAllowOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: probAllowOrg.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    // 2026-12: probation 17M + 2M expiring allowance = 19M gross
+    expect(probAllowForecast.months[0]!.activeGrossVnd).toBe('19000000');
+    // 2027-01: still in probation, allowance expired on 2026-12-31 -> 17M gross
+    expect(probAllowForecast.months[1]!.activeGrossVnd).toBe('17000000');
+    // 2027-02: probation converted on 2027-02-01 -> 20M formal gross (no expired allowance)
+    expect(probAllowForecast.months[2]!.activeGrossVnd).toBe('20000000');
+    const probStepItem = probAllowForecast.committedPipeline.find(
+      (i) => i.itemKind === 'probation_step_up' && i.id === probAllowEmp.employeeId,
+    );
+    expect(probStepItem?.effectiveOn).toBe('2027-02-01');
+    expect(probStepItem?.monthlyGrossDeltaVnd).toBe('3000000');
   });
 });

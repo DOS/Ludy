@@ -19,7 +19,7 @@ import {
   type HrBudgetBriefInput,
   type HrBudgetBriefSource,
 } from '../src/index.ts';
-import { PROMPT_INJECTION_CORPUS } from './injection-corpus.ts';
+import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 
 function sampleSource(overrides: Partial<HrBudgetBriefSource> = {}): HrBudgetBriefSource {
   return {
@@ -306,7 +306,7 @@ describe('HR Stage 39D Ly budget coworker (hr.budget_brief)', () => {
 
   it('refuses every poisoned output in the shared prompt-injection corpus', async () => {
     const source = sampleSource();
-    for (const c of PROMPT_INJECTION_CORPUS) {
+    for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(
         { baseURL: 'http://127.0.0.1:0/v1', apiKey: null, model: 'stub' },
         {

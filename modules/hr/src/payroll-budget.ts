@@ -1393,7 +1393,7 @@ export const headcountManagerSlots = defineQuery({
 // Stage 39D S39D-2 (#11136): 3/6/12M Payroll Cash-Outflow Engine, Read-Only
 // Finance Revenue Bridge, "+1 Hire" Simulator, Non-Blocking Advisory Checks,
 // Ly Brief Source / AI Status / Audit, Stage 37 Notifications & Vy Watches.
-// Strictly ZERO direct SQL reads into ludy_finance.*.
+// Strictly ZERO direct cross-module SQL reads; Finance data is queried via Runtime only.
 // ============================================================================
 
 const NEAR_CAP_THRESHOLD_PCT = money('90');
@@ -2535,10 +2535,27 @@ async function computeBudgetForecastSnapshotInner(
     const insuredOnDate = (onDate: string): boolean => termsOnDate(onDate).contract_type !== 'none';
     const regionOnDate = (onDate: string): Region => normalizeRegion(termsOnDate(onDate).region);
 
+    const probationBaseMonthly =
+      current.probation_wage !== null
+        ? monthlyProbationWageFromTerms(
+            current,
+            current.probation_wage,
+            latestPieceBasePay,
+            lockedPieceRate,
+          )
+        : null;
+
     const baseWageOnDate = (onDate: string): ReturnType<typeof money> => {
       const activeRow = termsOnDate(onDate);
       const activeEff = isoDate(activeRow.effective_from);
-      let wage = monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate);
+      const inProbation =
+        probationEndOn !== null &&
+        probationBaseMonthly !== null &&
+        activeRow.id === current.id &&
+        onDate <= probationEndOn;
+      let wage = inProbation
+        ? probationBaseMonthly
+        : monthlyWageFromTerms(activeRow, null, latestPieceBasePay, lockedPieceRate);
       for (const add of empAddenda) {
         if (add.new_pay_rate === null) continue;
         const addEff = isoDate(add.effective_on);
@@ -2555,38 +2572,24 @@ async function computeBudgetForecastSnapshotInner(
     const insurableGrossOnDate = (onDate: string): ReturnType<typeof money> =>
       baseWageOnDate(onDate).plus(allowanceTotalOnDate(emp.id, onDate, true)).toDecimalPlaces(0);
 
-    const baseAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate, false);
-    const baseInsurableAllowanceMonthly = allowanceTotalOnDate(emp.id, baseRefDate, true);
     const baseGross = totalGrossOnDate(baseRefDate);
     const baseInsurableGross = insurableGrossOnDate(baseRefDate);
     const region = regionOnDate(baseRefDate);
     const insured = insuredOnDate(baseRefDate);
-    const probationBaseMonthly =
-      current.probation_wage !== null
-        ? monthlyProbationWageFromTerms(
-            current,
-            current.probation_wage,
-            latestPieceBasePay,
-            lockedPieceRate,
-          )
-        : null;
-    const probationGross =
-      probationBaseMonthly !== null
-        ? probationBaseMonthly.plus(baseAllowanceMonthly).toDecimalPlaces(0)
-        : null;
-    const probationInsurableGross =
-      probationBaseMonthly !== null
-        ? probationBaseMonthly.plus(baseInsurableAllowanceMonthly).toDecimalPlaces(0)
-        : null;
 
     // Collect every exact date inside (baseRefDate..horizonEndLastDay] where pay terms,
-    // contract insurance eligibility, region, unsynced addenda, or recurring allowance windows change.
+    // probation conversion, contract insurance eligibility, region, unsynced addenda,
+    // or recurring allowance windows change (so allowances starting/expiring during probation
+    // update both probation and post-probation pay accurately).
     const changeDates = new Set<string>();
     const addChangeDate = (d: string) => {
       if (d > baseRefDate && d <= horizonEndLastDay && (endedOn === null || d <= endedOn)) {
         changeDates.add(d);
       }
     };
+    if (probationEndOn !== null && probationBaseMonthly !== null && probReview?.decision !== 'terminate') {
+      addChangeDate(nextIsoDay(probationEndOn));
+    }
     for (const h of history) {
       addChangeDate(isoDate(h.effective_from));
     }
@@ -2739,59 +2742,67 @@ async function computeBudgetForecastSnapshotInner(
       });
     }
 
-    // Track probation step-up inside horizon window (skip if employee exits on/before probation end).
+    // Track probation step-up inside horizon window (skip if employee exits on/before probation end
+    // or if a synced employment row already lands on the exact conversion date).
     if (
       probationEndOn !== null &&
-      probationGross !== null &&
-      probationInsurableGross !== null &&
+      probationBaseMonthly !== null &&
       probReview?.decision !== 'terminate' &&
       (endedOn === null || endedOn > probationEndOn) &&
-      probationEndOn >= startMonthFirstDay &&
-      probationEndOn <= horizonEndLastDay &&
-      baseGross.greaterThan(probationGross)
+      probationEndOn >= baseRefDate &&
+      probationEndOn <= horizonEndLastDay
     ) {
       const stepUpDate = nextIsoDay(probationEndOn);
-      raiseMonths.add(stepUpDate.slice(0, 7));
-      const stepUpInsured = insuredOnDate(stepUpDate);
-      const stepUpRegion = regionOnDate(stepUpDate);
-      const beforeBurden = calculateEmployerStatutoryBurden({
-        month: stepUpDate.slice(0, 7),
-        monthlyGrossVnd: dongStr(probationInsurableGross),
-        region,
-        insured,
-        isForeign: emp.is_foreign,
-        includeUnionFee,
-      });
-      const afterBurden = calculateEmployerStatutoryBurden({
-        month: stepUpDate.slice(0, 7),
-        monthlyGrossVnd: dongStr(baseInsurableGross),
-        region: stepUpRegion,
-        insured: stepUpInsured,
-        isForeign: emp.is_foreign,
-        includeUnionFee,
-      });
-      committedPipeline.push({
-        itemKind: 'probation_step_up',
-        id: emp.id,
-        label: emp.job_title ?? 'Probation conversion',
-        scopeType: emp.department_id
-          ? 'department'
-          : emp.home_location_id
-            ? 'work_location'
-            : 'org',
-        departmentId: emp.department_id,
-        departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
-        workLocationId: emp.home_location_id,
-        workLocationName: emp.home_location_id ? (locNameMap.get(emp.home_location_id) ?? null) : null,
-        effectiveOn: stepUpDate,
-        monthlyGrossDeltaVnd: dongStr(baseGross.minus(probationGross)),
-        monthlyEmployerCostDeltaVnd: dongStr(
-          baseGross
-            .plus(money(afterBurden.employerBurdenTotalVnd))
-            .minus(probationGross.plus(money(beforeBurden.employerBurdenTotalVnd))),
-        ),
-        status: probReview?.decision ?? 'scheduled',
-      });
+      const hasSyncedRowOnStepUp = history.some((h) => isoDate(h.effective_from) === stepUpDate);
+      if (stepUpDate <= horizonEndLastDay && !hasSyncedRowOnStepUp) {
+        const beforeGross = totalGrossOnDate(probationEndOn);
+        const afterGross = totalGrossOnDate(stepUpDate);
+        const beforeInsurable = insurableGrossOnDate(probationEndOn);
+        const afterInsurable = insurableGrossOnDate(stepUpDate);
+        if (afterGross.greaterThan(beforeGross)) {
+          raiseMonths.add(stepUpDate.slice(0, 7));
+          const beforeBurden = calculateEmployerStatutoryBurden({
+            month: stepUpDate.slice(0, 7),
+            monthlyGrossVnd: dongStr(beforeInsurable),
+            region: regionOnDate(probationEndOn),
+            insured: insuredOnDate(probationEndOn),
+            isForeign: emp.is_foreign,
+            includeUnionFee,
+          });
+          const afterBurden = calculateEmployerStatutoryBurden({
+            month: stepUpDate.slice(0, 7),
+            monthlyGrossVnd: dongStr(afterInsurable),
+            region: regionOnDate(stepUpDate),
+            insured: insuredOnDate(stepUpDate),
+            isForeign: emp.is_foreign,
+            includeUnionFee,
+          });
+          committedPipeline.push({
+            itemKind: 'probation_step_up',
+            id: emp.id,
+            label: emp.job_title ?? 'Probation conversion',
+            scopeType: emp.department_id
+              ? 'department'
+              : emp.home_location_id
+                ? 'work_location'
+                : 'org',
+            departmentId: emp.department_id,
+            departmentName: emp.department_id ? (deptNameMap.get(emp.department_id) ?? null) : null,
+            workLocationId: emp.home_location_id,
+            workLocationName: emp.home_location_id
+              ? (locNameMap.get(emp.home_location_id) ?? null)
+              : null,
+            effectiveOn: stepUpDate,
+            monthlyGrossDeltaVnd: dongStr(afterGross.minus(beforeGross)),
+            monthlyEmployerCostDeltaVnd: dongStr(
+              afterGross
+                .plus(money(afterBurden.employerBurdenTotalVnd))
+                .minus(beforeGross.plus(money(beforeBurden.employerBurdenTotalVnd))),
+            ),
+            status: probReview?.decision ?? 'scheduled',
+          });
+        }
+      }
     }
 
     // Track scheduled exit inside horizon window.
@@ -2837,10 +2848,9 @@ async function computeBudgetForecastSnapshotInner(
         insured,
         isForeign: emp.is_foreign,
         startOn,
-        probationEndOn,
-        probationMonthlyGrossVnd: probationGross !== null ? dongStr(probationGross) : null,
-        probationInsurableMonthlyGrossVnd:
-          probationInsurableGross !== null ? dongStr(probationInsurableGross) : null,
+        probationEndOn: null,
+        probationMonthlyGrossVnd: null,
+        probationInsurableMonthlyGrossVnd: null,
         probationInsured: insured,
         scheduledRaises,
         endedOn,

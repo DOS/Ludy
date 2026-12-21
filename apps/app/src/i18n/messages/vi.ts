@@ -47350,6 +47350,16 @@ export const vi = {
         rollup_to_payroll: 'Tổng hợp ngày công, nghỉ không lương, giờ làm thêm và giờ đêm từ chấm công vào bảng lương nháp',
       },
       budget: {
+        advisory_check: 'Kiểm tra tham vấn tác động quỹ lương và định biên nhân sự (không chặn thao tác)',
+        ai_status: 'Xem trạng thái bật/tắt AI của cộng sự Ly cho phân tích ngân sách lương',
+        brief: {
+          audit: 'Ghi nhận nhật ký tóm tắt ngân sách lương của Ly (chỉ lưu siêu dữ liệu không có số tiền hoặc PII)',
+          read: 'Đọc dữ liệu tổng hợp đã ẩn danh cho bản tóm tắt ngân sách lương của Ly',
+        },
+        export_xlsx: 'Xuất bảng tính Excel 3 trang đối chiếu ngân sách lương, cam kết tuyển dụng và dự báo dòng tiền 3/6/12 tháng',
+        forecast: {
+          get: 'Xem dự báo dòng tiền lương 3/6/12 tháng, tỷ lệ lương trên doanh thu và biến động ngân sách',
+        },
         headcount: {
           archive: 'Lưu trữ dòng định biên nhân sự trong kế hoạch quỹ lương',
           list: 'Xem danh sách dòng định biên nhân sự theo kế hoạch quỹ lương',
@@ -47362,6 +47372,7 @@ export const vi = {
           seed_baseline: 'Khởi tạo nhanh kế hoạch quỹ lương gốc từ kỳ lương đã duyệt hoặc tỷ lệ doanh thu mục tiêu',
           upsert: 'Tạo hoặc cập nhật kế hoạch quỹ lương theo tổ chức, phòng ban hoặc chi nhánh',
         },
+        simulate_hire: 'Mô phỏng chi phí tuyển thêm 1 nhân sự, gánh nặng bảo hiểm và tác động dòng tiền',
       },
       kiosk: {
         device: {

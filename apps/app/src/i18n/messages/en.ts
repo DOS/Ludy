@@ -47326,6 +47326,16 @@ export const en = {
         rollup_to_payroll: 'Roll monthly attendance worked days, overtime, and night hours into a draft pay run',
       },
       budget: {
+        advisory_check: 'Run a non-blocking payroll cap and headcount budget advisory check',
+        ai_status: 'Check whether AI coworking is enabled for Ly payroll budget summaries',
+        brief: {
+          audit: 'Record an audit entry for a Ly payroll budget summary (metadata only, no amounts or PII)',
+          read: 'Read pseudonymized payroll budget metrics for Ly executive summary generation',
+        },
+        export_xlsx: 'Export a 3-sheet Excel workbook for budget vs actual, committed pipeline, and 3/6/12-month cash outflow',
+        forecast: {
+          get: 'View 3/6/12-month payroll cash-outflow forecast, payroll-to-revenue ratio, and budget variance',
+        },
         headcount: {
           archive: 'Archive a headcount budget line',
           list: 'List approved headcount budget lines for a fiscal year',
@@ -47338,6 +47348,7 @@ export const en = {
           seed_baseline: 'Seed baseline payroll budget plans from the latest approved payroll run or target revenue ratio',
           upsert: 'Create or update a payroll budget plan by organization, department, or branch',
         },
+        simulate_hire: 'Simulate the monthly cost, statutory employer burden, and cash runway impact of hiring one employee',
       },
       kiosk: {
         device: {
