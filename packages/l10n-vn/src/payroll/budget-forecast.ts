@@ -967,6 +967,6 @@ export function calculatePayrollRevenueRatio(input: PayrollRevenueRatioInput): P
     payrollPctOfRevenue: ratioRounded.toFixed(2),
     targetPayrollPctOfRevenue: targetRounded !== null ? targetRounded.toFixed(2) : null,
     variancePctPoints: variance !== null ? variance.toDecimalPlaces(2).toFixed(2) : null,
-    exceedsTarget: target !== null && ratio.greaterThan(target),
+    exceedsTarget: targetRounded !== null && ratioRounded.greaterThan(targetRounded),
   };
 }

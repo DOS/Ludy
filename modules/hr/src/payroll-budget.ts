@@ -54,6 +54,7 @@ type Trx = QueryContext['trx'];
 const ZERO = money('0');
 const PERCENT_SCALE = money('100');
 const MONTHS_PER_YEAR = money('12');
+const MAX_NUMERIC_18_2 = money('9999999999999999.99');
 
 const LOCKED_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
 
@@ -110,6 +111,19 @@ const slotsForbidden = () =>
     403,
     'Chỉ quản trị viên hoặc quản lý phòng ban / chi nhánh đang hoạt động mới xem được định biên nhân sự',
   );
+
+const amountOverflow = () =>
+  new DomainError(
+    'HR_BUDGET_AMOUNT_OVERFLOW',
+    422,
+    'Số tiền hạn mức quỹ lương hoặc doanh thu mục tiêu sau khi nhân hệ số vượt giới hạn cho phép',
+  );
+
+function assertFitsNumeric18_2(value: ReturnType<typeof money>): void {
+  if (value.greaterThan(MAX_NUMERIC_18_2)) {
+    throw amountOverflow();
+  }
+}
 
 function isPgUniqueViolation(err: unknown): boolean {
   return (
@@ -691,16 +705,27 @@ export const budgetPlanSeedBaseline = defineCommand({
       .where('legal_entity_id', '=', legalEntityId)
       .where('status', 'in', [...LOCKED_RUN_STATUSES])
       .orderBy('month', 'desc')
+      .orderBy('id', 'desc')
       .limit(1)
       .executeTakeFirst();
 
     if (latestRun) {
+      const latestMonthRuns = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('status', 'in', [...LOCKED_RUN_STATUSES])
+        .where('month', '=', latestRun.month)
+        .execute();
+      const latestMonthRunIds = latestMonthRuns.map((r) => r.id);
+
       const lines = await ctx.trx
         .selectFrom('ludy_hr.payroll_line')
         .select(['gross', 'employer_cost', 'status'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
-        .where('run_id', '=', latestRun.id)
+        .where('run_id', 'in', latestMonthRunIds)
         .where('status', '!=', 'refused')
         .execute();
 
@@ -752,6 +777,7 @@ export const budgetPlanSeedBaseline = defineCommand({
       .times(PERCENT_SCALE.plus(growthBufferPct))
       .div(PERCENT_SCALE)
       .toDecimalPlaces(0);
+    assertFitsNumeric18_2(bufferedMonthlyCap);
     const baselineMonthlyCapVnd = bufferedMonthlyCap.toFixed(2);
     const targetRevNorm =
       input.targetRevenueVnd !== undefined && input.targetRevenueVnd !== null
@@ -762,16 +788,26 @@ export const budgetPlanSeedBaseline = defineCommand({
         ? normalizePct2(input.targetPayrollPctOfRevenue)
         : null;
 
+    let annualCapVnd = baselineMonthlyCapVnd;
+    let annualTargetRevVnd: string | null = targetRevNorm;
+    if (input.mode === 'annual_org') {
+      const annualCap = bufferedMonthlyCap.times(MONTHS_PER_YEAR).toDecimalPlaces(0);
+      assertFitsNumeric18_2(annualCap);
+      annualCapVnd = annualCap.toFixed(2);
+      if (targetRevNorm !== null) {
+        const annualRev = money(targetRevNorm).times(MONTHS_PER_YEAR).toDecimalPlaces(2);
+        assertFitsNumeric18_2(annualRev);
+        annualTargetRevVnd = annualRev.toFixed(2);
+      }
+    }
+
     const targetPeriods: Array<{ periodMonth: string | null; capVnd: string; targetRevVnd: string | null }> =
       input.mode === 'annual_org'
         ? [
             {
               periodMonth: null,
-              capVnd: bufferedMonthlyCap.times(MONTHS_PER_YEAR).toDecimalPlaces(0).toFixed(2),
-              targetRevVnd:
-                targetRevNorm !== null
-                  ? money(targetRevNorm).times(MONTHS_PER_YEAR).toDecimalPlaces(2).toFixed(2)
-                  : null,
+              capVnd: annualCapVnd,
+              targetRevVnd: annualTargetRevVnd,
             },
           ]
         : Array.from({ length: 12 }, (_, idx) => ({
@@ -801,55 +837,60 @@ export const budgetPlanSeedBaseline = defineCommand({
     let skippedCount = 0;
     const resultRows: RawBudgetPlanRow[] = [];
 
-    for (const slot of targetPeriods) {
-      const key = slot.periodMonth ?? '__annual__';
-      const existing = existingByPeriod.get(key);
-      if (existing) {
-        if (!overwriteExisting) {
-          skippedCount += 1;
-          resultRows.push(existing);
-          continue;
+    try {
+      for (const slot of targetPeriods) {
+        const key = slot.periodMonth ?? '__annual__';
+        const existing = existingByPeriod.get(key);
+        if (existing) {
+          if (!overwriteExisting) {
+            skippedCount += 1;
+            resultRows.push(existing);
+            continue;
+          }
+          const updated = (await ctx.trx
+            .updateTable('ludy_hr.payroll_budget_plan')
+            .set({
+              payroll_cap_vnd: slot.capVnd,
+              target_revenue_vnd: slot.targetRevVnd,
+              target_payroll_pct_of_revenue: targetPctNorm,
+              employer_burden_included: employerBurdenIncluded,
+              note,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .returningAll()
+            .executeTakeFirstOrThrow()) as RawBudgetPlanRow;
+          updatedCount += 1;
+          resultRows.push(updated);
+        } else {
+          const inserted = (await ctx.trx
+            .insertInto('ludy_hr.payroll_budget_plan')
+            .values({
+              org_id: ctx.orgId,
+              legal_entity_id: legalEntityId,
+              fiscal_year: input.fiscalYear,
+              period_month: slot.periodMonth,
+              scope_type: 'org',
+              department_id: null,
+              work_location_id: null,
+              payroll_cap_vnd: slot.capVnd,
+              target_revenue_vnd: slot.targetRevVnd,
+              target_payroll_pct_of_revenue: targetPctNorm,
+              employer_burden_included: employerBurdenIncluded,
+              status: 'active',
+              note,
+              created_by: callerUserId,
+            })
+            .returningAll()
+            .executeTakeFirstOrThrow()) as RawBudgetPlanRow;
+          createdCount += 1;
+          resultRows.push(inserted);
         }
-        const updated = (await ctx.trx
-          .updateTable('ludy_hr.payroll_budget_plan')
-          .set({
-            payroll_cap_vnd: slot.capVnd,
-            target_revenue_vnd: slot.targetRevVnd,
-            target_payroll_pct_of_revenue: targetPctNorm,
-            employer_burden_included: employerBurdenIncluded,
-            note,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.id)
-          .returningAll()
-          .executeTakeFirstOrThrow()) as RawBudgetPlanRow;
-        updatedCount += 1;
-        resultRows.push(updated);
-      } else {
-        const inserted = (await ctx.trx
-          .insertInto('ludy_hr.payroll_budget_plan')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: legalEntityId,
-            fiscal_year: input.fiscalYear,
-            period_month: slot.periodMonth,
-            scope_type: 'org',
-            department_id: null,
-            work_location_id: null,
-            payroll_cap_vnd: slot.capVnd,
-            target_revenue_vnd: slot.targetRevVnd,
-            target_payroll_pct_of_revenue: targetPctNorm,
-            employer_burden_included: employerBurdenIncluded,
-            status: 'active',
-            note,
-            created_by: callerUserId,
-          })
-          .returningAll()
-          .executeTakeFirstOrThrow()) as RawBudgetPlanRow;
-        createdCount += 1;
-        resultRows.push(inserted);
       }
+    } catch (err) {
+      if (isPgUniqueViolation(err)) throw planDuplicate();
+      throw err;
     }
 
     // Never log raw VND amounts in WORM audit_event.
@@ -1187,6 +1228,7 @@ export const headcountManagerSlots = defineQuery({
           .where('org_id', '=', ctx.orgId)
           .where('manager_user_id', '=', callerUserId)
           .where('archived_at', 'is', null)
+          .orderBy('legal_entity_id', 'asc')
           .execute(),
         ctx.trx
           .selectFrom('ludy_hr.work_location')
@@ -1194,6 +1236,7 @@ export const headcountManagerSlots = defineQuery({
           .where('org_id', '=', ctx.orgId)
           .where('manager_user_id', '=', callerUserId)
           .where('archived_at', 'is', null)
+          .orderBy('legal_entity_id', 'asc')
           .execute(),
       ]);
 
@@ -1213,7 +1256,7 @@ export const headcountManagerSlots = defineQuery({
         }
         legalEntityId = input.legalEntityId;
       } else {
-        legalEntityId = [...managedEntityIds][0]!;
+        legalEntityId = [...managedEntityIds].sort()[0]!;
         await assertLegalEntityAllowed(ctx, legalEntityId);
       }
     }
@@ -1247,10 +1290,21 @@ export const headcountManagerSlots = defineQuery({
       loadWorkLocationNameMap(ctx.trx, ctx.orgId, locIds),
     ]);
 
+    const scopeApprovedTotals = new Map<string, number>();
+    for (const r of rows) {
+      const scopeKey = `${r.scope_type}:${r.department_id ?? ''}:${r.work_location_id ?? ''}`;
+      scopeApprovedTotals.set(
+        scopeKey,
+        (scopeApprovedTotals.get(scopeKey) ?? 0) + Number(r.approved_headcount),
+      );
+    }
+
     const slots: HrHeadcountSlotView[] = rows.map((r) => {
       const approved = Number(r.approved_headcount);
       const active = Number(r.active_headcount);
       const openJobs = Number(r.open_job_opening_count);
+      const scopeKey = `${r.scope_type}:${r.department_id ?? ''}:${r.work_location_id ?? ''}`;
+      const scopeApproved = scopeApprovedTotals.get(scopeKey) ?? approved;
       return {
         id: r.id,
         legalEntityId: r.legal_entity_id,
@@ -1264,7 +1318,7 @@ export const headcountManagerSlots = defineQuery({
         approvedHeadcount: approved,
         activeHeadcount: active,
         openJobOpeningCount: openJobs,
-        remainingSlots: approved - active - openJobs,
+        remainingSlots: scopeApproved - active - openJobs,
         plannedStartMonth: r.planned_start_month,
         status: r.status,
       };

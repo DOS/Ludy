@@ -813,11 +813,23 @@ suite('HR Stage 39D S39D-1 payroll budget plans, headcount lines, manager slots 
     }
 
     // 3b. Active L1 department manager A sees ONLY deptA active lines, accurate counts, ZERO VND fields
+    // Also add a second role line in deptA to verify scope-grouped remainingSlots across multi-role departments
+    const deptALine2 = await o.exec<HrHeadcountLineActionResult>(o.owner, 'hr.budget.headcount.upsert', {
+      fiscalYear: 2026,
+      scopeType: 'department',
+      departmentId: o.deptAId,
+      roleTitle: 'Ky su QA Automation',
+      approvedHeadcount: 2,
+      plannedMonthlyGrossVnd: '24000000',
+      plannedStartMonth: '2026-08',
+    });
+
     const deptASlots = await o.query<HrHeadcountSlotListResult>(o.deptMgrA, 'hr.budget.headcount.slots', {
       fiscalYear: 2026,
     });
     expect(deptASlots.scopeRole).toBe('manager');
-    expect(deptASlots.slots).toHaveLength(1);
+    expect(deptASlots.slots).toHaveLength(2);
+    expect(deptASlots.totalApprovedHeadcount).toBe(7); // 5 + 2
     expect(deptASlots.slots[0]).toMatchObject({
       id: deptALine.line.id,
       scopeType: 'department',
@@ -827,10 +839,19 @@ suite('HR Stage 39D S39D-1 payroll budget plans, headcount lines, manager slots 
       approvedHeadcount: 5,
       activeHeadcount: 2, // empTech1 + empTech2
       openJobOpeningCount: 1, // 'Tuyen Senior Backend' open; closed job excluded
-      remainingSlots: 2, // 5 - 2 - 1
+      remainingSlots: 4, // (5 + 2) scope approved - 2 active - 1 open
+    });
+    expect(deptASlots.slots[1]).toMatchObject({
+      id: deptALine2.line.id,
+      roleTitle: 'Ky su QA Automation',
+      approvedHeadcount: 2,
+      activeHeadcount: 2,
+      openJobOpeningCount: 1,
+      remainingSlots: 4, // (5 + 2) scope approved - 2 active - 1 open (no false negative!)
     });
     const deptASlotsJson = JSON.stringify(deptASlots);
     expect(deptASlotsJson).not.toContain('38500000');
+    expect(deptASlotsJson).not.toContain('24000000');
     expect(deptASlotsJson).not.toContain('plannedMonthlyGross');
 
     // Also verify raw SQL RPC columns returned to deptMgrA contain ZERO salary columns
@@ -841,8 +862,8 @@ suite('HR Stage 39D S39D-1 payroll budget plans, headcount lines, manager slots 
           `SELECT * FROM ludy_hr.manager_headcount_budget_slots($1::uuid, $2::integer)`,
           [o.legalEntityId, 2026],
         );
-        expect(rpcRes.rows).toHaveLength(1);
-        expect(rpcRes.rows[0]!.id).toBe(deptALine.line.id);
+        expect(rpcRes.rows).toHaveLength(2);
+        expect(rpcRes.rows.map((r) => r.id)).toEqual([deptALine.line.id, deptALine2.line.id]);
         for (const col of rpcRes.fields.map((f) => f.name)) {
           expect(FORBIDDEN_SALARY_KEY_RE.test(col), `SQL RPC col ${col}`).toBe(false);
         }
