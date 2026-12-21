@@ -100,9 +100,9 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   type IssuedSigningLink, type SignCommandList, type SignQueryList } from './shared.ts';
 import { computeSignQuoteTable } from './quote-table.ts';
 import {
+  computeVnSmeStarterLayout,
   getVnSmeStarterTemplate,
   listVnSmeStarterTemplates,
-  renderVnSmeStarterPdf,
 } from './starter-templates.ts';
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
@@ -5794,12 +5794,19 @@ export const templateInstallStarter = defineCommand({
       'Confidential HR contract or meeting minutes documents cannot be used as starter template sources',
     );
 
-    const rendered = renderVnSmeStarterPdf(input.key, input.variableValues ?? {}, {
+    const rendered = computeVnSmeStarterLayout(input.key, input.variableValues ?? {}, {
       title: input.title,
     });
     const reused = await findPassedInspectForFile(ctx, file);
     const inspectStatus: 'pending' | 'passed' = reused ? 'passed' : 'pending';
     const desiredStatus = input.status ?? 'draft';
+    if (desiredStatus === 'active' && inspectStatus !== 'passed') {
+      throw new DomainError(
+        'SIGN_TEMPLATE_NOT_INSPECTED',
+        409,
+        'Source PDF must pass inspection before activating a template',
+      );
+    }
 
     const serializeJson = (v: unknown): string | null =>
       v === null || v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v);

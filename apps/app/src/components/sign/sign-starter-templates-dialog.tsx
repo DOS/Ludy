@@ -464,8 +464,16 @@ export function SignStarterTemplatesDialog({
       setIfPresent('mst_ben_b', vars.partyB?.taxCode);
       setIfPresent('dia_chi_ben_b', vars.partyB?.address);
       setIfPresent('dai_dien_ben_b', vars.partyB?.representative);
-      setIfPresent('so_hop_dong', vars.contractNumber);
-      setIfPresent('ngay_hieu_luc', vars.effectiveDate);
+      for (const candidate of ['so_hop_dong', 'so_hop_dong_goc', 'so_bao_gia']) {
+        if (item.variables.some((v) => v.key === candidate)) {
+          setIfPresent(candidate, vars.contractNumber);
+        }
+      }
+      for (const candidate of ['ngay_hieu_luc', 'ngay_nghiem_thu', 'ngay_thanh_ly']) {
+        if (item.variables.some((v) => v.key === candidate)) {
+          setIfPresent(candidate, vars.effectiveDate);
+        }
+      }
       setIfPresent('ngay_het_han_moi', vars.expiryDate);
 
       if (vars.scopeSummary) {

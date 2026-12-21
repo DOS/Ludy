@@ -163,6 +163,15 @@ suite('eSign Wave 37A-1 Vietnam SME starter templates DB (#11263)', () => {
       ),
     ).rejects.toThrow(DomainError);
 
+    // Activating before PDF inspection returns clean 409 SIGN_TEMPLATE_NOT_INSPECTED.
+    await expect(
+      runtime.execute(
+        'sign.template.install_starter',
+        { key: 'quote_order', sourceFileId: fileId, status: 'active' },
+        { actor: asOwnerA(), orgId: orgAId },
+      ),
+    ).rejects.toThrow(DomainError);
+
     // Owner A installs cleanly.
     const installed = await runtime.execute<{
       templateId: string;

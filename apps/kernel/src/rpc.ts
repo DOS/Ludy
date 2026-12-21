@@ -31,6 +31,7 @@ import {
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
   buildDeterministicStarterVariables,
+  getVnSmeStarterTemplate,
   neutralizeContractInputText,
   renderStarterContractPdf,
   renderVnSmeStarterPdf,
@@ -16246,7 +16247,9 @@ export function createRpcHandler(
             const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
             const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
 
-            const mergedVariables: Record<string, string> = {
+            const starterDef = getVnSmeStarterTemplate(input.key);
+            const allowedKeys = new Set(starterDef.variables.map((v) => v.key));
+            const defaultCandidateVars: Record<string, string> = {
               ...(org.name ? { ten_ben_a: org.name.slice(0, 1000) } : {}),
               ...(org.taxCode ? { mst_ben_a: org.taxCode.slice(0, 1000) } : {}),
               ...(org.address ? { dia_chi_ben_a: org.address.slice(0, 1000) } : {}),
@@ -16256,6 +16259,12 @@ export function createRpcHandler(
               ngay_thanh_ly: todayIso,
               ...input.variableValues,
             };
+            const mergedVariables: Record<string, string> = {};
+            for (const [k, v] of Object.entries(defaultCandidateVars)) {
+              if (allowedKeys.has(k)) {
+                mergedVariables[k] = v;
+              }
+            }
 
             const rendered = renderVnSmeStarterPdf(input.key, mergedVariables, { title: input.title });
             const storageKey = fileKey(orgId, rendered.sha256);
@@ -16287,9 +16296,12 @@ export function createRpcHandler(
                 ...(input.title ? { title: input.title } : {}),
                 variableValues: mergedVariables,
                 ...(input.status ? { status: input.status } : {}),
+              },
+              {
+                actor,
+                orgId,
                 ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
               },
-              { actor, orgId },
             );
           }),
         ),

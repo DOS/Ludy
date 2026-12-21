@@ -1138,11 +1138,22 @@ function buildStarterPreplacedFields(params: {
   return [...makeCol('r1', leftX, role1Label), ...makeCol('r2', rightX, role2Label)];
 }
 
-export function renderVnSmeStarterPdf(
+export interface VnSmeStarterLayoutResult {
+  readonly key: SignVnSmeStarterKey;
+  readonly title: string;
+  readonly filename: string;
+  readonly pageCount: number;
+  readonly pageDimensions: Array<{ page: number; widthPt: number; heightPt: number }>;
+  readonly preplacedFields: VnSmeStarterPreplacedField[];
+  readonly blankVariables: string[];
+  readonly blankClauses: string[];
+}
+
+function buildStarterDocumentLayout(
   key: SignVnSmeStarterKey,
   variableValues: Readonly<Record<string, string>> = {},
   options: { title?: string | undefined; fonts?: SignPdfFontSet | undefined } = {},
-): RenderedVnSmeStarterPdf {
+): VnSmeStarterLayoutResult & { readonly doc: SignPdfDocument } {
   const tpl = getVnSmeStarterTemplate(key);
   const fonts = options.fonts ?? signContractFonts();
   const cleanTitle = options.title ? neutralizeStarterText(options.title).slice(0, 300) : tpl.title;
@@ -1269,8 +1280,6 @@ export function renderVnSmeStarterPdf(
     });
   });
 
-  const bytes = cursor.doc.toBytes();
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
   const pageDimensions = Array.from({ length: totalPages }, (_, idx) => ({
     page: idx + 1,
     widthPt: SIGN_PDF_A4_WIDTH,
@@ -1292,12 +1301,37 @@ export function renderVnSmeStarterPdf(
     key: tpl.key,
     title: effectiveTitle,
     filename: `ludy-starter-${tpl.key}.pdf`,
-    bytes,
-    sha256,
     pageCount: totalPages,
     pageDimensions,
     preplacedFields,
     blankVariables: blanks.blankVariables,
     blankClauses: blanks.blankClauses,
+    doc: cursor.doc,
+  };
+}
+
+/** Computes page count, preplaced field coordinates, and blank checks without PDF byte compression/hashing. */
+export function computeVnSmeStarterLayout(
+  key: SignVnSmeStarterKey,
+  variableValues: Readonly<Record<string, string>> = {},
+  options: { title?: string | undefined; fonts?: SignPdfFontSet | undefined } = {},
+): VnSmeStarterLayoutResult {
+  const { doc: _doc, ...layout } = buildStarterDocumentLayout(key, variableValues, options);
+  return layout;
+}
+
+export function renderVnSmeStarterPdf(
+  key: SignVnSmeStarterKey,
+  variableValues: Readonly<Record<string, string>> = {},
+  options: { title?: string | undefined; fonts?: SignPdfFontSet | undefined } = {},
+): RenderedVnSmeStarterPdf {
+  const { doc, ...layout } = buildStarterDocumentLayout(key, variableValues, options);
+  const bytes = doc.toBytes();
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+  return {
+    ...layout,
+    bytes,
+    sha256,
   };
 }

@@ -177,6 +177,7 @@ export {
 } from './vault.ts';
 export {
   VN_SME_STARTER_TEMPLATES,
+  computeVnSmeStarterLayout,
   getVnSmeStarterTemplate,
   inspectVnSmeStarterBlanks,
   listVnSmeStarterTemplates,
@@ -186,6 +187,7 @@ export {
   type VnSmeStarterBlankCheck,
   type VnSmeStarterClause,
   type VnSmeStarterDefinition,
+  type VnSmeStarterLayoutResult,
   type VnSmeStarterPreplacedField,
   type VnSmeStarterRole,
 } from './starter-templates.ts';

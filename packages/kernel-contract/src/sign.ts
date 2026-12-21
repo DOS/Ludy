@@ -9056,7 +9056,6 @@ export const zSignTemplateInstallStarterCommandInput = z.strictObject({
   title: z.string().trim().min(1).max(300).optional(),
   variableValues: zSignStarterVariableValues.optional(),
   status: z.enum(['draft', 'active']).optional(),
-  idempotencyKey: z.string().min(1).max(128).optional(),
 });
 export type SignTemplateInstallStarterCommandInput = z.infer<typeof zSignTemplateInstallStarterCommandInput>;
 
