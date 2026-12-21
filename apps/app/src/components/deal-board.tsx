@@ -536,11 +536,15 @@ export function DealBoard({
     send(deal, effectiveDrop);
   };
   const onDragOverCard = (e: DragEvent<HTMLElement>, stageId: string, cards: readonly Deal[], card: Deal) => {
+    if (isSorted && dragging?.stageId === stageId) {
+      setOver(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     scrollNearEdge(e.clientX);
     if (isSorted) {
-      if (dragging?.stageId !== stageId) setOver({ stageId, beforeDealId: null });
+      setOver({ stageId, beforeDealId: null });
       return;
     }
     const box = e.currentTarget.getBoundingClientRect();
@@ -625,7 +629,9 @@ export function DealBoard({
             activeCalc === 'total'
               ? t('board.totalLabel')
               : activeCalc === 'weighted'
-                ? t('board.forecastLabel', { probability: String(column.stage.winProbability) })
+                ? column.stage.kind === 'open'
+                  ? t('board.forecastLabel', { probability: String(column.stage.winProbability) })
+                  : t('calc.weighted')
                 : activeCalc === 'count'
                   ? t('calc.count')
                   : t('calc.average');
@@ -649,7 +655,7 @@ export function DealBoard({
                     size="sm"
                     data-testid="deal-column-calc"
                     data-calc-mode={activeCalc}
-                    aria-label={t('calc.selectFor', { stage: column.stage.name })}
+                    aria-label={`${calcTriggerLabel}, ${t('calc.selectFor', { stage: column.stage.name })}`}
                     className="-ml-1.5 h-auto gap-1 px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:text-foreground max-md:min-h-11"
                   />
                 }
@@ -699,7 +705,10 @@ export function DealBoard({
               )}
               onDragOver={(e) => {
                 if (!dragging) return;
-                if (isSorted && dragging.stageId === column.stage.id) return;
+                if (isSorted && dragging.stageId === column.stage.id) {
+                  setOver(null);
+                  return;
+                }
                 e.preventDefault();
                 setOver({ stageId: column.stage.id, beforeDealId: null });
               }}

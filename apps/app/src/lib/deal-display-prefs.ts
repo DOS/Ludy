@@ -51,6 +51,15 @@ export function dealDisplayPrefsStorageKey(slug: string | undefined): string {
   return safe ? `${DEAL_DISPLAY_PREFS_STORAGE_KEY_PREFIX}${safe}` : '';
 }
 
+function safeLocalStorage(): Storage | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 function emitDisplayPrefsEvent(): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(DISPLAY_PREFS_EVENT));
@@ -88,7 +97,7 @@ export function parseDealDisplayPrefs(raw: string | null): DealDisplayPrefs {
 export function getDealDisplayPrefs(slug: string | undefined): DealDisplayPrefs {
   const safe = normalizeSlug(slug);
   if (typeof window === 'undefined' || !safe) return DEFAULT_DEAL_DISPLAY_PREFS;
-  const storage = window.localStorage;
+  const storage = safeLocalStorage();
   const cached = prefsCache.get(safe);
   if (cached?.writeFailed && cached.storage === storage) return cached.value;
   if (!storage || typeof storage.getItem !== 'function') {
@@ -110,7 +119,7 @@ export function setDealDisplayPrefs(slug: string | undefined, next: DealDisplayP
   const safe = normalizeSlug(slug);
   if (typeof window === 'undefined' || !safe) return;
   const serialized = JSON.stringify(next);
-  const storage = window.localStorage;
+  const storage = safeLocalStorage();
   let writeFailed = false;
   try {
     if (storage && typeof storage.setItem === 'function') {
@@ -129,13 +138,19 @@ export function setDealDisplayPrefs(slug: string | undefined, next: DealDisplayP
 export function resetDealDisplayPrefs(slug: string | undefined): void {
   const safe = normalizeSlug(slug);
   if (typeof window === 'undefined' || !safe) return;
-  const storage = window.localStorage;
+  const storage = safeLocalStorage();
+  let writeFailed = false;
   try {
-    storage?.removeItem(dealDisplayPrefsStorageKey(safe));
+    if (storage && typeof storage.removeItem === 'function') {
+      storage.removeItem(dealDisplayPrefsStorageKey(safe));
+    } else {
+      writeFailed = true;
+    }
   } catch {
-    // Ignore storage removal errors.
+    // Private browsing or storage unavailable: keep in-memory default without reading stale storage.
+    writeFailed = true;
   }
-  prefsCache.set(safe, { raw: null, value: DEFAULT_DEAL_DISPLAY_PREFS, writeFailed: false, storage });
+  prefsCache.set(safe, { raw: null, value: DEFAULT_DEAL_DISPLAY_PREFS, writeFailed, storage });
   emitDisplayPrefsEvent();
 }
 
@@ -152,6 +167,7 @@ export interface DealDisplayPrefsActions {
   toggleCardField: (field: DealCardField) => void;
   setCardField: (field: DealCardField, visible: boolean) => void;
   setColumnCalc: (mode: DealColumnCalcMode) => void;
+  resetCardFields: () => void;
   reset: () => void;
 }
 
@@ -227,14 +243,23 @@ export function useDealDisplayPrefs(slug: string | undefined): readonly [DealDis
     [safe],
   );
 
+  const resetCardFields = useCallback(() => {
+    if (!safe) return;
+    const current = getDealDisplayPrefs(safe);
+    setDealDisplayPrefs(safe, {
+      ...current,
+      cardFields: { ...DEFAULT_DEAL_DISPLAY_PREFS.cardFields },
+    });
+  }, [safe]);
+
   const reset = useCallback(() => {
     if (!safe) return;
     resetDealDisplayPrefs(safe);
   }, [safe]);
 
   const actions = useMemo<DealDisplayPrefsActions>(
-    () => ({ toggleCardField, setCardField, setColumnCalc, reset }),
-    [toggleCardField, setCardField, setColumnCalc, reset],
+    () => ({ toggleCardField, setCardField, setColumnCalc, resetCardFields, reset }),
+    [toggleCardField, setCardField, setColumnCalc, resetCardFields, reset],
   );
 
   return [prefs, actions] as const;

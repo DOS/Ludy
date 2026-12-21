@@ -98,7 +98,7 @@ export function DealFilterBar({
   view,
   cardFields,
   onToggleCardField,
-  onResetDisplayPrefs,
+  onResetCardFields,
   leading,
   extra,
   onClearAll,
@@ -113,7 +113,7 @@ export function DealFilterBar({
   // Board card field visibility prefs (defaults all visible when omitted).
   cardFields?: Readonly<Record<DealCardField, boolean>> | undefined;
   onToggleCardField?: ((field: DealCardField) => void) | undefined;
-  onResetDisplayPrefs?: (() => void) | undefined;
+  onResetCardFields?: (() => void) | undefined;
   // Sits at the start of the unified toolbar strip (saved view tabs).
   leading?: ReactNode;
   // Sits at the end of the unified toolbar strip ("Sửa giai đoạn" link, primary Add button).
@@ -473,8 +473,8 @@ export function DealFilterBar({
                     data-testid="deal-fields-reset"
                     className={`mt-2 w-full ${PHONE_TARGET}`}
                     onClick={() => {
-                      if (onResetDisplayPrefs) {
-                        onResetDisplayPrefs();
+                      if (onResetCardFields) {
+                        onResetCardFields();
                       } else if (onToggleCardField) {
                         for (const field of DEAL_CARD_FIELD_KEYS) {
                           if (!activeCardFields[field]) onToggleCardField(field);

@@ -578,7 +578,7 @@ export function DealsPage() {
               view={view === 'board' ? 'board' : 'list'}
               cardFields={displayPrefs.cardFields}
               onToggleCardField={displayPrefsActions.toggleCardField}
-              onResetDisplayPrefs={displayPrefsActions.reset}
+              onResetCardFields={displayPrefsActions.resetCardFields}
               onClearAll={() => {
                 setBar(EMPTY_DEAL_FILTER);
                 setSort(null);

@@ -19,12 +19,12 @@ import {
 } from '../src/lib/deal-display-prefs.ts';
 import { createScopedDomHarness } from './fake-dom.ts';
 
-function withMockWindow(opts: { storage?: Map<string, string> | 'throw' | 'missing' } = {}) {
+function withMockWindow(opts: { storage?: Map<string, string> | 'throw' | 'getter-throw' | 'missing' } = {}) {
   const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const map = opts.storage instanceof Map ? opts.storage : new Map<string, string>();
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const localStorage =
-    opts.storage === 'missing'
+    opts.storage === 'missing' || opts.storage === 'getter-throw'
       ? undefined
       : opts.storage === 'throw'
         ? {
@@ -47,8 +47,7 @@ function withMockWindow(opts: { storage?: Map<string, string> | 'throw' | 'missi
               map.delete(k);
             },
           };
-  const win = {
-    localStorage,
+  const win: Record<string, unknown> = {
     addEventListener: (type: string, cb: (event: unknown) => void) => {
       let set = listeners.get(type);
       if (!set) {
@@ -65,6 +64,16 @@ function withMockWindow(opts: { storage?: Map<string, string> | 'throw' | 'missi
       return true;
     },
   };
+  if (opts.storage === 'getter-throw') {
+    Object.defineProperty(win, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+  } else {
+    win['localStorage'] = localStorage;
+  }
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     writable: true,
@@ -196,6 +205,19 @@ describe('deal-display-prefs (#11028)', () => {
     };
     expect(() => setDealDisplayPrefs('acme', next)).not.toThrow();
     expect(getDealDisplayPrefs('acme')).toEqual(next);
+    expect(() => resetDealDisplayPrefs('acme')).not.toThrow();
+    expect(getDealDisplayPrefs('acme')).toEqual(DEFAULT_DEAL_DISPLAY_PREFS);
+    throwEnv.restore();
+    restoreWindow = null;
+
+    // Throwing window.localStorage getter (sandboxed iframe / strict cookie-blocking browser)
+    const getterThrowEnv = withMockWindow({ storage: 'getter-throw' });
+    restoreWindow = getterThrowEnv.restore;
+    expect(getDealDisplayPrefs('getter-org')).toEqual(DEFAULT_DEAL_DISPLAY_PREFS);
+    expect(() => setDealDisplayPrefs('getter-org', next)).not.toThrow();
+    expect(getDealDisplayPrefs('getter-org')).toEqual(next);
+    expect(() => resetDealDisplayPrefs('getter-org')).not.toThrow();
+    expect(getDealDisplayPrefs('getter-org')).toEqual(DEFAULT_DEAL_DISPLAY_PREFS);
   });
 
   it('reactively updates components via useDealDisplayPrefs and persists across toggles', async () => {
@@ -242,6 +264,14 @@ describe('deal-display-prefs (#11028)', () => {
     await act(async () => {
       latestActions!.setColumnCalc('average');
     });
+    expect(latestPrefs.columnCalc).toBe('average');
+    expect(getDealDisplayPrefs('acme').columnCalc).toBe('average');
+
+    // Resetting card fields restores all 6 card fields while preserving columnCalc.
+    await act(async () => {
+      latestActions!.resetCardFields();
+    });
+    expect(latestPrefs.cardFields.owner).toBe(true);
     expect(latestPrefs.columnCalc).toBe('average');
     expect(getDealDisplayPrefs('acme').columnCalc).toBe('average');
 
