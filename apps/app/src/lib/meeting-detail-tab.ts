@@ -54,7 +54,8 @@ export function buildMeetingDetailTabUrl(
   tab: MeetingDetailTab,
 ): string {
   const safeLocation = location && typeof location === 'object' ? location : null;
-  const safeSearch = safeLocation && typeof safeLocation.search === 'string' ? safeLocation.search : '';
+  const rawSearch: unknown = safeLocation ? safeLocation.search : '';
+  const safeSearch = typeof rawSearch === 'string' ? rawSearch : '';
   const params = new URLSearchParams(safeSearch);
   const safeTab: MeetingDetailTab = isMeetingDetailTab(tab) ? tab : 'summary';
   const hasSeg = cleanQueryToken(params.get('seg')) !== '';
@@ -75,10 +76,15 @@ export function syncMeetingDetailTabUrl(tab: MeetingDetailTab): void {
   try {
     const loc = window.location;
     const hist = window.history;
-    if (!loc || !hist || typeof hist.replaceState !== 'function') return;
-    const pathname = typeof loc.pathname === 'string' ? loc.pathname : '';
-    const search = typeof loc.search === 'string' ? loc.search : '';
-    const hash = typeof loc.hash === 'string' ? loc.hash : '';
+    if (!loc || !hist) return;
+    const replaceState = hist.replaceState;
+    if (typeof replaceState !== 'function') return;
+    const rawPathname: unknown = loc.pathname;
+    const rawSearch: unknown = loc.search;
+    const rawHash: unknown = loc.hash;
+    const pathname = typeof rawPathname === 'string' ? rawPathname : '';
+    const search = typeof rawSearch === 'string' ? rawSearch : '';
+    const hash = typeof rawHash === 'string' ? rawHash : '';
     const current = `${pathname}${search}${hash}`;
     const next = buildMeetingDetailTabUrl({ pathname, search, hash }, tab);
     if (next !== current) {
@@ -88,7 +94,7 @@ export function syncMeetingDetailTabUrl(tab: MeetingDetailTab): void {
       } catch {
         historyState = null;
       }
-      hist.replaceState(historyState, '', next);
+      replaceState.call(hist, historyState, '', next);
     }
   } catch {
     // Ignore history or location API restrictions in sandboxed environments.
