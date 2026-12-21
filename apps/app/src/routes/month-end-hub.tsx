@@ -1419,18 +1419,35 @@ export function TaxFilingReceiptsPanel({
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileSeqRef = useRef(0);
 
+  // Sync receiptPeriod only when the selected hub month changes (never clobber manual edits on gntParsed changes).
   useEffect(() => {
-    setReceiptPeriod((prev) => (gntParsed?.parsed.taxPeriod ? prev : month));
-  }, [month, gntParsed]);
+    setReceiptPeriod(month);
+  }, [month]);
+
+  // Clear uploaded/prefilled receipt state and cancel pending hashes when switching legal entity.
+  useEffect(() => {
+    fileSeqRef.current += 1;
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
+    setFileError(null);
+    setUploadNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [legalEntityId]);
 
   const handleFileChange = async (file: File | null) => {
+    const seq = ++fileSeqRef.current;
     setUploadNotice(null);
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
     setGntParsed(null);
     setSelectedFile(null);
+    setHashing(false);
     if (!file) return;
     const contentType = resolveReceiptContentType(file);
     if (!contentType) {
@@ -1441,15 +1458,18 @@ export function TaxFilingReceiptsPanel({
     setHashing(true);
     try {
       const hex = await computeFileSha256Hex(file);
+      if (seq !== fileSeqRef.current) return;
       setComputedSha256(hex);
     } catch {
-      setFileError(t('invalidFileType'));
+      if (seq === fileSeqRef.current) setFileError(t('invalidFileType'));
     } finally {
-      setHashing(false);
+      if (seq === fileSeqRef.current) setHashing(false);
     }
   };
 
   const handleGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    fileSeqRef.current += 1;
+    setHashing(false);
     setUploadNotice(null);
     setFileError(null);
     setGntParsed(result);
@@ -1470,6 +1490,8 @@ export function TaxFilingReceiptsPanel({
   };
 
   const handleClearGntPrefill = () => {
+    fileSeqRef.current += 1;
+    setHashing(false);
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
@@ -2354,6 +2376,7 @@ export function MonthEndHubView({
               {!receipts && !receiptsQuery.isError && <CardSkeleton />}
               {receipts && (
                 <TaxFilingReceiptsPanel
+                  key={entity.legalEntityId ?? 'default'}
                   receiptsData={receipts}
                   month={month}
                   legalEntityId={entity.legalEntityId}

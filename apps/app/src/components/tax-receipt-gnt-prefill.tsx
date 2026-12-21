@@ -2,7 +2,7 @@
 // 1-Click GNT (Giay nop tien vao NSNN) XML/PDF Tax Receipt Auto-Prefill control (Wave 7B-2B, #10905):
 // uploads an XML/PDF GNT file, invokes read-only financeMonthEnd.taxFilingReceipts.parse,
 // and surfaces parsed fields + warnings for human review. Works 100% with AI off; never auto-submits.
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { TaxFilingReceiptParseOut } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -98,22 +98,33 @@ export function GntReceiptAutoPrefill({
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  // Cancel any in-flight parse when the active organization or legal entity changes.
+  useEffect(() => {
+    pickSeqRef.current += 1;
+    setParsing(false);
+    setParseError(null);
+  }, [slug, legalEntityId]);
+
   // Fail-closed RBAC: never render upload/parse controls for unauthorized or loading roles.
   if (!canFile) return null;
 
   const handleFile = async (file: File | null | undefined) => {
-    const seq = ++pickSeqRef.current;
-    setParseError(null);
-    if (!file) return;
+    if (!file || parsing) return;
     const contentType = resolveReceiptContentType(file);
     if (!contentType) {
       setParseError(t('invalidFileType'));
       return;
     }
-    if (file.size <= 0 || file.size > GNT_RECEIPT_MAX_BYTES) {
+    if (file.size <= 0) {
+      setParseError(t('invalidFileType'));
+      return;
+    }
+    if (file.size > GNT_RECEIPT_MAX_BYTES) {
       setParseError(t('gnt.fileTooLarge'));
       return;
     }
+    const seq = ++pickSeqRef.current;
+    setParseError(null);
     setParsing(true);
     try {
       const uploaded = await uploadFiles([file], 'document', slug);
@@ -155,12 +166,13 @@ export function GntReceiptAutoPrefill({
         )}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!parsing) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
+          if (parsing) return;
           void handleFile(e.dataTransfer.files[0]);
         }}
         data-testid={`${testIdPrefix}-dropzone`}

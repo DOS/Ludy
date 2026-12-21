@@ -86,10 +86,13 @@ export function resolveStatementBalanceVerification(options: {
   const safeBreaks = Math.max(0, options.breakCount);
   if (options.pdfBalanceVerified !== undefined) {
     const totalMismatch = Math.max(Math.max(0, options.pdfBalanceMismatchCount ?? 0), safeBreaks);
-    if (options.pdfBalanceVerified && safeBreaks === 0) {
+    if (totalMismatch > 0) {
+      return { status: 'mismatch', mismatchCount: totalMismatch };
+    }
+    if (options.pdfBalanceVerified) {
       return { status: 'verified', mismatchCount: 0 };
     }
-    return { status: 'mismatch', mismatchCount: Math.max(1, totalMismatch) };
+    return { status: 'unknown', mismatchCount: 0 };
   }
   if (!options.hasBalances) {
     return { status: 'unknown', mismatchCount: 0 };

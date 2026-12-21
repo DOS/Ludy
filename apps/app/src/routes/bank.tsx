@@ -384,6 +384,7 @@ export function StatementImport({
     setMapping(null);
     if (!picked) return setFile({ status: 'none' });
     if (isPdfStatementFile(picked)) {
+      if (picked.size <= 0) return setFile({ status: 'problem', problem: 'no_lines' });
       if (picked.size > MAX_PDF_STATEMENT_BYTES) return setFile({ status: 'problem', problem: 'too_large_pdf' });
       setFile({ status: 'reading_pdf', name: picked.name });
       try {

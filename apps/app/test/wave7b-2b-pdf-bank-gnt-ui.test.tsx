@@ -10,12 +10,13 @@ import { join } from 'node:path';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  BankImportPreview,
-  BankStatementParsePdfResult,
-  FileStatus,
-  TaxFilingReceiptListOut,
-  TaxFilingReceiptParseOut,
+import {
+  STAGED_STATEMENTS_LIMIT,
+  type BankImportPreview,
+  type BankStatementParsePdfResult,
+  type FileStatus,
+  type TaxFilingReceiptListOut,
+  type TaxFilingReceiptParseOut,
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -339,6 +340,16 @@ describe('Wave 7B-2B pure helpers (#10905)', () => {
       }),
     ).toEqual({ status: 'mismatch', mismatchCount: 2 });
 
+    // Single-row or no-transition PDFs (balanceVerified: false, balanceMismatchCount: 0) stay neutral, never fabricating a mismatch.
+    expect(
+      resolveStatementBalanceVerification({
+        hasBalances: false,
+        breakCount: 0,
+        pdfBalanceVerified: false,
+        pdfBalanceMismatchCount: 0,
+      }),
+    ).toEqual({ status: 'unknown', mismatchCount: 0 });
+
     expect(resolveStatementBalanceVerification({ hasBalances: false, breakCount: 0 })).toEqual({
       status: 'unknown',
       mismatchCount: 0,
@@ -492,7 +503,7 @@ describe('Wave 7B-2B Bank Statement PDF Upload UI (#10905)', () => {
         entity: { id: ENTITY_UUID, name: 'Công ty Mẫu' },
       },
     };
-    testState.queryClient.setQueryData(['files', 'staged'], [stagedPdf]);
+    testState.queryClient.setQueryData(['files', 'staged', { limit: STAGED_STATEMENTS_LIMIT }], [stagedPdf]);
     const html = renderStatic('vi', <StagedStatements canDecide={true} refetchMs={false} />);
     expect(html).toContain('data-testid="staged-bank-badge"');
     expect(html).toContain('Techcombank (TCB)');

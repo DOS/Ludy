@@ -179,8 +179,16 @@ export function FctPage() {
 
   // Receipt upload state (returnKind: 'fct_01_ntnn')
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptFileSeqRef = useRef(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
+  const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
+  const [uploadedPrefill, setUploadedPrefill] = useState<{
+    fileId: string;
+    fileSha256: string;
+    fileName: string;
+    contentType: TaxFilingReceiptParseOut['contentType'];
+  } | null>(null);
   const [hashing, setHashing] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [receiptNumber, setReceiptNumber] = useState('');
@@ -188,6 +196,18 @@ export function FctPage() {
   const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
   const [downloadingReceipt, setDownloadingReceipt] = useState(false);
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    receiptFileSeqRef.current += 1;
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
+    setFileError(null);
+    setReceiptNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [period, entity.legalEntityId]);
 
   const canFile = canMarkFiled(orgQuery.data?.role);
 
@@ -291,14 +311,6 @@ export function FctPage() {
       ),
   });
 
-  const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
-  const [uploadedPrefill, setUploadedPrefill] = useState<{
-    fileId: string;
-    fileSha256: string;
-    fileName: string;
-    contentType: TaxFilingReceiptParseOut['contentType'];
-  } | null>(null);
-
   const recordReceiptMutation = useMutation({
     mutationFn: async () => {
       if (uploadedPrefill) {
@@ -333,6 +345,7 @@ export function FctPage() {
       });
     },
     onSuccess: () => {
+      receiptFileSeqRef.current += 1;
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
@@ -345,10 +358,12 @@ export function FctPage() {
   });
 
   const handleReceiptFileChange = async (file: File | null) => {
+    const seq = ++receiptFileSeqRef.current;
     setFileError(null);
     setReceiptNotice(null);
     setUploadedPrefill(null);
     setGntParsed(null);
+    setHashing(false);
     if (!file) {
       setSelectedFile(null);
       setComputedSha256(null);
@@ -365,17 +380,22 @@ export function FctPage() {
     setHashing(true);
     try {
       const hash = await computeFileSha256Hex(file);
+      if (seq !== receiptFileSeqRef.current) return;
       setComputedSha256(hash);
     } catch {
-      setSelectedFile(null);
-      setComputedSha256(null);
-      setFileError(t('filing.hashError'));
+      if (seq === receiptFileSeqRef.current) {
+        setSelectedFile(null);
+        setComputedSha256(null);
+        setFileError(t('filing.hashError'));
+      }
     } finally {
-      setHashing(false);
+      if (seq === receiptFileSeqRef.current) setHashing(false);
     }
   };
 
   const handleFctGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    receiptFileSeqRef.current += 1;
+    setHashing(false);
     setFileError(null);
     setReceiptNotice(null);
     setGntParsed(result);
@@ -394,6 +414,8 @@ export function FctPage() {
   };
 
   const handleClearFctGntPrefill = () => {
+    receiptFileSeqRef.current += 1;
+    setHashing(false);
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);

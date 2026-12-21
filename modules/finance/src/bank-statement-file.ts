@@ -586,7 +586,7 @@ export const bankStatementParsePdfTarget = defineQuery({
     if (!file.created_by || file.created_by.toLowerCase() !== ctx.actor.userId.toLowerCase()) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người đã tải tệp lên mới được đọc tệp sao kê này');
     }
-    if (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId) {
+    if (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== legalEntityId.toLowerCase()) {
       throw new DomainError('FORBIDDEN', 403, 'Tệp sao kê thuộc pháp nhân khác');
     }
     const sizeBytes = Number(file.size_bytes);
@@ -694,6 +694,6 @@ export async function parseUploadedBankStatementPdf(
     balanceVerified: parsed.balanceVerified,
     balanceMismatchCount: parsed.balanceMismatchCount,
     rows,
-    warnings: parsed.warnings.slice(0, 120),
+    warnings: parsed.warnings.slice(0, 120).map((w) => w.slice(0, 500)),
   };
 }
