@@ -5830,6 +5830,7 @@ export function createRpcHandler(
         move: os.crm.deals.move.handler(crmCommand('crm.deal.move')),
         delete: os.crm.deals.delete.handler(crmCommand('crm.deal.delete')),
         importCsv: os.crm.deals.importCsv.handler(crmCommand('crm.deal.import_csv')),
+        bulkUpdate: os.crm.deals.bulkUpdate.handler(crmCommand('crm.deal.bulk_update')),
       },
       activities: {
         byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),

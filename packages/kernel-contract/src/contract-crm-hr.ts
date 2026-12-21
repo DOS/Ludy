@@ -368,6 +368,8 @@ import {
   zDeal,
   zDealAnalytics,
   zDealAnalyticsQuery,
+  zDealBulkUpdate,
+  zDealBulkUpdateResult,
   zDealCreate,
   zDealDelete,
   zDealDeleted,
@@ -1419,6 +1421,8 @@ export const crmContract = {
     delete: oc.input(zDealDelete).output(zDealDeleted),
     // Batch Deals CSV import (#10560): up to 200 rows in one transaction with optional missing-party creation and duplicate skip.
     importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
+    // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
+    bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
   },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {

@@ -274,7 +274,7 @@ async function assertReferrer(ctx: CommandContext, partyId: string, referredByPa
   }
 }
 
-async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
+export async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
   if (userId === null) return;
   const member = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst();
   if (!member) throw new DomainError('DEAL_OWNER_INVALID', 422, 'Người phụ trách phải là thành viên của tổ chức');

@@ -568,3 +568,47 @@ export const zDealImportCsvResult = z.strictObject({
   rows: z.array(zDealImportRowResult),
 });
 export type DealImportCsvResult = z.infer<typeof zDealImportCsvResult>;
+
+// Bounded multi-select bulk updates on Deals List View (#11030): up to DEAL_BULK_MAX deals in one transaction.
+export const DEAL_BULK_MAX = 50;
+
+const zDealBulkIds = z.array(zId).min(1).max(DEAL_BULK_MAX);
+const zBulkLostReason = z
+  .string()
+  .trim()
+  .max(DEAL_LOST_REASON_MAX)
+  .refine((v) => !v.includes('\u0000'), 'NUL character')
+  .nullable()
+  .optional();
+
+export const zDealBulkMoveStage = z.strictObject({
+  action: z.literal('move_stage'),
+  dealIds: zDealBulkIds,
+  stageId: zId,
+  lostReason: zBulkLostReason,
+});
+
+export const zDealBulkReassignOwner = z.strictObject({
+  action: z.literal('reassign_owner'),
+  dealIds: zDealBulkIds,
+  ownerUserId: zId.nullable(),
+});
+
+export const zDealBulkSetCloseDate = z.strictObject({
+  action: z.literal('set_close_date'),
+  dealIds: zDealBulkIds,
+  expectedClose: zLocalDate.nullable(),
+});
+
+export const zDealBulkUpdate = z.discriminatedUnion('action', [
+  zDealBulkMoveStage,
+  zDealBulkReassignOwner,
+  zDealBulkSetCloseDate,
+]);
+export type DealBulkUpdate = z.infer<typeof zDealBulkUpdate>;
+
+export const zDealBulkUpdateResult = z.strictObject({
+  updatedIds: z.array(zId),
+  skippedIds: z.array(zId),
+});
+export type DealBulkUpdateResult = z.infer<typeof zDealBulkUpdateResult>;
