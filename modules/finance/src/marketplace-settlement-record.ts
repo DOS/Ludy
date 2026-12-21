@@ -27,6 +27,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { journalVoucherTitle } from './domain/journal-voucher.ts';
 import { checkJournalVoucherLines, postJournalVoucher } from './journal-voucher.ts';
 import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketplace-posting-map.ts';
@@ -280,6 +281,9 @@ export function createMarketplaceSettlementCommands(options: { maps?: Maps } = {
     access: REQUESTERS,
     writes: [],
     handler: async (ctx, input) => {
+      if ((await orgBookCurrency(ctx)) !== 'VND') {
+        throw new DomainError('MARKETPLACE_REQUIRES_VND', 422, 'Hạch toán đối soát sàn TMĐT hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND');
+      }
       const built = await buildSettlement(ctx, maps, input.settlementId, false);
       await assertUsableAccounts(ctx, built.months.flatMap((m) => m.lines.map((l) => l.account)), { legalEntityId: built.legalEntityId, date: built.periodTo });
       const payload = proposalPayload(built);
@@ -297,6 +301,9 @@ export function createMarketplaceSettlementCommands(options: { maps?: Maps } = {
     proposalKind: JOURNAL_VOUCHER_KIND,
     handler: async (ctx, { payload }) => {
       if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+      if ((await orgBookCurrency(ctx)) !== 'VND') {
+        throw new DomainError('MARKETPLACE_REQUIRES_VND', 422, 'Hạch toán đối soát sàn TMĐT hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND');
+      }
       // The entry is built again from the stored settlement, in the approver's context, and the stored proposal must equal it: a proposal row not written by the preparer (raw SQL) cannot post lines the
       // settlement does not hold, nor into another entity.
       const built = await buildSettlement(ctx, maps, payload.settlementId, true);

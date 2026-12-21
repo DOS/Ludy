@@ -11055,7 +11055,7 @@ export interface MeetingBriefLine {
   n: number;
   kind: MeetingBriefLineKind;
   text: string;
-  // The title a person typed, as it sits in `text` (an open item, a deal, an eSign contract): the mirror of the contract's `BriefLine.title`.
+  // The title a person typed, as it sits in `text` (an open item, a deal, an eSign contract, a confirmed obligation): the mirror of the contract's `BriefLine.title`.
   title?: string;
   source:
     | { type: 'meeting'; id: string }
@@ -11293,9 +11293,11 @@ export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefin
         const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
         parts.push(`${flattenDigestText(item.title, DIGEST_OWNER_MAX)}${due}`);
       }
+      const title = flattenDigestText(obl.title, DIGEST_LINE_TEXT_MAX);
       lines.push({
         kind: 'sign_obligation',
-        text: `Confirmed obligation${customerSuffix}: ${flattenDigestText(obl.title, DIGEST_LINE_TEXT_MAX)} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        text: `Confirmed obligation${customerSuffix}: ${title} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        title,
         source: { type: 'envelope', id: obl.envelopeId },
       });
     }
