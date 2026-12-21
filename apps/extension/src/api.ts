@@ -26,6 +26,14 @@ const MAX_RETRY_AFTER_MS = 60_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const ERROR_CODE_MAX_CODE_POINTS = 100;
 const ERROR_MESSAGE_MAX_CODE_POINTS = 300;
+const MAX_UPLOAD_GRANT_FIELDS = 64;
+const MAX_SCOPES = 64;
+const MAX_FEATURES = 128;
+const MAX_CONFIG_MODULES = 64;
+const MAX_LENGTH_SECONDS = 86_400;
+const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface ClientOptions {
@@ -138,12 +146,41 @@ function badResponse(): LudyError {
   return new LudyError('BAD_RESPONSE', 502, BAD_RESPONSE_MESSAGE);
 }
 
+function invalidInput(message: string): LudyError {
+  return new LudyError('INVALID_INPUT', 400, message);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isCanonicalUuid(value: unknown): value is string {
+  return typeof value === 'string' && LINK_TARGET_UUID_RE.test(value);
+}
+
+function assertCanonicalUuid(value: unknown, field: string): string {
+  if (!isCanonicalUuid(value)) {
+    throw invalidInput(`Invalid ${field}`);
+  }
+  return value;
+}
+
+function assertNonEmptyTitle(value: unknown): string {
+  if (!isNonEmptyString(value)) {
+    throw invalidInput('Title must be a non-empty string');
+  }
+  return value.trim();
+}
+
+function isFiniteTimestampString(value: unknown): value is string {
+  if (typeof value !== 'string' || value === '' || value !== value.trim() || CONTROL_CHAR_RE.test(value)) {
+    return false;
+  }
+  return ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value));
 }
 
 function isNonNegativeSafeInt(value: unknown): value is number {
@@ -177,11 +214,11 @@ export interface ExchangeCodeResponse {
 }
 
 function readScopes(raw: unknown): string[] {
-  if (!Array.isArray(raw)) throw badResponse();
+  if (!Array.isArray(raw) || raw.length > MAX_SCOPES) throw badResponse();
   const scopes: string[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const scope = raw[i];
-    if (!isNonEmptyString(scope)) throw badResponse();
+    if (!isNonEmptyString(scope) || CONTROL_CHAR_RE.test(scope)) throw badResponse();
     scopes.push(scope);
   }
   return scopes;
@@ -190,16 +227,18 @@ function readScopes(raw: unknown): string[] {
 export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
   if (!isPlainRecord(raw)) throw badResponse();
   const { token, tokenId, orgId, scopes, expiresAt } = raw;
+  const normalizedToken = typeof token === 'string' ? normalizeBearerToken(token) : null;
   if (
-    !isNonEmptyString(token) ||
+    normalizedToken === null ||
+    normalizedToken !== token ||
     !isNonEmptyString(orgId) ||
-    !isNonEmptyString(expiresAt) ||
+    !isFiniteTimestampString(expiresAt) ||
     (tokenId !== undefined && !isNonEmptyString(tokenId))
   ) {
     throw badResponse();
   }
   return {
-    token,
+    token: normalizedToken,
     ...(tokenId !== undefined ? { tokenId } : {}),
     orgId,
     scopes: readScopes(scopes),
@@ -213,15 +252,17 @@ export function readMeResponse(raw: unknown): Me {
   if (
     !isNonEmptyString(tokenId) ||
     !isNonEmptyString(orgId) ||
-    !isNonEmptyString(expiresAt) ||
+    !isFiniteTimestampString(expiresAt) ||
     (orgName !== undefined && orgName !== null && typeof orgName !== 'string') ||
     !isPlainRecord(features)
   ) {
     throw badResponse();
   }
   const validatedScopes = readScopes(scopes);
+  const featureEntries = Object.entries(features);
+  if (featureEntries.length > MAX_FEATURES) throw badResponse();
   const validatedFeatures = Object.create(null) as Record<string, boolean>;
-  for (const [key, value] of Object.entries(features)) {
+  for (const [key, value] of featureEntries) {
     if (typeof value !== 'boolean') throw badResponse();
     if (UNSAFE_OBJECT_KEYS.has(key)) continue;
     validatedFeatures[key] = value;
@@ -236,13 +277,13 @@ export function readMeResponse(raw: unknown): Me {
   };
 }
 
-interface UploadGrant {
+export interface UploadGrant {
   uploadId: string;
   url: string;
   fields: Record<string, string>;
 }
 
-function readUploadGrant(raw: unknown): UploadGrant {
+export function readUploadGrant(raw: unknown): UploadGrant {
   if (!isPlainRecord(raw)) throw badResponse();
   const { uploadId, url, fields } = raw;
   if (!isNonEmptyString(uploadId) || !isNonEmptyString(url) || !isPlainRecord(fields)) {
@@ -253,9 +294,20 @@ function readUploadGrant(raw: unknown): UploadGrant {
   } catch {
     throw badResponse();
   }
+  const entries = Object.entries(fields);
+  if (entries.length > MAX_UPLOAD_GRANT_FIELDS) throw badResponse();
   const validatedFields = Object.create(null) as Record<string, string>;
-  for (const [key, value] of Object.entries(fields)) {
-    if (typeof value !== 'string') throw badResponse();
+  for (let i = 0; i < entries.length; i += 1) {
+    const [key, value] = entries[i]!;
+    if (
+      typeof value !== 'string' ||
+      key.trim() === '' ||
+      CONTROL_CHAR_RE.test(key) ||
+      UNSAFE_OBJECT_KEYS.has(key) ||
+      key.trim().toLowerCase() === 'file'
+    ) {
+      throw badResponse();
+    }
     validatedFields[key] = value;
   }
   return { uploadId, url, fields: validatedFields };
@@ -264,7 +316,7 @@ function readUploadGrant(raw: unknown): UploadGrant {
 function readUploaded(raw: unknown): Uploaded {
   if (!isPlainRecord(raw)) throw badResponse();
   const { fileId } = raw;
-  if (!isNonEmptyString(fileId)) throw badResponse();
+  if (!isCanonicalUuid(fileId)) throw badResponse();
   return { fileId };
 }
 
@@ -306,8 +358,15 @@ async function failure(response: Response): Promise<LudyError> {
 // A signed form's address: https, no credentials. Plain http is accepted only when the configured Ludy address is itself
 // plain http on localhost (a stack on the member's own machine), and then only for localhost.
 export function assertGrantUrl(value: string, address: string): URL {
-  const url = new URL(value);
-  const local = isLocalhost(url.hostname) && isLocalhost(new URL(address).hostname) && new URL(address).protocol === 'http:';
+  let url: URL;
+  let base: URL;
+  try {
+    url = new URL(value);
+    base = new URL(address);
+  } catch {
+    throw new Error('Refused: the upload address is not a plain https address');
+  }
+  const local = isLocalhost(url.hostname) && isLocalhost(base.hostname) && base.protocol === 'http:';
   if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) || url.username !== '' || url.password !== '') {
     throw new Error('Refused: the upload address is not a plain https address');
   }
@@ -354,7 +413,6 @@ export interface MeetingLinkTargets {
 
 const MAX_LINK_TARGETS = 20;
 const LINK_TARGET_NAME_MAX_CODE_POINTS = 200;
-const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Replace tab/newline/Unicode line separators with a space before stripping other C0/C1 controls and bidi controls.
 const TEXT_BREAK_RE = /[\t\n\r\u2028\u2029]+/gu;
 const TEXT_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
@@ -562,6 +620,9 @@ export function createClient(
     meetingId: string,
     options?: { signal?: AbortSignal },
   ): Promise<ExtensionMeetingStatusResult> => {
+    if (!isCanonicalUuid(meetingId)) {
+      return { state: 'unknown' };
+    }
     try {
       const res = await call('/api/rpc/meetings/extensionStatus', {
         ...json({ json: { meetingId } }),
@@ -571,7 +632,7 @@ export function createClient(
       const status = isPlainRecord(raw) && isPlainRecord(raw.json) ? raw.json : null;
       if (
         !status ||
-        !isNonEmptyString(status.meetingId) ||
+        !isCanonicalUuid(status.meetingId) ||
         status.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
         typeof status.status !== 'string' ||
         !VALID_MEETING_SERVER_STATUSES.has(status.status) ||
@@ -584,7 +645,7 @@ export function createClient(
       }
       const lengthSeconds =
         typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
-          ? Math.round(status.lengthSeconds)
+          ? Math.min(MAX_LENGTH_SECONDS, Math.round(status.lengthSeconds))
           : null;
       return {
         state: 'found',
@@ -608,9 +669,17 @@ export function createClient(
     async config(options) {
       const body = (await readJsonBody(await call('/api/config', options?.signal ? { signal: options.signal } : {}, false))) as { uploads?: unknown; modules?: unknown };
       const uploads = body.uploads === 'presigned' ? 'presigned' : 'direct';
-      return Array.isArray(body.modules)
-        ? { uploads, modules: body.modules.filter((m): m is string => typeof m === 'string') }
-        : { uploads };
+      if (!Array.isArray(body.modules)) return { uploads };
+      const modules: string[] = [];
+      const scanLimit = Math.min(body.modules.length, MAX_CONFIG_MODULES * 4);
+      for (let i = 0; i < scanLimit && modules.length < MAX_CONFIG_MODULES; i += 1) {
+        const entry = body.modules[i];
+        if (typeof entry !== 'string') continue;
+        const trimmed = entry.trim();
+        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) continue;
+        modules.push(trimmed);
+      }
+      return { uploads, modules };
     },
     async exchangeCode(code, codeVerifier) {
       return readExchangeCodeResponse(await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false)));
@@ -636,9 +705,10 @@ export function createClient(
       }
     },
     async clipNote(input) {
+      const title = assertNonEmptyTitle(input?.title);
       const payload = {
         json: {
-          title: input.title.trim(),
+          title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
@@ -646,15 +716,16 @@ export function createClient(
       };
       const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: unknown };
       const body = isPlainRecord(out.json) ? out.json : null;
-      if (!body || !isNonEmptyString(body.noteId) || !isNonNegativeSafeInt(body.revision)) {
+      if (!body || !isCanonicalUuid(body.noteId) || !isNonNegativeSafeInt(body.revision)) {
         throw badResponse();
       }
       return { noteId: body.noteId, revision: body.revision };
     },
     async quickCaptureTodo(input) {
+      const title = assertNonEmptyTitle(input?.title);
       const payload = {
         json: {
-          title: input.title.trim(),
+          title,
           ...(input.details !== undefined ? { details: input.details } : {}),
           ...(input.dueOn ? { dueOn: input.dueOn } : {}),
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
@@ -662,16 +733,19 @@ export function createClient(
       };
       const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: unknown };
       const body = isPlainRecord(out.json) ? out.json : null;
-      if (!body || !isNonEmptyString(body.todoId) || !isNonNegativeSafeInt(body.revision)) {
+      if (!body || !isCanonicalUuid(body.todoId) || !isNonNegativeSafeInt(body.revision)) {
         throw badResponse();
       }
       return { todoId: body.todoId, revision: body.revision };
     },
     async createMeeting(input) {
+      const title = assertNonEmptyTitle(input?.title);
+      const projectId = input.projectId !== undefined ? assertCanonicalUuid(input.projectId, 'projectId') : undefined;
+      const partyId = input.partyId !== undefined ? assertCanonicalUuid(input.partyId, 'partyId') : undefined;
       // oRPC's wire format: the input in `json`. Language and visibility default to Vietnamese and attendees-only when omitted.
       const body = {
         json: {
-          title: input.title.trim(),
+          title,
           language: normalizeMeetingLanguage(input.language),
           visibility: normalizeMeetingVisibility(input.visibility),
           keepVideo: input.keepVideo,
@@ -680,28 +754,33 @@ export function createClient(
           liveNotes: input.liveNotes,
           ...(input.summaryTemplate !== undefined ? { summaryTemplate: normalizeSummaryTemplate(input.summaryTemplate) } : {}),
           ...(input.joinUrl ? { capture: { joinUrl: input.joinUrl } } : {}),
-          ...(input.projectId ? { projectId: input.projectId } : {}),
-          ...(input.partyId ? { partyId: input.partyId } : {}),
+          ...(projectId !== undefined ? { projectId } : {}),
+          ...(partyId !== undefined ? { partyId } : {}),
         },
       };
       const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: unknown };
       const result = isPlainRecord(out.json) ? out.json : null;
-      if (!result || !isNonEmptyString(result.meetingId)) throw badResponse();
+      if (!result || !isCanonicalUuid(result.meetingId)) throw badResponse();
       return { meetingId: result.meetingId };
     },
     async sendLiveChunk({ meetingId, seq, lengthSeconds, blob }) {
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
+      if (!blob || typeof blob.size !== 'number' || !Number.isFinite(blob.size) || blob.size <= 0) {
+        throw invalidInput('Media chunk must not be empty');
+      }
       const query = new URLSearchParams({
         seq: String(clampNonNegativeInt(seq)),
-        lengthSeconds: String(clampNonNegativeInt(lengthSeconds)),
+        lengthSeconds: String(clampNonNegativeInt(lengthSeconds, MAX_LENGTH_SECONDS)),
       });
       // The recorder's type carries codecs ("audio/webm;codecs=opus"): the route wants the plain audio type.
       const base = (blob.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
-      const res = await call(`/api/meetings/${encodeURIComponent(meetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
+      const res = await call(`/api/meetings/${encodeURIComponent(safeMeetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
       await cancelBody(res);
     },
     async captureHeartbeat({ meetingId, end }) {
-      const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
+      const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId: safeMeetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
       return { open: out.json?.open === true };
     },
     extensionMeetingStatus: readExtensionMeetingStatus,
@@ -712,23 +791,25 @@ export function createClient(
       return 'unknown';
     },
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
       const res = await call(
         '/api/rpc/meetings/recordingStopped',
         json({
           json: {
-            meetingId,
+            meetingId: safeMeetingId,
             ...(reason ? { reason } : {}),
-            ...(lengthSeconds !== undefined ? { lengthSeconds: clampNonNegativeInt(lengthSeconds) } : {}),
+            ...(lengthSeconds !== undefined ? { lengthSeconds: clampNonNegativeInt(lengthSeconds, MAX_LENGTH_SECONDS) } : {}),
           },
         }),
       );
       await cancelBody(res);
     },
     async appendMeetingNote({ meetingId, elapsedSeconds, text }, options) {
-      const clampedSeconds = clampNonNegativeInt(elapsedSeconds, 86_400);
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
+      const clampedSeconds = clampNonNegativeInt(elapsedSeconds, MAX_LENGTH_SECONDS);
       const payload = {
         json: {
-          meetingId,
+          meetingId: safeMeetingId,
           elapsedSeconds: clampedSeconds,
           ...(text !== undefined ? { text } : {}),
         },
@@ -742,18 +823,25 @@ export function createClient(
       const body = isPlainRecord(out.json) ? out.json : null;
       if (
         !body ||
-        !isNonEmptyString(body.meetingId) ||
-        body.meetingId.toLowerCase() !== meetingId.toLowerCase() ||
+        !isCanonicalUuid(body.meetingId) ||
+        body.meetingId.toLowerCase() !== safeMeetingId.toLowerCase() ||
         body.saved !== true ||
         !isNonEmptyString(body.updatedAt)
       ) {
         throw badResponse();
       }
-      return { meetingId, saved: true, updatedAt: body.updatedAt };
+      return { meetingId: safeMeetingId, saved: true, updatedAt: body.updatedAt };
     },
     async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason, signal }) {
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
+      if (kind !== 'audio' && kind !== 'video') {
+        throw invalidInput('Invalid media kind');
+      }
+      if (!file || typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size <= 0) {
+        throw invalidInput('Media file must not be empty');
+      }
       const purpose = kind === 'audio' ? 'meeting_audio' : 'meeting_video';
-      const safeLengthSeconds = clampNonNegativeInt(lengthSeconds);
+      const safeLengthSeconds = clampNonNegativeInt(lengthSeconds, MAX_LENGTH_SECONDS);
       if (uploads === 'presigned') {
         const grantRes = await retryWhileBusy(
           () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
@@ -804,7 +892,7 @@ export function createClient(
         const doneRes = await retryWhileBusy(
           () =>
             call(
-              `/api/meetings/${encodeURIComponent(meetingId)}/media`,
+              `/api/meetings/${encodeURIComponent(safeMeetingId)}/media`,
               {
                 ...json({ uploadId: grant.uploadId, kind, lengthSeconds: safeLengthSeconds, ...(stopReason ? { stopReason } : {}) }),
                 ...(signal ? { signal } : {}),
@@ -824,7 +912,7 @@ export function createClient(
       const doneRes = await retryWhileBusy(
         () =>
           call(
-            `/api/meetings/${encodeURIComponent(meetingId)}/media?${query.toString()}`,
+            `/api/meetings/${encodeURIComponent(safeMeetingId)}/media?${query.toString()}`,
             {
               method: 'POST',
               headers: { 'content-type': type },

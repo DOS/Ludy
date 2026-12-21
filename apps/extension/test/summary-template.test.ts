@@ -316,7 +316,7 @@ describe('extension message parsing, API client & capture-run forwarding (#8979)
     const createBodies: Array<Record<string, unknown>> = [];
     const client = createClient('https://api.ludy.vn', 'crx_tok', async (_url, init) => {
       createBodies.push((JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> }).json);
-      return new Response(JSON.stringify({ json: { meetingId: 'mtg-api' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ json: { meetingId: '99999999-9999-4999-8999-999999999999' } }), { status: 200, headers: { 'content-type': 'application/json' } });
     });
 
     await client.createMeeting({
