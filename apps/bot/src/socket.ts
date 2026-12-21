@@ -25,7 +25,10 @@ export function realSocket(address: string, resolve?: Lookup): SocketLike {
   const finish = (): void => {
     if (!closed) {
       closed = true;
-      void dispatcher.close().catch(() => undefined);
+      // Called inside the promise chain, so a dispatcher without close (Bun's undici shim, #2872) is caught rather than thrown from the event handler.
+      void Promise.resolve()
+        .then(() => dispatcher.close())
+        .catch(() => undefined);
       // Once: undici fires both an error and a close event for a connection that failed.
       wrapped.onclose?.();
     }

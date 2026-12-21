@@ -17,6 +17,21 @@ export const NOTE_SOP_STATUS_FILTERS = ['draft', 'active', 'archived', 'review_d
 export type NoteSopStatusFilter = (typeof NOTE_SOP_STATUS_FILTERS)[number];
 export const NOTE_SOP_REVIEW_CYCLE_DAYS = [90, 180, 365] as const;
 
+const SOP_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Adds `days` calendar days to a YYYY-MM-DD date string using UTC calendar arithmetic. */
+export function addCalendarDaysIso(baseIso: string, days: number): string {
+  const match = SOP_ISO_DATE_RE.exec(baseIso.trim());
+  if (!match) return baseIso;
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+  return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+/** Normalizes a note/SOP title for case-insensitive, whitespace-collapsed, Unicode NFC comparisons. */
+export function normalizeSopTitle(title: string): string {
+  return title.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 /** Whether an active SOP has passed its scheduled review date (`reviewDueOn < todayIso`). */
 export function isSopReviewOverdue(
   docKind: NoteDocKind | null | undefined,
@@ -302,32 +317,38 @@ export const zSopReviewDate = z.iso.date();
 
 // A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
 // optionally filed in a notebook, marked as an SOP, and linked to one record at once.
-export const zNoteCreate = z
-  .strictObject({
-    title: zTitle,
-    body: zBody.default(''),
-    tags: zTags.default([]),
-    visibility: z.enum(NOTE_VISIBILITIES).default('private'),
-    editableByOrg: z.boolean().optional(),
-    parentNoteId: zId.nullable().optional(),
-    notebookId: zId.nullable().optional(),
-    docKind: z.enum(NOTE_DOC_KINDS).optional(),
-    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
-    reviewDueOn: zSopReviewDate.nullable().optional(),
-    tainted: z.boolean().optional(),
-    link: zNoteLinkTarget.optional(),
-  })
-  .superRefine((v, ctx) => {
-    const kind = v.docKind ?? 'note';
-    if (kind === 'note') {
-      if (v.sopStatus !== undefined && v.sopStatus !== null) {
-        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
-      }
-      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
-        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
-      }
+const zNoteCreateFields = z.strictObject({
+  title: zTitle,
+  body: zBody.default(''),
+  tags: zTags.default([]),
+  visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+  editableByOrg: z.boolean().optional(),
+  parentNoteId: zId.nullable().optional(),
+  notebookId: zId.nullable().optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: zSopReviewDate.nullable().optional(),
+  tainted: z.boolean().optional(),
+  link: zNoteLinkTarget.optional(),
+});
+
+function checkNoteCreateSop(
+  v: { docKind?: NoteDocKind | undefined; sopStatus?: NoteSopStatus | null | undefined; reviewDueOn?: string | null | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const kind = v.docKind ?? 'note';
+  if (kind === 'note') {
+    if (v.sopStatus !== undefined && v.sopStatus !== null) {
+      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
     }
-  });
+    if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+      ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
+    }
+  }
+}
+
+export const zNoteCreate = zNoteCreateFields.superRefine(checkNoteCreateSop);
+export const zNoteCreateCall = zNoteCreateFields.extend({ idempotencyKey: zId.optional() }).superRefine(checkNoteCreateSop);
 export type NoteCreateInput = z.input<typeof zNoteCreate>;
 
 export const zNoteSetSopStatus = z
@@ -688,18 +709,30 @@ export const zNoteTemplate = z.object({
 });
 export type NoteTemplate = z.infer<typeof zNoteTemplate>;
 
-// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2).
+// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2; expanded to 9 SOPs in Wave 26 Slice 1 #9587).
 export const BUILTIN_NOTE_SOP_TEMPLATE_KEYS = [
   'sop-standard',
   'handover-checklist',
   'decision-record',
   'team-policy',
+  'employee-onboarding',
+  'weekly-team-meeting',
+  'contract-signing-handover',
+  'incident-complaint-handling',
+  'expense-advance-approval',
 ] as const;
 export type BuiltinNoteSopTemplateKey = (typeof BUILTIN_NOTE_SOP_TEMPLATE_KEYS)[number];
 export const zBuiltinNoteSopTemplateKey = z.enum(BUILTIN_NOTE_SOP_TEMPLATE_KEYS);
 
+export const NOTE_SOP_TEMPLATE_CATEGORIES = ['operations', 'hr', 'sales', 'finance'] as const;
+export type NoteSopTemplateCategory = (typeof NOTE_SOP_TEMPLATE_CATEGORIES)[number];
+export const zNoteSopTemplateCategory = z.enum(NOTE_SOP_TEMPLATE_CATEGORIES);
+
 export const zNoteStarterTemplate = z.object({
   key: zBuiltinNoteSopTemplateKey,
+  category: zNoteSopTemplateCategory,
+  docKind: z.literal('sop'),
+  defaultReviewCycleDays: z.number().int().positive(),
   name: z.string(),
   description: z.string(),
   title: z.string(),
@@ -721,10 +754,31 @@ export const zNoteStarterTemplatesResult = z.object({
 });
 export type NoteStarterTemplatesResult = z.infer<typeof zNoteStarterTemplatesResult>;
 
+// Idempotent 1-click starter SME SOP Hub installer (Wave 26 Slice 1, #9587, Refs #9586).
+export const zNoteInstallSopPack = z.strictObject({
+  keys: z
+    .array(zBuiltinNoteSopTemplateKey)
+    .min(1)
+    .max(BUILTIN_NOTE_SOP_TEMPLATE_KEYS.length)
+    .transform((keys) => [...new Set(keys)])
+    .optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+  notebookName: zNotebookName.optional(),
+});
+export type NoteInstallSopPackInput = z.input<typeof zNoteInstallSopPack>;
+
+export const zNoteInstallSopPackResult = z.object({
+  notebookId: z.string(),
+  createdIds: z.array(z.string()),
+  skippedKeys: z.array(zBuiltinNoteSopTemplateKey),
+});
+export type NoteInstallSopPackResult = z.infer<typeof zNoteInstallSopPackResult>;
+
 export const zNoteVersion = z.object({
   id: z.string(),
   noteId: z.string(),
   authorUserId: z.string(),
+  authorName: z.string().nullable().optional(),
   revision: z.number().int(),
   title: z.string(),
   body: z.string(),
@@ -981,24 +1035,29 @@ export const zTodoReminder = z.union([z.enum(['auto', 'off']), z.strictObject({ 
 export type TodoReminder = z.infer<typeof zTodoReminder>;
 
 // A new to-do: the title, and optionally its details, steps, priority, tags, personal list/section, due day and time, and source note, in the caller's time zone.
-export const zTodoCreate = z
-  .strictObject({
-    title: zTodoTitle,
-    details: zTodoDetails.default(''),
-    checklist: zChecklist.default([]),
-    priority: zTodoPriority.default(4),
-    tags: zTags.default([]),
-    listId: zId.nullable().default(null),
-    sectionId: zTodoSectionId.nullable().default(null),
-    dueOn: zDay.nullable().default(null),
-    dueTime: zTime.nullable().default(null),
-    deadlineDate: zDay.nullable().optional(),
-    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
-    reminder: zTodoReminder.default('auto'),
-    recurrence: zTodoRecurrence.nullable().optional(),
-    link: zNoteLinkTarget.optional(),
-    sourceNoteId: zId.optional(),
-  })
+const zTodoCreateFields = z.strictObject({
+  title: zTodoTitle,
+  details: zTodoDetails.default(''),
+  checklist: zChecklist.default([]),
+  priority: zTodoPriority.default(4),
+  tags: zTags.default([]),
+  listId: zId.nullable().default(null),
+  sectionId: zTodoSectionId.nullable().default(null),
+  dueOn: zDay.nullable().default(null),
+  dueTime: zTime.nullable().default(null),
+  deadlineDate: zDay.nullable().optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  reminder: zTodoReminder.default('auto'),
+  recurrence: zTodoRecurrence.nullable().optional(),
+  link: zNoteLinkTarget.optional(),
+  sourceNoteId: zId.optional(),
+});
+
+export const zTodoCreate = zTodoCreateFields
+  .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
+  .refine(sectionNeedsList, SECTION_NEEDS_LIST);
+export const zTodoCreateCall = zTodoCreateFields
+  .extend({ idempotencyKey: zId.optional() })
   .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
   .refine(sectionNeedsList, SECTION_NEEDS_LIST);
 export type TodoCreateInput = z.input<typeof zTodoCreate>;
@@ -1860,8 +1919,10 @@ export const zTodoAcceptSuggestions = z.strictObject({
   noteId: zId,
   noteRevision: z.number().int().positive(),
   runId: zId.optional(),
+  link: zNoteLinkTarget.optional(),
   items: z.array(zTodoAcceptSuggestionRow).min(1).max(10),
 });
+export const zTodoAcceptSuggestionsCall = zTodoAcceptSuggestions.extend({ idempotencyKey: zId.optional() });
 export type TodoAcceptSuggestionsInput = z.input<typeof zTodoAcceptSuggestions>;
 
 export const zTodoAcceptSuggestionsResult = z.object({
@@ -1906,10 +1967,15 @@ export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
 export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
 export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable', 'no_matches'] as const;
 export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
+export const NOTE_KNOWLEDGE_QA_SCOPES = ['all', 'active_sop', 'org', 'private'] as const;
+export type NoteKnowledgeQaScope = (typeof NOTE_KNOWLEDGE_QA_SCOPES)[number];
 
 export const zNoteKnowledgeSearchInput = z.strictObject({
   question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
   limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).default(NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT),
+  scope: z.enum(NOTE_KNOWLEDGE_QA_SCOPES).optional(),
+  notebookId: zId.optional(),
+  includeArchived: z.boolean().optional(),
 });
 export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>;
 
@@ -1921,6 +1987,14 @@ export const zNoteKnowledgeCitation = z.object({
   revision: z.number().int().positive(),
   updatedAt: z.string(),
   excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: z.string().nullable().optional(),
+  reviewOverdue: z.boolean().optional(),
+  verifiedAt: z.string().nullable().optional(),
+  archivedAt: z.string().nullable().optional(),
+  notebookName: z.string().nullable().optional(),
+  tainted: z.boolean().optional(),
 });
 export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
 
@@ -1928,6 +2002,9 @@ export const zNoteKnowledgeQaInput = z.strictObject({
   question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
   limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).optional(),
   language: zNoteAiLanguage.default('vi'),
+  scope: z.enum(NOTE_KNOWLEDGE_QA_SCOPES).optional(),
+  notebookId: zId.optional(),
+  includeArchived: z.boolean().optional(),
 });
 export type NoteKnowledgeQaInput = z.input<typeof zNoteKnowledgeQaInput>;
 
@@ -2509,3 +2586,464 @@ export interface ProjectEmbedsResolveResult {
   tasks: ProjectEmbedTaskMeta[];
   projects: NoteEmbeddedProject[];
 }
+
+// Wave 23 Slice 3 (#9410, Refs #9407): Instant meeting transcript drop (.vtt/.srt/raw) into Notes with @Vy proposal.
+export const NOTE_TRANSCRIPT_SOURCE_FORMATS = ['auto', 'vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptSourceFormat = (typeof NOTE_TRANSCRIPT_SOURCE_FORMATS)[number];
+export const NOTE_TRANSCRIPT_DETECTED_FORMATS = ['vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptDetectedFormat = (typeof NOTE_TRANSCRIPT_DETECTED_FORMATS)[number];
+
+export const NOTE_TRANSCRIPT_MAX_BYTES = 120_000;
+export const NOTE_TRANSCRIPT_MAX_CHARS = 120_000;
+export const NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX = 1_500;
+export const NOTE_TRANSCRIPT_BULLETS_MAX = 8;
+export const NOTE_TRANSCRIPT_DECISIONS_MAX = 8;
+export const NOTE_TRANSCRIPT_BULLET_CHARS_MAX = 300;
+export const NOTE_TRANSCRIPT_SPEAKERS_MAX = 30;
+export const NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX = 60;
+export const NOTE_TRANSCRIPT_ACTION_ITEMS_MAX = 20;
+export const NOTE_TRANSCRIPT_ACTION_TITLE_MAX = 300;
+
+export interface NoteTranscriptProposeInput {
+  transcript: string;
+  titleHint?: string | undefined;
+  format?: NoteTranscriptSourceFormat | undefined;
+  timeZone?: string | undefined;
+  language?: NoteAiLanguage | undefined;
+}
+
+export interface NoteTranscriptProposeParsed {
+  transcript: string;
+  titleHint?: string | undefined;
+  format: NoteTranscriptSourceFormat;
+  timeZone: string;
+  language: NoteAiLanguage;
+}
+
+export const zNoteTranscriptProposeInput: z.ZodType<NoteTranscriptProposeParsed, NoteTranscriptProposeInput> =
+  z.strictObject({
+    transcript: z.string().min(1).max(NOTE_TRANSCRIPT_MAX_CHARS),
+    titleHint: z.string().trim().max(NOTE_TITLE_MAX).optional(),
+    format: z.enum(NOTE_TRANSCRIPT_SOURCE_FORMATS).default('auto'),
+    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+    language: zNoteAiLanguage.default('vi'),
+  });
+
+export interface NoteTranscriptActionItemProposal {
+  title: string;
+  speaker: string | null;
+  dueOn: string | null;
+}
+
+export const zNoteTranscriptActionItemProposal: z.ZodType<
+  NoteTranscriptActionItemProposal,
+  NoteTranscriptActionItemProposal
+> = z.strictObject({
+  title: z.string().min(1).max(NOTE_TRANSCRIPT_ACTION_TITLE_MAX),
+  speaker: z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX).nullable(),
+  dueOn: zDay.nullable(),
+});
+
+export interface NoteTranscriptProposal {
+  detectedFormat: NoteTranscriptDetectedFormat;
+  title: string;
+  summary: string;
+  bullets: string[];
+  decisions: string[];
+  speakers: string[];
+  actionItems: NoteTranscriptActionItemProposal[];
+}
+
+export const zNoteTranscriptProposal: z.ZodType<NoteTranscriptProposal, NoteTranscriptProposal> = z.strictObject({
+  detectedFormat: z.enum(NOTE_TRANSCRIPT_DETECTED_FORMATS),
+  title: z.string().min(1).max(NOTE_TITLE_MAX),
+  summary: z.string().max(NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX),
+  bullets: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_BULLETS_MAX),
+  decisions: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_DECISIONS_MAX),
+  speakers: z.array(z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX)).max(NOTE_TRANSCRIPT_SPEAKERS_MAX),
+  actionItems: z.array(zNoteTranscriptActionItemProposal).max(NOTE_TRANSCRIPT_ACTION_ITEMS_MAX),
+});
+
+export interface NoteTranscriptProposeResult {
+  source: 'deterministic' | 'ai';
+  fallbackReason: string | null;
+  proposal: NoteTranscriptProposal;
+}
+
+export const zNoteTranscriptProposeResult: z.ZodType<NoteTranscriptProposeResult, NoteTranscriptProposeResult> =
+  z.strictObject({
+    source: z.enum(['deterministic', 'ai']),
+    fallbackReason: z.string().nullable(),
+    proposal: zNoteTranscriptProposal,
+  });
+
+// Wave 29A Slice 1 (#9782, Refs #9780): Multi-day capacity engine, free windows, and atomic batch timeblock API.
+// Explicit ZodType annotations keep kernel-contract .d.ts declaration RSS lean.
+export const TODO_TIMEBLOCK_BATCH_ITEMS_MAX = 20;
+export const TODO_TIMEBLOCK_BATCH_TASK_BLOCKS_MAX = 10;
+export const TODO_TIMEBLOCK_BATCH_SKIP_CODES = [
+  'NOT_FOUND',
+  'IN_TRASH',
+  'NOT_OPEN',
+  'REVISION_CONFLICT',
+  'TASK_NOT_FOUND',
+] as const;
+export type TodoTimeblockBatchSkipCode = (typeof TODO_TIMEBLOCK_BATCH_SKIP_CODES)[number];
+
+export interface TodoTimeblockBatchItemInput {
+  todoId: string;
+  revision?: number | undefined;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone?: string | undefined;
+}
+
+export interface TodoTimeblockBatchItem {
+  todoId: string;
+  revision?: number | undefined;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchItem: z.ZodType<TodoTimeblockBatchItem, TodoTimeblockBatchItemInput> = z.strictObject({
+  todoId: zId,
+  revision: z.number().int().positive().optional(),
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+
+export interface TodoTimeblockBatchTaskFocusBlockInput {
+  taskId: string;
+  title: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone?: string | undefined;
+}
+
+export interface TodoTimeblockBatchTaskFocusBlock {
+  taskId: string;
+  title: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchTaskFocusBlock: z.ZodType<
+  TodoTimeblockBatchTaskFocusBlock,
+  TodoTimeblockBatchTaskFocusBlockInput
+> = z.strictObject({
+  taskId: zId,
+  title: zTodoTitle,
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+
+export interface TodoTimeblockBatchInput {
+  items?: TodoTimeblockBatchItemInput[] | undefined;
+  taskFocusBlocks?: TodoTimeblockBatchTaskFocusBlockInput[] | undefined;
+}
+
+export interface TodoTimeblockBatchParsed {
+  items: TodoTimeblockBatchItem[];
+  taskFocusBlocks: TodoTimeblockBatchTaskFocusBlock[];
+}
+
+export const zTodoTimeblockBatch: z.ZodType<TodoTimeblockBatchParsed, TodoTimeblockBatchInput> = z
+  .strictObject({
+    items: z.array(zTodoTimeblockBatchItem).max(TODO_TIMEBLOCK_BATCH_ITEMS_MAX).default([]),
+    taskFocusBlocks: z.array(zTodoTimeblockBatchTaskFocusBlock).max(TODO_TIMEBLOCK_BATCH_TASK_BLOCKS_MAX).default([]),
+  })
+  .superRefine((v, ctx) => {
+    if (v.items.length === 0 && v.taskFocusBlocks.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items'],
+        message: 'At least one todo item or task focus block is required',
+      });
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < v.items.length; i += 1) {
+      const key = v.items[i]!.todoId.toLowerCase();
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['items', i, 'todoId'],
+          message: 'Duplicate todoId in batch timeblock request',
+        });
+      }
+      seen.add(key);
+    }
+  });
+
+export interface TodoTimeblockBatchAppliedItem {
+  todoId: string;
+  revision: number;
+  calendarEventId: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchAppliedItem: z.ZodType<TodoTimeblockBatchAppliedItem, TodoTimeblockBatchAppliedItem> =
+  z.strictObject({
+    todoId: zId,
+    revision: z.number().int().positive(),
+    calendarEventId: zId,
+    dueOn: zDay,
+    dueTime: zTime,
+    durationMinutes: zTodoDurationMinutes,
+    timeZone: zTimeZone,
+  });
+
+export interface TodoTimeblockBatchCreatedFocusTodo {
+  todoId: string;
+  taskId: string;
+  revision: number;
+  calendarEventId: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchCreatedFocusTodo: z.ZodType<
+  TodoTimeblockBatchCreatedFocusTodo,
+  TodoTimeblockBatchCreatedFocusTodo
+> = z.strictObject({
+  todoId: zId,
+  taskId: zId,
+  revision: z.number().int().positive(),
+  calendarEventId: zId,
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone,
+});
+
+export interface TodoTimeblockBatchSkippedItem {
+  id: string;
+  code: TodoTimeblockBatchSkipCode;
+}
+
+const zTodoTimeblockBatchSkippedItem: z.ZodType<TodoTimeblockBatchSkippedItem, TodoTimeblockBatchSkippedItem> =
+  z.strictObject({
+    id: zId,
+    code: z.enum(TODO_TIMEBLOCK_BATCH_SKIP_CODES),
+  });
+
+export interface TodoTimeblockBatchResult {
+  applied: TodoTimeblockBatchAppliedItem[];
+  createdFocusTodos: TodoTimeblockBatchCreatedFocusTodo[];
+  skipped: TodoTimeblockBatchSkippedItem[];
+}
+
+export const zTodoTimeblockBatchResult: z.ZodType<TodoTimeblockBatchResult, TodoTimeblockBatchResult> = z.strictObject({
+  applied: z.array(zTodoTimeblockBatchAppliedItem),
+  createdFocusTodos: z.array(zTodoTimeblockBatchCreatedFocusTodo),
+  skipped: z.array(zTodoTimeblockBatchSkippedItem),
+});
+
+export const MY_WORK_WEEK_CAPACITY_MAX_DAYS = 7;
+export const MY_WORK_DAY_CAPACITY_STATUSES = ['free', 'balanced', 'tight', 'overloaded', 'off_day'] as const;
+export type MyWorkDayCapacityStatus = (typeof MY_WORK_DAY_CAPACITY_STATUSES)[number];
+
+export interface MyWorkWeekCapacityInput {
+  fromDay: string;
+  days?: number | undefined;
+  timeZone?: string | undefined;
+  skipVietnamHolidays?: boolean | undefined;
+}
+
+export interface MyWorkWeekCapacityParsed {
+  fromDay: string;
+  days: number;
+  timeZone: string;
+  skipVietnamHolidays: boolean;
+}
+
+export const zMyWorkWeekCapacityInput: z.ZodType<MyWorkWeekCapacityParsed, MyWorkWeekCapacityInput> = z.strictObject({
+  fromDay: zDay,
+  days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  skipVietnamHolidays: z.boolean().default(true),
+});
+
+export interface MyWorkDayCapacity {
+  day: string;
+  holidayName: string | null;
+  workingMinutes: number;
+  externalBusyMinutes: number;
+  plannedTodoMinutes: number;
+  availableFocusMinutes: number;
+  utilizationPct: number;
+  status: MyWorkDayCapacityStatus;
+  freeWindows: TodoPlanFreeWindow[];
+}
+
+export const zMyWorkDayCapacity: z.ZodType<MyWorkDayCapacity, MyWorkDayCapacity> = z.strictObject({
+  day: zDay,
+  holidayName: z.string().nullable(),
+  workingMinutes: z.number().int().nonnegative(),
+  externalBusyMinutes: z.number().int().nonnegative(),
+  plannedTodoMinutes: z.number().int().nonnegative(),
+  availableFocusMinutes: z.number().int().nonnegative(),
+  utilizationPct: z.number().int().nonnegative(),
+  status: z.enum(MY_WORK_DAY_CAPACITY_STATUSES),
+  freeWindows: z.array(zTodoPlanFreeWindow),
+});
+
+export interface MyWorkWeekCapacityTotals {
+  workingMinutes: number;
+  externalBusyMinutes: number;
+  plannedTodoMinutes: number;
+  availableFocusMinutes: number;
+  overloadedDays: number;
+}
+
+const zMyWorkWeekCapacityTotals: z.ZodType<MyWorkWeekCapacityTotals, MyWorkWeekCapacityTotals> = z.strictObject({
+  workingMinutes: z.number().int().nonnegative(),
+  externalBusyMinutes: z.number().int().nonnegative(),
+  plannedTodoMinutes: z.number().int().nonnegative(),
+  availableFocusMinutes: z.number().int().nonnegative(),
+  overloadedDays: z.number().int().nonnegative(),
+});
+
+export interface MyWorkWeekCapacityResult {
+  fromDay: string;
+  toDay: string;
+  timeZone: string;
+  workingHoursSaved: boolean;
+  days: MyWorkDayCapacity[];
+  totals: MyWorkWeekCapacityTotals;
+}
+
+export const zMyWorkWeekCapacityResult: z.ZodType<MyWorkWeekCapacityResult, MyWorkWeekCapacityResult> = z.strictObject({
+  fromDay: zDay,
+  toDay: zDay,
+  timeZone: zTimeZone,
+  workingHoursSaved: z.boolean(),
+  days: z.array(zMyWorkDayCapacity),
+  totals: zMyWorkWeekCapacityTotals,
+});
+
+// Wave 29A Slice 3 (#9784, Refs #9780): Metered @Vy Weekly Focus Planner with 100% deterministic AI-off fallback.
+// Explicit ZodType annotations keep kernel-contract .d.ts declaration RSS lean.
+const WEEKLY_FOCUS_PLAN_AI_STATES = ['vy', 'off', 'budget', 'unavailable'] as const;
+export type WeeklyFocusPlanAiState = (typeof WEEKLY_FOCUS_PLAN_AI_STATES)[number];
+
+const WEEKLY_FOCUS_PLAN_BLOCK_KINDS = ['todo', 'task'] as const;
+export type WeeklyFocusPlanBlockKind = (typeof WEEKLY_FOCUS_PLAN_BLOCK_KINDS)[number];
+
+export interface WeeklyFocusPlanInput {
+  startDay?: string | undefined;
+  days?: number | undefined;
+  timeZone?: string | undefined;
+  language?: NoteAiLanguage | undefined;
+  skipVietnamHolidays?: boolean | undefined;
+}
+
+export interface WeeklyFocusPlanParsed {
+  startDay?: string | undefined;
+  days: number;
+  timeZone?: string | undefined;
+  language: NoteAiLanguage;
+  skipVietnamHolidays: boolean;
+}
+
+export const zWeeklyFocusPlanInput: z.ZodType<WeeklyFocusPlanParsed, WeeklyFocusPlanInput> = z.strictObject({
+  startDay: zDay.optional(),
+  days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+  timeZone: zTimeZone.optional(),
+  language: zNoteAiLanguage.default('vi'),
+  skipVietnamHolidays: z.boolean().default(true),
+});
+
+export interface WeeklyFocusPlanBlock {
+  kind: WeeklyFocusPlanBlockKind;
+  id: string;
+  title: string;
+  day: string;
+  startTime: string;
+  durationMinutes: number;
+  reason: string;
+  priority: TodoPriority | null;
+  dueOn: string | null;
+  overdue: boolean;
+  revision: number | null;
+  projectId: string | null;
+  projectName: string | null;
+}
+
+const zWeeklyFocusPlanBlock: z.ZodType<WeeklyFocusPlanBlock, WeeklyFocusPlanBlock> = z.strictObject({
+  kind: z.enum(WEEKLY_FOCUS_PLAN_BLOCK_KINDS),
+  id: zId,
+  title: z.string(),
+  day: zDay,
+  startTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  reason: z.string(),
+  priority: zTodoPriority.nullable(),
+  dueOn: zDay.nullable(),
+  overdue: z.boolean(),
+  revision: z.number().int().positive().nullable(),
+  projectId: zId.nullable(),
+  projectName: z.string().nullable(),
+});
+
+export interface WeeklyFocusPlanReschedule {
+  todoId: string;
+  title: string;
+  currentDueOn: string | null;
+  dueOn: string;
+  reason: string;
+  revision: number;
+}
+
+const zWeeklyFocusPlanReschedule: z.ZodType<WeeklyFocusPlanReschedule, WeeklyFocusPlanReschedule> = z.strictObject({
+  todoId: zId,
+  title: z.string(),
+  currentDueOn: zDay.nullable(),
+  dueOn: zDay,
+  reason: z.string(),
+  revision: z.number().int().positive(),
+});
+
+export interface WeeklyFocusPlanResult {
+  ai: WeeklyFocusPlanAiState;
+  tainted: boolean;
+  runId: string | null;
+  today: string;
+  startDay: string;
+  toDay: string;
+  timeZone: string;
+  days: MyWorkDayCapacity[];
+  summary: string;
+  blocks: WeeklyFocusPlanBlock[];
+  reschedules: WeeklyFocusPlanReschedule[];
+  dropped: number;
+}
+
+export const zWeeklyFocusPlanResult: z.ZodType<WeeklyFocusPlanResult, WeeklyFocusPlanResult> = z.strictObject({
+  ai: z.enum(WEEKLY_FOCUS_PLAN_AI_STATES),
+  tainted: z.boolean(),
+  runId: zId.nullable(),
+  today: zDay,
+  startDay: zDay,
+  toDay: zDay,
+  timeZone: zTimeZone,
+  days: z.array(zMyWorkDayCapacity),
+  summary: z.string(),
+  blocks: z.array(zWeeklyFocusPlanBlock),
+  reschedules: z.array(zWeeklyFocusPlanReschedule),
+  dropped: z.number().int().min(0),
+});

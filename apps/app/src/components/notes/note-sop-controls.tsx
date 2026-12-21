@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SOP Status Lifecycle & Review-Due Tracking controls for Notes (Wave 18A Slice 1, Refs #8532, Refs #8531;
 // Wave 20 Slice 3, Refs #9020: progressive disclosure slim pill strip + Manage popover).
-import { useId, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_SOP_REVIEW_CYCLE_DAYS,
@@ -21,6 +21,12 @@ import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { addDaysIsoDate } from '../../lib/note-toc.ts';
 import { ErrorText } from '../ui.tsx';
+
+const LazySopPlaybookConverterDialog = lazy(() =>
+  import('./sop-playbook-converter-dialog.tsx').then((m) => ({
+    default: m.SopPlaybookConverterDialog,
+  })),
+);
 
 export type NoteSopUpdatePayload = {
   docKind: NoteDocKind;
@@ -209,6 +215,12 @@ export function NoteSopControlBar({
   onUpdateSop,
   readReceiptSlot,
   defaultManageOpen = false,
+  noteId,
+  noteTitle,
+  slug,
+  projectsEnabled = false,
+  canConvertToPlaybook = false,
+  isOrgManager = false,
 }: {
   note: Pick<
     NoteSummary,
@@ -222,11 +234,19 @@ export function NoteSopControlBar({
   onUpdateSop: (payload: NoteSopUpdatePayload) => void;
   readReceiptSlot?: ReactNode | undefined;
   defaultManageOpen?: boolean | undefined;
+  noteId?: string | undefined;
+  noteTitle?: string | undefined;
+  slug?: string | undefined;
+  projectsEnabled?: boolean | undefined;
+  canConvertToPlaybook?: boolean | undefined;
+  isOrgManager?: boolean | undefined;
 }) {
   const t = useTranslations('notes');
   const f = useFormat();
   const [manageOpen, setManageOpen] = useState(defaultManageOpen);
+  const [converterOpen, setConverterOpen] = useState(false);
   const busy = disabled || pending;
+  const showConvertCta = Boolean(canConvertToPlaybook && projectsEnabled && noteId && slug);
 
   if (note.docKind !== 'sop') {
     return null;
@@ -263,34 +283,67 @@ export function NoteSopControlBar({
         {readReceiptSlot}
       </div>
 
-      {canManageSop && (
-        <Popover open={manageOpen} onOpenChange={setManageOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                className="shrink-0 gap-1 rounded-full max-md:min-h-11"
-                data-testid="note-sop-manage-trigger"
-              />
-            }
-          >
-            <span>{t('sop.manageButton')}</span>
-            <ProjectIcon name="arrowDown" className="size-3" />
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-80 space-y-2.5 p-3" data-testid="note-sop-manage-popover">
-            <PopoverTitle className="text-xs font-semibold text-foreground">{t('sop.manageLabel')}</PopoverTitle>
-            <NoteSopManagePanel
-              note={note}
-              pending={pending}
-              disabled={disabled}
-              todayIso={todayIso}
-              onUpdateSop={onUpdateSop}
-            />
-          </PopoverContent>
-        </Popover>
+      {(showConvertCta || canManageSop) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showConvertCta && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setConverterOpen(true)}
+              className="shrink-0 gap-1 rounded-full max-md:min-h-11"
+              data-testid="note-sop-convert-playbook-btn"
+            >
+              <ProjectIcon name="checklist" className="size-3.5" />
+              <span>{t('sop.convertToPlaybookButton')}</span>
+            </Button>
+          )}
+
+          {canManageSop && (
+            <Popover open={manageOpen} onOpenChange={setManageOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busy}
+                    className="shrink-0 gap-1 rounded-full max-md:min-h-11"
+                    data-testid="note-sop-manage-trigger"
+                  />
+                }
+              >
+                <span>{t('sop.manageButton')}</span>
+                <ProjectIcon name="arrowDown" className="size-3" />
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 space-y-2.5 p-3" data-testid="note-sop-manage-popover">
+                <PopoverTitle className="text-xs font-semibold text-foreground">{t('sop.manageLabel')}</PopoverTitle>
+                <NoteSopManagePanel
+                  note={note}
+                  pending={pending}
+                  disabled={disabled}
+                  todayIso={todayIso}
+                  onUpdateSop={onUpdateSop}
+                />
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+      )}
+
+      {converterOpen && showConvertCta && noteId && slug && (
+        <Suspense fallback={null}>
+          <LazySopPlaybookConverterDialog
+            open={converterOpen}
+            onOpenChange={setConverterOpen}
+            slug={slug}
+            noteId={noteId}
+            noteTitle={noteTitle ?? ''}
+            todayIso={todayIso}
+            isOrgManager={isOrgManager}
+          />
+        </Suspense>
       )}
 
       {error ? (

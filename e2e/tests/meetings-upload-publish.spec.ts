@@ -61,8 +61,7 @@ test('a file is uploaded, the summary is written, edited and shared twice, and t
     await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toHaveValue('Họp tải tệp lên');
 
     await dialog.getByLabel(/Tệp âm thanh/).setInputFiles({ name: 'hop-giao-ban.wav', mimeType: 'audio/wav', buffer: wav(5) });
-    await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    await expect(dialog.locator('#consent-method')).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeEnabled();
     await dialog.getByLabel('Tiêu đề cuộc họp').press('Control+Enter');
     await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 90_000 });

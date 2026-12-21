@@ -22,13 +22,14 @@
 import { useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
+import { isCampaign, occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@ludy/ui/components/dialog';
+import { DocumentIcon } from '@ludy/ui/components/document-icon';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -39,8 +40,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { cn } from '@ludy/ui/lib/utils';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { DateInput } from './date-input.tsx';
+import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 import { TimeInput } from './time-input.tsx';
 import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx';
+import { PostPerformanceProvider, SocialPostPerformancePreview } from './social-post-performance-preview.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -49,49 +52,66 @@ import { providerName, VARIANT_TONE, variantStatusKey, variantTone } from '../li
 import { BEST_TIME_DAYS, bestSlotSearch, channelBestTimes, knownZone, listedPosts, takenTimes, weekBestSlots, type BestTimeSuggestion } from '../lib/social-best-time.ts';
 import {
   addDays,
+  CALENDAR_VIEWS,
   calendarGroups,
   calendarItems,
+  calendarThumbnailsShown,
+  condensedDayEntries,
   DAY_MS,
   dayId,
   daysOutsideCampaign,
   DROP_HOURS,
+  effectiveThumbnailDensity,
   followsPlan,
   groupDrop,
+  groupLeadMedia,
   groupMovable,
   groupsByDay,
   groupStatuses,
+  isWeekView,
   localMoment,
   notesByDay,
   planDrop,
   plannedAt,
   runGroupMove,
+  setCalendarThumbnailsShown,
   slotDrop,
   slotRange,
   slotsByDay,
   slotVariant,
   startOfDay,
   viewDays,
+  viewerTimezoneBadge,
   type CalendarGroup,
   type CalendarItem,
+  type CalendarMedia,
   type GroupMove,
   type GroupMoveResult,
   type OpenSlot,
   type PlanRequest,
   type PlanTarget,
   type SlotRequest,
+  type ThumbnailDensity,
   type View,
 } from '../lib/social-calendar.ts';
+import { isDocument, useImageUrl } from './social-media-source.tsx';
 import { FlightChip, FlightDaySection } from './social-calendar-flights.tsx';
 import { NoteChip, NoteEditor, type NoteDraft } from './social-calendar-notes.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
-import { useLabels } from './social-labels.tsx';
+import { CalendarLabelPills, QuickTagPopover, useLabels, type SocialLabel } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
 import { filterOffPackOccasions, occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
 import { OccasionPackButton, packOpenFor } from './social-occasion-pack.tsx';
 
 const NO_OFF_OCCASIONS: readonly string[] = [];
+
+const VIEW_LABEL_KEY: Record<View, 'month' | 'week' | 'weekCondensed'> = {
+  month: 'month',
+  week: 'week',
+  'week-condensed': 'weekCondensed',
+};
 
 const excerpt = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -269,6 +289,133 @@ function applyCalendarOptimisticPost(
   }
 }
 
+const thumbClock = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+// Lightweight lazy thumbnail for Social Calendar post cards (#9951). Uses inline phrasing elements (`span`) so it stays
+// valid HTML inside both `<Link>` and `<button>` chip wrappers, gates blob fetches via IntersectionObserver when
+// available, skips blob fetches and observers for PDFs, and shows video/PDF/multi-media indicators.
+function CalendarThumb({
+  media,
+  count,
+  density,
+  fallbackAlt,
+}: {
+  media: CalendarMedia;
+  count: number;
+  density: Exclude<ThumbnailDensity, 'none'>;
+  fallbackAlt: string;
+}) {
+  const t = useTranslations('social.calendar');
+  const pdf = isDocument(media.mime);
+  const video = media.mime.startsWith('video/');
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const [inView, setInView] = useState(() => pdf || typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (pdf || inView || typeof IntersectionObserver === 'undefined') return;
+    const el = hostRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pdf, inView]);
+  const url = useImageUrl(media.fileId, !pdf && inView);
+  const alt = media.altText?.trim() || media.filename?.trim() || fallbackAlt;
+  const wide = density === 'wide';
+  return (
+    <span
+      ref={hostRef}
+      data-testid="calendar-chip-thumb"
+      data-density={density}
+      className={cn(
+        'relative block overflow-hidden rounded border border-border/60 bg-muted',
+        wide ? 'mb-1.5 aspect-video w-full' : 'size-10 shrink-0',
+      )}
+    >
+      {pdf ? (
+        <span
+          role="img"
+          aria-label={alt}
+          data-testid="calendar-thumb-pdf"
+          className={cn(
+            'flex size-full flex-col items-center justify-center bg-muted text-center',
+            wide ? 'gap-0.5 p-1.5' : 'p-0.5',
+          )}
+        >
+          <DocumentIcon className={cn('shrink-0 text-muted-foreground', wide ? 'size-5' : 'size-4')} />
+          {wide && (
+            <span className="line-clamp-1 w-full text-xs leading-tight text-foreground">
+              {media.filename?.trim() || alt}
+            </span>
+          )}
+          <span
+            className={cn(
+              'text-xs font-semibold tracking-wide text-subtle-foreground uppercase',
+              wide ? 'rounded bg-background/80 px-1' : 'leading-none',
+            )}
+          >
+            PDF
+          </span>
+        </span>
+      ) : !url.url ? (
+        <span aria-hidden="true" className={cn('block size-full bg-muted', url.isLoading && 'motion-safe:animate-pulse')} />
+      ) : video ? (
+        <video
+          src={`${url.url}#t=0.001`}
+          aria-label={alt}
+          muted
+          playsInline
+          preload="metadata"
+          className="block size-full object-cover"
+        />
+      ) : (
+        <img
+          src={url.url}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="block size-full object-cover"
+        />
+      )}
+      {video && (
+        <span
+          data-testid="calendar-thumb-video-badge"
+          className={cn(
+            'absolute rounded bg-background/85 text-xs leading-none font-medium text-foreground tabular-nums',
+            wide ? 'bottom-1 left-1 px-1.5 py-0.5' : 'bottom-0.5 left-0.5 px-1 py-0.5',
+          )}
+        >
+          <span aria-hidden="true">▶</span>
+          {wide && media.durationMs ? ` ${thumbClock(media.durationMs)}` : ''}
+        </span>
+      )}
+      {count > 1 && (
+        <span
+          data-testid="calendar-thumb-count"
+          className={cn(
+            'absolute rounded bg-background/85 text-xs leading-none font-medium text-foreground tabular-nums',
+            wide ? 'top-1 right-1 px-1.5 py-0.5' : 'top-0.5 right-0.5 px-1 py-0.5',
+          )}
+        >
+          <span aria-hidden="true">+{count - 1}</span>
+          <span className="sr-only">{t('thumbnailsMore', { count: count - 1 })}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 // One chip per post and minute (#1220): the time, the channel (or how many), the statuses in words and the text.
 // picked: null shows a link to the post (dragged when a channel of it may move: scheduled ones by owners and admins,
 // planned drafts by members too); true or false, picking (#1057), where a click ticks or unticks the chip's post for
@@ -278,6 +425,7 @@ export function Chip({
   group,
   slug,
   names,
+  labels,
   draggable,
   picked,
   onToggle,
@@ -285,10 +433,13 @@ export function Chip({
   onDragEnd,
   onPlan,
   menu,
+  condensed = false,
+  thumbnailDensity = 'none',
 }: {
   group: CalendarGroup;
   slug: string;
   names: Map<string, string>;
+  labels?: readonly SocialLabel[];
   draggable: boolean;
   picked: boolean | null;
   onToggle: () => void;
@@ -297,6 +448,10 @@ export function Chip({
   onPlan: (() => void) | null;
   // What the menu does: change a draft's planned date, or put the channel in an open slot (#1158).
   menu: 'changeDate' | 'toSlot';
+  // Condensed week card (#9891): time, channel brand icons, status, and post snippet stacked compactly.
+  condensed?: boolean;
+  // Post media thumbnail density (#9951): none (month or toggled off), wide (<= 3/day), or compact (>= 4/day).
+  thumbnailDensity?: ThumbnailDensity;
 }) {
   const t = useTranslations('social');
   const f = useFormat();
@@ -323,15 +478,51 @@ export function Chip({
   ]
     .filter(Boolean)
     .join(' · ');
+  const leadMedia = thumbnailDensity === 'none' ? null : groupLeadMedia(group);
+  const activeDensity: ThumbnailDensity = leadMedia ? thumbnailDensity : 'none';
   const look = cn(
-    'block overflow-hidden rounded-md border px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-ring/60 pointer-coarse:min-h-11 max-md:min-h-11',
+    'block overflow-hidden rounded-md border text-xs text-foreground transition-colors hover:border-ring/60 pointer-coarse:min-h-11 max-md:min-h-11',
+    condensed ? 'px-2 py-1.5' : activeDensity === 'wide' ? 'px-1.5 py-1.5' : activeDensity === 'compact' ? 'px-1.5 py-1' : 'px-1.5 py-0.5',
     group.planned ? 'border-dashed bg-background text-muted-foreground' : 'bg-card',
     // Taken down from its platform (#860): still on its day, struck through.
     group.items.every((i) => i.v.status === 'removed') && 'text-muted-foreground line-through',
   );
   const text = groupText(group, t('emptyText'));
-  // Two lines, so a narrow day still shows the text and, below it, the channels and their statuses.
-  const content = (
+  const uniqueProviders = condensed ? [...new Set(group.items.map((i) => i.v.provider))] : [];
+  const hasPublished = group.items.some((i) => i.v.status === 'published');
+  const perfMode = condensed ? 'chip-condensed' : 'chip-month';
+  // Two lines in grid cells, or a compact stacked card with channel brand icons in condensed week mode (#9891).
+  const textBody = condensed ? (
+    <>
+      <span className="flex items-center gap-1">
+        <span className="shrink-0 font-mono font-medium tabular-nums">{time}</span>
+        <span className="inline-flex shrink-0 items-center gap-0.5" data-testid="chip-channel-icons">
+          {uniqueProviders.slice(0, 3).map((provider) => (
+            <PlatformBrandIcon key={provider} provider={provider} size="sm" className="size-3.5" />
+          ))}
+          {uniqueProviders.length > 3 && <span className="text-xs text-subtle-foreground tabular-nums">+{uniqueProviders.length - 3}</span>}
+        </span>
+        {recurring && (
+          <>
+            <RepeatIcon className="shrink-0 text-primary" />
+            <span className="sr-only">{t('calendar.recurring')}</span>
+          </>
+        )}
+        <span className="min-w-0 flex-1 truncate text-right text-subtle-foreground">{statuses}</span>
+      </span>
+      <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]">{text}</span>
+      <span className="mt-0.5 block truncate text-subtle-foreground">{channels}</span>
+      {labels && labels.length > 0 && group.post.labelIds.length > 0 && <CalendarLabelPills labelIds={group.post.labelIds} labels={labels} max={2} />}
+      <span className="block">
+        <UnansweredComments postId={group.post.id} />
+      </span>
+      {picked !== null && hasPublished && (
+        <span className="mt-0.5 block">
+          <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} interactive={false} />
+        </span>
+      )}
+    </>
+  ) : (
     <>
       <span className="block truncate">
         <span className="font-mono tabular-nums">{time}</span>{' '}
@@ -346,11 +537,31 @@ export function Chip({
       <span className="block truncate text-subtle-foreground">
         {channels} · {statuses}
       </span>
+      {labels && labels.length > 0 && group.post.labelIds.length > 0 && <CalendarLabelPills labelIds={group.post.labelIds} labels={labels} max={2} />}
       <span className="block">
         <UnansweredComments postId={group.post.id} />
       </span>
+      {picked !== null && hasPublished && (
+        <span className="mt-0.5 block">
+          <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} interactive={false} />
+        </span>
+      )}
     </>
   );
+  const content =
+    activeDensity === 'wide' && leadMedia ? (
+      <>
+        <CalendarThumb key={leadMedia.lead.fileId} media={leadMedia.lead} count={leadMedia.count} density="wide" fallbackAlt={text} />
+        {textBody}
+      </>
+    ) : activeDensity === 'compact' && leadMedia ? (
+      <span className="flex items-start gap-2">
+        <CalendarThumb key={leadMedia.lead.fileId} media={leadMedia.lead} count={leadMedia.count} density="compact" fallbackAlt={text} />
+        <span className="min-w-0 flex-1">{textBody}</span>
+      </span>
+    ) : (
+      textBody
+    );
   if (picked !== null) {
     return (
       <>
@@ -399,7 +610,10 @@ export function Chip({
       <TooltipContent>{detailText}</TooltipContent>
     </Tooltip>
   );
-  if (!onPlan) {
+  const performancePreview = hasPublished ? (
+    <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} className="w-fit max-w-full" />
+  ) : null;
+  if (!onPlan && !performancePreview) {
     return (
       <>
         {link}
@@ -409,27 +623,41 @@ export function Chip({
       </>
     );
   }
+  if (!onPlan) {
+    return (
+      <div className="group/chip space-y-0.5">
+        {link}
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+        {performancePreview}
+      </div>
+    );
+  }
   return (
-    <div className="group/chip flex items-center gap-0.5">
-      {link}
-      <span id={descId} className="sr-only">
-        {detailText}
-      </span>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              onClick={onPlan}
-              aria-label={t(`calendar.${menu}Of`, { text })}
-              className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
-            />
-          }
-        >
-          <MoreHorizontalIcon className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
-      </Tooltip>
+    <div className="group/chip space-y-0.5">
+      <div className={cn('flex gap-0.5', activeDensity === 'wide' ? 'items-start' : 'items-center')}>
+        {link}
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={onPlan}
+                aria-label={t(`calendar.${menu}Of`, { text })}
+                className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
+              />
+            }
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
+        </Tooltip>
+      </div>
+      {performancePreview}
     </div>
   );
 }
@@ -771,6 +999,8 @@ export function DayDialog({
   groups,
   slug,
   names,
+  labels,
+  canWrite = false,
   editing,
   actions,
   onClose,
@@ -782,6 +1012,8 @@ export function DayDialog({
   groups: readonly CalendarGroup[];
   slug: string;
   names: Map<string, string>;
+  labels?: readonly SocialLabel[];
+  canWrite?: boolean;
   editing: boolean;
   actions: (group: CalendarGroup, text: string) => ReactNode;
   onClose: () => void;
@@ -857,7 +1089,12 @@ export function DayDialog({
                         </li>
                       ))}
                     </ul>
-                    {actions(g, text)}
+                    {labels && labels.length > 0 && g.post.labelIds.length > 0 && <CalendarLabelPills labelIds={g.post.labelIds} labels={labels} max={4} />}
+                    {g.items.some((i) => i.v.status === 'published') && <SocialPostPerformancePreview post={g.post} slug={slug} names={names} mode="default" />}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {actions(g, text)}
+                      {canWrite && <QuickTagPopover postId={g.post.id} postLabel={text} labelIds={g.post.labelIds} labels={labels ?? []} canWrite={canWrite} />}
+                    </div>
                   </li>
                 );
               })}
@@ -872,7 +1109,7 @@ export function DayDialog({
 
 // filters: the Social home's post filters (label #639, channel, text, mine #640), the same as the lists and the board
 // (#1022). canWrite: may add and change notes on dates (#794) and plan drafts (#1145).
-export type CalendarFilters = { connectionId?: string; labelId?: string; search?: string; assignee?: string; author?: string };
+export type CalendarFilters = { connectionId?: string; labelId?: string; labelIds?: string[]; search?: string; assignee?: string; author?: string };
 // The month or week shown and its day (YYYY-MM-DD), kept in the address by the Social home (#1300); date undefined is
 // today.
 export interface CalendarPeriod {
@@ -906,11 +1143,14 @@ export function SocialCalendar({
   const [ownPeriod, setOwnPeriod] = useState<CalendarPeriod>({});
   const shownPeriod = onPeriod ? (period ?? {}) : ownPeriod;
   const view: View = shownPeriod.view ?? 'month';
+  const isWeek = isWeekView(view);
+  const isCondensed = view === 'week-condensed';
   const anchorDay = shownPeriod.date;
   const anchor = useMemo(() => {
     const m = anchorDay ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(anchorDay) : null;
     return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : startOfDay(new Date());
   }, [anchorDay]);
+  const tzBadge = useMemo(() => viewerTimezoneBadge(anchor), [anchor]);
   const setPeriod = (next: CalendarPeriod) => (onPeriod ? onPeriod(next) : setOwnPeriod(next));
   // Today is no date in the address, so a link without one always opens on the day it is opened.
   const setView = (next: View) => setPeriod({ view: next === 'month' ? undefined : next, date: anchorDay });
@@ -933,10 +1173,10 @@ export function SocialCalendar({
   const openSlots = useMemo(() => (connectionId && slotWindow ? (slots.data?.slots ?? []) : []), [connectionId, slotWindow, slots.data]);
   const slotsOn = useMemo(() => slotsByDay(openSlots), [openSlots]);
   const queuePaused = slots.data?.paused ?? false;
-  // Under a channel filter in the week view, the channel's best posting times of the days shown (#2221): the channel's
-  // published numbers of the last 90 days, the same ranking as the "Giờ đẹp" button (#980) and with its 5-post rule, so
-  // a channel with too little history shows none. Those who may write only: a click starts a post.
-  const bestWanted = canWrite && view === 'week' && connectionId !== undefined;
+  // Under a channel filter in the week views, the channel's best posting times of the days shown (#2221, #9891): the
+  // channel's published numbers of the last 90 days, the same ranking as the "Giờ đẹp" button (#980) and with its
+  // 5-post rule, so a channel with too little history shows none. Those who may write only: a click starts a post.
+  const bestWanted = canWrite && isWeek && connectionId !== undefined;
   const history = useQuery({ ...orpc.social.metrics.summary.queryOptions({ input: { days: BEST_TIME_DAYS } }), staleTime: 10 * 60_000, enabled: bestWanted });
   const bestOn = useMemo(() => {
     const byDay = new Map<string, BestTimeSuggestion[]>();
@@ -967,9 +1207,10 @@ export function SocialCalendar({
   // The ads part of a day's dialog (W5 slice 2, #6575) is offered only once the read has answered: a failed read must not say "no ads that day".
   const adsDay = flights.isSuccess && flightsWanted(installedModules(), canWrite, view);
   const aiOn = getConfig().aiEnabled === true;
-  // Under a campaign label's filter (#1169), the days outside its dates are shaded.
+  // Under a campaign label's filter (#1169, #10271), the days outside its dates are shaded.
   const labelList = useLabels();
-  const campaign = filters.labelId ? (labelList.data ?? []).find((l) => l.id === filters.labelId) : undefined;
+  const activeFilterIds = [...(filters.labelId ? [filters.labelId] : []), ...(filters.labelIds ?? [])];
+  const campaign = activeFilterIds.map((id) => (labelList.data ?? []).find((l) => l.id === id)).find((l): l is SocialLabel => Boolean(l && isCampaign(l)));
   const offCampaign = useMemo(() => daysOutsideCampaign(campaign, days), [campaign, days]);
   const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null);
   // The content plan export (#978), for members and above.
@@ -1392,6 +1633,10 @@ export function SocialCalendar({
     if (connectionId) void navigate({ to: '/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
   };
   const [showOccasions, setShowOccasions] = useState(() => occasionsShown(slug));
+  const [showThumbnails, setShowThumbnails] = useState(() => calendarThumbnailsShown(slug));
+  useEffect(() => {
+    setShowThumbnails(calendarThumbnailsShown(slug));
+  }, [slug]);
   const occasionOff = useQuery({ ...orpc.social.occasions.off.queryOptions({ input: {} }), enabled: showOccasions });
   const offOccasions = occasionOff.data?.off ?? NO_OFF_OCCASIONS;
   const occasions = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)), offOccasions) : []), [days, showOccasions, offOccasions]);
@@ -1451,6 +1696,7 @@ export function SocialCalendar({
 
   return (
     <UnansweredProvider posts={posts.data ?? NO_POSTS}>
+    <PostPerformanceProvider slug={slug} posts={posts.data ?? NO_POSTS}>
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(-1)} aria-label={t('calendar.previous')}>
@@ -1475,6 +1721,30 @@ export function SocialCalendar({
         >
           {t(showOccasions ? 'occasions.hide' : 'occasions.show')}
         </Button>
+        {isWeek && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={showThumbnails ? 'secondary' : 'ghost'}
+                  size="sm"
+                  data-testid="calendar-thumbnails-toggle"
+                  className="pointer-coarse:min-h-11 max-md:min-h-11"
+                  aria-pressed={showThumbnails}
+                  aria-label={t(showThumbnails ? 'calendar.thumbnailsHide' : 'calendar.thumbnailsShow')}
+                  onClick={() => {
+                    const next = !showThumbnails;
+                    setCalendarThumbnailsShown(slug, next);
+                    setShowThumbnails(next);
+                  }}
+                />
+              }
+            >
+              {t('calendar.thumbnails')}
+            </TooltipTrigger>
+            <TooltipContent>{t(showThumbnails ? 'calendar.thumbnailsHide' : 'calendar.thumbnailsShow')}</TooltipContent>
+          </Tooltip>
+        )}
         {canWrite && (
           <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setNoteDraft({ day: dayId(new Date()) })}>
             {t('calendarNotes.add')}
@@ -1509,9 +1779,9 @@ export function SocialCalendar({
           </InfoPopover>
         )}
         <SegmentedControl value={view} onValueChange={(next) => setView(next as View)} size="sm" aria-label={t('calendar.view')}>
-          {(['month', 'week'] as const).map((v) => (
+          {CALENDAR_VIEWS.map((v) => (
             <SegmentedControlItem key={v} value={v}>
-              {t(`calendar.${v}`)}
+              {t(`calendar.${VIEW_LABEL_KEY[v]}`)}
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
@@ -1562,6 +1832,197 @@ export function SocialCalendar({
                   })}
                 </p>
               )}
+              {isCondensed ? (
+                <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:1rem]">
+                  <div data-testid="calendar-week-condensed" className="overflow-hidden rounded-xl border bg-border sm:min-w-[42rem]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
+                      <span
+                        data-testid="calendar-timezone-badge"
+                        className="inline-flex items-center rounded-md border bg-background px-2 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
+                      >
+                        <span className="sr-only">{t('calendar.timezone', { zone: tzBadge })}</span>
+                        <span aria-hidden="true">{tzBadge}</span>
+                      </span>
+                      <span className="truncate text-subtle-foreground">{t('calendar.weekCondensedHint')}</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-px bg-border sm:grid-cols-7">
+                      {days.map((d) => {
+                        const id = dayId(d);
+                        const list = byDay.get(id) ?? [];
+                        const dayThumbDensity = effectiveThumbnailDensity(view, showThumbnails, list.length);
+                        const daySlots = slotsOn.get(id) ?? [];
+                        const dayBest = bestOn.get(id) ?? [];
+                        const entries = condensedDayEntries(list.slice(0, shown), daySlots.slice(0, shown), dayBest);
+                        const off = offCampaign.has(id);
+                        const past = startOfDay(d).getTime() + DAY_MS <= Date.now();
+                        const isToday = id === today;
+                        const target = canWrite && !past;
+                        const weekday = f.weekdayShort(d.toISOString());
+                        const dateHeading = (
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <span className={cn('text-xs font-medium', isToday ? 'text-primary' : 'text-muted-foreground')}>
+                              {weekday}
+                            </span>
+                            <span
+                              className={cn(
+                                'inline-flex items-center justify-center text-xs tabular-nums',
+                                isToday ? 'rounded-full bg-primary px-1.5 py-0.5 font-semibold text-primary-foreground' : 'font-medium text-foreground',
+                              )}
+                            >
+                              {d.getDate()}
+                            </span>
+                            {off && <span className="sr-only"> ({t('calendar.outsideCampaign')})</span>}
+                          </span>
+                        );
+                        return (
+                          <div
+                            key={id}
+                            role="group"
+                            aria-label={t('calendar.dayColumn', { weekday, day: f.date(id) })}
+                            data-day={id}
+                            data-testid="condensed-day-column"
+                            data-today={isToday ? 'true' : undefined}
+                            ref={keep(dayCells.current, id)}
+                            tabIndex={-1}
+                            onDragOver={target ? (e) => (e.preventDefault(), setOver(id)) : undefined}
+                            onDragLeave={() => setOver((o) => (o === id ? null : o))}
+                            onDrop={target ? drop(d) : undefined}
+                            data-off-campaign={off || undefined}
+                            className={cn(
+                              'group flex min-h-24 min-w-0 flex-col gap-1.5 bg-background p-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:min-h-36',
+                              isToday && 'border-t-2 border-t-primary bg-primary/5',
+                              off && 'bg-muted/80',
+                              over === id && 'ring-2 ring-primary ring-inset',
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-1 border-b border-border/60 pb-1.5">
+                              {off ? (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <span
+                                        tabIndex={0}
+                                        className="inline-flex items-center rounded focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                                      />
+                                    }
+                                  >
+                                    {dateHeading}
+                                  </TooltipTrigger>
+                                  <TooltipContent>{t('calendar.outsideCampaign')}</TooltipContent>
+                                </Tooltip>
+                              ) : (
+                                dateHeading
+                              )}
+                              <div className="flex items-center gap-0.5">
+                                {adsDay && (!past || flightsOn.has(id)) && (
+                                  <button
+                                    type="button"
+                                    aria-haspopup="dialog"
+                                    ref={keep(adsButtons.current, id)}
+                                    onClick={() => {
+                                      adsOpener.current = id;
+                                      setDayOpen(id);
+                                    }}
+                                    aria-label={t('calendar.adsOn', { day: f.date(id) })}
+                                    data-testid="calendar-day-ads"
+                                    className="inline-flex items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11 max-md:opacity-100"
+                                  >
+                                    {t('calendar.adsShort')}
+                                  </button>
+                                )}
+                                {!past && (
+                                  <button
+                                    type="button"
+                                    onClick={() => start(d)}
+                                    aria-label={t('calendar.newOn', { day: f.date(id) })}
+                                    className="inline-flex items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11 max-md:text-base max-md:opacity-100 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100"
+                                  >
+                                    +
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {/* Vietnamese occasions (#702) directly beneath the date header (#9891). */}
+                            {(occasionsByDay.get(id) ?? []).map((o) => (
+                              <OccasionChip key={o.id} occasion={o} onStart={startFor} />
+                            ))}
+                            {(notesOn.get(id) ?? []).map((n) => (
+                              <NoteChip key={n.id} note={n} onOpen={canWrite ? (note) => setNoteDraft({ note }) : null} />
+                            ))}
+                            {(flightsOn.get(id) ?? []).map((fl) => (
+                              <FlightChip key={`${fl.draftId}:${fl.launchId ?? ''}`} slug={slug} flight={fl} />
+                            ))}
+                            {entries.map((entry) => {
+                              if (entry.kind === 'post') {
+                                const group = entry.group;
+                                const planTarget = menuOf(group);
+                                return (
+                                  <Chip
+                                    key={group.key}
+                                    group={group}
+                                    slug={slug}
+                                    names={names}
+                                    labels={labelList.data ?? []}
+                                    condensed
+                                    thumbnailDensity={dayThumbDensity}
+                                    draggable={!picking && groupMovable(group, may)}
+                                    picked={picking && bulk ? picked.has(group.post.id) : null}
+                                    onToggle={() => togglePick(group.post.id)}
+                                    onDragStart={() => beginDrag({ kind: 'group', key: group.key })}
+                                    onDragEnd={() => setDragged(null)}
+                                    onPlan={planTarget ? () => openPlan(planTarget) : null}
+                                    menu={planTarget?.dates ? 'changeDate' : 'toSlot'}
+                                  />
+                                );
+                              }
+                              if (entry.kind === 'slot') {
+                                const slot = entry.slot;
+                                const key = `slot:${slot.at}`;
+                                return (
+                                  <SlotChip
+                                    key={slot.at}
+                                    slot={slot}
+                                    paused={queuePaused}
+                                    over={over === key}
+                                    onDragOver={
+                                      target
+                                        ? (e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setOver(key);
+                                          }
+                                        : undefined
+                                    }
+                                    onDragLeave={() => setOver((o) => (o === key ? null : o))}
+                                    onDrop={target ? dropOnSlot(slot) : undefined}
+                                  />
+                                );
+                              }
+                              return <BestSlotChip key={`best:${entry.best.at}`} slot={entry.best} onStart={startBest} />;
+                            })}
+                            {list.length > shown && (
+                              <button
+                                type="button"
+                                aria-haspopup="dialog"
+                                ref={keep(moreButtons.current, id)}
+                                onClick={() => setDayOpen(id)}
+                                data-testid="calendar-more"
+                                className="inline-flex min-h-6 self-start items-center rounded px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                              >
+                                {t('calendar.more', { count: list.length - shown })}
+                                <span className="sr-only"> {t('calendar.moreOf', { day: f.date(id) })}</span>
+                              </button>
+                            )}
+                            {daySlots.length > shown && (
+                              <span className="text-xs text-subtle-foreground">{t('calendar.moreSlots', { count: daySlots.length - shown })}</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              ) : (
               <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:1rem]">
               <div className={cn('grid gap-px overflow-hidden rounded-xl border bg-border', view === 'month' ? 'grid-cols-7 sm:min-w-[42rem]' : 'grid-cols-1 sm:min-w-[42rem] sm:grid-cols-7')}>
                 {days.slice(0, 7).map((d) => (
@@ -1572,6 +2033,7 @@ export function SocialCalendar({
                 {days.map((d, dayIdx) => {
                   const id = dayId(d);
                   const list = byDay.get(id) ?? [];
+                  const dayThumbDensity = effectiveThumbnailDensity(view, showThumbnails, list.length);
                   const outside = view === 'month' && d.getMonth() !== anchor.getMonth();
                   const off = offCampaign.has(id);
                   const past = startOfDay(d).getTime() + DAY_MS <= Date.now();
@@ -1694,6 +2156,8 @@ export function SocialCalendar({
                             group={group}
                             slug={slug}
                             names={names}
+                            labels={labelList.data ?? []}
+                            thumbnailDensity={dayThumbDensity}
                             draggable={!picking && groupMovable(group, may)}
                             picked={picking && bulk ? picked.has(group.post.id) : null}
                             onToggle={() => togglePick(group.post.id)}
@@ -1774,6 +2238,7 @@ export function SocialCalendar({
                 })}
               </div>
               </div>
+              )}
               <div className="flex flex-wrap gap-2 text-xs text-subtle-foreground">
                 <Badge variant={VARIANT_TONE.scheduled}>{t('status.scheduled')}</Badge>
                 <Badge variant={VARIANT_TONE.published}>{t('status.published')}</Badge>
@@ -1814,6 +2279,8 @@ export function SocialCalendar({
           groups={openGroups}
           slug={slug}
           names={names}
+          labels={labelList.data ?? []}
+          canWrite={canWrite}
           editing={planning !== null}
           onClose={() => setDayOpen(null)}
           returnTo={focusBackTo(dayOpen)}
@@ -1845,6 +2312,7 @@ export function SocialCalendar({
         </DayDialog>
       )}
     </div>
+    </PostPerformanceProvider>
     </UnansweredProvider>
   );
 }

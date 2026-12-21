@@ -46,7 +46,7 @@ export function isPeekNavInputTarget(node: EventTarget | Element | null): boolea
 }
 
 export function hasBlockingOverlayForPeek(peekId: string, root: Pick<Document, 'querySelectorAll'> | null | undefined): boolean {
-  if (!root) return false;
+  if (!root || typeof root.querySelectorAll !== 'function') return false;
   for (const overlay of root.querySelectorAll(OVERLAY_GUARD_SELECTOR)) {
     if (overlay.getAttribute('data-peek-sheet') === peekId) continue;
     if (typeof overlay.closest === 'function' && overlay.closest('dialog:not([open])')) continue;
@@ -158,6 +158,14 @@ export function useListPeekNav<T>({
   const openerRef = useRef<HTMLElement | null>(null);
   const prevResetKeyRef = useRef(resetKey);
   const justResetRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const ids = useMemo(() => items.map(getId), [items, getId]);
   const activeIndex = selectedId !== null ? ids.indexOf(selectedId) : -1;
@@ -168,6 +176,7 @@ export function useListPeekNav<T>({
     (id: string | null, fallbackToContainer = false) => {
       if (typeof document === 'undefined' || typeof window === 'undefined') return;
       window.setTimeout(() => {
+        if (!mountedRef.current || typeof document === 'undefined') return;
         if (hasBlockingOverlayForPeek(peekId, document)) return;
         const container = containerRef?.current;
         if (id && container) {

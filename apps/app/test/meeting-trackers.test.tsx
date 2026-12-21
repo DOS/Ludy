@@ -34,7 +34,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { MeetingTrackerHits, TrackersWeek } = await import('../src/components/meeting-trackers.tsx');
+const { MeetingTrackerHits, TrackersWeek, redactionBumped, transcriptReread, trackerTermToAdd, isImeComposing } = await import('../src/components/meeting-trackers.tsx');
 
 const HITS_KEY = ['meetings', 'tracker', 'hits'];
 const WEEK_KEY = ['meetings', 'tracker', 'week'];
@@ -77,6 +77,8 @@ const textOf = (html: string): string => {
   }
   return out;
 };
+// The opening tag that carries an attribute, or '' when none does.
+const tagWith = (html: string, attr: string): string => html.match(new RegExp(`<[^<>]*${attr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^<>]*>`))?.[0] ?? '';
 const card = (data: TrackerHits | null, locale: 'en' | 'vi' = 'en') => {
   if (data) client.current.setQueryData(HITS_KEY, data);
   return wrap(<MeetingTrackerHits meetingId={M1} onJump={() => undefined} />, locale);
@@ -167,5 +169,79 @@ describe('the weekly tool', () => {
     expect(textOf(html)).toContain('Từ khóa theo dõi');
     expect(textOf(html)).toContain('các cuộc họp sớm nhất được đếm');
     expect(textOf(html)).toContain('Từ khóa bạn theo dõi (2/20)');
+  });
+});
+
+describe('hardening of the trackers (#10078)', () => {
+  it('reads the counts again only on a change to the same meeting, never on a mount or a switch of meeting', () => {
+    // Redactions: a mount with an earlier redaction, a switch to another meeting, then a new redaction on it.
+    expect(redactionBumped(null, M1, 3)).toBe(false);
+    expect(redactionBumped({ meetingId: M1, value: 3 }, M2, 3)).toBe(false);
+    expect(redactionBumped({ meetingId: M1, value: 3 }, M2, 4)).toBe(false);
+    expect(redactionBumped({ meetingId: M2, value: 3 }, M2, 3)).toBe(false);
+    expect(redactionBumped({ meetingId: M2, value: 3 }, M2, 4)).toBe(true);
+    // Transcript reads: the first load, a switch from meeting A (T1) to meeting B (T2), then a new read of B.
+    expect(transcriptReread(null, M1, 100)).toBe(false);
+    expect(transcriptReread({ meetingId: M1, value: 0 }, M1, 100)).toBe(false);
+    expect(transcriptReread({ meetingId: M1, value: 100 }, M2, 200)).toBe(false);
+    expect(transcriptReread({ meetingId: M2, value: 0 }, M2, 200)).toBe(false);
+    expect(transcriptReread({ meetingId: M2, value: 200 }, M2, 200)).toBe(false);
+    expect(transcriptReread({ meetingId: M2, value: 200 }, M2, 300)).toBe(true);
+  });
+
+  it('sends a trimmed word of at most 40 characters, counted as characters', () => {
+    expect(trackerTermToAdd('  giá  ')).toBe('giá');
+    expect(trackerTermToAdd('   ')).toBeNull();
+    expect(trackerTermToAdd('')).toBeNull();
+    expect(trackerTermToAdd('đ'.repeat(40))).toBe('đ'.repeat(40));
+    expect(trackerTermToAdd('a'.repeat(41))).toBeNull();
+    // Four characters outside the basic plane are four characters, not eight.
+    expect(trackerTermToAdd('😀'.repeat(40))).toBe('😀'.repeat(40));
+    expect(trackerTermToAdd('😀'.repeat(41))).toBeNull();
+  });
+
+  it('treats an Enter inside a Vietnamese IME composition as part of the word', () => {
+    expect(isImeComposing(true, { keyCode: 13 })).toBe(true);
+    expect(isImeComposing(false, { keyCode: 229 })).toBe(true);
+    expect(isImeComposing(false, { keyCode: 13, nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeComposing(false, { keyCode: 13, nativeEvent: { isComposing: false } })).toBe(false);
+  });
+
+  it('renders two hits at the same second as two buttons, with no duplicate key', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const html = card(hits([{ id: T1, term: 'giá', count: 2, seconds: [12, 12], more: false }]));
+      expect(html.split('Go to 0:12 in the transcript and the player')).toHaveLength(3);
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('shows no earlier week under the error of the week asked for, so nothing stale can be copied', () => {
+    client.current.setQueryData(LIST_KEY, TERMS);
+    client.current.setQueryData(ORG_KEY, { role: 'member', members: [] });
+    client.current.getQueryCache().build(client.current, { queryKey: WEEK_KEY }).setState({ data: WEEK, error: new Error('week failed'), status: 'error', fetchStatus: 'idle' } as never);
+    const html = wrap(<TrackersWeek slug="acme" />);
+    expect(textOf(html)).toContain('week failed');
+    expect(html).not.toContain('data-testid="trackers-range"');
+    expect(html).not.toContain('data-testid="trackers-week-copy"');
+    expect(html).not.toContain('data-testid="trackers-term"');
+  });
+
+  it('marks the week busy only while the earlier week stands in, and keeps copy on for a loaded week', () => {
+    const html = weekTool('member');
+    expect(html).toContain('aria-busy="false"');
+    const copyButton = tagWith(html, 'data-testid="trackers-week-copy"');
+    expect(copyButton).not.toBe('');
+    expect(copyButton).not.toContain('disabled=""');
+  });
+
+  it('gives the editor and the alert switch 44 px targets on a phone', () => {
+    client.current.setQueryData(['meetings', 'tracker', 'alertGet'], { on: false });
+    const html = weekTool('owner');
+    for (const attr of ['data-testid="tracker-term-input"', 'data-testid="tracker-term-add"', 'data-testid="tracker-alert-label"', 'aria-label="Stop tracking giá"']) {
+      expect(tagWith(html, attr), attr).toContain('max-md:min-h-11');
+    }
   });
 });

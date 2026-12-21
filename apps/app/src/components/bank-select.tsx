@@ -25,7 +25,7 @@ export function BankSelect({ id, value, disabled, emptyLabel, onChange }: { id: 
         {t('bankSearch')}
       </Label>
       <Input id={`${id}-search`} className={PHONE_TARGET} value={query} placeholder={t('bankSearch')} disabled={disabled} autoComplete="off" onChange={(e) => setQuery(e.target.value)} data-testid="hr-bank-search" />
-      <NativeSelect id={id} className={PHONE_TARGET} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="hr-bank-select">
+      <NativeSelect id={id} className={`w-full max-w-full ${PHONE_TARGET}`} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="hr-bank-select">
         <NativeSelectOption value="">{emptyLabel ?? t('bankChoose')}</NativeSelectOption>
         {options.map((bank) => (
           <NativeSelectOption key={bank.code} value={bank.code}>

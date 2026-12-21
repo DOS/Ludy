@@ -3,6 +3,7 @@
 // Credentials are sealed immediately via CredentialBroker before storage; plaintext tokens never persist here or
 // travel to the browser, and each selectionId is strictly bound to (orgId, userId, provider) and single-use.
 import { randomUUID } from 'node:crypto';
+import type { OAuthCandidateBillingWarning } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
 
 export const OAUTH_PENDING_SELECTION_TTL_MS = 10 * 60 * 1000;
@@ -21,6 +22,8 @@ export interface SealedPendingAccount {
   grantedByHash?: string;
   placeId?: string;
   avatarUrl?: string;
+  hasPaymentMethod?: boolean;
+  billingWarning?: OAuthCandidateBillingWarning;
   oauthHub?: {
     slug: string;
     connectionId: string;

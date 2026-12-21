@@ -15,7 +15,7 @@
 import { zTranscriptCopy, zTranscriptResult, zTranscriptSegmentInput, type TranscriptSegmentInput } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { TRANSCRIBE_FEATURE as FEATURE } from './transcribe-run.ts';
-import { ROLES, lockMeeting, openMeeting, replaceDraft, userOf } from './transcript.ts';
+import { ROLES, clockNow, lockMeeting, openMeeting, replaceDraft, userOf } from './transcript.ts';
 
 // The most a result row holds (member_vy_result.body, a database check). A transcript longer than this is a failed run, never a cut one.
 export const TRANSCRIPT_RESULT_MAX = 100_000;
@@ -39,6 +39,7 @@ export function encodeTranscriptResult(segments: readonly TranscriptSegmentInput
 // The segments a result holds, validated as the draft store validates them: a body that does not parse is data nobody trusts, so it is refused.
 export function decodeTranscriptResult(body: string): TranscriptSegmentInput[] {
   const refuse = () => new DomainError('TRANSCRIPT_RESULT_INVALID', 422, 'The transcription result cannot be read');
+  if (typeof body !== 'string' || body.length > TRANSCRIPT_RESULT_MAX) throw refuse();
   let raw: unknown;
   try {
     raw = JSON.parse(body);
@@ -67,16 +68,52 @@ export const transcriptCopyResult = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its transcription');
+    const now = clockNow(ctx);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its transcription');
+    }
     // Lock the meeting row first (the order replaceDraft, redact and personal_erase take), before reading the private result,
     // so a concurrent redaction serializes and drops the private result before it can be read (#4415).
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // When meeting_update RLS returns 0 rows on FOR NO KEY UPDATE, re-read unlocked to distinguish a concurrent recorder transfer (403)
+    // from deletion or text-retention expiry (404).
+    try {
+      await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+        const readable = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+        if (readable.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+          throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its transcription');
+        }
+      }
+      throw error;
+    }
+    const verified = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (verified.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can copy its transcription');
+    }
     // The recorder's own result, read in the recorder's own context (the row is sealed to its member). A run of another meeting or feature is not this one.
-    const found = await ctx.query<{ status: string; feature: string; subjectType: string; subjectId: string; body: string | null }>('kernel.member_vy.result.get', { runId: input.runId });
+    const found = await ctx
+      .query<{ status: string; feature: string; subjectType: string; subjectId: string; body: string | null; expiresAt?: unknown }>('kernel.member_vy.result.get', { runId: input.runId })
+      .catch((error: unknown) => {
+        if (error instanceof DomainError && error.code === 'RESULT_NOT_FOUND') {
+          throw new DomainError('TRANSCRIPT_RESULT_NOT_FOUND', 404, 'No transcription result for this meeting');
+        }
+        throw error;
+      });
     if (found.status !== 'ok') throw new DomainError('TRANSCRIPT_RESULT_NOT_FOUND', 404, 'No transcription result for this meeting');
     const result = found.value;
-    if (result.feature !== FEATURE || result.subjectType !== 'meeting' || result.subjectId !== input.meetingId) {
+    if (
+      result.feature !== FEATURE ||
+      result.subjectType !== 'meeting' ||
+      typeof result.subjectId !== 'string' ||
+      result.subjectId.toLowerCase() !== input.meetingId.toLowerCase()
+    ) {
+      throw new DomainError('TRANSCRIPT_RESULT_NOT_FOUND', 404, 'No transcription result for this meeting');
+    }
+    const expiresMs = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : Number.NaN;
+    const nowMs = now.getTime();
+    if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs <= nowMs) {
       throw new DomainError('TRANSCRIPT_RESULT_NOT_FOUND', 404, 'No transcription result for this meeting');
     }
     if (result.status !== 'ready' || result.body === null) throw new DomainError('TRANSCRIPT_RESULT_NOT_READY', 409, 'The transcription is not finished');

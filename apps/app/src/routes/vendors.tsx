@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { Party, VendorCursor } from '@ludy/kernel-contract';
@@ -219,10 +219,10 @@ export function VendorsPage() {
       void queryClient.resetQueries?.({ queryKey: orpc.parties.vendors.key() });
     }
   }, [entity.legalEntityId]);
-  return <VendorsPageBody key={entity.legalEntityId ?? ''} />;
+  return <VendorsPageBody key={entity.legalEntityId ?? ''} legalEntityId={entity.legalEntityId} />;
 }
 
-function VendorsPageBody() {
+function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined }) {
   const t = useTranslations('vendors');
   // ?q= from a link (a party found by the command palette, #673) starts the filter.
   const search: { q?: string } = useSearch({ strict: false });
@@ -240,7 +240,32 @@ function VendorsPageBody() {
       placeholderData: keepPreviousData,
     }),
   });
-  const rows = vendors.data?.pages.flatMap((p) => p.items) ?? [];
+  const rows = useMemo(() => vendors.data?.pages.flatMap((p) => p.items) ?? [], [vendors.data]);
+  // Retain loaded vendor names across search filtering and pagination so SupplierPaymentsPanel never drops known names (#10782).
+  // VendorsPage keys VendorsPageBody by legalEntityId, so this lookup resets cleanly on legal entity switch.
+  const [knownVendorNames, setKnownVendorNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => {
+    if (rows.length === 0) return;
+    setKnownVendorNames((prev) => {
+      let changed = false;
+      for (const v of rows) {
+        if (prev.get(v.id) !== v.name) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Map(prev);
+      for (const v of rows) next.set(v.id, v.name);
+      return next;
+    });
+  }, [rows]);
+  const supplierNames = useMemo(() => {
+    if (rows.length === 0) return knownVendorNames;
+    const merged = new Map(knownVendorNames);
+    for (const v of rows) merged.set(v.id, v.name);
+    return merged;
+  }, [knownVendorNames, rows]);
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -251,7 +276,7 @@ function VendorsPageBody() {
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       {canEdit && <DuplicateHints canManage={canManage} />}
       {canManage && <SupplierPayablePanel slug={slug} />}
-      {canManage && <SupplierPaymentsPanel names={new Map(rows.map((v) => [v.id, v.name]))} />}
+      {canManage && <SupplierPaymentsPanel names={supplierNames} legalEntityId={legalEntityId} />}
       <div className="mb-4 max-w-sm">
         <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
       </div>

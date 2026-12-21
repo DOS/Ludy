@@ -21,6 +21,8 @@ import {
   type ProjectDetail,
   type ProjectGoalAlignmentBadge,
   type ProjectLabel,
+  type ProjectMetaField,
+  type ProjectMetaFieldValue,
   type ProjectMilestone,
   type ProjectSeat,
   type ProjectStatus,
@@ -48,7 +50,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { ConfirmDialog } from './confirm-dialog.tsx';
-import { DateInput } from './date-input.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
@@ -69,6 +71,7 @@ import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import {
   ProjectBudgetFields,
   isValidBudgetAmountInput,
+  isValidBudgetCostRateInput,
   isValidBudgetHoursInput,
   type ProjectBudgetDraft,
 } from './projects/project-budget-card.tsx';
@@ -78,9 +81,29 @@ import { ProjectTaskVyAssistPanel } from './project-task-vy-assist-panel.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
+import { ProjectMetaFieldTypedControl } from './projects/project-meta-fields-dialog.tsx';
+import { ProjectHrOkrField } from './projects/project-hr-okr-field.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
+import * as apiModule from '../lib/api.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import { useMessengerAppEnabled } from '../lib/cross-app-modules.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
+import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
+import {
+  draftFromProjectMetaFieldValue,
+  draftToMetaFieldWriteValue,
+  emptyMetaFieldInputDraft,
+  metaFieldDraftsEqual,
+  validateMetaFieldDraft,
+  type MetaFieldDraftErrorKind,
+  type MetaFieldInputDraft,
+} from '../lib/project-meta-fields.ts';
+import {
+  captureCurrentOrg,
+  isSameOrgContext as isSameProjectOrgContext,
+} from '../lib/project-optimistic.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   PROJECT_CYCLE_SUMMARY_QUERY_PREFIX,
@@ -98,9 +121,14 @@ import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from '.
 import { ProjectTaskLinkedThreadsSection } from './projects/project-comms-workspace.tsx';
 
 export const refreshProjectQueries = async () => {
+  const hrOkrTreeKey =
+    typeof (orpc as { hr?: { okr?: { tree?: { key?: () => unknown[] } } } }).hr?.okr?.tree?.key === 'function'
+      ? orpc.hr.okr.tree.key()
+      : null;
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+    ...(hrOkrTreeKey ? [queryClient.invalidateQueries({ queryKey: hrOkrTreeKey })] : []),
     queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
     queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
   ]);
@@ -178,26 +206,35 @@ export function CreateProjectDialog({
   open,
   onOpenChange,
   onCreated,
+  orgSlug,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (projectId: string) => void;
+  orgSlug?: string | undefined;
 }) {
   if (!open) return null;
-  return <CreateProjectFormDialog onOpenChange={onOpenChange} onCreated={onCreated} />;
+  return <CreateProjectFormDialog orgSlug={orgSlug} onOpenChange={onOpenChange} onCreated={onCreated} />;
 }
 
 function CreateProjectFormDialog({
+  orgSlug,
   onOpenChange,
   onCreated,
 }: {
+  orgSlug?: string | undefined;
   onOpenChange: (open: boolean) => void;
   onCreated: (projectId: string) => void;
 }) {
   const t = useTranslations('projects');
+  const resolvedSlug = orgSlug ?? captureCurrentOrg() ?? '';
+  const activeSlugRef = useRef(resolvedSlug);
+  activeSlugRef.current = resolvedSlug;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<ProjectVisibility>('org');
+  const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState('');
+  const [hrOkrKeyResultId, setHrOkrKeyResultId] = useState('');
   const [nameError, setNameError] = useState(false);
   const [idemKey] = useState(() => crypto.randomUUID());
 
@@ -212,15 +249,27 @@ function CreateProjectFormDialog({
       return;
     }
     const trimmedDesc = description.trim();
+    const originOrg = resolvedSlug;
+    const originLiveOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
     create.mutate(
       {
         name: trimmedName,
         ...(trimmedDesc ? { description: trimmedDesc } : {}),
         visibility,
+        ...(hrOkrObjectiveId ? { hrOkrObjectiveId } : {}),
+        ...(hrOkrObjectiveId && hrOkrKeyResultId ? { hrOkrKeyResultId } : {}),
         idempotencyKey: idemKey,
       },
       {
         onSuccess: (res) => {
+          if (
+            getCacheEpoch(queryClient) !== originEpoch ||
+            !isSameProjectOrgContext(originLiveOrg) ||
+            (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef))
+          ) {
+            return;
+          }
           refreshProjectQueries();
           onOpenChange(false);
           onCreated(res.projectId);
@@ -235,7 +284,13 @@ function CreateProjectFormDialog({
       title={t('createTitle')}
       description={t('createSubtitle')}
       busy={create.isPending}
-      dirty={name.trim() !== '' || description.trim() !== '' || visibility !== 'org'}
+      dirty={
+        name.trim() !== '' ||
+        description.trim() !== '' ||
+        visibility !== 'org' ||
+        hrOkrObjectiveId !== '' ||
+        hrOkrKeyResultId !== ''
+      }
       submitLabel={t('createSubmit')}
       onClose={() => onOpenChange(false)}
       onSubmit={submit}
@@ -268,6 +323,18 @@ function CreateProjectFormDialog({
           onChange={(e) => setDescription(e.target.value)}
         />
       </div>
+      <ProjectHrOkrField
+        idPrefix="create-project"
+        orgSlug={resolvedSlug}
+        objectiveId={hrOkrObjectiveId}
+        keyResultId={hrOkrKeyResultId}
+        disabled={create.isPending}
+        testIdPrefix="create-project-hr-okr"
+        onChange={({ objectiveId, keyResultId }) => {
+          setHrOkrObjectiveId(objectiveId);
+          setHrOkrKeyResultId(keyResultId);
+        }}
+      />
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
     </FormDialog>
   );
@@ -501,6 +568,7 @@ export function EditProjectTaskPanel({
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
   const rootAssignee = useRootAssigneeLabel();
+  const messengerEnabled = useMessengerAppEnabled();
   const tz = browserTimeZone();
   const formId = useId();
 
@@ -978,6 +1046,16 @@ export function EditProjectTaskPanel({
           >
             {t('modals.openFullPage')}
           </Link>
+          {messengerEnabled && (
+            <Link
+              to={messengerObjectThreadPath(slug, 'task', task.id) as never}
+              data-testid="edit-task-discuss-messenger-link"
+              className="inline-flex max-md:min-h-11 items-center gap-1 rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <NavIcon name="messenger" className="size-3.5 shrink-0" />
+              <span>{t('messenger.discuss')}</span>
+            </Link>
+          )}
         </span>
       }
       wide
@@ -1643,6 +1721,9 @@ export function buildProjectDetailsUpdateInput(params: {
   budgetAmount?: string | null | undefined;
   budgetCurrency?: ProjectBudgetCurrency | undefined;
   budgetHours?: string | null | undefined;
+  defaultHourlyCostRate?: string | null | undefined;
+  hrOkrObjectiveId?: string | null | undefined;
+  hrOkrKeyResultId?: string | null | undefined;
 }): ProjectUpdateInput {
   return {
     projectId: params.projectId,
@@ -1657,12 +1738,16 @@ export function buildProjectDetailsUpdateInput(params: {
     ...(params.budgetAmount !== undefined ? { budgetAmount: params.budgetAmount } : {}),
     ...(params.budgetCurrency !== undefined ? { budgetCurrency: params.budgetCurrency } : {}),
     ...(params.budgetHours !== undefined ? { budgetHours: params.budgetHours } : {}),
+    ...(params.defaultHourlyCostRate !== undefined ? { defaultHourlyCostRate: params.defaultHourlyCostRate } : {}),
+    ...(params.hrOkrObjectiveId !== undefined ? { hrOkrObjectiveId: params.hrOkrObjectiveId } : {}),
+    ...(params.hrOkrKeyResultId !== undefined ? { hrOkrKeyResultId: params.hrOkrKeyResultId } : {}),
   };
 }
 
 export function ProjectSettingsDialog({
   open,
   onOpenChange,
+  orgSlug,
   project,
   members,
   canConfigureGithub = false,
@@ -1672,6 +1757,7 @@ export function ProjectSettingsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  orgSlug?: string | undefined;
   project: ProjectDetail;
   members: ProjectBoard['members'];
   canConfigureGithub?: boolean;
@@ -1683,6 +1769,7 @@ export function ProjectSettingsDialog({
   return (
     <ProjectSettingsPanel
       key={project.id}
+      orgSlug={orgSlug}
       project={project}
       members={members}
       canConfigureGithub={canConfigureGithub}
@@ -1694,8 +1781,21 @@ export function ProjectSettingsDialog({
   );
 }
 
+function buildMetaDraftsMap(
+  activeFields: readonly ProjectMetaField[],
+  values: readonly ProjectMetaFieldValue[],
+): Record<string, MetaFieldInputDraft> {
+  const out: Record<string, MetaFieldInputDraft> = {};
+  const valueByFieldId = new Map(values.map((v) => [v.fieldId, v]));
+  for (const mf of activeFields) {
+    out[mf.id] = draftFromProjectMetaFieldValue(valueByFieldId.get(mf.id), mf);
+  }
+  return out;
+}
+
 function ProjectSettingsPanel({
   onOpenChange,
+  orgSlug,
   project,
   members,
   canConfigureGithub,
@@ -1704,6 +1804,7 @@ function ProjectSettingsPanel({
   onOpenAutomations,
 }: {
   onOpenChange: (open: boolean) => void;
+  orgSlug?: string | undefined;
   project: ProjectDetail;
   members: ProjectBoard['members'];
   canConfigureGithub: boolean;
@@ -1714,13 +1815,70 @@ function ProjectSettingsPanel({
   const t = useTranslations('projects');
   const tc = useTranslations('common');
   const formId = useId();
+  const resolvedSlug = orgSlug ?? captureCurrentOrg() ?? '';
+  const activeSlugRef = useRef(resolvedSlug);
+  activeSlugRef.current = resolvedSlug;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // `projects.board` returns `board.project` without org meta fields/values; fetch `projects.get`
+  // when missing so ProjectSettingsPanel always renders and hydrates org meta fields live.
+  const needsMetaQuery = project.metaFields === undefined || project.metaFieldValues === undefined;
+  const detailQueryOptions = orpc.projects.get.queryOptions({ input: { id: project.id } });
+  const detailQuery = useQuery<ProjectDetail>({
+    queryKey: detailQueryOptions.queryKey,
+    enabled: needsMetaQuery,
+    retry: false,
+    placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
+    queryFn: async () => {
+      const originOrg = resolvedSlug;
+      const originLiveOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(queryClient);
+      let clientForOrgFn: ((s: string) => typeof apiModule.client) | undefined;
+      try {
+        clientForOrgFn = (apiModule as { clientForOrg?: (s: string) => typeof apiModule.client }).clientForOrg;
+      } catch {
+        clientForOrgFn = undefined;
+      }
+      let result: ProjectDetail;
+      if (originOrg && typeof clientForOrgFn === 'function') {
+        result = await clientForOrgFn(originOrg).projects.get({ id: project.id });
+      } else {
+        let directClient: typeof apiModule.client | undefined;
+        try {
+          directClient = (apiModule as { client?: typeof apiModule.client }).client;
+        } catch {
+          directClient = undefined;
+        }
+        result = directClient
+          ? await directClient.projects.get({ id: project.id })
+          : await orpc.projects.get.call({ id: project.id });
+      }
+      if (
+        getCacheEpoch(queryClient) !== originEpoch ||
+        !isSameProjectOrgContext(originLiveOrg) ||
+        (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef))
+      ) {
+        throw new Error('Stale org context');
+      }
+      return result;
+    },
+  });
+
+  const resolvedMetaFields = project.metaFields ?? detailQuery.data?.metaFields ?? [];
+  const resolvedMetaFieldValues = project.metaFieldValues ?? detailQuery.data?.metaFieldValues ?? [];
+  const activeMetaFields = resolvedMetaFields.filter((f) => f.archivedAt === null);
 
   const initialHasBudget =
-    project.billingMode !== null && project.billingMode !== undefined
-      ? true
-      : project.budgetAmount !== null && project.budgetAmount !== undefined
-        ? true
-        : project.budgetHours !== null && project.budgetHours !== undefined;
+    (project.billingMode !== null && project.billingMode !== undefined) ||
+    (project.budgetAmount !== null && project.budgetAmount !== undefined) ||
+    (project.budgetHours !== null && project.budgetHours !== undefined) ||
+    (project.defaultHourlyCostRate !== null && project.defaultHourlyCostRate !== undefined);
 
   const initialBaseline = {
     name: project.name,
@@ -1733,6 +1891,9 @@ function ProjectSettingsPanel({
     budgetCurrency: (project.budgetCurrency ?? 'VND') as ProjectBudgetCurrency,
     budgetAmount: project.budgetAmount ?? '',
     budgetHours: project.budgetHours ?? '',
+    defaultHourlyCostRate: project.defaultHourlyCostRate ?? '',
+    hrOkrObjectiveId: project.hrOkrObjectiveId ?? '',
+    hrOkrKeyResultId: project.hrOkrKeyResultId ?? '',
   };
 
   const [name, setName] = useState(initialBaseline.name);
@@ -1741,19 +1902,101 @@ function ProjectSettingsPanel({
   const [cyclesEnabled, setCyclesEnabled] = useState(initialBaseline.cyclesEnabled);
   const [cycleDurationWeeks, setCycleDurationWeeks] = useState(initialBaseline.cycleDurationWeeks);
   const [pointsEnabled, setPointsEnabled] = useState(initialBaseline.pointsEnabled);
+  const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState(initialBaseline.hrOkrObjectiveId);
+  const [hrOkrKeyResultId, setHrOkrKeyResultId] = useState(initialBaseline.hrOkrKeyResultId);
   const [budgetExpanded, setBudgetExpanded] = useState(initialHasBudget);
   const [budgetDraft, setBudgetDraft] = useState<ProjectBudgetDraft>({
     billingMode: initialBaseline.billingMode,
     budgetCurrency: initialBaseline.budgetCurrency,
     budgetAmount: initialBaseline.budgetAmount,
     budgetHours: initialBaseline.budgetHours,
+    defaultHourlyCostRate: initialBaseline.defaultHourlyCostRate,
   });
   const [budgetAmountError, setBudgetAmountError] = useState(false);
   const [budgetHoursError, setBudgetHoursError] = useState(false);
+  const [budgetCostRateError, setBudgetCostRateError] = useState(false);
   const [baseline, setBaseline] = useState(initialBaseline);
   const [nameError, setNameError] = useState(false);
+  const [metaState, setMetaState] = useState<{
+    drafts: Record<string, MetaFieldInputDraft>;
+    baseline: Record<string, MetaFieldInputDraft>;
+  }>(() => {
+    const initial = buildMetaDraftsMap(activeMetaFields, resolvedMetaFieldValues);
+    return { drafts: initial, baseline: initial };
+  });
+  const [metaFieldErrors, setMetaFieldErrors] = useState<Record<string, MetaFieldDraftErrorKind>>({});
+  const [savingAll, setSavingAll] = useState(false);
 
-  const update = useMutation(orpc.projects.update.mutationOptions({ onSuccess: refreshProjectQueries }));
+  useEffect(() => {
+    const nextFields = (project.metaFields ?? detailQuery.data?.metaFields ?? []).filter(
+      (f) => f.archivedAt === null,
+    );
+    if (nextFields.length === 0) return;
+    const nextValues = project.metaFieldValues ?? detailQuery.data?.metaFieldValues ?? [];
+    const valueByFieldId = new Map(nextValues.map((v) => [v.fieldId, v]));
+    setMetaState((prev) => {
+      let changed = false;
+      const nextDrafts = { ...prev.drafts };
+      const nextBaseline = { ...prev.baseline };
+      for (const mf of nextFields) {
+        const serverDraft = draftFromProjectMetaFieldValue(valueByFieldId.get(mf.id), mf);
+        const prevBase = prev.baseline[mf.id];
+        const prevDraft = prev.drafts[mf.id];
+        if (!prevBase || !metaFieldDraftsEqual(mf.fieldType, prevBase, serverDraft)) {
+          nextBaseline[mf.id] = serverDraft;
+          changed = true;
+        }
+        if (
+          prevDraft === undefined ||
+          (prevBase !== undefined &&
+            metaFieldDraftsEqual(mf.fieldType, prevDraft, prevBase) &&
+            !metaFieldDraftsEqual(mf.fieldType, prevDraft, serverDraft))
+        ) {
+          nextDrafts[mf.id] = serverDraft;
+          changed = true;
+        }
+      }
+      return changed ? { drafts: nextDrafts, baseline: nextBaseline } : prev;
+    });
+  }, [project.metaFields, project.metaFieldValues, detailQuery.data]);
+
+  const update = useMutation(orpc.projects.update.mutationOptions());
+  const setMetaFieldValue = useMutation({
+    mutationFn: (vars: {
+      originOrg: string;
+      projectId: string;
+      fieldId: string;
+      value: ReturnType<typeof draftToMetaFieldWriteValue>;
+      idempotencyKey: string;
+    }) => {
+      const payload = {
+        projectId: vars.projectId,
+        fieldId: vars.fieldId,
+        value: vars.value,
+        idempotencyKey: vars.idempotencyKey,
+      };
+      // Partial vi.mock namespace proxies throw when reading omitted optional exports (#9331).
+      let clientForOrgFn: ((s: string) => typeof apiModule.client) | undefined;
+      try {
+        clientForOrgFn = (apiModule as { clientForOrg?: (s: string) => typeof apiModule.client }).clientForOrg;
+      } catch {
+        clientForOrgFn = undefined;
+      }
+      if (vars.originOrg && typeof clientForOrgFn === 'function') {
+        return clientForOrgFn(vars.originOrg).projects.metaFields.setValue(payload);
+      }
+      let directClient: typeof apiModule.client | undefined;
+      try {
+        directClient = (apiModule as { client?: typeof apiModule.client }).client;
+      } catch {
+        directClient = undefined;
+      }
+      if (directClient) {
+        return directClient.projects.metaFields.setValue(payload);
+      }
+      return orpc.projects.metaFields.setValue.call(payload);
+    },
+  });
   const setStatus = useMutation(orpc.projects.setStatus.mutationOptions({ onSuccess: refreshProjectQueries }));
   const setOwner = useMutation(orpc.projects.setOwner.mutationOptions({ onSuccess: refreshProjectQueries }));
   const addMember = useMutation(orpc.projects.addMember.mutationOptions({ onSuccess: refreshProjectQueries }));
@@ -1776,20 +2019,35 @@ function ProjectSettingsPanel({
     budgetDraft.billingMode !== baseline.billingMode ||
     budgetDraft.budgetCurrency !== baseline.budgetCurrency ||
     budgetDraft.budgetAmount.trim() !== baseline.budgetAmount.trim() ||
-    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim();
-  const dirty =
-    editable &&
-    (name !== baseline.name ||
-      description !== baseline.description ||
-      visibility !== baseline.visibility ||
-      cyclesEnabled !== baseline.cyclesEnabled ||
-      cycleDurationWeeks !== baseline.cycleDurationWeeks ||
-      pointsEnabled !== baseline.pointsEnabled ||
-      budgetDirty);
+    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim() ||
+    (budgetDraft.defaultHourlyCostRate ?? '').trim() !== baseline.defaultHourlyCostRate.trim();
+  const hrOkrDirty =
+    hrOkrObjectiveId !== baseline.hrOkrObjectiveId ||
+    hrOkrKeyResultId !== baseline.hrOkrKeyResultId;
+  const detailsDirty =
+    name !== baseline.name ||
+    description !== baseline.description ||
+    visibility !== baseline.visibility ||
+    cyclesEnabled !== baseline.cyclesEnabled ||
+    cycleDurationWeeks !== baseline.cycleDurationWeeks ||
+    pointsEnabled !== baseline.pointsEnabled ||
+    budgetDirty ||
+    hrOkrDirty;
+  const dirtyMetaFields = activeMetaFields.filter(
+    (mf) =>
+      !metaFieldDraftsEqual(
+        mf.fieldType,
+        metaState.drafts[mf.id] ?? emptyMetaFieldInputDraft(mf),
+        metaState.baseline[mf.id] ?? emptyMetaFieldInputDraft(mf),
+      ),
+  );
+  const dirty = editable && (detailsDirty || dirtyMetaFields.length > 0);
+  const busy = savingAll || update.isPending || setMetaFieldValue.isPending;
 
-  const saveDetails = (e: FormEvent) => {
+  const saveDetails = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!editable || update.isPending) return;
+    if (!editable || busy) return;
+    if (hasInvalidDate(e.currentTarget)) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setNameError(true);
@@ -1797,64 +2055,149 @@ function ProjectSettingsPanel({
     }
     const validAmount = isValidBudgetAmountInput(budgetDraft.budgetAmount);
     const validHours = isValidBudgetHoursInput(budgetDraft.budgetHours);
+    const validCostRate = isValidBudgetCostRateInput(budgetDraft.defaultHourlyCostRate ?? '');
     setBudgetAmountError(!validAmount);
     setBudgetHoursError(!validHours);
-    if (!validAmount || !validHours) return;
+    setBudgetCostRateError(!validCostRate);
+    if (!validAmount || !validHours || !validCostRate) return;
+
+    const nextMetaErrors: Record<string, MetaFieldDraftErrorKind> = {};
+    let hasMetaError = false;
+    for (const mf of dirtyMetaFields) {
+      const errKind = validateMetaFieldDraft(mf.fieldType, metaState.drafts[mf.id] ?? emptyMetaFieldInputDraft(mf));
+      if (errKind !== null) {
+        nextMetaErrors[mf.id] = errKind;
+        hasMetaError = true;
+      }
+    }
+    if (hasMetaError) {
+      setMetaFieldErrors(nextMetaErrors);
+      return;
+    }
 
     const nextDesc = description.trim() ? description.trim() : null;
     const nextBillingMode = budgetDraft.billingMode === '' ? null : budgetDraft.billingMode;
     const nextBudgetAmount = budgetDraft.budgetAmount.trim() === '' ? null : budgetDraft.budgetAmount.trim();
     const nextBudgetHours = budgetDraft.budgetHours.trim() === '' ? null : budgetDraft.budgetHours.trim();
-    update.mutate(
-      {
-        ...buildProjectDetailsUpdateInput({
-          projectId: project.id,
-          name: trimmed,
-          description: nextDesc,
-          visibility,
-          currentVisibility: baseline.visibility,
-          cyclesEnabled,
-          cycleDurationWeeks,
-          pointsEnabled,
-          ...(budgetDirty
-            ? {
-                billingMode: nextBillingMode,
-                budgetCurrency: budgetDraft.budgetCurrency,
-                budgetAmount: nextBudgetAmount,
-                budgetHours: nextBudgetHours,
-              }
-            : {}),
-        }),
-        idempotencyKey: crypto.randomUUID(),
-      },
-      {
-        onSuccess: () => {
-          const savedDesc = nextDesc ?? '';
-          const savedAmount = nextBudgetAmount ?? '';
-          const savedHours = nextBudgetHours ?? '';
-          setName(trimmed);
-          setDescription(savedDesc);
-          setBudgetDraft({
-            billingMode: budgetDraft.billingMode,
-            budgetCurrency: budgetDraft.budgetCurrency,
-            budgetAmount: savedAmount,
-            budgetHours: savedHours,
+    const nextDefaultCostRate =
+      (budgetDraft.defaultHourlyCostRate ?? '').trim() === ''
+        ? null
+        : (budgetDraft.defaultHourlyCostRate ?? '').trim();
+
+    const originOrg = resolvedSlug;
+    const originLiveOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
+    const sameOrgAndEpoch = () =>
+      getCacheEpoch(queryClient) === originEpoch &&
+      isSameProjectOrgContext(originLiveOrg) &&
+      (!originOrg || isSameOrgContext(originOrg, activeSlugRef));
+
+    update.reset();
+    setMetaFieldValue.reset();
+
+    const runSave = async () => {
+      let anyWriteSucceeded = false;
+      let metaSavedCount = 0;
+      setSavingAll(true);
+      try {
+        if (detailsDirty || dirtyMetaFields.length === 0) {
+          await update.mutateAsync({
+            ...buildProjectDetailsUpdateInput({
+              projectId: project.id,
+              name: trimmed,
+              description: nextDesc,
+              visibility,
+              currentVisibility: baseline.visibility,
+              cyclesEnabled,
+              cycleDurationWeeks,
+              pointsEnabled,
+              ...(budgetDirty
+                ? {
+                    billingMode: nextBillingMode,
+                    budgetCurrency: budgetDraft.budgetCurrency,
+                    budgetAmount: nextBudgetAmount,
+                    budgetHours: nextBudgetHours,
+                    defaultHourlyCostRate: nextDefaultCostRate,
+                  }
+                : {}),
+              ...(hrOkrDirty
+                ? {
+                    hrOkrObjectiveId: hrOkrObjectiveId || null,
+                    hrOkrKeyResultId: hrOkrObjectiveId ? (hrOkrKeyResultId || null) : null,
+                  }
+                : {}),
+            }),
+            idempotencyKey: crypto.randomUUID(),
           });
-          setBaseline({
-            name: trimmed,
-            description: savedDesc,
-            visibility,
-            cyclesEnabled,
-            cycleDurationWeeks,
-            pointsEnabled,
-            billingMode: budgetDraft.billingMode,
-            budgetCurrency: budgetDraft.budgetCurrency,
-            budgetAmount: savedAmount,
-            budgetHours: savedHours,
+          anyWriteSucceeded = true;
+          if (mountedRef.current && sameOrgAndEpoch()) {
+            const savedDesc = nextDesc ?? '';
+            const savedAmount = nextBudgetAmount ?? '';
+            const savedHours = nextBudgetHours ?? '';
+            const savedCostRate = nextDefaultCostRate ?? '';
+            const savedHrObj = hrOkrObjectiveId;
+            const savedHrKr = hrOkrObjectiveId ? hrOkrKeyResultId : '';
+            setName(trimmed);
+            setDescription(savedDesc);
+            setHrOkrObjectiveId(savedHrObj);
+            setHrOkrKeyResultId(savedHrKr);
+            setBudgetDraft({
+              billingMode: budgetDraft.billingMode,
+              budgetCurrency: budgetDraft.budgetCurrency,
+              budgetAmount: savedAmount,
+              budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
+            });
+            setBaseline({
+              name: trimmed,
+              description: savedDesc,
+              visibility,
+              cyclesEnabled,
+              cycleDurationWeeks,
+              pointsEnabled,
+              billingMode: budgetDraft.billingMode,
+              budgetCurrency: budgetDraft.budgetCurrency,
+              budgetAmount: savedAmount,
+              budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
+              hrOkrObjectiveId: savedHrObj,
+              hrOkrKeyResultId: savedHrKr,
+            });
+          }
+        }
+
+        for (const mf of dirtyMetaFields) {
+          if (!sameOrgAndEpoch()) break;
+          const draft = metaState.drafts[mf.id] ?? emptyMetaFieldInputDraft(mf);
+          await setMetaFieldValue.mutateAsync({
+            originOrg,
+            projectId: project.id,
+            fieldId: mf.id,
+            value: draftToMetaFieldWriteValue(mf, draft),
+            idempotencyKey: crypto.randomUUID(),
           });
-        },
-      },
-    );
+          anyWriteSucceeded = true;
+          metaSavedCount += 1;
+          if (mountedRef.current && sameOrgAndEpoch()) {
+            setMetaState((prev) => ({
+              ...prev,
+              baseline: { ...prev.baseline, [mf.id]: draft },
+            }));
+            setMetaFieldErrors((prev) => ({ ...prev, [mf.id]: null }));
+          }
+        }
+
+        if (mountedRef.current && sameOrgAndEpoch() && metaSavedCount > 0) {
+          toast(t('metaFields.valuesSavedToast'), 'success');
+        }
+      } finally {
+        if (mountedRef.current) setSavingAll(false);
+        if (anyWriteSucceeded && sameOrgAndEpoch()) {
+          await refreshProjectQueries();
+        }
+      }
+    };
+    void runSave().catch(() => undefined);
   };
 
   return (
@@ -1875,17 +2218,17 @@ function ProjectSettingsPanel({
       wide
       noValidate
       formId={formId}
-      busy={update.isPending}
+      busy={busy}
       dirty={dirty}
       onClose={() => onOpenChange(false)}
       onSubmit={editable ? saveDetails : undefined}
       footer={(requestClose) => (
         <>
-          <Button type="button" variant="outline" disabled={update.isPending} onClick={requestClose}>
+          <Button type="button" variant="outline" disabled={busy} onClick={requestClose}>
             {tc('close')}
           </Button>
           {editable && (
-            <Button type="submit" form={formId} loading={update.isPending}>
+            <Button type="submit" form={formId} loading={busy} data-testid="project-settings-save-btn">
               {t('modals.saveDetails')}
             </Button>
           )}
@@ -2038,7 +2381,9 @@ function ProjectSettingsPanel({
         </div>
       }
     >
-      {update.error && <ErrorText>{errorMessage(update.error)}</ErrorText>}
+      {(update.error ?? setMetaFieldValue.error) && (
+        <ErrorText>{errorMessage(update.error ?? setMetaFieldValue.error)}</ErrorText>
+      )}
       <div className="space-y-1.5">
         <Label htmlFor={nameField.id}>{t('modals.nameLabel')}</Label>
         <Input
@@ -2071,6 +2416,19 @@ function ProjectSettingsPanel({
         value={visibility}
         onChange={setVisibility}
         disabled={!editable || update.isPending}
+      />
+      <ProjectHrOkrField
+        idPrefix={`settings-project-${project.id}`}
+        orgSlug={resolvedSlug}
+        objectiveId={hrOkrObjectiveId}
+        keyResultId={hrOkrKeyResultId}
+        currentAlignment={project.hrAlignment ?? detailQuery.data?.hrAlignment ?? null}
+        disabled={!editable || busy}
+        testIdPrefix="settings-project-hr-okr"
+        onChange={({ objectiveId, keyResultId }) => {
+          setHrOkrObjectiveId(objectiveId);
+          setHrOkrKeyResultId(keyResultId);
+        }}
       />
       <div className="space-y-3 rounded-lg border border-border bg-muted/25 p-3">
         <p className="text-xs font-semibold text-foreground">{t('cycles.settingsHeading')}</p>
@@ -2147,10 +2505,14 @@ function ProjectSettingsPanel({
               disabled={!editable || update.isPending}
               amountError={budgetAmountError}
               hoursError={budgetHoursError}
+              costRateError={budgetCostRateError}
               onChange={(next) => {
                 setBudgetDraft(next);
                 if (budgetAmountError && isValidBudgetAmountInput(next.budgetAmount)) setBudgetAmountError(false);
                 if (budgetHoursError && isValidBudgetHoursInput(next.budgetHours)) setBudgetHoursError(false);
+                if (budgetCostRateError && isValidBudgetCostRateInput(next.defaultHourlyCostRate ?? '')) {
+                  setBudgetCostRateError(false);
+                }
               }}
             />
             {editable && (budgetDraft.billingMode !== '' || budgetDraft.budgetAmount.trim() !== '' || budgetDraft.budgetHours.trim() !== '') && (
@@ -2165,6 +2527,7 @@ function ProjectSettingsPanel({
                     budgetCurrency: budgetDraft.budgetCurrency,
                     budgetAmount: '',
                     budgetHours: '',
+                    defaultHourlyCostRate: budgetDraft.defaultHourlyCostRate ?? '',
                   });
                   setBudgetAmountError(false);
                   setBudgetHoursError(false);
@@ -2176,6 +2539,43 @@ function ProjectSettingsPanel({
           </div>
         )}
       </div>
+      {needsMetaQuery &&
+        detailQuery.error &&
+        (!(detailQuery.error instanceof Error) || detailQuery.error.message !== 'Stale org context') && (
+          <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
+        )}
+      {activeMetaFields.length > 0 && (
+        <div
+          className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+          data-testid="project-settings-meta-fields-section"
+        >
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t('metaFields.projectSettingsHeading')}</p>
+            <p className="text-xs text-muted-foreground">
+              {editable ? t('metaFields.projectSettingsHint') : t('metaFields.projectSettingsReadOnlyHint')}
+            </p>
+          </div>
+          <div className="space-y-3">
+            {activeMetaFields.map((mf) => (
+              <ProjectMetaFieldTypedControl
+                key={mf.id}
+                idPrefix={`settings-meta-${project.id}`}
+                field={mf}
+                draft={metaState.drafts[mf.id] ?? emptyMetaFieldInputDraft(mf)}
+                disabled={!editable || busy}
+                errorKind={metaFieldErrors[mf.id] ?? null}
+                onChange={(nextDraft) => {
+                  setMetaState((prev) => ({
+                    ...prev,
+                    drafts: { ...prev.drafts, [mf.id]: nextDraft },
+                  }));
+                  setMetaFieldErrors((prev) => ({ ...prev, [mf.id]: null }));
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
       {onOpenCustomFields && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
           <div className="space-y-0.5">

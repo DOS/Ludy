@@ -114,7 +114,7 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
       .catch(() => false);
   }
 
-  async function tryUpload(session: SweepSession, entry: StoredRecording, meta: RecordingMeta): Promise<'uploaded' | 'gone' | 'unreadable' | 'waiting' | 'signed-out'> {
+  async function tryUpload(entry: StoredRecording, meta: RecordingMeta): Promise<'uploaded' | 'gone' | 'unreadable' | 'waiting' | 'signed-out' | 'busy'> {
     let bytes: Uint8Array;
     try {
       bytes = await deps.store.assemble(entry.recordingId);
@@ -134,8 +134,11 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
     };
     try {
       for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+        if (attempt > 0 && deps.isBusy()) return 'busy';
+        const latest = deps.getSession();
+        if (latest === null || !sameAccount(meta, latest)) return 'waiting';
         try {
-          await deps.upload(session, input);
+          await deps.upload(latest, input);
           return 'uploaded';
         } catch (error) {
           if (statusOf(error) === 401) return 'signed-out';
@@ -143,7 +146,12 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
           if (code !== null && GONE_CODES.includes(code)) return 'gone';
           // The network, a 429, a 5xx or any other answer: another try, then it waits.
           const wait = UPLOAD_BACKOFF_MS[attempt];
-          if (attempt < UPLOAD_ATTEMPTS - 1 && wait !== undefined) await sleep(wait);
+          if (attempt < UPLOAD_ATTEMPTS - 1 && wait !== undefined) {
+            if (deps.isBusy()) return 'busy';
+            const beforeWait = deps.getSession();
+            if (beforeWait === null || !sameAccount(meta, beforeWait)) return 'waiting';
+            await sleep(wait);
+          }
         }
       }
       return 'waiting';
@@ -166,12 +174,16 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
       running = true;
       const passResult: SweepResult = { skipped: false, uploaded: 0, deleted: 0, pending: 0 };
       let completedCleanly = false;
+      let interruptedByBusy = false;
       try {
         let entries = await deps.store.list();
         let stopSending = false;
         for (const entry of entries) {
           // A recording is made or sent while the sweep waits on the network: stop the moment one starts.
-          if (deps.isBusy()) break;
+          if (deps.isBusy()) {
+            interruptedByBusy = true;
+            break;
+          }
           // A meta that cannot be read or opened now (a lock, no permission, the key store) is not "no meta": the folder is kept and asked again at the next sweep.
           if (entry.metaStatus === 'unavailable') continue;
           const meta = entry.meta;
@@ -185,7 +197,11 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
           }
           const current = deps.getSession();
           if (stopSending || current === null || !sameAccount(meta, current)) continue;
-          const outcome = await tryUpload(current, entry, meta);
+          const outcome = await tryUpload(entry, meta);
+          if (outcome === 'busy') {
+            interruptedByBusy = true;
+            break;
+          }
           if (outcome === 'uploaded') {
             if (await drop(entry.recordingId)) passResult.uploaded += 1;
           } else if (outcome === 'gone' || outcome === 'unreadable') {
@@ -196,10 +212,21 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
             deps.onUnauthorized?.();
           }
         }
-        entries = await deps.store.list();
-        passResult.pending = entries.length;
-        completedCleanly = true;
+        if (!interruptedByBusy && deps.isBusy()) {
+          interruptedByBusy = true;
+        }
+        if (!interruptedByBusy) {
+          entries = await deps.store.list();
+          if (deps.isBusy()) {
+            interruptedByBusy = true;
+          } else {
+            passResult.pending = entries.length;
+            completedCleanly = true;
+          }
+        }
       } catch (error) {
+        total.uploaded += passResult.uploaded;
+        total.deleted += passResult.deleted;
         rerunRequested = false;
         log(`recording sweep failed: ${error instanceof Error ? error.name : 'error'}`);
         return total;
@@ -209,11 +236,11 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
 
       total.uploaded += passResult.uploaded;
       total.deleted += passResult.deleted;
-      total.pending = passResult.pending;
-      if (completedCleanly) {
+      if (completedCleanly && !interruptedByBusy) {
+        total.pending = passResult.pending;
         deps.onPending(passResult.pending);
       }
-      const shouldRerun = rerunRequested;
+      const shouldRerun = !interruptedByBusy && rerunRequested;
       rerunRequested = false;
       if (!shouldRerun) break;
     }
@@ -229,20 +256,33 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
       let deleted = 0;
       let pending = 0;
       let completedCleanly = false;
+      let interruptedByBusy = false;
       try {
         for (const entry of await deps.store.list()) {
-          if (deps.isBusy()) break;
+          if (deps.isBusy()) {
+            interruptedByBusy = true;
+            break;
+          }
           if (await drop(entry.recordingId)) deleted += 1;
         }
-        pending = (await deps.store.list()).length;
-        completedCleanly = true;
+        if (!interruptedByBusy && deps.isBusy()) {
+          interruptedByBusy = true;
+        }
+        if (!interruptedByBusy) {
+          pending = (await deps.store.list()).length;
+          if (deps.isBusy()) {
+            interruptedByBusy = true;
+          } else {
+            completedCleanly = true;
+          }
+        }
       } catch (error) {
         log(`recording delete failed: ${error instanceof Error ? error.name : 'error'}`);
-        return { skipped: false, deleted: 0 };
+        return { skipped: false, deleted };
       } finally {
         running = false;
       }
-      if (completedCleanly) {
+      if (completedCleanly && !interruptedByBusy) {
         deps.onPending(pending);
       }
       return { skipped: false, deleted };

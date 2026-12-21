@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installedApps } from '../src/lib/apps.ts';
+import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 
 type SidebarRail = typeof import('../src/lib/sidebar-rail.ts');
@@ -160,12 +161,21 @@ describe('sidebar-rail persistence & SSR safety (#4519)', () => {
 describe('hasSecondaryNav (#4519)', () => {
   const apps = installedApps(Object.keys(MODULE_SCREENS));
 
-  it('returns false on no-app org screens and true on installed apps and Settings', async () => {
+  it('returns false on no-app org screens, Messenger, and Vy, and true on installed apps with sub-nav and Settings', async () => {
     const rail = await load();
     expect(rail.hasSecondaryNav(null, apps, '/acme/overview')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/acme/notifications')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/acme/audit')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/acme/personal-data')).toBe(false);
+    expect(rail.hasSecondaryNav('messenger', apps, '/acme/messenger')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/vy')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/vy/threads/1')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/o/acme/vy')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/vy')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy/threads/1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/acme/vy')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy-other')).toBe(false);
 
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);

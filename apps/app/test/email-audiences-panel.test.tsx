@@ -165,7 +165,7 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     const htmlVi = renderWithIntl('vi', <EmailAudiencesPanel topics={sampleTopics} />);
     expect(htmlVi).toContain('B2B Hà Nội tiềm năng');
     expect(htmlVi).toContain('Khớp bất kỳ');
-    expect(htmlVi).toContain('Cơ hội: Đang mở');
+    expect(htmlVi).toContain('Deal: Đang mở');
     expect(htmlVi).toContain('Có MST (B2B)');
     expect(htmlVi).toContain('Địa chỉ: Hà Nội');
     expect(htmlVi).toContain('Tạo &lt;= 30 ngày');
@@ -194,7 +194,7 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     client.current.setQueryData(['email', 'audiences', { includeArchived: false }], { audiences: [] });
     client.current.setQueryData(['email', 'previewAudienceCount', { filter: {} }], preview);
     client.current.setQueryData(['crm', 'pipeline', 'stages', {}], [
-      { id: '00000000-0000-7000-8000-000000000021', name: 'Báo giá', kind: 'open', position: 1 },
+      { id: '00000000-0000-7000-8000-000000000021', name: 'Báo giá', kind: 'open', position: 1, winProbability: 0 },
     ]);
     client.current.setQueryData(['crm', 'parties', 'search', { q: '', limit: PARTY_SEARCH_LIMIT }], [
       { id: '00000000-0000-7000-8000-000000000031', name: 'Công ty TNHH Sao Mai', kind: 'organization', taxCode: '0101234567' },
@@ -206,7 +206,7 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     );
     expect(htmlVi).toContain('Khách B2B có MST');
     expect(htmlVi).toContain('Lead mới 30 ngày chưa gửi email');
-    expect(htmlVi).toContain('Có cơ hội đang mở');
+    expect(htmlVi).toContain('Có deal đang mở');
     expect(htmlVi).toContain('Từng bấm link 60 ngày');
     expect(htmlVi).toContain('Khớp bộ lọc: 18');
     expect(htmlVi).toContain('Đủ điều kiện gửi: 11');

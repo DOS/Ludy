@@ -8,7 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type Re
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -29,7 +29,7 @@ import {
   markConversationFullRefresh,
   nextConversationExpiryMs,
 } from '../lib/conversation-detail-incremental.ts';
-import { client, errorMessage, fetchConversationImage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
@@ -40,12 +40,20 @@ import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingSt
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
+import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, activeOrg, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { ConversationProjectTaskPill } from './projects/conversation-project-task-pill.tsx';
+import {
+  findLatestInboundMessageId,
+  useProjectsModuleInstalled,
+} from '../lib/project-triage-ticket-loop.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
 // Fallback poll interval for lists, counts, and open threads when the SSE stream is down or unavailable (#8202).
@@ -203,7 +211,56 @@ type StaleApplyStamp = {
 type LiveRowEntry = {
   row: ConversationSummary;
   rank: SnapshotRank;
+  fromExternal: boolean;
 };
+
+type CacheEpochEntry = {
+  epoch: symbol;
+  lastData: unknown;
+  lastUpdateCount: number | undefined;
+  lastUpdatedAt: number;
+};
+
+type CacheSnapshotBaseline = {
+  data: unknown;
+  dataUpdateCount: number | undefined;
+  dataUpdatedAt: number;
+};
+
+const cacheEpochTrackers = new WeakMap<object, Map<string, CacheEpochEntry>>();
+
+function cacheTrackMap(qc: QueryCacheClientOps): Map<string, CacheEpochEntry> {
+  let map = cacheEpochTrackers.get(qc);
+  if (!map) {
+    map = new Map<string, CacheEpochEntry>();
+    cacheEpochTrackers.set(qc, map);
+  }
+  return map;
+}
+
+function readSnapshotBaseline(qc: QueryCacheClientOps, key: QueryKey): CacheSnapshotBaseline {
+  const state = qc.getQueryState?.(key);
+  return {
+    data: typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : undefined,
+    dataUpdateCount: state?.dataUpdateCount,
+    dataUpdatedAt: state?.dataUpdatedAt ?? 0,
+  };
+}
+
+function cacheMatchesState(
+  qc: QueryCacheClientOps,
+  key: QueryKey,
+  expected: { data: unknown; dataUpdateCount: number | undefined; dataUpdatedAt: number },
+): boolean {
+  if (typeof qc.getQueryData !== 'function') return false;
+  const curData = qc.getQueryData(key);
+  const state = qc.getQueryState?.(key);
+  return (
+    curData === expected.data &&
+    state?.dataUpdateCount === expected.dataUpdateCount &&
+    (state?.dataUpdatedAt ?? 0) === expected.dataUpdatedAt
+  );
+}
 
 function isFresherRank(next: SnapshotRank, prev: SnapshotRank | undefined): boolean {
   if (!prev) return true;
@@ -245,32 +302,88 @@ function writeOptimisticCacheData(
   key: QueryKey,
   nextData: unknown,
   origUpdatedAt: number,
-): void {
+): symbol {
+  const keyId = JSON.stringify(key);
+  const tracks = cacheTrackMap(qc);
+  const prevTrack = tracks.get(keyId);
+  const pre = readSnapshotBaseline(qc, key);
+  const epoch =
+    prevTrack &&
+    pre.data === prevTrack.lastData &&
+    pre.dataUpdateCount === prevTrack.lastUpdateCount &&
+    pre.dataUpdatedAt === prevTrack.lastUpdatedAt
+      ? prevTrack.epoch
+      : Symbol('optimistic-cache-epoch');
   if (origUpdatedAt > 0) qc.setQueryData?.(key, nextData, { updatedAt: origUpdatedAt });
   else qc.setQueryData?.(key, nextData);
+  const post = readSnapshotBaseline(qc, key);
+  tracks.set(keyId, {
+    epoch,
+    lastData: post.data,
+    lastUpdateCount: post.dataUpdateCount,
+    lastUpdatedAt: post.dataUpdatedAt,
+  });
+  return epoch;
+}
+
+function isCacheInAppliedEpoch(qc: QueryCacheClientOps, key: QueryKey, expectedEpoch: symbol | undefined): boolean {
+  if (!expectedEpoch) return false;
+  const track = cacheTrackMap(qc).get(JSON.stringify(key));
+  if (!track || track.epoch !== expectedEpoch) return false;
+  return cacheMatchesState(qc, key, {
+    data: track.lastData,
+    dataUpdateCount: track.lastUpdateCount,
+    dataUpdatedAt: track.lastUpdatedAt,
+  });
 }
 
 function resolveFresherLive(
   liveById: ReadonlyMap<string, LiveRowEntry>,
   cid: string,
   saved: SavedRemovedListRow,
-): ConversationSummary | undefined {
+): LiveRowEntry | undefined {
   const liveEntry = liveById.get(cid);
   if (!liveEntry) return undefined;
   const savedRank: SnapshotRank = { lastSeq: saved.row.lastSeq, updatedAt: saved.updatedAt, isDetail: false };
-  return isFresherRank(liveEntry.rank, savedRank) ? liveEntry.row : undefined;
+  if (isFresherRank(liveEntry.rank, savedRank)) return liveEntry;
+  if (
+    liveEntry.fromExternal &&
+    liveEntry.rank.lastSeq === savedRank.lastSeq &&
+    liveEntry.rank.updatedAt >= savedRank.updatedAt
+  ) {
+    return liveEntry;
+  }
+  return undefined;
 }
 
-function upsertLiveRow(liveById: Map<string, LiveRowEntry>, row: ConversationSummary, rank: SnapshotRank): void {
-  if (isFresherRank(rank, liveById.get(row.id)?.rank)) {
-    liveById.set(row.id, { row, rank });
+function upsertLiveRow(
+  liveById: Map<string, LiveRowEntry>,
+  row: ConversationSummary,
+  rank: SnapshotRank,
+  fromExternal = false,
+): void {
+  const cur = liveById.get(row.id);
+  const equalRank =
+    cur !== undefined &&
+    rank.lastSeq === cur.rank.lastSeq &&
+    rank.updatedAt === cur.rank.updatedAt &&
+    rank.isDetail === cur.rank.isDetail;
+  if (isFresherRank(rank, cur?.rank) || (equalRank && fromExternal && !cur?.fromExternal)) {
+    liveById.set(row.id, { row, rank, fromExternal });
   }
 }
 
 type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowIndex: number; updatedAt: number };
 
+type AppliedStatusMutation = {
+  prevStatus: ConversationStatus;
+  nextStatus: ConversationStatus;
+};
+
 export interface OptimisticStatusResult {
   org: string | null;
+  orgEpoch: number;
+  action: 'resolve' | 'reopen';
   currentUserId: string | null;
   snapshots: QueryCacheSnapshot;
   statusMeta: Map<
@@ -287,7 +400,25 @@ export interface OptimisticStatusResult {
   removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
   modifiedCounts: Map<string, Record<string, number>>;
   staleAtApply: Map<string, StaleApplyStamp>;
-  appliedDetailStatuses: Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>;
+  snapshotStates: Map<string, CacheSnapshotBaseline>;
+  keyEpochs: Map<string, symbol>;
+  appliedDetailStatuses: Map<string, AppliedStatusMutation>;
+  appliedListStatuses: Map<string, Map<string, AppliedStatusMutation>>;
+}
+
+function isExternalPostApplyUpdate(
+  qc: QueryCacheClientOps,
+  key: QueryKey,
+  result: OptimisticStatusResult,
+): boolean {
+  const keyId = JSON.stringify(key);
+  const writtenEpoch = result.keyEpochs.get(keyId);
+  if (writtenEpoch !== undefined) {
+    return !isCacheInAppliedEpoch(qc, key, writtenEpoch);
+  }
+  const snap = result.snapshotStates.get(keyId);
+  if (!snap) return true;
+  return !cacheMatchesState(qc, key, snap);
 }
 
 export async function applyOptimisticConversationStatus(
@@ -296,13 +427,33 @@ export async function applyOptimisticConversationStatus(
   currentUserId: string | null = null,
 ): Promise<OptimisticStatusResult> {
   const org = activeOrg();
+  const orgEpoch = activeOrgEpoch();
   const ids = new Set(conversationIds);
   const statusMeta: OptimisticStatusResult['statusMeta'] = new Map();
   const removedLists: OptimisticStatusResult['removedLists'] = new Map();
   const modifiedCounts: OptimisticStatusResult['modifiedCounts'] = new Map();
   const staleAtApply: OptimisticStatusResult['staleAtApply'] = new Map();
+  const snapshotStates: OptimisticStatusResult['snapshotStates'] = new Map();
+  const keyEpochs: OptimisticStatusResult['keyEpochs'] = new Map();
   const appliedDetailStatuses: OptimisticStatusResult['appliedDetailStatuses'] = new Map();
-  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  const appliedListStatuses: OptimisticStatusResult['appliedListStatuses'] = new Map();
+  if (ids.size === 0) {
+    return {
+      org,
+      orgEpoch,
+      action,
+      currentUserId,
+      snapshots: [],
+      statusMeta,
+      removedLists,
+      modifiedCounts,
+      staleAtApply,
+      snapshotStates,
+      keyEpochs,
+      appliedDetailStatuses,
+      appliedListStatuses,
+    };
+  }
   const snapshots = await snapshotQueryCaches(
     [
       conversationQueryPrefix('list', ['conversations', 'list']),
@@ -317,20 +468,44 @@ export async function applyOptimisticConversationStatus(
       return true;
     },
   );
-  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  if (!isSameOrgEpoch(org, orgEpoch)) {
+    return {
+      org,
+      orgEpoch,
+      action,
+      currentUserId,
+      snapshots: [],
+      statusMeta,
+      removedLists,
+      modifiedCounts,
+      staleAtApply,
+      snapshotStates,
+      keyEpochs,
+      appliedDetailStatuses,
+      appliedListStatuses,
+    };
+  }
 
   const qc = queryClient as QueryCacheClientOps;
   const statusRank = new Map<string, SnapshotRank>();
   const preApplyDetailRanks = new Map<string, SnapshotRank>();
+  const preApplyListRanks = new Map<string, SnapshotRank>();
   for (const [key, data] of snapshots) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
-    const updatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+    const keyId = JSON.stringify(key);
+    const state = qc.getQueryState?.(key);
+    const updatedAt = state?.dataUpdatedAt ?? 0;
+    snapshotStates.set(keyId, {
+      data,
+      dataUpdateCount: state?.dataUpdateCount,
+      dataUpdatedAt: updatedAt,
+    });
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
       if (!ids.has(c.id)) continue;
       const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: true };
-      preApplyDetailRanks.set(JSON.stringify(key), rank);
+      preApplyDetailRanks.set(keyId, rank);
       if (isFresherRank(rank, statusRank.get(c.id))) {
         statusRank.set(c.id, rank);
         statusMeta.set(c.id, {
@@ -346,6 +521,7 @@ export async function applyOptimisticConversationStatus(
       for (const c of collectListRows(data)) {
         if (!ids.has(c.id)) continue;
         const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: false };
+        if (isFresherRank(rank, preApplyListRanks.get(keyId))) preApplyListRanks.set(keyId, rank);
         if (isFresherRank(rank, statusRank.get(c.id))) {
           statusRank.set(c.id, rank);
           statusMeta.set(c.id, {
@@ -362,7 +538,21 @@ export async function applyOptimisticConversationStatus(
   }
 
   if (typeof qc.setQueryData !== 'function') {
-    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+    return {
+      org,
+      orgEpoch,
+      action,
+      currentUserId,
+      snapshots,
+      statusMeta,
+      removedLists,
+      modifiedCounts,
+      staleAtApply,
+      snapshotStates,
+      keyEpochs,
+      appliedDetailStatuses,
+      appliedListStatuses,
+    };
   }
 
   for (const [key, data] of snapshots) {
@@ -373,6 +563,8 @@ export async function applyOptimisticConversationStatus(
       const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const removedById = new Map<string, SavedRemovedListRow>();
+      const appliedByRow = new Map<string, AppliedStatusMutation>();
+      let bestListTargetRank: SnapshotRank | undefined;
       const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
         let pageChanged = false;
         const out: ConversationSummary[] = [];
@@ -381,6 +573,8 @@ export async function applyOptimisticConversationStatus(
             out.push(row);
             return;
           }
+          const targetRank = statusRank.get(row.id);
+          if (targetRank && isFresherRank(targetRank, bestListTargetRank)) bestListTargetRank = targetRank;
           const info = statusMeta.get(row.id);
           const nextStatus = info?.nextStatus ?? (action === 'resolve' ? 'resolved' : 'new');
           const statusKnown = info?.statusKnown ?? action === 'resolve';
@@ -390,6 +584,10 @@ export async function applyOptimisticConversationStatus(
             return;
           }
           if (row.status !== nextStatus) {
+            appliedByRow.set(`${pageIndex}:${row.id}`, {
+              prevStatus: row.status,
+              nextStatus,
+            });
             out.push({ ...row, status: nextStatus });
             pageChanged = true;
           } else {
@@ -400,11 +598,14 @@ export async function applyOptimisticConversationStatus(
       });
       if (changed) {
         if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
-        writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+        if (appliedByRow.size > 0) appliedListStatuses.set(keyId, appliedByRow);
+        keyEpochs.set(keyId, writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt));
+        recordStaleApplyStamp(qc, key, preApplyListRanks.get(keyId), bestListTargetRank, staleAtApply);
       }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
+      const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const cInfo = statusMeta.get(c.id);
       const nextStatus = cInfo?.nextStatus ?? (action === 'resolve' ? 'resolved' : inferReopenStatus(detail));
@@ -421,20 +622,27 @@ export async function applyOptimisticConversationStatus(
           })
         : detail.others;
       if (convChanged || othersChanged) {
+        const nextConv = convChanged ? { ...c, status: nextStatus } : c;
         if (convChanged) {
-          appliedDetailStatuses.set(JSON.stringify(key), { prevStatus: c.status, nextStatus });
+          appliedDetailStatuses.set(keyId, {
+            prevStatus: c.status,
+            nextStatus,
+          });
         }
-        writeOptimisticCacheData(
-          qc,
-          key,
-          {
-            ...detail,
-            conversation: convChanged ? { ...c, status: nextStatus } : c,
-            others: othersChanged ? nextOthers : detail.others,
-          },
-          entryUpdatedAt,
+        keyEpochs.set(
+          keyId,
+          writeOptimisticCacheData(
+            qc,
+            key,
+            {
+              ...detail,
+              conversation: nextConv,
+              others: othersChanged ? nextOthers : detail.others,
+            },
+            entryUpdatedAt,
+          ),
         );
-        recordStaleApplyStamp(qc, key, preApplyDetailRanks.get(JSON.stringify(key)), statusRank.get(c.id), staleAtApply);
+        recordStaleApplyStamp(qc, key, preApplyDetailRanks.get(keyId), statusRank.get(c.id), staleAtApply);
       }
     } else if ('new' in data && 'pending' in data && 'resolved' in data) {
       const counts = { ...(data as Record<string, number>) };
@@ -459,20 +667,36 @@ export async function applyOptimisticConversationStatus(
       }
     }
   }
-  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  return {
+    org,
+    orgEpoch,
+    action,
+    currentUserId,
+    snapshots,
+    statusMeta,
+    removedLists,
+    modifiedCounts,
+    staleAtApply,
+    snapshotStates,
+    keyEpochs,
+    appliedDetailStatuses,
+    appliedListStatuses,
+  };
 }
 
 function snapshotLiveListRows(
   qc: QueryCacheClientOps,
   listEntries: ReadonlyArray<readonly [QueryKey, unknown]>,
   staleAtApply?: ReadonlyMap<string, StaleApplyStamp>,
+  isExternal?: (key: QueryKey) => boolean,
 ): Map<string, LiveRowEntry> {
   const liveById = new Map<string, LiveRowEntry>();
   for (const [key, data] of listEntries) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const updatedAt = effectiveUpdatedAt(qc, key, staleAtApply);
+    const fromExternal = isExternal ? isExternal(key) : false;
     for (const row of collectListRows(data)) {
-      upsertLiveRow(liveById, row, { lastSeq: row.lastSeq, updatedAt, isDetail: false });
+      upsertLiveRow(liveById, row, { lastSeq: row.lastSeq, updatedAt, isDetail: false }, fromExternal);
     }
   }
   return liveById;
@@ -482,7 +706,7 @@ export function rollbackOptimisticConversationStatus(
   result: OptimisticStatusResult | undefined,
   onlyIds?: readonly string[],
 ): void {
-  if (!result || result.org !== activeOrg() || result.statusMeta.size === 0) return;
+  if (!result || !isSameOrgEpoch(result.org, result.orgEpoch) || result.statusMeta.size === 0) return;
   const revertIds = new Set(onlyIds ?? result.statusMeta.keys());
   if (revertIds.size === 0) return;
   const qc = queryClient as QueryCacheClientOps;
@@ -496,24 +720,39 @@ export function rollbackOptimisticConversationStatus(
   const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
   const listEntries = qc.getQueriesData({ queryKey: listPrefix });
 
-  // Merge active list rows and cached detail rows by freshness so inactive stale details never shadow newer list snapshots.
-  const liveById = snapshotLiveListRows(qc, listEntries, result.staleAtApply);
+  // Merge active list rows and cached detail rows by freshness while tracking whether each snapshot came from a post-apply external write.
+  const liveById = snapshotLiveListRows(qc, listEntries, result.staleAtApply, (k) => isExternalPostApplyUpdate(qc, k, result));
   for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
+      const keyId = JSON.stringify(key);
       const detailRank: SnapshotRank = {
         lastSeq: c.lastSeq,
         updatedAt: effectiveUpdatedAt(qc, key, result.staleAtApply),
         isDetail: true,
       };
-      const applied = result.appliedDetailStatuses.get(JSON.stringify(key));
+      const detailIsExternal = isExternalPostApplyUpdate(qc, key, result);
+      const applied = result.appliedDetailStatuses.get(keyId);
       const info = result.statusMeta.get(c.id);
+      const statusKnown = Boolean(info?.statusKnown);
+      const keyEpoch = result.keyEpochs.get(keyId);
+      const canRevertDetail = applied ? isCacheInAppliedEpoch(qc, key, keyEpoch) : statusKnown && !detailIsExternal;
       const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
       const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
+      const detailLive = liveById.get(c.id);
+      const externalDetailOverride = Boolean(
+        detailLive?.fromExternal &&
+          targetPrevStatus !== undefined &&
+          detailLive.row.status !== targetPrevStatus &&
+          (detailLive.rank.lastSeq > c.lastSeq ||
+            (detailLive.rank.lastSeq === c.lastSeq && detailLive.rank.updatedAt >= detailRank.updatedAt)),
+      );
       const convMatches = Boolean(
         revertIds.has(c.id) &&
+          canRevertDetail &&
+          !externalDetailOverride &&
           targetPrevStatus !== undefined &&
           expectedNextStatus !== undefined &&
           c.status === expectedNextStatus &&
@@ -530,7 +769,9 @@ export function rollbackOptimisticConversationStatus(
           })
         : detail.others;
       const nextConv = convMatches && targetPrevStatus ? { ...c, status: targetPrevStatus } : c;
-      upsertLiveRow(liveById, nextConv, detailRank);
+      if (!externalDetailOverride) {
+        upsertLiveRow(liveById, nextConv, detailRank, detailIsExternal && !convMatches);
+      }
       if (convMatches || othersChanged) {
         writeOptimisticCacheData(
           qc,
@@ -544,32 +785,68 @@ export function rollbackOptimisticConversationStatus(
 
   for (const [key, data] of listEntries) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const keyId = JSON.stringify(key);
     const entryUpdatedAt = effectiveUpdatedAt(qc, key, result.staleAtApply);
     const input = queryInputOf(key);
     const listStatus = input?.status as ConversationStatus | undefined;
     const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
     const intentFilter = input?.intent;
-    const savedList = result.removedLists.get(JSON.stringify(key));
+    const savedList = result.removedLists.get(keyId);
+    const appliedList = result.appliedListStatuses.get(keyId);
+    const keyEpoch = result.keyEpochs.get(keyId);
+    const listInEpoch = keyEpoch === undefined ? true : isCacheInAppliedEpoch(qc, key, keyEpoch);
     const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
       let pageChanged = false;
       const seenIds = new Set<string>();
       const out = rows.map((row) => {
         seenIds.add(row.id);
         if (!revertIds.has(row.id)) return row;
+        const applied = appliedList?.get(`${pageIndex}:${row.id}`);
         const info = result.statusMeta.get(row.id);
-        if (!info || !info.statusKnown || row.status !== info.nextStatus || info.prevStatus === info.nextStatus) return row;
+        const statusKnown = Boolean(info?.statusKnown);
+        const canRevertRow = applied ? listInEpoch : statusKnown;
+        const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
+        const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
+        const rowLive = liveById.get(row.id);
+        const externalStatusOverrides = Boolean(
+          rowLive?.fromExternal &&
+            targetPrevStatus !== undefined &&
+            rowLive.row.status !== targetPrevStatus &&
+            (rowLive.rank.lastSeq > row.lastSeq ||
+              (rowLive.rank.lastSeq === row.lastSeq && rowLive.rank.updatedAt >= entryUpdatedAt)),
+        );
+        if (
+          !canRevertRow ||
+          externalStatusOverrides ||
+          targetPrevStatus === undefined ||
+          expectedNextStatus === undefined ||
+          row.status !== expectedNextStatus ||
+          targetPrevStatus === expectedNextStatus
+        ) {
+          return row;
+        }
         pageChanged = true;
-        return { ...row, status: info.prevStatus };
+        return { ...row, status: targetPrevStatus };
       });
-      if (savedList) {
+      if (savedList && listInEpoch) {
         const toInsert = [...savedList.removedById.entries()]
           .filter(([cid, saved]) => {
             if (!revertIds.has(cid) || seenIds.has(cid)) return false;
             const info = result.statusMeta.get(cid);
             if (!info || listStatus !== info.prevStatus) return false;
-            const live = resolveFresherLive(liveById, cid, saved);
-            // If detail/list was concurrently changed to another status or intent, skip re-inserting stale row.
-            if (live && info.statusKnown && live.status !== info.prevStatus && live.status !== info.nextStatus) return false;
+            const liveEntry = resolveFresherLive(liveById, cid, saved);
+            const live = liveEntry?.row;
+            // Skip re-inserting stale removed rows if another cache moved to an unrelated status or a fresh server update settled reopen.
+            if (liveEntry) {
+              if (info.statusKnown && result.action === 'resolve') {
+                if (liveEntry.row.status !== info.prevStatus && liveEntry.row.status !== info.nextStatus) return false;
+              } else if (
+                (liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus) ||
+                (!liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus && liveEntry.row.status !== info.nextStatus)
+              ) {
+                return false;
+              }
+            }
             if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
             const targetAssignee = live ? live.assigneeUserId : saved.row.assigneeUserId;
             if (assigneeFilter === 'none' && targetAssignee !== null) return false;
@@ -586,7 +863,7 @@ export function rollbackOptimisticConversationStatus(
           .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
         for (const [cid, saved] of toInsert) {
           const info = result.statusMeta.get(cid)!;
-          const live = resolveFresherLive(liveById, cid, saved);
+          const live = resolveFresherLive(liveById, cid, saved)?.row;
           const restored: ConversationSummary = live
             ? { ...saved.row, ...live, status: info.prevStatus }
             : { ...saved.row, status: info.prevStatus };
@@ -602,7 +879,8 @@ export function rollbackOptimisticConversationStatus(
   for (const [key, data] of qc.getQueriesData({ queryKey: countsPrefix })) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     if (!('new' in data && 'pending' in data && 'resolved' in data)) continue;
-    const written = result.modifiedCounts.get(JSON.stringify(key));
+    const keyId = JSON.stringify(key);
+    const written = result.modifiedCounts.get(keyId);
     if (!written) continue;
     if (data !== written) {
       void qc.invalidateQueries?.({ queryKey: key, exact: true });
@@ -615,21 +893,36 @@ export function rollbackOptimisticConversationStatus(
       const info = result.statusMeta.get(cid);
       if (!info || (info.statusKnown && info.prevStatus === info.nextStatus)) continue;
       if (!matchesCountScope(info, input)) continue;
-      const live = liveById.get(cid)?.row;
-      if (live && info.statusKnown && live.status !== info.nextStatus && live.status !== info.prevStatus) continue;
+      const liveEntry = liveById.get(cid);
+      if (liveEntry) {
+        if (info.statusKnown && result.action === 'resolve') {
+          if (liveEntry.row.status !== info.nextStatus && liveEntry.row.status !== info.prevStatus) continue;
+        } else if (
+          (liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus) ||
+          (!liveEntry.fromExternal && liveEntry.row.status !== info.nextStatus && liveEntry.row.status !== info.prevStatus)
+        ) {
+          continue;
+        }
+      }
       counts[info.prevStatus] = (counts[info.prevStatus] ?? 0) + 1;
       changed = true;
       if (info.statusKnown && (counts[info.nextStatus] ?? 0) > 0) {
         counts[info.nextStatus] = counts[info.nextStatus]! - 1;
       }
     }
-    if (changed) qc.setQueryData(key, counts);
+    if (changed) {
+      qc.setQueryData(key, counts);
+      const stored =
+        typeof qc.getQueryData === 'function' ? (qc.getQueryData(key) as Record<string, number> | undefined) : undefined;
+      result.modifiedCounts.set(keyId, stored ?? counts);
+    }
   }
   if (!onlyIds) refetchCancelledSnapshots(result.snapshots);
 }
 
 export interface OptimisticAssigneeResult {
   org: string | null;
+  orgEpoch: number;
   snapshots: QueryCacheSnapshot;
   targetAssignee: string | null;
   assigneeMeta: Map<string, { prevAssignee: string | null }>;
@@ -643,11 +936,12 @@ export async function applyOptimisticConversationAssignee(
   currentUserId: string | null,
 ): Promise<OptimisticAssigneeResult> {
   const org = activeOrg();
+  const orgEpoch = activeOrgEpoch();
   const ids = new Set(conversationIds);
   const assigneeMeta: OptimisticAssigneeResult['assigneeMeta'] = new Map();
   const removedLists: OptimisticAssigneeResult['removedLists'] = new Map();
   const staleAtApply: OptimisticAssigneeResult['staleAtApply'] = new Map();
-  if (ids.size === 0) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  if (ids.size === 0) return { org, orgEpoch, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
   const snapshots = await snapshotQueryCaches(
     [
       conversationQueryPrefix('list', ['conversations', 'list']),
@@ -660,19 +954,21 @@ export async function applyOptimisticConversationAssignee(
       return true;
     },
   );
-  if (activeOrg() !== org) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  if (!isSameOrgEpoch(org, orgEpoch)) return { org, orgEpoch, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
 
   const qc = queryClient as QueryCacheClientOps;
   const assigneeRank = new Map<string, SnapshotRank>();
   const preApplyDetailRanks = new Map<string, SnapshotRank>();
+  const preApplyListRanks = new Map<string, SnapshotRank>();
   for (const [key, data] of snapshots) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const keyId = JSON.stringify(key);
     const updatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const c = (data as ConversationDetail).conversation;
       if (!ids.has(c.id)) continue;
       const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: true };
-      preApplyDetailRanks.set(JSON.stringify(key), rank);
+      preApplyDetailRanks.set(keyId, rank);
       if (isFresherRank(rank, assigneeRank.get(c.id))) {
         assigneeRank.set(c.id, rank);
         assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
@@ -681,6 +977,7 @@ export async function applyOptimisticConversationAssignee(
       for (const c of collectListRows(data)) {
         if (!ids.has(c.id)) continue;
         const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: false };
+        if (isFresherRank(rank, preApplyListRanks.get(keyId))) preApplyListRanks.set(keyId, rank);
         if (isFresherRank(rank, assigneeRank.get(c.id))) {
           assigneeRank.set(c.id, rank);
           assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
@@ -690,7 +987,7 @@ export async function applyOptimisticConversationAssignee(
   }
 
   if (typeof qc.setQueryData !== 'function') {
-    return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+    return { org, orgEpoch, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
   }
 
   for (const [key, data] of snapshots) {
@@ -701,6 +998,7 @@ export async function applyOptimisticConversationAssignee(
       const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const removedById = new Map<string, SavedRemovedListRow>();
+      let bestListTargetRank: SnapshotRank | undefined;
       const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
         let pageChanged = false;
         const out: ConversationSummary[] = [];
@@ -709,6 +1007,8 @@ export async function applyOptimisticConversationAssignee(
             out.push(row);
             return;
           }
+          const targetRank = assigneeRank.get(row.id);
+          if (targetRank && isFresherRank(targetRank, bestListTargetRank)) bestListTargetRank = targetRank;
           const outsideMeFilter =
             assigneeFilter === 'me' &&
             (currentUserId ? assigneeUserId !== currentUserId : assigneeUserId === null || assigneeUserId !== row.assigneeUserId);
@@ -729,6 +1029,7 @@ export async function applyOptimisticConversationAssignee(
       if (changed) {
         if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
         writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+        recordStaleApplyStamp(qc, key, preApplyListRanks.get(keyId), bestListTargetRank, staleAtApply);
       }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
@@ -744,14 +1045,14 @@ export async function applyOptimisticConversationAssignee(
       }
     }
   }
-  return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  return { org, orgEpoch, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
 }
 
 export function rollbackOptimisticConversationAssignee(
   result: OptimisticAssigneeResult | undefined,
   onlyIds?: readonly string[],
 ): void {
-  if (!result || result.org !== activeOrg() || result.assigneeMeta.size === 0) return;
+  if (!result || !isSameOrgEpoch(result.org, result.orgEpoch) || result.assigneeMeta.size === 0) return;
   const revertIds = new Set(onlyIds ?? result.assigneeMeta.keys());
   if (revertIds.size === 0) return;
   const qc = queryClient as QueryCacheClientOps;
@@ -809,7 +1110,7 @@ export function rollbackOptimisticConversationAssignee(
         const toInsert = [...savedList.removedById.entries()]
           .filter(([cid, saved]) => {
             if (!revertIds.has(cid) || seenIds.has(cid)) return false;
-            const live = resolveFresherLive(liveById, cid, saved);
+            const live = resolveFresherLive(liveById, cid, saved)?.row;
             // If conversation status or intent concurrently moved away from this view, or assignee changed again, skip re-insertion.
             if (live && listStatus && live.status !== listStatus) return false;
             if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
@@ -821,7 +1122,7 @@ export function rollbackOptimisticConversationAssignee(
           .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
         for (const [cid, saved] of toInsert) {
           const meta = result.assigneeMeta.get(cid)!;
-          const live = resolveFresherLive(liveById, cid, saved);
+          const live = resolveFresherLive(liveById, cid, saved)?.row;
           const restored: ConversationSummary = live
             ? { ...saved.row, ...live, assigneeUserId: meta.prevAssignee }
             : { ...saved.row, assigneeUserId: meta.prevAssignee };
@@ -858,6 +1159,7 @@ export function useMe() {
   const permissions = org.data?.permissions ?? [];
   return {
     userId: me.data?.userId ?? null,
+    orgSlug: org.data?.slug ?? null,
     members: (org.data?.members ?? []) as readonly Member[],
     canWrite: role === 'owner' || role === 'admin' || role === 'member',
     canWriteDirect: canWriteDirectConversations(role, permissions),
@@ -1771,6 +2073,11 @@ export function ConversationListItem({
                   {t('marketplaceOrderShort', { orderNo: c.marketplaceOrderNo })}
                 </Badge>
               )}
+              {c.campaign && (
+                <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-campaign">
+                  {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                </Badge>
+              )}
               {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
             </span>
             {c.composing.length > 0 && (
@@ -1843,6 +2150,49 @@ export function LeadCard({ conversation }: { conversation: ConversationSummary }
   );
 }
 
+// Banner shown when Uy has flagged a campaign reply as an opt-out/stop-sending request (#9834).
+function SuppressionProposalBanner({
+  proposal,
+  orgSlug,
+  isAdmin,
+}: {
+  proposal: NonNullable<ConversationDetail['suppressionProposal']>;
+  orgSlug: string | null;
+  isAdmin: boolean;
+}) {
+  const t = useTranslations('conversations');
+  const marketingName = useCoworkerNames().marketing;
+  const isOpen = proposal.status === 'pending' || proposal.status === 'approved';
+  const text = isOpen
+    ? t('suppressionBannerPending', { name: marketingName })
+    : proposal.status === 'executed'
+      ? t('suppressionBannerExecuted', { name: marketingName })
+      : t('suppressionBannerClosed', { name: marketingName });
+  return (
+    <div
+      role="note"
+      data-testid="conversation-suppression-proposal"
+      className={cn(
+        'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
+        isOpen
+          ? 'border-dashed border-proposal/60 bg-proposal/5 text-foreground'
+          : 'border-border bg-muted/40 text-muted-foreground',
+      )}
+    >
+      <p className="min-w-0 flex-1">{text}</p>
+      {isAdmin && orgSlug && (
+        <a
+          href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(proposal.id)}`}
+          className="inline-flex min-h-11 shrink-0 items-center font-medium text-link underline"
+          data-testid="conversation-suppression-proposal-link"
+        >
+          {isOpen ? t('suppressionBannerReview') : t('suppressionBannerView')}
+        </a>
+      )}
+    </div>
+  );
+}
+
 // `showErase`: draws the personal-data section (erasing the customer) under the thread, for a screen that has no contact panel beside it.
 // `paused`: holds auto-marking the thread read while a modal drawer covers the screen (#3673).
 export function ConversationThread({
@@ -1865,7 +2215,8 @@ export function ConversationThread({
   const t = useTranslations('conversations');
   const f = useFormat();
   const contactName = useContactName();
-  const { userId, members, canWrite, canWriteDirect, isAdmin } = useMe();
+  const { userId, orgSlug, members, canWrite, canWriteDirect, isAdmin } = useMe();
+  const projectsModuleInstalled = useProjectsModuleInstalled();
   const streamLive = useStreamLive();
   const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -1888,6 +2239,24 @@ export function ConversationThread({
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
   const hasDetail = data !== undefined;
+  const hasPendingAttachmentAi = Boolean(data?.messages.some((m) => m.attachments.some((a) => a.aiState === 'requested')));
+  useEffect(() => {
+    if (!active || !pageVisible || !hasPendingAttachmentAi) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        void refetchDetailRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, 2_000);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, pageVisible, hasPendingAttachmentAi]);
   const expiryReplyAllowed = data?.reply.allowed ?? false;
   const expiryReplyWindowUntil = data?.conversation.replyWindowUntil ?? null;
   const expiryHasComposing = (data?.conversation.composing.length ?? 0) > 0;
@@ -1949,7 +2318,9 @@ export function ConversationThread({
       inFlightReadSeq.current = Math.max(inFlightReadSeq.current ?? -1, seq);
       return client.conversations.markRead({ conversationId, seq });
     },
-    onSuccess: (_done, seq) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_done, seq, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       lastMarkedReadSeq.current = Math.max(lastMarkedReadSeq.current ?? -1, seq);
       if (inFlightReadSeq.current !== null && inFlightReadSeq.current <= seq) inFlightReadSeq.current = null;
       refresh();
@@ -2064,6 +2435,11 @@ export function ConversationThread({
                           {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
                         </Badge>
                       )}
+                      {c.campaign && (
+                        <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-campaign-badge">
+                          {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                        </Badge>
+                      )}
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
                       {c.channel.displayName}
@@ -2123,6 +2499,40 @@ export function ConversationThread({
                       {c.subject}
                     </p>
                   )}
+                </div>
+              )}
+              {!hideThreadContent && orgSlug && projectsModuleInstalled && (
+                <ConversationProjectTaskPill
+                  slug={orgSlug}
+                  conversationId={c.id}
+                  conversationKind={c.kind}
+                  channelProvider={c.channel.provider}
+                  defaultTitle={c.subject ?? name}
+                  sourceMessageId={findLatestInboundMessageId(data.messages)}
+                  canWrite={canWriteThread}
+                  paused={paused}
+                />
+              )}
+              {!hideThreadContent && data.suppressionProposal && (
+                <SuppressionProposalBanner proposal={data.suppressionProposal} orgSlug={orgSlug} isAdmin={isAdmin} />
+              )}
+              {!hideThreadContent && !c.senderUnverified && c.contact.partyId !== null && (
+                <div className="pt-2">
+                  <DyActionBundleSection
+                    conversationId={c.id}
+                    canEdit={canWriteThread}
+                    compact
+                    onReplyDraftReady={(draft) => {
+                      window.dispatchEvent(
+                        new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
+                          detail: {
+                            conversationId: draft.conversationId ?? c.id,
+                            text: draft.body,
+                          },
+                        }),
+                      );
+                    }}
+                  />
                 </div>
               )}
             </header>
@@ -2229,7 +2639,7 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
     }),
     onError: (_error, _assigneeUserId, context) => rollbackOptimisticConversationAssignee(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2255,7 +2665,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
     onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2264,7 +2674,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
     onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2293,32 +2703,6 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
   );
 }
 
-// A customer's image, fetched with the member's own session (the route answers 404 to one who may not read the thread) and drawn as an image
-// from an object URL: never as HTML. While it loads, or when it cannot be read, nothing is drawn and the message's placeholder text stands.
-function MessageImage({ attachment, enabled = true }: { attachment: ConversationAttachmentView; enabled?: boolean }) {
-  const t = useTranslations('conversations');
-  const blob = useQuery({ queryKey: ['conversation-image', attachment.id], queryFn: () => fetchConversationImage(attachment.id), enabled, staleTime: Infinity, retry: false });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob.data) return;
-    const next = URL.createObjectURL(blob.data);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob.data]);
-  if (!url) return null;
-  return (
-    <img
-      src={url}
-      alt={t('imageAlt')}
-      width={attachment.width ?? undefined}
-      height={attachment.height ?? undefined}
-      loading="lazy"
-      className="h-auto max-h-72 w-auto max-w-full rounded-md border border-border"
-      data-testid="conversation-image"
-    />
-  );
-}
-
 export function PrivateReplyForm({
   messageId,
   provider,
@@ -2338,7 +2722,9 @@ export function PrivateReplyForm({
   const [privateText, setPrivateText] = useState('');
   const privateReply = useMutation({
     mutationFn: () => client.conversations.replyPrivately({ messageId, body: privateText.trim() }),
-    onSuccess: (done) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (done, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setPrivateText('');
       onSent?.();
       onClose();
@@ -2402,14 +2788,18 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
   const settle = useMutation({
     mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       markConversationFullRefresh(detail.conversation.id);
       refresh();
     },
   });
   const hide = useMutation({
     mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       markConversationFullRefresh(detail.conversation.id);
       refresh();
     },
@@ -2479,7 +2869,19 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
             </>
           )}
-          {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
+          {!m.removed &&
+            m.attachments.map((a) => (
+              <MessageAttachment
+                key={a.id}
+                attachment={a}
+                enabled={imageEnabled}
+                canWrite={canWrite}
+                onAiRequested={() => {
+                  markConversationFullRefresh(detail.conversation.id);
+                  refresh();
+                }}
+              />
+            ))}
         </div>
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
           <span className="tabular-nums">
@@ -2749,7 +3151,9 @@ export function ReplyBox({
         elapsedMs: timing.elapsedMs,
       });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (done, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setText('');
       setFrom({});
       setMovedNote(false);
@@ -2757,10 +3161,12 @@ export function ReplyBox({
       onMoved(done.seq);
       refresh();
     },
-    onError: async (error) => {
+    onError: async (error, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       // A newer message exists: show it, and let the sender press Send again once they have read it.
       if (codeOf(error) === 'CONVERSATION_MOVED') {
         const fresh = await client.conversations.get({ conversationId: id }).catch(() => null);
+        if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
         if (fresh) {
           queryClient.setQueryData(orpc.conversations.get.queryOptions({ input: { conversationId: id } }).queryKey, fresh);
           // `seen` stays where it was: the banner's "Đã xem" is the sender's acknowledgement, and the draft is kept until then.
@@ -2771,14 +3177,18 @@ export function ReplyBox({
   });
   const addNote = useMutation({
     mutationFn: () => client.conversations.note({ conversationId: id, body: noteText.trim() }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setNoteText('');
       refresh();
     },
   });
   const requestInfo = useMutation({
     mutationFn: () => client.conversations.requestInfo({ conversationId: id }),
-    onSuccess: (sent) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (sent, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       onMoved(sent.seq);
       refresh();
     },
@@ -2908,8 +3318,7 @@ export function ReplyBox({
                 placeholder={t('notePlaceholder')}
                 className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     if (noteText.trim() && !addNote.isPending) addNote.mutate();
                   }
@@ -2928,8 +3337,7 @@ export function ReplyBox({
                 onFocus={() => timerRef.current?.markActivity(Date.now())}
                 onKeyDown={(e) => {
                   timerRef.current?.markActivity(Date.now());
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     if (text.trim() && !send.isPending) send.mutate();
                   }
@@ -3026,10 +3434,14 @@ export function SandboxCommentButton({ connectionId, postId }: { connectionId: s
   useInlineDisclosureFocus({ open, openTargetRef: textareaRef, returnTargetRef: triggerRef });
   const make = useMutation({
     mutationFn: () => client.conversations.sandboxComment({ connectionId, postId, text: text.trim(), fromName: t('sandboxFrom') }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setText('');
       setOpen(false);
-      window.setTimeout(refresh, 1500);
+      window.setTimeout(() => {
+        if (!context || isSameOrgEpoch(context.org, context.orgEpoch)) refresh();
+      }, 1500);
     },
   });
   if (!open) {

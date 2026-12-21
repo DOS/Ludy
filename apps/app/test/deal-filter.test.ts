@@ -10,7 +10,17 @@ const OWNER = '0192a2b0-7c1e-7000-8000-0000000000b2';
 describe('deal filter (CRM K3)', () => {
   it('turns the bar into conditions of the crm.deal scope, and nothing for an empty bar', () => {
     expect(dealFilterToAst(EMPTY_DEAL_FILTER)).toEqual({ v: 1, all: [] });
-    const ast = dealFilterToAst({ search: ' nguyen ', stage: STAGE, status: 'open', owner: 'me', close: 'soon', amountMin: '1000000', amountMax: '5000000.50', rest: [] });
+    const ast = dealFilterToAst({
+      search: ' nguyen ',
+      stage: STAGE,
+      status: 'open',
+      owner: 'me',
+      close: 'soon',
+      needsFollowUp: '',
+      amountMin: '1000000',
+      amountMax: '5000000.50',
+      rest: [],
+    });
     expect(ast.all.map((c) => `${c.field}:${c.op}`)).toEqual(['search:contains', 'stage:in', 'status:is', 'owner:is_me', 'expected_close:within_next_days', 'amount:gte', 'amount:lte']);
     expect(ast.all[0]).toEqual({ field: 'search', op: 'contains', value: 'nguyen' });
     expect(ast.all[1]).toEqual({ field: 'stage', op: 'in', value: [STAGE] });
@@ -20,6 +30,33 @@ describe('deal filter (CRM K3)', () => {
     expect(filterIssues('crm.deal', dealFilterToAst({ ...EMPTY_DEAL_FILTER, owner: OWNER, close: 'overdue' }))).toEqual([]);
     expect(dealFilterToAst({ ...EMPTY_DEAL_FILTER, owner: 'none' }).all).toEqual([{ field: 'owner', op: 'is_empty' }]);
     expect(dealFilterToAst({ ...EMPTY_DEAL_FILTER, owner: OWNER }).all).toEqual([{ field: 'owner', op: 'is', value: OWNER }]);
+  });
+
+  it('round-trips dynamic this_month and needs_followup conditions cleanly (#11028)', () => {
+    const monthly = dealFilterToAst({ ...EMPTY_DEAL_FILTER, close: 'this_month', needsFollowUp: 'yes' });
+    expect(monthly.all).toEqual([
+      { field: 'expected_close', op: 'this_month' },
+      { field: 'needs_followup', op: 'is', value: true },
+    ]);
+    expect(filterIssues('crm.deal', monthly)).toEqual([]);
+    expect(astToDealFilter(monthly)).toMatchObject({ close: 'this_month', needsFollowUp: 'yes', rest: [] });
+    expect(sameFilter(dealFilterToAst(astToDealFilter(monthly)), monthly)).toBe(true);
+
+    const noFollowUp = dealFilterToAst({ ...EMPTY_DEAL_FILTER, needsFollowUp: 'no' });
+    expect(noFollowUp.all).toEqual([{ field: 'needs_followup', op: 'is', value: false }]);
+    expect(filterIssues('crm.deal', noFollowUp)).toEqual([]);
+    expect(astToDealFilter(noFollowUp)).toMatchObject({ needsFollowUp: 'no', rest: [] });
+
+    // A second needs_followup condition stays in rest instead of being dropped.
+    const dup = astToDealFilter({
+      v: 1,
+      all: [
+        { field: 'needs_followup', op: 'is', value: true },
+        { field: 'needs_followup', op: 'is', value: false },
+      ],
+    });
+    expect(dup.needsFollowUp).toBe('yes');
+    expect(dup.rest).toEqual([{ field: 'needs_followup', op: 'is', value: false }]);
   });
 
   it('leaves out an amount that is not a decimal the registry takes, instead of sending it', () => {

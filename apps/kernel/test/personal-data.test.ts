@@ -235,22 +235,67 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(71);
+    expect(personal.length).toBe(120);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.portal_notification.recipient_masked',
+        'ludy_projects.portal_notification.subject',
+        'ludy_projects.portal_notification.body_text',
+        'ludy_projects.portal_notification.zns_params_json',
+        'ludy_projects.portal_zns_consent.phone_last3',
+        'ludy_projects.project_work_order.vendor_name',
+        'ludy_projects.project_work_order.vendor_contact',
+        'ludy_projects.project_work_order.vendor_tax_code',
+        'ludy_projects.project_work_order.title',
+        'ludy_projects.project_work_order.scope_md',
+        'ludy_projects.project_work_order_submission.delivery_note',
+        'ludy_projects.project_work_order_submission.deliverable_links',
+        'ludy_projects.project_work_order_submission.bank_info',
+        'ludy_projects.project_work_order_submission.invoice_ref',
+        'ludy_projects.project_work_order_submission.submitter_name',
+        'ludy_projects.project_work_order_submission.decision_note',
+        'ludy_projects.project_work_order_attachment.filename',
+        'ludy_projects.portal_csat_rating.author_name',
+        'ludy_projects.portal_csat_rating.note',
+        'ludy_projects.portal_csat_rating.recovery_note',
+        'ludy_projects.portal_document_request.title',
+        'ludy_projects.portal_document_request.description',
+        'ludy_projects.portal_document_request.reupload_note',
+        'ludy_projects.portal_document_request.filename',
+        'ludy_projects.portal_document_request.uploader_name',
+        'ludy_projects.project_change_order.title',
+        'ludy_projects.project_change_order.description',
+        'ludy_projects.project_change_order.decision_note',
+        'ludy_projects.project_change_order.decided_by_name',
+        'ludy_projects.project_handover_pack.snapshot_json',
+        'ludy_projects.project_handover_pack.client_summary_md',
+        'ludy_projects.project_handover_pack.retro_what_went_well',
+        'ludy_projects.project_handover_pack.retro_what_to_improve',
+        'ludy_projects.project_handover_pack.retro_action_items',
         'ludy_projects.portal_feedback.author_name',
         'ludy_projects.portal_feedback.body',
         'ludy_projects.portal_feedback.reply_body',
+        'ludy_projects.portal_feedback.resolution_note',
         'ludy_projects.portal_link.label',
+        'ludy_projects.portal_link.brand_name',
         'ludy_projects.portal_link.allowed_emails',
+        'ludy_projects.portal_notification.recipient_masked',
+        'ludy_projects.portal_notification.subject',
+        'ludy_projects.portal_notification.body_text',
+        'ludy_projects.portal_notification.zns_params_json',
         'ludy_projects.portal_otp.email',
         'ludy_projects.portal_task.client_title',
         'ludy_projects.portal_task.client_summary',
         'ludy_projects.portal_update.title',
         'ludy_projects.portal_update.body_md',
+        'ludy_projects.portal_zns_consent.phone_last3',
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
+        'ludy_projects.sop_playbook.name',
+        'ludy_projects.sop_playbook.steps',
+        'ludy_projects.sop_playbook.schedule_config',
+        'ludy_projects.sop_playbook_run.run_key',
         'ludy_projects.project_intake_form.title',
         'ludy_projects.project_intake_form.description',
         'ludy_projects.project_intake_form.custom_questions',
@@ -271,6 +316,9 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_comms_attachment.filename',
         'ludy_projects.project_custom_field.name',
         'ludy_projects.project_custom_field.options',
+        'ludy_projects.project_meta_field.label',
+        'ludy_projects.project_meta_field.options_json',
+        'ludy_projects.project_meta_field_value.value_text',
         'ludy_projects.project_cycle.name',
         'ludy_projects.project_cycle.goal',
         'ludy_projects.project_issue_template.name',
@@ -280,6 +328,7 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_label.description',
         'ludy_projects.project_milestone.name',
         'ludy_projects.project_milestone.description',
+        'ludy_projects.project_milestone.invoice_ref',
         'ludy_projects.project_goal.title',
         'ludy_projects.project_goal.description',
         'ludy_projects.project_goal.last_checkin_note',
@@ -300,6 +349,16 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.roadmap_subscriber.email_sealed',
         'ludy_projects.time_entry.note',
         'ludy_projects.time_entry.invoice_ref',
+        'ludy_projects.time_entry.rejection_note',
+        'ludy_projects.project_expense.title',
+        'ludy_projects.project_expense.vendor_name',
+        'ludy_projects.project_expense.note',
+        'ludy_projects.project_expense.invoice_ref',
+        'ludy_projects.project_handover_pack.snapshot_json',
+        'ludy_projects.project_handover_pack.client_summary_md',
+        'ludy_projects.project_handover_pack.retro_what_went_well',
+        'ludy_projects.project_handover_pack.retro_what_to_improve',
+        'ludy_projects.project_handover_pack.retro_action_items',
         'ludy_projects.project_triage_item.title',
         'ludy_projects.project_triage_item.description',
         'ludy_projects.project_triage_item.decline_reason',
@@ -319,16 +378,26 @@ describe('personal-data registry: projects (#2591)', () => {
         expect(entries[key]).toMatchObject({ kind: 'email', handling: 'erase', machinery: true });
       } else if (key === 'ludy_projects.portal_link.allowed_emails') {
         expect(entries[key]).toMatchObject({ kind: 'email_list', handling: 'erase' });
-      } else if (key === 'ludy_projects.project_comms_message.search') {
+      } else if (
+        key === 'ludy_projects.project_comms_message.search' ||
+        key === 'ludy_projects.portal_notification.recipient_masked' ||
+        key === 'ludy_projects.portal_zns_consent.phone_last3'
+      ) {
         expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }
     }
+    expect(entries['ludy_projects.portal_csat_rating.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_feedback.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.portal_notification.recipient_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.portal_zns_consent.phone_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_otp.email_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.roadmap_vote.voter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.roadmap_subscriber.mail_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
+    expect(entries['ludy_projects.project_work_order.token_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
+    expect(entries['ludy_projects.project_work_order_submission.ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.project_work_order_attachment.uploader_ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
   });
 });
 

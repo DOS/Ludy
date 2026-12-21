@@ -38,6 +38,8 @@ export function pushLine(kind: SocialNotificationKind, detail: Readonly<Record<s
       return typeof detail.count === 'string' && /^\d{1,3}$/.test(detail.count) ? `Bạn được giao ${detail.count} bài mới` : 'Bạn được giao một bài mới';
     case 'assignment_due':
       return detail.stage === 'overdue' ? 'Một bài được giao cho bạn đã quá hạn' : 'Một bài được giao cho bạn sắp đến hạn';
+    case 'listening_urgent':
+      return detail.spiked === '1' ? 'Phát hiện đợt tăng phản hồi tiêu cực cần kiểm tra' : 'Có phản hồi khẩn cấp trên Social Listening';
     default:
       return 'Bạn có thông báo mới';
   }

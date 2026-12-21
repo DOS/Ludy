@@ -5,13 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { ITEMS_PER_MEETING_MAX, type MeetingResults, type VoiceCueDrafted } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -258,5 +258,159 @@ suite('Spoken cues to Vy (#4807)', () => {
     expect(cueHit.items).toEqual([]);
     const cleanHit = await runtime.query<{ items: Array<{ meetingId: string }> }>('meetings.mcp.search', { q: 'hợp đồng chuẩn', limit: 10 }, companyCtx);
     expect(cleanHit.items.map((item) => item.meetingId)).toContain(id);
+  });
+
+  it('enforces ctx.now retention at Vietnam midnight boundary and falls back to ctx.now when started_at is null with AI off (#10740)', async () => {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Họp không có giờ bắt đầu', 'vi', NULL, NULL, 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', '2026-11-24'::date, '2026-11-26'::date)`,
+      [orgId, id, users.rec],
+    );
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6)', [
+      orgId,
+      randomUUID(),
+      id,
+      users.lan,
+      randomUUID(),
+      users.nam,
+    ]);
+    await say(id, 10, 'Vy ơi, ghi lại gửi báo giá cho anh Nam, hạn thứ Sáu');
+    await say(id, 25, 'Vy ơi, ghi lại gọi khách cho chị Lan, hạn ngày mai');
+
+    setSummaryEnabled(false);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 1 ms before 2026-11-26 00:00:00+07:00 (still Wednesday 2026-11-25 in Vietnam): allowed, and relative dates resolve against ctx.now.
+      vi.setSystemTime(new Date('2026-11-25T16:59:59.999Z'));
+      expect(await draftCues('rec', id)).toEqual({ meetingId: id, found: 2, created: 2, duplicate: 0, empty: 0, full: 0 });
+      const rows = await items(id);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ title: 'gửi báo giá', who_drafted: 'anh Nam', who_parsed: users.nam, when_drafted: 'thứ Sáu', when_parsed: '2026-11-27' });
+      expect(rows[1]).toMatchObject({ title: 'gọi khách', who_drafted: 'chị Lan', who_parsed: users.lan, when_drafted: 'ngày mai', when_parsed: '2026-11-26' });
+
+      // Exactly 2026-11-26 00:00:00+07:00 (Vietnam day reaches text_retention_date): 404 for both recorder and reader.
+      vi.setSystemTime(new Date('2026-11-25T17:00:00.000Z'));
+      await expect(draftCues('rec', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+      await expect(draftCues('lan', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    } finally {
+      vi.useRealTimers();
+      setSummaryEnabled(false);
+    }
+  });
+
+  it('locks the meeting before checking recorder ownership or retention so concurrent delete, transfer, or expiry fails closed (#10740)', async () => {
+    const waitForLockWaiter = async (blockerPid: number): Promise<void> => {
+      for (let i = 0; i < 200; i += 1) {
+        const res = await sqlAdmin<{ n: string }>(
+          `SELECT count(*)::text AS n
+           FROM pg_catalog.pg_stat_activity
+           WHERE datname = $1
+             AND wait_event_type = 'Lock'
+             AND $2::int = ANY(pg_catalog.pg_blocking_pids(pid))`,
+          [dbName, blockerPid],
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('Timed out waiting for voiceCueDraft to block on meeting row lock');
+    };
+    const captureError = (p: Promise<VoiceCueDrafted>): Promise<unknown> => p.then(() => null, (err: unknown) => err);
+
+    // 1. Concurrent meeting delete while voiceCueDraft waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const deletedId = await meeting('Họp bị xoá khi đang chờ khoá');
+    await say(deletedId, 10, 'Vy ơi, ghi lại việc bị xoá');
+    const locker1 = new pg.Client({ connectionString: adminUrl });
+    await locker1.connect();
+    let pending1: Promise<unknown> | null = null;
+    try {
+      await locker1.query('BEGIN');
+      const pid1 = (await locker1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
+      await locker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, deletedId]);
+      pending1 = captureError(draftCues('rec', deletedId));
+      await waitForLockWaiter(pid1);
+      await locker1.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
+      await locker1.query('COMMIT');
+      expect(await pending1).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+      expect(await items(deletedId)).toEqual([]);
+    } finally {
+      await locker1.query('ROLLBACK').catch(() => undefined);
+      await locker1.end();
+      if (pending1) await pending1;
+    }
+
+    // 2. Concurrent recorder transfer while voiceCueDraft waits on FOR NO KEY UPDATE -> 403 FORBIDDEN (original recorder remains reader).
+    const transferId = await meeting('Họp bị chuyển quyền ghi');
+    await say(transferId, 10, 'Vy ơi, ghi lại việc sau chuyển quyền');
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), transferId, users.rec]);
+    const locker2 = new pg.Client({ connectionString: adminUrl });
+    await locker2.connect();
+    let pending2: Promise<unknown> | null = null;
+    try {
+      await locker2.query('BEGIN');
+      const pid2 = (await locker2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
+      await locker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, transferId]);
+      pending2 = captureError(draftCues('rec', transferId));
+      await waitForLockWaiter(pid2);
+      await locker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferId, users.lan]);
+      await locker2.query('COMMIT');
+      expect(await pending2).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      expect(await items(transferId)).toEqual([]);
+    } finally {
+      await locker2.query('ROLLBACK').catch(() => undefined);
+      await locker2.end();
+      if (pending2) await pending2;
+    }
+
+    // 3. Concurrent retention expiry while voiceCueDraft waits on FOR NO KEY UPDATE -> 404 MEETING_NOT_FOUND.
+    const expiredId = await meeting('Họp hết hạn khi đang chờ khoá');
+    await say(expiredId, 10, 'Vy ơi, ghi lại việc sau hết hạn');
+    const locker3 = new pg.Client({ connectionString: adminUrl });
+    await locker3.connect();
+    let pending3: Promise<unknown> | null = null;
+    try {
+      await locker3.query('BEGIN');
+      const pid3 = (await locker3.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
+      await locker3.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, expiredId]);
+      pending3 = captureError(draftCues('rec', expiredId));
+      await waitForLockWaiter(pid3);
+      await locker3.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, expiredId]);
+      await locker3.query('COMMIT');
+      expect(await pending3).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+      expect(await items(expiredId)).toEqual([]);
+    } finally {
+      await locker3.query('ROLLBACK').catch(() => undefined);
+      await locker3.end();
+      if (pending3) await pending3;
+    }
+  });
+
+  it('recognizes NFD prior cue lines, orders segments numerically (9s before 10s), strips invisible/bidi characters, and clamps out-of-range segment timestamps cleanly (#10740)', async () => {
+    const id = await meeting('Họp chuẩn hoá tiếng Việt');
+    // 9s before 10s verifies numeric ORDER BY (lexical text order would sort '10.000' before '9.000').
+    await say(id, 9, 'Gửi báo giá cho khách\u202e\u200b'.normalize('NFD'));
+    await say(id, 10, 'Vy\u200b ơi, ghi lại việc này cho anh\u200b Nam, hạn\u202e thứ Sáu');
+    await say(id, 20, 'Vy ơi, ghi lại'.normalize('NFD'));
+    await say(id, 30, 'Vy ơi, ghi lại việc này cho anh Nam');
+    await say(id, 90000, 'Vy ơi, ghi lại việc vượt 24 giờ');
+
+    expect(await draftCues('rec', id)).toEqual({ meetingId: id, found: 4, created: 2, duplicate: 0, empty: 2, full: 0 });
+    const rows = await items(id);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      transcript_seconds: 10,
+      title: 'Gửi báo giá cho khách',
+      who_drafted: 'anh Nam',
+      who_parsed: users.nam,
+      when_drafted: 'thứ Sáu',
+      when_parsed: '2026-11-27',
+    });
+    expect(rows[1]).toMatchObject({
+      transcript_seconds: 86400,
+      title: 'việc vượt 24 giờ',
+    });
+
+    // Repeat click deduplicates both the normal cue and the clamped 86400 cue cleanly.
+    expect(await draftCues('rec', id)).toEqual({ meetingId: id, found: 4, created: 0, duplicate: 2, empty: 2, full: 0 });
   });
 });

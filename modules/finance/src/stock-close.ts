@@ -25,6 +25,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { stampBooks } from './books-stamp.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { closeDescription, closeMonth, monthEnd, stockMoveLockKey, type CloseItem, type CloseResult } from './domain/stock-close.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
@@ -94,7 +95,10 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
     if (bucket) bucket.push(costOf(move));
     else byItem.set(move.item_id, [costOf(move)]);
   }
-  const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
+  const [method, bookCurrency] = await Promise.all([
+    readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4))),
+    orgBookCurrency(ctx),
+  ]);
   const closeItems: CloseItem[] = items.map((item) => {
     const snapshot = closed.snapshots.get(item.id);
     const openingLayers = method === 'fifo' ? closed.layers.get(item.id) : undefined;
@@ -109,7 +113,7 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
       ...(openingLayers ? { openingLayers } : {}),
     };
   });
-  const result = closeMonth(closeItems, month, method);
+  const result = closeMonth(closeItems, month, method, bookCurrency);
   if (result.negative.length > 0) {
     const named = result.negative.slice(0, 5).map((n) => n.code).join(', ');
     throw new DomainError(
@@ -266,8 +270,9 @@ export const prepareStockClose = defineCommand({
     }
     await assertLedgerOpen(ctx, month, legalEntityId);
     await assertPostable(ctx, built);
+    const bookCurrency = await orgBookCurrency(ctx);
     const payload = proposalOf(built);
-    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_CLOSE_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: STOCK_CLOSE_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 

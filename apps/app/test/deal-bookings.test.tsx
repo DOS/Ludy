@@ -96,7 +96,7 @@ describe('the deal panel (#3103)', () => {
       past: [booking('00000000-0000-4000-8000-000000000073', { startsAt: '2030-12-02T02:00:00.000Z', endsAt: '2030-12-02T02:30:00.000Z' })],
     });
     // The heading names the deal, so on the board (one panel above every card) it says whose bookings these are.
-    expect(html).toContain('Lịch hẹn của cơ hội &quot;Gói kế toán năm&quot;');
+    expect(html).toContain('Lịch hẹn của deal &quot;Gói kế toán năm&quot;');
     expect(count(html, 'data-testid="deal-booking"')).toBe(3);
     expect(count(html, 'data-testid="deal-booking-unlink"')).toBe(3);
     expect(count(html, 'data-testid="deal-book"')).toBe(1);
@@ -153,7 +153,7 @@ describe('the deal panel (#3103)', () => {
       past: [booking('00000000-0000-4000-8000-000000000073', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: null } })],
     });
     expect(count(html, 'data-testid="deal-booking-via-link"')).toBe(1);
-    expect(html).toContain('Qua liên kết đặt lịch của cơ hội');
+    expect(html).toContain('Qua liên kết đặt lịch của deal');
   });
 });
 
@@ -173,7 +173,7 @@ describe('the deal of a booking on the Lịch hẹn screen (#3103)', () => {
   it('labels a page-linked booking on the Lịch hẹn screen too (#3116)', () => {
     const html = cell(booking('00000000-0000-4000-8000-000000000071', { deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'page' } }));
     expect(count(html, 'data-testid="booking-deal-via-link"')).toBe(1);
-    expect(html).toContain('Qua liên kết đặt lịch của cơ hội');
+    expect(html).toContain('Qua liên kết đặt lịch của deal');
   });
 
   it('shows the coworker\'s suggestions, each with its reason and a "Liên kết" button, in the proposal style', () => {
@@ -200,7 +200,7 @@ describe('the deal of a booking on the Lịch hẹn screen (#3103)', () => {
   it('offers the manual deal picker when a booking has no deal and no suggestion (#6613)', () => {
     const html = cell(booking('00000000-0000-4000-8000-000000000071', { deal: null }));
     expect(count(html, 'data-testid="booking-deal-pick-open"')).toBe(1);
-    expect(html).toContain('Liên kết cơ hội');
+    expect(html).toContain('Liên kết deal');
     expect(count(html, 'data-testid="booking-deal-suggestion"')).toBe(0);
   });
 });

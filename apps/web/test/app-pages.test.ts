@@ -62,17 +62,18 @@ describe('app pages', () => {
     }
   });
 
-  it('keep every retired address pointing at a live page, and out of the sitemap', () => {
+  it('keep every retired address pointing at a live page, and out of the sitemap', async () => {
     const live = new Set<string>(KEYS.map((key) => APP_PAGES[key].path));
+    const entries = await sitemap();
     for (const [from, to] of Object.entries(RETIRED_PAGES)) {
       expect(live.has(to), `${from} leads to ${to}`).toBe(true);
       expect(live.has(from), `${from} is retired`).toBe(false);
-      expect(sitemap().map((entry) => entry.url)).not.toContain(`${SITE_URL}${from}`);
+      expect(entries.map((entry) => entry.url)).not.toContain(`${SITE_URL}${from}`);
     }
   });
 
-  it('are in the sitemap once, at the one address of both languages, with no /en entry and no alternates', () => {
-    const entries = sitemap();
+  it('are in the sitemap once, at the one address of both languages, with no /en entry and no alternates', async () => {
+    const entries = await sitemap();
     expect(entries.map((entry) => entry.url).sort()).toEqual([`${SITE_URL}/`, ...KEYS.map((key) => `${SITE_URL}${APP_PAGES[key].path}`), ...Object.values(LEGAL_PAGES).map((page) => `${SITE_URL}${page.path}`)].sort());
     for (const entry of entries) {
       expect(entry.url, entry.url).not.toMatch(/\/en(\/|$)/);
@@ -181,8 +182,8 @@ describe('privacy page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/privacy`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/privacy`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.privacy.path');
     expect(vi.footer.privacy.length).toBeGreaterThan(0);
@@ -202,8 +203,8 @@ describe('privacy page', () => {
     expect(privacyVi.sections.map((section) => section.id)).toEqual(['summary', 'extension', 'storage', 'readers', 'transcription', 'retention', 'rights', 'cloud', 'mcp', 'website-analytics', 'changes']);
     const vietnamese = textOf(privacyVi);
     const english = textOf(privacyEn);
-    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi', 'ludy.read', 'Anthropic', 'OpenAI', '2.000 dòng', '89 ngày', 'Bảng lương', 'tài khoản ngân hàng', 'ghi chú riêng', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
-    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you', 'ludy.read', 'Anthropic', 'OpenAI', '2,000 rows', '89 days', 'Salaries', 'bank account records', 'member-private notes', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi', 'scripting', 'meet.google.com', '*.zoom.us', 'teams.microsoft.com', 'teams.live.com', 'ludy.read', 'Anthropic', 'OpenAI', '2.000 dòng', '89 ngày', 'Bảng lương', 'tài khoản ngân hàng', 'ghi chú riêng', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you', 'scripting', 'meet.google.com', '*.zoom.us', 'teams.microsoft.com', 'teams.live.com', 'ludy.read', 'Anthropic', 'OpenAI', '2,000 rows', '89 days', 'Salaries', 'bank account records', 'member-private notes', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
   });
 
   it('shows the version and the day, and says the policy is under review, in both languages', () => {
@@ -272,8 +273,8 @@ describe('terms page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/terms`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/terms`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.terms.path');
     expect(vi.footer.terms.length).toBeGreaterThan(0);
@@ -332,8 +333,8 @@ describe('support page', () => {
     }
   });
 
-  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
-    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/support`)).toHaveLength(1);
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', async () => {
+    expect((await sitemap()).filter((entry) => entry.url === `${SITE_URL}/support`)).toHaveLength(1);
     const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
     expect(footer).toContain('LEGAL_PAGES.support.path');
     expect(vi.footer.support.length).toBeGreaterThan(0);

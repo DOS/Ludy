@@ -611,7 +611,7 @@ export function DocumentsPage() {
               <Empty title={t('noMatch')} compact />
             </div>
           ) : (
-            <div ref={tableRef} data-testid="documents-list" className="[&>div]:rounded-none [&>div]:border-0">
+            <div ref={tableRef} data-testid="documents-list" className="ludy-cv-section [&>div]:rounded-none [&>div]:border-0">
               <DataTable
                 stacked
                 numeric={[4, 5, 6]}

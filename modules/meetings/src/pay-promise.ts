@@ -13,6 +13,7 @@ import {
   PAY_PROMISE_LINES_MAX,
   PAY_PROMISE_PARTIES_MAX,
   PAY_PROMISE_PAUSE_MAX_DAYS,
+  RESULT_DECISIONS_MAX,
   SIGNAL_PARTIAL_VIEW_CODE,
   detectPayPromise,
   hasPositiveDecimalAmount,
@@ -43,6 +44,9 @@ interface KeptPartyRow {
 }
 
 const DAY_MS = 86_400_000;
+const ITEMS_READ_MAX = 300;
+const LINKED_PARTIES_SCAN_MAX = 60;
+const COLLECTION_GET_CONCURRENCY = 5;
 const EMPTY = (meetingId: string): PayPromiseCheckOutput => ({ meetingId, parties: [], proposal: null });
 
 async function requireRecorder(trx: QueryContext['trx'], orgId: string, meetingId: string, userId: string) {
@@ -60,7 +64,7 @@ async function loadPublishedPayPromiseLines(
 ): Promise<{ meetingDay: string; language: 'vi' | 'en'; lines: PayPromiseLineInput[] } | null> {
   const meetingRow = await trx
     .selectFrom('ludy_meetings.meeting')
-    .select(['started_at', 'language'])
+    .select(['started_at', 'created_at', 'language'])
     .where('org_id', '=', orgId)
     .where('id', '=', meetingId)
     .executeTakeFirst();
@@ -81,20 +85,24 @@ async function loadPublishedPayPromiseLines(
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', 'published')
     .where('status', 'in', ['suggested', 'accepted'])
+    .where(sql<boolean>`pg_catalog.btrim(title) <> ''`)
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    .limit(ITEMS_READ_MAX)
     .execute();
 
   const lines: PayPromiseLineInput[] = [];
   const decisions = publishedResult && Array.isArray(publishedResult.decisions) ? publishedResult.decisions : [];
-  for (let i = 0; i < decisions.length; i += 1) {
+  const decisionScanLimit = Math.min(decisions.length, RESULT_DECISIONS_MAX);
+  for (let i = 0; i < decisionScanLimit; i += 1) {
     const entry = decisions[i];
-    if (typeof entry === 'string') {
+    if (typeof entry === 'string' && entry.trim() !== '') {
       lines.push({ sourceKind: 'decision', sourceIndex: i, itemId: null, text: entry });
     }
   }
   for (const item of publishedItems) {
+    if (item.title.trim() === '') continue;
     lines.push({
       sourceKind: 'action_item',
       sourceIndex: null,
@@ -105,7 +113,7 @@ async function loadPublishedPayPromiseLines(
   }
 
   return {
-    meetingDay: vnDay(meetingRow.started_at ?? new Date()),
+    meetingDay: vnDay(meetingRow.started_at ?? meetingRow.created_at),
     language: meetingRow.language === 'en' ? 'en' : 'vi',
     lines,
   };
@@ -127,45 +135,64 @@ async function loadLinkedOverdueParties(
     WHERE ml.org_id = ${ctx.orgId}::uuid
       AND ml.meeting_id = ${meetingId}::uuid
       AND ml.party_id IS NOT NULL
+      AND a.erased_at IS NULL
+      AND k.erased_at IS NULL
+      AND k.duplicate_of IS NULL
+      AND pg_catalog.btrim(k.name) <> ''
     GROUP BY k.id, k.name
     ORDER BY MIN(ml.created_at), MIN(ml.id::text)
-    LIMIT ${PAY_PROMISE_PARTIES_MAX}
+    LIMIT ${LINKED_PARTIES_SCAN_MAX}
   `.execute(ctx.trx);
 
-  const keptList = resolvedRows.map((r) => ({ partyId: r.kept_id, name: r.kept_name }));
+  const keptList = resolvedRows
+    .map((r) => ({ partyId: r.kept_id, name: r.kept_name.trim() }))
+    .filter((p) => p.name !== '');
   if (keptList.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
-  const overdueSet = new Set<string>();
+  const overdueParties: Array<{ partyId: string; name: string }> = [];
   let overdueInvoiceCount = 0;
-  for (let offset = 0; offset < keptList.length; offset += MEETING_FACTS_CONTACTS_MAX) {
-    const chunk = keptList.slice(offset, offset + MEETING_FACTS_CONTACTS_MAX).map((p) => p.partyId);
+  for (
+    let offset = 0;
+    offset < keptList.length && overdueParties.length < PAY_PROMISE_PARTIES_MAX;
+    offset += MEETING_FACTS_CONTACTS_MAX
+  ) {
+    const chunkParties = keptList.slice(offset, offset + MEETING_FACTS_CONTACTS_MAX);
     let summaryRes;
     try {
       summaryRes = await ctx.query<PartyInvoiceSummaryOutput>('finance.party.invoice_summary', {
-        partyIds: chunk,
+        partyIds: chunkParties.map((p) => p.partyId),
       });
     } catch (error) {
-      if (error instanceof DomainError && (error.code === SIGNAL_PARTIAL_VIEW_CODE || error.code === 'FORBIDDEN')) {
+      if (
+        error instanceof DomainError &&
+        (error.code === SIGNAL_PARTIAL_VIEW_CODE || error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF')
+      ) {
         return { parties: [], overdueInvoiceCount: 0 };
       }
       throw error;
     }
     if (summaryRes.status !== 'ok') return { parties: [], overdueInvoiceCount: 0 };
+    const overdueOpenCountByParty = new Map<string, number>();
     for (const item of summaryRes.value.items) {
       if (hasPositiveDecimalAmount(item.overdueAmount)) {
-        overdueSet.add(item.partyId);
-        overdueInvoiceCount += item.openCount;
+        overdueOpenCountByParty.set(item.partyId, item.openCount);
       }
+    }
+    for (const party of chunkParties) {
+      const openCount = overdueOpenCountByParty.get(party.partyId);
+      if (openCount === undefined) continue;
+      overdueParties.push(party);
+      overdueInvoiceCount += openCount;
+      if (overdueParties.length >= PAY_PROMISE_PARTIES_MAX) break;
     }
   }
 
-  const overdueParties = keptList.filter((p) => overdueSet.has(p.partyId));
-  if (overdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
+  const boundedOverdueParties = overdueParties.slice(0, PAY_PROMISE_PARTIES_MAX);
+  if (boundedOverdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
-  const COLLECTION_GET_CONCURRENCY = 5;
   const pausedByParty = new Map<string, string | null>();
-  for (let offset = 0; offset < overdueParties.length; offset += COLLECTION_GET_CONCURRENCY) {
-    const batch = overdueParties.slice(offset, offset + COLLECTION_GET_CONCURRENCY);
+  for (let offset = 0; offset < boundedOverdueParties.length; offset += COLLECTION_GET_CONCURRENCY) {
+    const batch = boundedOverdueParties.slice(offset, offset + COLLECTION_GET_CONCURRENCY);
     const settled = await Promise.all(
       batch.map(async (party) => {
         try {
@@ -174,7 +201,10 @@ async function loadLinkedOverdueParties(
           });
           return [party.partyId, colRes.status === 'ok' ? colRes.value.pausedUntil : null] as const;
         } catch (error) {
-          if (error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN')) {
+          if (
+            error instanceof DomainError &&
+            (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF')
+          ) {
             return [party.partyId, null] as const;
           }
           throw error;
@@ -186,7 +216,7 @@ async function loadLinkedOverdueParties(
     }
   }
 
-  const parties: PayPromiseParty[] = overdueParties.map((party) => ({
+  const parties: PayPromiseParty[] = boundedOverdueParties.map((party) => ({
     partyId: party.partyId,
     name: party.name,
     pausedUntil: pausedByParty.get(party.partyId) ?? null,
@@ -251,7 +281,7 @@ export const payPromiseFacts = defineQuery({
     const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId);
     if (!loaded || loaded.lines.length === 0) {
       return zPayPromiseFacts.parse({
-        meetingDay: today,
+        meetingDay: loaded?.meetingDay ?? today,
         today,
         maxDay,
         language: loaded?.language ?? 'vi',

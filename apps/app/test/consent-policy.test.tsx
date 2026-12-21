@@ -40,11 +40,32 @@ const render = (policy: 'standard' | 'strict', role: string, locale: 'en' | 'vi'
 };
 
 describe('ConsentPolicyCard', () => {
-  it('explains what strict does, in Vietnamese and English', () => {
+  it('explains standard 1-click and strict written-consent modes in Vietnamese and English', () => {
     expect(render('strict', 'owner')).toContain(en.meetings.consentPolicy.explain.strict.slice(0, 40));
     expect(render('strict', 'owner', 'vi')).toContain('Cần xác nhận trước khi ghi');
     expect(render('standard', 'owner')).toContain(en.meetings.consentPolicy.explain.standard);
+    expect(render('standard', 'owner', 'vi')).toContain(viMessages.meetings.consentPolicy.explain.standard);
+    expect(en.meetings.consentPolicy.explain.standard).toContain('1 click');
+    expect(en.meetings.consentPolicy.explain.standard).toContain('Terms of Service');
+    expect(viMessages.meetings.consentPolicy.explain.standard).toContain('1 chạm');
+    expect(viMessages.meetings.consentPolicy.explain.standard).toContain('Điều khoản dịch vụ');
     expect(viMessages.meetings.consentPolicy.explain.strict).toContain('bị từ chối');
+    for (const value of [
+      en.meetings.consentPolicy.hint,
+      en.meetings.consentPolicy.choice.standard,
+      en.meetings.consentPolicy.choice.strict,
+      en.meetings.consentPolicy.explain.standard,
+      en.meetings.consentPolicy.explain.strict,
+      en.meetings.consentPolicy.strictNote,
+      viMessages.meetings.consentPolicy.hint,
+      viMessages.meetings.consentPolicy.choice.standard,
+      viMessages.meetings.consentPolicy.choice.strict,
+      viMessages.meetings.consentPolicy.explain.standard,
+      viMessages.meetings.consentPolicy.explain.strict,
+      viMessages.meetings.consentPolicy.strictNote,
+    ]) {
+      expect(value).not.toContain('—');
+    }
   });
 
   it('lets an owner or admin save, and tells a member only they can', () => {

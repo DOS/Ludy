@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Dictionary } from '../../content/vi';
-import { DOCS_URL, SIGN_IN_URL, SIGN_UP_URL } from '../../content/site';
+import { DOCS_URL } from '../../content/site';
+import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { LANG_PARAM } from '../../lib/language';
 import { MobileMenu } from './mobile-menu';
 import { ProductsMenu } from './products-menu';
 import { ThemeToggle } from './theme-toggle';
 import { LudyMark } from './ui';
 
-export function SiteHeader({ dict, linkToHome = false }: { dict: Dictionary; linkToHome?: boolean }) {
+export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict: Dictionary; linkToHome?: boolean; edition?: Edition }) {
   const { nav, appCards } = dict;
+  const { signInUrl, signUpUrl } = appUrlsForEdition(edition);
   const home = '/';
   const base = linkToHome ? home : '';
   const allProductsHref = `${base}#apps`;
@@ -34,7 +36,7 @@ export function SiteHeader({ dict, linkToHome = false }: { dict: Dictionary; lin
             label={nav.product}
             mega={nav.mega}
             apps={appCards.apps}
-            signUpHref={SIGN_UP_URL}
+            signUpHref={signUpUrl}
             allHref={allProductsHref}
           />
           {sections.map(({ label, href }) => (
@@ -54,10 +56,10 @@ export function SiteHeader({ dict, linkToHome = false }: { dict: Dictionary; lin
             <span className="sr-only">, {nav.otherLangLabel}</span>
           </a>
           <ThemeToggle toLight={nav.toLight} toDark={nav.toDark} />
-          <a href={SIGN_IN_URL} className="hidden h-9 items-center rounded-md px-3 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg sm:inline-flex">
+          <a href={signInUrl} className="hidden h-9 items-center rounded-md px-3 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg sm:inline-flex">
             {nav.signIn}
           </a>
-          <a href={SIGN_UP_URL} className="hidden h-9 items-center rounded-md bg-accent px-3 text-sm font-medium whitespace-nowrap text-accent-fg transition-colors hover:bg-accent/90 sm:inline-flex">
+          <a href={signUpUrl} className="hidden h-9 items-center rounded-md bg-accent px-3 text-sm font-medium whitespace-nowrap text-accent-fg transition-colors hover:bg-accent/90 sm:inline-flex">
             {nav.cta}
           </a>
           <MobileMenu
@@ -65,7 +67,7 @@ export function SiteHeader({ dict, linkToHome = false }: { dict: Dictionary; lin
             apps={appCards.apps}
             allProductsHref={allProductsHref}
             allProductsLabel={nav.viewAllProducts}
-            links={[...sections, { label: nav.signIn, href: SIGN_IN_URL }, { label: nav.cta, href: SIGN_UP_URL }]}
+            links={[...sections, { label: nav.signIn, href: signInUrl }, { label: nav.cta, href: signUpUrl }]}
             openLabel={nav.openMenu}
             closeLabel={nav.closeMenu}
           />

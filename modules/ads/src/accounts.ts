@@ -13,7 +13,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, vietnamToday, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, OAUTH_MAX_ACCOUNTS_PER_GRANT, isAdProviderId, isAdWriteProviderId, vietnamToday, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { historyStart } from './domain.ts';
 import { hasOpenLaunch, hasStandingCommitment, openLaunchObjects } from './launch-ledger.ts';
@@ -435,5 +435,27 @@ export const adsAccountLive = defineQuery({
   },
 });
 
+// Which candidate external ad account IDs already have a non-revoked connection for this provider in this org (#9890).
+export const adsAccountConnectedIds = defineQuery({
+  name: 'ads.account.connected_ids',
+  input: z.strictObject({
+    provider: z.enum(AD_PROVIDERS),
+    externalAccountIds: z.array(z.string().min(1).max(200)).max(OAUTH_MAX_ACCOUNTS_PER_GRANT),
+  }),
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<string[]> => {
+    if (input.externalAccountIds.length === 0) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('external_account_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', input.provider)
+      .where('external_account_id', 'in', input.externalAccountIds)
+      .where('status', '<>', 'revoked')
+      .execute();
+    return rows.map((r) => r.external_account_id);
+  },
+});
+
 export const accountCommands = [adsAccountLink, adsAccountConfigure, adsSyncRequest, adsAccountDeleteHistory, adsAccountErase];
-export const accountQueries = [adsAccountList, adsAccountLive, adsSyncRuns];
+export const accountQueries = [adsAccountList, adsAccountLive, adsSyncRuns, adsAccountConnectedIds];

@@ -7,6 +7,7 @@ import { memberProfiles } from '@ludy/kernel';
 import {
   HR_OKR_PROJECT_OPTIONS_LIMIT_DEFAULT,
   PROJECT_BOARD_SNAPSHOTS_MAX,
+  PROJECTS_OKR_LINKED_PROJECTS_LIMIT,
   auditValue,
   tableWrite,
   vietnamToday,
@@ -25,6 +26,8 @@ import {
   zHrOkrProjectOptionsAsk,
   zHrOkrProjectTasksAsk,
   zHrOkrTreeAsk,
+  type HrOkrAlignedDeliverySummary,
+  type HrOkrAlignedProject,
   type HrOkrAlignmentKeyResult,
   type HrOkrAlignmentObjective,
   type HrOkrAlignmentOptionsResult,
@@ -46,8 +49,10 @@ import {
   type ProjectBoardSnapshotsResult,
   type ProjectListResult,
   type ProjectStatus,
+  type ProjectsOkrLinkedProject,
+  type ProjectsOkrLinkedProjectsResult,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { memberLabel, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
@@ -251,6 +256,168 @@ type ProjectsSnapshot = {
   projectsAvailable: boolean;
   snapshotsById: Map<string, ProjectBoardSnapshot>;
 };
+
+type AlignedProjectsLookup = {
+  byObjective: Map<string, HrOkrAlignedProject[]>;
+  byKeyResult: Map<string, HrOkrAlignedProject[]>;
+};
+
+async function projectsModuleAvailable(ctx: QueryContext): Promise<boolean> {
+  if (!ctx.installed('projects')) return false;
+  if (ctx.appEnabled && !(await ctx.appEnabled('projects'))) return false;
+  return true;
+}
+
+function toHrOkrAlignedProject(project: ProjectsOkrLinkedProject): HrOkrAlignedProject {
+  return {
+    projectId: project.projectId,
+    name: project.name,
+    status: project.status,
+    visibility: project.visibility,
+    healthStatus: project.healthStatus,
+    sources: [...project.sources],
+    completedTasks: project.completedTasks,
+    totalTasks: project.totalTasks,
+    overdueTasks: project.overdueTasks,
+    slippingMilestones: project.slippingMilestones,
+    completionPct: project.completionPct,
+    targetOn: project.targetOn,
+    budgetStatus: project.budgetStatus,
+    isSlipping: project.isSlipping,
+  };
+}
+
+export function summarizeAlignedDelivery(
+  projects: readonly HrOkrAlignedProject[],
+): HrOkrAlignedDeliverySummary | undefined {
+  if (projects.length === 0) return undefined;
+  let slippingProjectCount = 0;
+  let completedTasks = 0;
+  let totalTasks = 0;
+  let overdueTasks = 0;
+  let slippingMilestones = 0;
+  for (const project of projects) {
+    if (project.isSlipping) slippingProjectCount += 1;
+    completedTasks += project.completedTasks;
+    totalTasks += project.totalTasks;
+    overdueTasks += project.overdueTasks;
+    slippingMilestones += project.slippingMilestones;
+  }
+  let deliveryProgressPct = '0';
+  if (totalTasks > 0 && completedTasks > 0) {
+    const rawPct = new Decimal(completedTasks).div(totalTasks).mul(100);
+    deliveryProgressPct = rawPct.gte(100) ? '100' : formatOkrDecimal(rawPct);
+  }
+  return {
+    visibleProjectCount: projects.length,
+    slippingProjectCount,
+    completedTasks,
+    totalTasks,
+    overdueTasks,
+    slippingMilestones,
+    deliveryProgressPct,
+  };
+}
+
+async function loadAlignedProjects(
+  ctx: QueryContext,
+  objectiveIds: readonly string[],
+  krRows: readonly { id: string; objective_id: string }[],
+): Promise<AlignedProjectsLookup> {
+  const empty: AlignedProjectsLookup = {
+    byObjective: new Map(),
+    byKeyResult: new Map(),
+  };
+  const uniqueObjectiveIds = uniqueIds(objectiveIds);
+  const uniqueKeyResultIds = uniqueIds(krRows.map((kr) => kr.id));
+  if (uniqueObjectiveIds.length === 0 && uniqueKeyResultIds.length === 0) {
+    return empty;
+  }
+  if (!(await projectsModuleAvailable(ctx))) {
+    return empty;
+  }
+
+  const objectiveIdSet = new Set(uniqueObjectiveIds);
+  const krToObjective = new Map(krRows.map((kr) => [kr.id, kr.objective_id]));
+  const byObjectiveMap = new Map<string, Map<string, HrOkrAlignedProject>>();
+  const byKeyResultMap = new Map<string, Map<string, HrOkrAlignedProject>>();
+
+  const totalBatches = Math.max(
+    Math.ceil(uniqueObjectiveIds.length / PROJECTS_OKR_LINKED_PROJECTS_LIMIT),
+    Math.ceil(uniqueKeyResultIds.length / PROJECTS_OKR_LINKED_PROJECTS_LIMIT),
+  );
+
+  for (let i = 0; i < totalBatches; i++) {
+    const objBatch = uniqueObjectiveIds.slice(
+      i * PROJECTS_OKR_LINKED_PROJECTS_LIMIT,
+      (i + 1) * PROJECTS_OKR_LINKED_PROJECTS_LIMIT,
+    );
+    const krBatch = uniqueKeyResultIds.slice(
+      i * PROJECTS_OKR_LINKED_PROJECTS_LIMIT,
+      (i + 1) * PROJECTS_OKR_LINKED_PROJECTS_LIMIT,
+    );
+    if (objBatch.length === 0 && krBatch.length === 0) continue;
+
+    try {
+      const res = await ctx.query<ProjectsOkrLinkedProjectsResult>('projects.okr.linked_projects', {
+        ...(objBatch.length > 0 ? { objectiveIds: objBatch } : {}),
+        ...(krBatch.length > 0 ? { keyResultIds: krBatch } : {}),
+      });
+      if (res.status !== 'ok') {
+        return empty;
+      }
+      for (const project of res.value.projects) {
+        const aligned = toHrOkrAlignedProject(project);
+        const linkTargets =
+          project.links && project.links.length > 0
+            ? project.links
+            : [
+                {
+                  objectiveId: project.hrOkrObjectiveId,
+                  keyResultId: project.hrOkrKeyResultId,
+                  source: project.sources[0] ?? ('direct' as const),
+                },
+              ];
+        for (const target of linkTargets) {
+          if (target.keyResultId && krToObjective.has(target.keyResultId)) {
+            let krMap = byKeyResultMap.get(target.keyResultId);
+            if (!krMap) {
+              krMap = new Map();
+              byKeyResultMap.set(target.keyResultId, krMap);
+            }
+            krMap.set(aligned.projectId, aligned);
+          }
+          const resolvedObjectiveId =
+            target.objectiveId ??
+            (target.keyResultId ? (krToObjective.get(target.keyResultId) ?? null) : null);
+          if (resolvedObjectiveId && objectiveIdSet.has(resolvedObjectiveId)) {
+            let objMap = byObjectiveMap.get(resolvedObjectiveId);
+            if (!objMap) {
+              objMap = new Map();
+              byObjectiveMap.set(resolvedObjectiveId, objMap);
+            }
+            objMap.set(aligned.projectId, aligned);
+          }
+        }
+      }
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+        return empty;
+      }
+      throw error;
+    }
+  }
+
+  const byObjective = new Map<string, HrOkrAlignedProject[]>();
+  for (const [objId, map] of byObjectiveMap) {
+    byObjective.set(objId, Array.from(map.values()));
+  }
+  const byKeyResult = new Map<string, HrOkrAlignedProject[]>();
+  for (const [krId, map] of byKeyResultMap) {
+    byKeyResult.set(krId, Array.from(map.values()));
+  }
+  return { byObjective, byKeyResult };
+}
 
 async function loadProjectsSnapshot(ctx: QueryContext, projectIds: readonly string[]): Promise<ProjectsSnapshot> {
   const uniqueProjectIds = uniqueIds(projectIds);
@@ -526,8 +693,9 @@ export const hrOkrTree = defineQuery({
     const linkedProjectIds = krRows.map((kr) => kr.linked_project_id).filter((id): id is string => id !== null);
     const checkinUserIds = krRows.map((kr) => kr.last_checkin_by).filter((id): id is string => id !== null);
 
-    const [projects, profiles] = await Promise.all([
+    const [projects, aligned, profiles] = await Promise.all([
       loadProjectsSnapshot(ctx, linkedProjectIds),
+      loadAlignedProjects(ctx, objectiveIds, krRows),
       checkinUserIds.length > 0 ? memberProfiles(ctx.trx, checkinUserIds) : Promise.resolve(new Map()),
     ]);
 
@@ -540,6 +708,8 @@ export const hrOkrTree = defineQuery({
       const canManage = canManageObjective(caller, parent);
       const canCheckin = canCheckinObjective(caller, parent);
       const projSummary = summarizeLinkedTasks(kr.linked_project_id, kr.linked_task_ids, projects);
+      const alignedProjects = aligned.byKeyResult.get(kr.id) ?? [];
+      const alignedDeliverySummary = summarizeAlignedDelivery(alignedProjects);
       const checkerProfile = kr.last_checkin_by ? profiles.get(kr.last_checkin_by) : undefined;
       const list = krsByObjective.get(kr.objective_id) ?? [];
       list.push({
@@ -558,6 +728,8 @@ export const hrOkrTree = defineQuery({
         completedLinkedTasks: projSummary.completedLinkedTasks,
         totalLinkedTasks: projSummary.totalLinkedTasks,
         progressPct: formatOkrDecimal(money(kr.progress_pct)),
+        alignedProjects,
+        ...(alignedDeliverySummary ? { alignedDeliverySummary } : {}),
         lastCheckinNote: kr.last_checkin_note,
         lastCheckinAt: kr.last_checkin_at ? kr.last_checkin_at.toISOString() : null,
         lastCheckinBy: kr.last_checkin_by,
@@ -572,6 +744,8 @@ export const hrOkrTree = defineQuery({
 
     const objectives: HrOkrObjectiveView[] = objectiveRows.map((obj) => {
       const keyResults = krsByObjective.get(obj.id) ?? [];
+      const alignedProjects = aligned.byObjective.get(obj.id) ?? [];
+      const alignedDeliverySummary = summarizeAlignedDelivery(alignedProjects);
       const ownerEmp = obj.owner_employee_id ? caller.visibleEmployeesById.get(obj.owner_employee_id) : undefined;
       const dept = obj.department_id ? caller.visibleDeptsById.get(obj.department_id) : undefined;
       return {
@@ -587,6 +761,8 @@ export const hrOkrTree = defineQuery({
         parentObjectiveId: obj.parent_objective_id,
         status: obj.status,
         progressPct: computeObjectiveProgressPct(keyResults),
+        alignedProjects,
+        ...(alignedDeliverySummary ? { alignedDeliverySummary } : {}),
         keyResults,
         canManage: canManageObjective(caller, obj),
         createdAt: obj.created_at.toISOString(),

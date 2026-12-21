@@ -1,23 +1,34 @@
-// The org's event types in Settings (issue #1314), with the crm module: the kinds of meeting a client books with a
-// member on the booking page (C3). Owners and admins add and change any; a member those they host; a viewer reads.
-// Event types are archived, not deleted. The server enforces every rule; the screen offers only what can succeed.
-// Team types (#1373): owners and admins pick round-robin or collective and the co-hosts; a member sees them only.
+// SPDX-License-Identifier: AGPL-3.0-only
+// The org's event types in Settings (#1314) and inside the Bookings workspace tab (#10658), with the crm module:
+// the kinds of meeting a client books with a member on the booking page (C3). Owners and admins add and change any;
+// a member those they host; a viewer reads. Event types are archived, not deleted. The server enforces every rule;
+// the screen offers only what can succeed. Team types (#1373): owners and admins pick round-robin or collective and
+// the co-hosts; a member sees them only.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { defaultBookingEventTypeInput, EVENT_TYPE_ASSIGNMENTS, EVENT_TYPE_LOCATION_KINDS, type EventType, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { FormPanel } from '../components/form-panel.tsx';
-import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { cn } from '@ludy/ui/lib/utils';
 import { CopyBookingLinkButton, OpenBookingPageLink, bookingUrlOf } from '../components/booking-link.tsx';
+import { FormPanel } from '../components/form-panel.tsx';
+import { Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, bookingLinkOf } from '../lib/booking.ts';
+import {
+  EMPTY_EVENT_TYPE_FILTER,
+  filterEventTypes,
+  type EventTypeActiveFilter,
+  type EventTypeFilterState,
+} from '../lib/booking-filter.ts';
 import {
   coHostChoices,
   draftOf,
@@ -33,6 +44,7 @@ import {
   type EventTypeDraft,
   type EventTypeMember,
 } from '../lib/event-types.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.crm.eventTypes.list.key() });
 
@@ -118,13 +130,13 @@ export function EventTypeForm({
     onSubmit(result.input);
   };
   const number = (key: Exclude<EventTypeCheckedField, 'coHostUserIds'>, placeholder?: string) => (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         {t(`fields.${key}`)}
         <Input
           {...fieldControl(idOf(key), { error: Boolean(fields.of(key)) })}
           inputMode="decimal"
-          className="w-28"
+          className="w-full"
           value={draft[key]}
           placeholder={placeholder}
           onChange={(e) => {
@@ -134,9 +146,7 @@ export function EventTypeForm({
           onBlur={(e) => fields.blur(key, e.target.value)}
         />
       </label>
-      <FieldError id={idOf(key)} className="max-w-48">
-        {fields.of(key)}
-      </FieldError>
+      <FieldError id={idOf(key)}>{fields.of(key)}</FieldError>
     </div>
   );
   const coHostsError = fields.of('coHostUserIds');
@@ -151,24 +161,24 @@ export function EventTypeForm({
       onSubmit={submit}
       footer={(requestClose) => (
         <>
-          <Button type="button" variant="ghost" disabled={pending} onClick={requestClose}>
+          <Button type="button" variant="ghost" className={PHONE_TARGET} disabled={pending} onClick={requestClose}>
             {tc('cancel')}
           </Button>
-          <Button loading={pending} type="submit" disabled={pending || !draft.title.trim() || !draft.slug.trim()}>
+          <Button loading={pending} type="submit" className={PHONE_TARGET} disabled={pending || !draft.title.trim() || !draft.slug.trim()}>
             {submitLabel}
           </Button>
         </>
       )}
     >
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        {t('fields.title')}
-        <Input required maxLength={120} placeholder={t('titlePlaceholder')} value={draft.title} onChange={(e) => setDraft((d) => withTitle(d, e.target.value))} />
-      </label>
-      <div className="flex flex-wrap gap-3">
+      <div className="grid gap-4 sm:grid-cols-2" data-testid="event-type-form-grid">
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+          {t('fields.title')}
+          <Input required maxLength={120} placeholder={t('titlePlaceholder')} value={draft.title} onChange={(e) => setDraft((d) => withTitle(d, e.target.value))} />
+        </label>
         {number('durationMin')}
-        <label className="flex min-w-40 flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
           {t('fields.locationKind')}
-          <NativeSelect value={draft.locationKind} onChange={(e) => set('locationKind', e.target.value as EventTypeLocationKind)}>
+          <NativeSelect className="w-full" value={draft.locationKind} onChange={(e) => set('locationKind', e.target.value as EventTypeLocationKind)}>
             {locationKinds.map((k) => (
               <NativeSelectOption key={k} value={k}>
                 {t(`locations.${k}`)}
@@ -176,7 +186,7 @@ export function EventTypeForm({
             ))}
           </NativeSelect>
         </label>
-        <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
           {t('fields.locationValue')}
           <Input maxLength={500} placeholder={t(`locationPlaceholders.${draft.locationKind}`)} value={draft.locationValue} onChange={(e) => set('locationValue', e.target.value)} />
         </label>
@@ -197,12 +207,14 @@ export function EventTypeForm({
         {t('linkIs')}{' '}
         {draft.slug ? <span className="font-mono text-foreground">{bookingLinkOf(appOrigin(), slug, draft.slug)}</span> : <span>{t('linkPending')}</span>}
       </p>
-      <Button type="button" variant="ghost" size="sm" aria-expanded={more} aria-controls={moreId} onClick={() => setMore((m) => !m)}>
-        {t('moreOptions')}
-      </Button>
+      <div>
+        <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} aria-expanded={more} aria-controls={moreId} onClick={() => setMore((m) => !m)}>
+          {t('moreOptions')}
+        </Button>
+      </div>
       {(more || slugBlank) && (
-        <div id={moreId} className="space-y-2">
-          <div className="flex flex-wrap gap-3">
+        <div id={moreId} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {number('bufferBeforeMin')}
             {number('bufferAfterMin')}
             {number('minNoticeHours')}
@@ -211,10 +223,10 @@ export function EventTypeForm({
             {number('dueBackDays', t('dueBackAuto'))}
           </div>
           <p className="text-xs text-subtle-foreground">{t('dueBackHint')}</p>
-          <div className="flex flex-wrap gap-2">
-            <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.host')}
-              <NativeSelect value={draft.hostUserId} disabled={!manager} onChange={(e) => setDraft((d) => meetOnlyWhereAllowed(withHost(d, e.target.value)))}>
+              <NativeSelect className="w-full" value={draft.hostUserId} disabled={!manager} onChange={(e) => setDraft((d) => meetOnlyWhereAllowed(withHost(d, e.target.value)))}>
                 {hostChoices(members, me, manager).map((m) => (
                   <NativeSelectOption key={m.userId} value={m.userId}>
                     {m.displayName ?? m.email}
@@ -222,9 +234,10 @@ export function EventTypeForm({
                 ))}
               </NativeSelect>
             </label>
-            <label className="flex min-w-48 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.assignment')}
               <NativeSelect
+                className="w-full"
                 value={draft.assignment}
                 disabled={!manager}
                 onChange={(e) => {
@@ -241,12 +254,12 @@ export function EventTypeForm({
             </label>
           </div>
           {draft.assignment !== 'single' && (
-            <fieldset className="space-y-1" aria-invalid={Boolean(coHostsError) || undefined} aria-describedby={coHostsError ? fieldErrorId(idOf('coHostUserIds')) : undefined}>
+            <fieldset className="space-y-1.5" aria-invalid={Boolean(coHostsError) || undefined} aria-describedby={coHostsError ? fieldErrorId(idOf('coHostUserIds')) : undefined}>
               <legend className="text-xs text-muted-foreground">{t('fields.coHostUserIds')}</legend>
               <p className="text-xs text-subtle-foreground">{t(`assignmentHints.${draft.assignment}`)}</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {coHostChoices(members, draft.hostUserId).map((m) => (
-                  <label key={m.userId} className="flex items-center gap-2 text-sm">
+                  <label key={m.userId} className={cn('flex items-center gap-2 text-sm', PHONE_TARGET)}>
                     <Checkbox
                       checked={draft.coHostUserIds.includes(m.userId)}
                       disabled={!manager}
@@ -263,17 +276,19 @@ export function EventTypeForm({
             </fieldset>
           )}
           {/* Two types with the same name make the same link: the last part of the link can be typed here (the options open when a save is refused), so a name clash is never a dead end. Changing it breaks links already sent. */}
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            {t('fields.slug')}
-            <span className="flex items-center gap-2 text-sm">
-              <span className="text-subtle-foreground">/</span>
-              <Input required maxLength={60} className="font-mono" value={draft.slug} onChange={(e) => setDraft((d) => ({ ...d, slug: e.target.value, slugEdited: true }))} />
-            </span>
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            {t('fields.description')}
-            <Textarea maxLength={1000} rows={2} placeholder={t('descriptionPlaceholder')} value={draft.description} onChange={(e) => set('description', e.target.value)} />
-          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+              {t('fields.slug')}
+              <span className="flex items-center gap-2 text-sm">
+                <span className="text-subtle-foreground">/</span>
+                <Input required maxLength={60} className="font-mono" value={draft.slug} onChange={(e) => setDraft((d) => ({ ...d, slug: e.target.value, slugEdited: true }))} />
+              </span>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+              {t('fields.description')}
+              <Textarea maxLength={1000} rows={2} placeholder={t('descriptionPlaceholder')} value={draft.description} onChange={(e) => set('description', e.target.value)} />
+            </label>
+          </div>
         </div>
       )}
       {failed ? <ErrorText>{errorMessage(failed)}</ErrorText> : null}
@@ -281,7 +296,23 @@ export function EventTypeForm({
   );
 }
 
-function EventTypeRow({ slug, type, members, me, manager, editor }: { slug: string; type: EventType; members: readonly EventTypeMember[]; me: string; manager: boolean; editor: boolean }) {
+function EventTypeRow({
+  slug,
+  type,
+  members,
+  me,
+  manager,
+  editor,
+  workspace = false,
+}: {
+  slug: string;
+  type: EventType;
+  members: readonly EventTypeMember[];
+  me: string;
+  manager: boolean;
+  editor: boolean;
+  workspace?: boolean;
+}) {
   const t = useTranslations('eventTypes');
   const [editing, setEditing] = useState(false);
   const update = useMutation(
@@ -298,7 +329,7 @@ function EventTypeRow({ slug, type, members, me, manager, editor }: { slug: stri
   const host = nameOf(members, type.hostUserId);
   const coHosts = type.coHostUserIds.map((id) => nameOf(members, id)).filter((n): n is string => n !== null);
   return (
-    <li className="py-2 text-sm">
+    <li className={cn('text-sm', workspace ? 'px-4 py-3' : 'py-2')}>
       {editing && (
         <EventTypeForm
           slug={slug}
@@ -316,9 +347,9 @@ function EventTypeRow({ slug, type, members, me, manager, editor }: { slug: stri
           }}
         />
       )}
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 text-foreground">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-2 font-medium text-foreground">
             <span className="truncate">{type.title}</span>
             {!type.active && <Badge variant="secondary">{t('archived')}</Badge>}
           </p>
@@ -329,18 +360,25 @@ function EventTypeRow({ slug, type, members, me, manager, editor }: { slug: stri
           </p>
           {/* The link to send to a client (#3643): any member may copy or open it; an archived type has no page to send. */}
           {type.active && (
-            <div className="mt-1.5 flex flex-wrap gap-1">
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
               <CopyBookingLinkButton url={bookingUrlOf(slug, type)} title={type.title} />
               <OpenBookingPageLink url={bookingUrlOf(slug, type)} title={type.title} label="view" />
             </div>
           )}
         </div>
         {canManage && (
-          <div className="flex shrink-0 gap-1">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { title: type.title })}>
+          <div className="flex shrink-0 flex-wrap gap-1">
+            <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => setEditing(true)} aria-label={t('editOf', { title: type.title })}>
               {t('edit')}
             </Button>
-            <Button type="button" variant="ghost" size="sm" disabled={setActive.isPending} onClick={() => setActive.mutate({ eventTypeId: type.id, active: !type.active })}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={setActive.isPending}
+              onClick={() => setActive.mutate({ eventTypeId: type.id, active: !type.active })}
+            >
               {type.active ? t('archive') : t('restore')}
             </Button>
           </div>
@@ -358,6 +396,8 @@ function AddEventType({
   me,
   manager,
   empty,
+  primaryAdd = false,
+  compact = false,
 }: {
   slug: string;
   orgName?: string | undefined;
@@ -365,6 +405,8 @@ function AddEventType({
   me: string;
   manager: boolean;
   empty: boolean;
+  primaryAdd?: boolean;
+  compact?: boolean;
 }) {
   const t = useTranslations('eventTypes');
   const [open, setOpen] = useState(false);
@@ -382,7 +424,7 @@ function AddEventType({
     }),
   );
   return (
-    <div className="mt-4 space-y-2">
+    <div className={cn(compact ? 'space-y-1' : 'mt-4 space-y-2')}>
       <div className="flex flex-wrap items-center gap-2">
         {empty && (
           <Button
@@ -405,7 +447,14 @@ function AddEventType({
             {quickCreate.isPending ? t('quickCreating') : t('quickCreate')}
           </Button>
         )}
-        <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setOpen(true)}>
+        <Button
+          type="button"
+          variant={primaryAdd && !empty ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setOpen(true)}
+          data-testid={primaryAdd ? 'event-type-workspace-add' : undefined}
+        >
           {t('addTitle')}
         </Button>
       </div>
@@ -432,23 +481,167 @@ function AddEventType({
 }
 
 // Every member reads the list; role decides what they may change.
+// `variant="settings"` preserves the Settings > Bán hàng card layout; `variant="workspace"` embeds a FilterBar
+// with accent-insensitive search and active/archived tabs inside the Bookings workspace tab (#10658).
 export function EventTypesCard({
   slug,
   orgName,
   members,
   me,
   role,
+  variant = 'settings',
 }: {
   slug: string;
   orgName?: string | undefined;
   members: readonly EventTypeMember[];
   me: string;
   role: EventTypeMember['role'];
+  variant?: 'settings' | 'workspace';
 }) {
   const t = useTranslations('eventTypes');
   const types = useQuery(orpc.crm.eventTypes.list.queryOptions());
   const manager = role === 'owner' || role === 'admin';
   const list = types.data ?? [];
+  const [filter, setFilter] = useState<EventTypeFilterState>(EMPTY_EVENT_TYPE_FILTER);
+  const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
+  const workspaceCreate = useMutation(
+    orpc.crm.eventTypes.create.mutationOptions({
+      onSuccess: async () => {
+        setWorkspaceAddOpen(false);
+        await refresh();
+      },
+    }),
+  );
+  const filteredList = useMemo(
+    () => (variant === 'workspace' ? filterEventTypes(list, filter, (id) => nameOf(members, id)) : list),
+    [variant, list, filter, members],
+  );
+  const hasWorkspaceFilters = filter.search.trim() !== '' || filter.active !== 'all';
+
+  if (variant === 'workspace') {
+    return (
+      <section id={BOOKING_EVENT_TYPES_ID} tabIndex={-1} className="space-y-4 outline-none" aria-label={t('title')} data-testid="event-types-workspace">
+        <FilterBar
+          variant="embedded"
+          className="rounded-xl border border-border"
+          role="search"
+          aria-label={t('workspace.searchLabel')}
+          hasActiveFilters={hasWorkspaceFilters}
+          onClearAll={() => setFilter(EMPTY_EVENT_TYPE_FILTER)}
+          clearLabel={t('workspace.clearFilters')}
+          search={
+            <div className="min-w-44 flex-1 sm:max-w-xs">
+              <Input
+                id="event-type-search"
+                type="search"
+                aria-label={t('workspace.searchLabel')}
+                placeholder={t('workspace.searchPlaceholder')}
+                maxLength={100}
+                value={filter.search}
+                onChange={(e) => setFilter((prev) => ({ ...prev, search: e.target.value }))}
+                data-testid="event-type-search-input"
+              />
+            </div>
+          }
+          filters={
+            <Tabs value={filter.active} onValueChange={(next) => setFilter((prev) => ({ ...prev, active: next as EventTypeActiveFilter }))}>
+              <TabsList aria-label={t('workspace.filterLabel')}>
+                <TabsTrigger value="all" className={PHONE_TARGET} data-testid="event-type-filter-all">
+                  {t('workspace.filterAll')}
+                </TabsTrigger>
+                <TabsTrigger value="active" className={PHONE_TARGET} data-testid="event-type-filter-active">
+                  {t('workspace.filterActive')}
+                </TabsTrigger>
+                <TabsTrigger value="archived" className={PHONE_TARGET} data-testid="event-type-filter-archived">
+                  {t('workspace.filterArchived')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          }
+          actions={
+            role !== 'viewer' && list.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setWorkspaceAddOpen(true)}
+                data-testid="event-type-workspace-add"
+              >
+                {t('addTitle')}
+              </Button>
+            ) : null
+          }
+        />
+
+        {role !== 'viewer' && workspaceAddOpen && (
+          <EventTypeForm
+            slug={slug}
+            type={null}
+            members={members}
+            me={me}
+            manager={manager}
+            pending={workspaceCreate.isPending}
+            failed={workspaceCreate.error}
+            submitLabel={t('add')}
+            onSubmit={(input) => workspaceCreate.mutate(input)}
+            onCancel={() => {
+              setWorkspaceAddOpen(false);
+              workspaceCreate.reset();
+            }}
+          />
+        )}
+
+        {types.isLoading ? (
+          <RowsSkeleton />
+        ) : types.error ? (
+          <LoadError error={types.error} refetch={types.refetch} isFetching={types.isFetching} />
+        ) : list.length === 0 ? (
+          <Empty
+            title={t('empty')}
+            hint={t('intro')}
+            action={
+              role !== 'viewer' ? (
+                <AddEventType slug={slug} orgName={orgName} members={members} me={me} manager={manager} empty primaryAdd compact />
+              ) : undefined
+            }
+          />
+        ) : filteredList.length === 0 ? (
+          <Empty
+            title={t('workspace.emptyFilteredTitle')}
+            hint={t('workspace.emptyFilteredHint')}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => setFilter(EMPTY_EVENT_TYPE_FILTER)}
+                data-testid="event-type-filter-empty-clear"
+              >
+                {t('workspace.clearFilters')}
+              </Button>
+            }
+          />
+        ) : (
+          <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+            {filteredList.map((type) => (
+              <EventTypeRow
+                key={`${type.id}:${type.updatedAt}`}
+                slug={slug}
+                type={type}
+                members={members}
+                me={me}
+                manager={manager}
+                editor={role !== 'viewer'}
+                workspace
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  }
+
   return (
     <Card id={BOOKING_EVENT_TYPES_ID} tabIndex={-1} className="block scroll-mt-20 p-4 outline-none" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>

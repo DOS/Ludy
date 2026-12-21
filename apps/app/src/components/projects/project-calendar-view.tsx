@@ -26,6 +26,7 @@ import { taskDueDay, taskDueFromDay } from '../../lib/agents.ts';
 import { errorMessage } from '../../lib/api.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import { todayLocalDate } from '../../lib/note-editor-commands.ts';
+import { downloadProjectCalendarIcs } from '../../lib/project-calendar-ics.ts';
 import { isOptimisticTaskPending } from '../../lib/project-optimistic.ts';
 import {
   addCalendarDays,
@@ -46,10 +47,14 @@ import { taskTitleText } from '../../lib/task-title.ts';
 import { toast } from '../../lib/toast.ts';
 import { DateInput, datesBlockSave } from '../date-input.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectCalendarSyncPopover } from './project-calendar-sync-popover.tsx';
 import { ProjectScheduleAssistPanel } from './project-schedule-assist-panel.tsx';
 
 export interface ProjectCalendarViewProps {
   projectId: string;
+  projectName?: string | null | undefined;
+  orgSlug?: string | null | undefined;
+  tasksTruncated?: boolean | undefined;
   tasks: readonly ProjectTaskCard[];
   milestones: readonly ProjectMilestone[];
   seats: readonly ProjectSeat[];
@@ -416,6 +421,9 @@ function QuickCreateDatePopover({
 
 export function ProjectCalendarView({
   projectId,
+  projectName,
+  orgSlug,
+  tasksTruncated = false,
   tasks,
   milestones,
   seats,
@@ -613,6 +621,33 @@ export function ProjectCalendarView({
     });
   };
 
+  const handleExportSnapshotIcs = () => {
+    const appOrigin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
+    const result = downloadProjectCalendarIcs({
+      projectId,
+      projectName,
+      orgSlug,
+      tasks,
+      milestones,
+      includeMilestones: displayPrefs.properties.milestone !== false,
+      includeTasks: true,
+      showCompleted: displayPrefs.showCompleted,
+      privacyMasked: false,
+      origin: appOrigin,
+      locale,
+    });
+    if (!result.exported) {
+      toast(tasksTruncated ? t('detail.truncated', { count: String(tasks.length) }) : t('calendar.exportIcsEmpty'), 'success');
+      return;
+    }
+    toast(
+      tasksTruncated
+        ? t('calendar.exportIcsSuccessTruncated', { count: String(result.count) })
+        : t('calendar.exportIcsSuccess', { count: String(result.count) }),
+      'success',
+    );
+  };
+
   const renderUnscheduledPanel = (panelTestId: string, itemPrefix: string) => (
     <Card
       data-testid={panelTestId}
@@ -788,6 +823,20 @@ export function ProjectCalendarView({
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleExportSnapshotIcs}
+            data-testid="calendar-export-ics-btn"
+            className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
+          >
+            <ProjectIcon name="download" className="size-3.5" />
+            <span>{t('calendar.exportIcsBtn')}</span>
+          </Button>
+
+          <ProjectCalendarSyncPopover projectId={projectId} />
+
+          <Button
+            type="button"
             variant={unscheduledOpen ? 'secondary' : 'outline'}
             size="sm"
             aria-expanded={unscheduledOpen}
@@ -818,6 +867,12 @@ export function ProjectCalendarView({
 
       {saveError !== undefined && saveError !== null && (
         <ErrorText>{errorMessage(saveError)}</ErrorText>
+      )}
+
+      {tasksTruncated && (
+        <p data-testid="calendar-truncated-notice" className="text-xs text-muted-foreground">
+          {t('detail.truncated', { count: String(tasks.length) })}
+        </p>
       )}
 
       {/* @Vy Schedule & Deadline Risk Assist Panel */}

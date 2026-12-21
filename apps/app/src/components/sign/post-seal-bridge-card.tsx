@@ -79,6 +79,7 @@ export interface PostSealBridgeCardProps {
     sourceId: string | null;
     createdAt: string;
     completedAt?: string | null;
+    sourceSha256?: string | null | undefined;
   };
   deposit: SignEnvelopeDepositRecordContract | null;
   fields?: ReadonlyArray<SignPricingFieldLike> | null | undefined;
@@ -659,6 +660,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       isDraftSignEnvelopeStale(quote, {
         status: envelope.status as SignEnvelopeStatus,
         createdAt: envelope.createdAt,
+        ...(envelope.sourceSha256 !== undefined ? { sourceSha256: envelope.sourceSha256 } : {}),
       }),
   );
 

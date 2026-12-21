@@ -5,22 +5,134 @@
 import {
   CONSENT_METHODS,
   DEFAULT_SUMMARY_TEMPLATE,
+  isBuiltInSummaryTemplate,
   normalizeSummaryTemplate,
   type BuiltInSummaryTemplate,
   type ConsentMethod,
 } from './consent.ts';
+import {
+  cleanExtractedRoomTitle,
+  detectActiveMeetingTab,
+  type DetectedMeeting,
+  type MeetingPlatform,
+} from './meeting-detect.ts';
 import type { StorageArea } from './state.ts';
 
 export const LAST_CONSENT_METHOD_KEY = 'ludy-extension-last-consent-method';
 export const LAST_SUMMARY_TEMPLATE_KEY = 'ludy-extension-last-summary-template';
-const TITLE_MAX = 200;
 
-const MEET_HOST = 'meet.google.com';
-const ZOOM_HOST = 'zoom.us';
-const TEAMS_HOSTS = ['teams.microsoft.com', 'teams.live.com'] as const;
+const ROOM_CODE_MAX_CODE_POINTS = 200;
+const LONE_SURROGATE_RE = /\p{Cs}+/gu;
+const LINE_BREAK_OR_TAB_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
+const INVISIBLE_OR_CONTROL_RE =
+  /(?:[\p{Cc}\p{Cf}\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
+const COMBINING_OR_ZWJ_RE = /^[\p{M}\u200D]$/u;
 
-const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i;
-const CONTROL_CHARS = /\p{Cc}+/gu;
+// Serialize preference reads, writes, and clears per StorageArea so sign-out or org-switch clears
+// can never be overwritten by an earlier slow save resolving out of order (#10323).
+const storageQueues = new WeakMap<StorageArea, Promise<void>>();
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readProp(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function hasStorageMethod(area: unknown, method: 'get' | 'set' | 'remove'): area is StorageArea {
+  if (!isPlainRecord(area)) return false;
+  try {
+    return typeof area[method] === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function isMeetingPlatform(value: unknown): value is MeetingPlatform {
+  return value === 'google_meet' || value === 'zoom' || value === 'teams';
+}
+
+function sanitizeTabInput(rawTab: unknown): { url?: string; title?: string } | null {
+  if (!isPlainRecord(rawTab)) return null;
+  const rawUrl = readProp(rawTab, 'url');
+  const rawTitle = readProp(rawTab, 'title');
+  const out: { url?: string; title?: string } = {};
+  if (typeof rawUrl === 'string') out.url = rawUrl;
+  if (typeof rawTitle === 'string') out.title = rawTitle;
+  return out;
+}
+
+function enqueueStorageOp<T>(area: StorageArea, op: () => Promise<T>): Promise<T> {
+  if (!area || typeof area !== 'object') {
+    return Promise.reject(new TypeError('Invalid storage area'));
+  }
+  const prev = storageQueues.get(area) ?? Promise.resolve();
+  const run = prev.then(op, op);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  storageQueues.set(area, settled);
+  return run;
+}
+
+function boundCodePoints(text: string, max: number): string {
+  if (!Number.isFinite(max) || max <= 0 || text.length === 0) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const normalized = text.normalize('NFC');
+  const points = Array.from(normalized);
+  if (points.length <= limit) return normalized.trimEnd();
+  let end = limit;
+  const nextPoint = points[end];
+  if (nextPoint !== undefined && COMBINING_OR_ZWJ_RE.test(nextPoint)) {
+    while (end > 0 && COMBINING_OR_ZWJ_RE.test(points[end - 1] ?? '')) {
+      end -= 1;
+    }
+    if (end > 0) end -= 1;
+  }
+  while (end > 0 && points[end - 1] === '\u200D') {
+    end -= 1;
+  }
+  return points.slice(0, end).join('').trimEnd();
+}
+
+function cleanUnicodeText(raw: string): string {
+  const withoutLoneSurrogates = raw.replace(LONE_SURROGATE_RE, '');
+  const wellFormed =
+    typeof withoutLoneSurrogates.toWellFormed === 'function'
+      ? withoutLoneSurrogates.toWellFormed()
+      : withoutLoneSurrogates;
+  return wellFormed
+    .replace(LINE_BREAK_OR_TAB_RE, ' ')
+    .replace(INVISIBLE_OR_CONTROL_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = cleanUnicodeText(raw);
+  if (cleaned === '') return null;
+  const bounded = boundCodePoints(cleaned, ROOM_CODE_MAX_CODE_POINTS);
+  return bounded === '' ? null : bounded;
+}
+
+function normalizeTitleForCompare(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return cleanUnicodeText(raw);
+}
 
 export function isConsentMethod(value: unknown): value is ConsentMethod {
   return typeof value === 'string' && (CONSENT_METHODS as readonly string[]).includes(value);
@@ -33,20 +145,36 @@ export function readLastConsentMethod(raw: unknown, strictOrg = false): ConsentM
 }
 
 export async function loadLastConsentMethod(area: StorageArea, strictOrg = false): Promise<ConsentMethod | ''> {
-  try {
-    const stored = await area.get(LAST_CONSENT_METHOD_KEY);
-    return readLastConsentMethod(stored[LAST_CONSENT_METHOD_KEY], strictOrg);
-  } catch {
-    return '';
-  }
+  if (!hasStorageMethod(area, 'get')) return '';
+  return enqueueStorageOp(area, async () => {
+    try {
+      if (!hasStorageMethod(area, 'get')) return '';
+      const stored: unknown = await area.get(LAST_CONSENT_METHOD_KEY);
+      const raw =
+        isPlainRecord(stored) && Object.hasOwn(stored, LAST_CONSENT_METHOD_KEY)
+          ? stored[LAST_CONSENT_METHOD_KEY]
+          : undefined;
+      return readLastConsentMethod(raw, strictOrg);
+    } catch {
+      return '';
+    }
+  });
 }
 
 export async function saveLastConsentMethod(area: StorageArea, method: ConsentMethod): Promise<void> {
-  await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
+  if (!isConsentMethod(method) || !hasStorageMethod(area, 'set')) return;
+  return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'set')) return;
+    await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
+  });
 }
 
 export async function clearLastConsentMethod(area: StorageArea): Promise<void> {
-  await area.remove(LAST_CONSENT_METHOD_KEY);
+  if (!hasStorageMethod(area, 'remove')) return;
+  return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'remove')) return;
+    await area.remove(LAST_CONSENT_METHOD_KEY);
+  });
 }
 
 export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
@@ -54,20 +182,36 @@ export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
 }
 
 export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltInSummaryTemplate> {
-  try {
-    const stored = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
-    return readLastSummaryTemplate(stored[LAST_SUMMARY_TEMPLATE_KEY]);
-  } catch {
-    return DEFAULT_SUMMARY_TEMPLATE;
-  }
+  if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
+  return enqueueStorageOp(area, async () => {
+    try {
+      if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
+      const stored: unknown = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
+      const raw =
+        isPlainRecord(stored) && Object.hasOwn(stored, LAST_SUMMARY_TEMPLATE_KEY)
+          ? stored[LAST_SUMMARY_TEMPLATE_KEY]
+          : undefined;
+      return readLastSummaryTemplate(raw);
+    } catch {
+      return DEFAULT_SUMMARY_TEMPLATE;
+    }
+  });
 }
 
 export async function saveLastSummaryTemplate(area: StorageArea, template: BuiltInSummaryTemplate): Promise<void> {
-  await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: normalizeSummaryTemplate(template) });
+  if (!isBuiltInSummaryTemplate(template) || !hasStorageMethod(area, 'set')) return;
+  return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'set')) return;
+    await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: template });
+  });
 }
 
 export async function clearLastSummaryTemplate(area: StorageArea): Promise<void> {
-  await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
+  if (!hasStorageMethod(area, 'remove')) return;
+  return enqueueStorageOp(area, async () => {
+    if (!hasStorageMethod(area, 'remove')) return;
+    await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
+  });
 }
 
 function two(n: number): string {
@@ -75,7 +219,13 @@ function two(n: number): string {
 }
 
 export function formatMeetingStamp(now: Date): string {
-  return `${two(now.getHours())}:${two(now.getMinutes())} ${two(now.getDate())}/${two(now.getMonth() + 1)}`;
+  let safeNow: Date;
+  try {
+    safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  } catch {
+    safeNow = new Date();
+  }
+  return `${two(safeNow.getHours())}:${two(safeNow.getMinutes())} ${two(safeNow.getDate())}/${two(safeNow.getMonth() + 1)}`;
 }
 
 export function quickMeetingTitle(now: Date, lang: 'vi' | 'en'): string {
@@ -83,60 +233,103 @@ export function quickMeetingTitle(now: Date, lang: 'vi' | 'en'): string {
   return lang === 'en' ? `Meeting ${stamp}` : `Cuộc họp ${stamp}`;
 }
 
-function hostMatches(host: string, allowed: string): boolean {
-  return host === allowed || host.endsWith(`.${allowed}`);
+export function fallbackMeetingTitle(platform: MeetingPlatform, now: Date, lang: 'vi' | 'en'): string {
+  if (platform === 'google_meet') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Google Meet ${stamp}` : `Họp Google Meet ${stamp}`;
+  }
+  if (platform === 'zoom') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Zoom Meeting ${stamp}` : `Họp Zoom ${stamp}`;
+  }
+  if (platform === 'teams') {
+    const stamp = formatMeetingStamp(now);
+    return lang === 'en' ? `Teams Meeting ${stamp}` : `Họp Teams ${stamp}`;
+  }
+  return quickMeetingTitle(now, lang);
 }
 
-function cleanTabTitle(raw: string): string {
-  return raw.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
+export function resolveLiveBannerDetail(
+  detected: DetectedMeeting,
+  tabTitle: string | undefined,
+  extractedRoomTitle: string | null = null,
+): string | null {
+  if (!isPlainRecord(detected)) return null;
+  const platform = readProp(detected, 'platform');
+  if (!isMeetingPlatform(platform)) return null;
+  const cleanRoom =
+    cleanExtractedRoomTitle(platform, extractedRoomTitle) ??
+    cleanExtractedRoomTitle(platform, tabTitle);
+  return cleanRoom ?? sanitizeRoomCode(readProp(detected, 'roomCode'));
 }
 
 export function suggestMeetingTitle(
   tab: { url?: string; title?: string } | null | undefined,
   now: Date,
   lang: 'vi' | 'en',
+  extractedRoomTitle: string | null = null,
 ): string | null {
-  if (typeof tab?.url !== 'string' || typeof tab?.title !== 'string') return null;
-  const rawTitle = cleanTabTitle(tab.title);
-  if (rawTitle === '') return null;
+  const safeTab = sanitizeTabInput(tab);
+  const detected = detectActiveMeetingTab(safeTab);
+  if (!detected) return null;
+  const cleanRoom =
+    cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ??
+    cleanExtractedRoomTitle(detected.platform, safeTab?.title);
+  if (cleanRoom) return cleanRoom;
+  return fallbackMeetingTitle(detected.platform, now, lang);
+}
 
-  let parsed: URL;
-  try {
-    parsed = new URL(tab.url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+export interface RedetectTitleParams {
+  currentTitle: string;
+  titleEditedByUser: boolean;
+  extractedRoomTitle: string | null;
+  tab: { url?: string; title?: string } | null | undefined;
+  now: Date;
+  lang: 'vi' | 'en';
+  forceReplace?: boolean;
+}
 
-  const host = parsed.hostname.toLowerCase();
-  const stamp = formatMeetingStamp(now);
+export type RedetectTitleResult =
+  | { status: 'updated'; title: string; isFallback: boolean }
+  | { status: 'kept_manual'; detectedTitle: string }
+  | { status: 'not_found' };
 
-  if (hostMatches(host, MEET_HOST)) {
-    const cleaned = rawTitle
-      .replace(/^Meet\s*[-\u2013\u2014|:]\s*/i, '')
-      .replace(/\s*[-\u2013\u2014|]\s*Google Meet$/i, '')
-      .trim();
-    if (cleaned === '' || /^(?:Google )?Meet$/i.test(cleaned) || MEET_CODE.test(cleaned)) {
-      return lang === 'en' ? `Google Meet ${stamp}` : `Họp Google Meet ${stamp}`;
+/**
+ * Decides how a manual 1-click Re-detect updates the meeting title input:
+ * - Empty or auto-filled titles update cleanly to the detected room title (or a timestamped fallback when empty).
+ * - Manually edited titles are preserved unless `forceReplace` is explicitly set, and are never clobbered by a fallback.
+ */
+export function resolveRedetectTitle(params: RedetectTitleParams): RedetectTitleResult {
+  if (!isPlainRecord(params)) return { status: 'not_found' };
+  const safeTab = sanitizeTabInput(readProp(params, 'tab'));
+  const detected = detectActiveMeetingTab(safeTab);
+  if (!detected) return { status: 'not_found' };
+
+  const cleanRoom =
+    cleanExtractedRoomTitle(detected.platform, readProp(params, 'extractedRoomTitle')) ??
+    cleanExtractedRoomTitle(detected.platform, safeTab?.title);
+  const normalizedCurrent = normalizeTitleForCompare(readProp(params, 'currentTitle'));
+  const titleEditedByUser = readProp(params, 'titleEditedByUser') === true;
+  const forceReplace = readProp(params, 'forceReplace') === true;
+
+  if (cleanRoom) {
+    const normalizedRoom = normalizeTitleForCompare(cleanRoom);
+    if (
+      normalizedCurrent === '' ||
+      !titleEditedByUser ||
+      forceReplace ||
+      normalizedCurrent === normalizedRoom
+    ) {
+      return { status: 'updated', title: cleanRoom, isFallback: false };
     }
-    return cleaned.slice(0, TITLE_MAX);
+    return { status: 'kept_manual', detectedTitle: cleanRoom };
   }
 
-  if (hostMatches(host, ZOOM_HOST)) {
-    const cleaned = rawTitle.replace(/\s*[-\u2013\u2014|]\s*Zoom(?: Workplace| Meeting)?$/i, '').trim();
-    if (cleaned === '' || /^(?:Zoom(?: Workplace| Meeting)?|Launch Meeting|Join Meeting)$/i.test(cleaned)) {
-      return lang === 'en' ? `Zoom Meeting ${stamp}` : `Họp Zoom ${stamp}`;
-    }
-    return cleaned.slice(0, TITLE_MAX);
+  if (normalizedCurrent === '') {
+    const rawLang = readProp(params, 'lang');
+    const lang: 'vi' | 'en' = rawLang === 'en' ? 'en' : 'vi';
+    const now = readProp(params, 'now') as Date;
+    return { status: 'updated', title: fallbackMeetingTitle(detected.platform, now, lang), isFallback: true };
   }
-
-  if (TEAMS_HOSTS.some((allowed) => hostMatches(host, allowed))) {
-    const cleaned = rawTitle.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
-    if (cleaned === '' || /^(?:Microsoft Teams|Teams|Chat|Calendar|Activity)$/i.test(cleaned)) {
-      return lang === 'en' ? `Teams Meeting ${stamp}` : `Họp Teams ${stamp}`;
-    }
-    return cleaned.slice(0, TITLE_MAX);
-  }
-
-  return null;
+  return { status: 'not_found' };
 }

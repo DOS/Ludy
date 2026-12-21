@@ -5,10 +5,19 @@
 //    with explicit unattributed reconciliation rows and Operating Contribution clearly labeled as before
 //    financial income (515) / financial expense (635).
 // All monetary math uses decimal.js via @ludy/l10n-vn (never JS floating-point numbers).
-import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  money,
+  resolveCitDeductibilityLegalRefId,
+  resolveNonCashPaymentLegalRefId,
+  type DecimalValue,
+  type LegalCitationId,
+  type Money,
+} from '@ludy/l10n-vn';
 import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
+import type { SupplierRiskScanResult } from './supplier-risk.ts';
 import type {
   TaxRiskEvidenceSnapshot,
   TaxRiskExplanationDisposition,
@@ -51,6 +60,8 @@ export interface TaxRiskFinding {
   hardBlocker: boolean;
   count: number;
   amount: Money | null;
+  legalRefId?: LegalCitationId | undefined;
+  asOfDate?: string | undefined;
   findingKey?: string;
   explanationState?: TaxRiskExplanationState;
   latestDisposition?: TaxRiskExplanationDisposition | null;
@@ -87,6 +98,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   regime: StatementsRegime;
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
+  supplierRisk?: SupplierRiskScanResult | undefined;
   explainedCount?: number;
   reopenedCount?: number;
 }
@@ -304,6 +316,7 @@ export interface ProvisionalCit80PctInput {
   today: string;
   estimateYtd: Money;
   provisionalPaid3334: Money;
+  calendarYear?: boolean | undefined;
 }
 
 export interface ProvisionalCit80PctResult {
@@ -314,6 +327,80 @@ export interface ProvisionalCit80PctResult {
   overdue: boolean;
   lateDays: number;
   lateInterestEstimate: Money;
+}
+
+export interface ProvisionalCit3334Entry {
+  entryDate: string;
+  debit: Money;
+  description: string | null;
+}
+
+const PROVISIONAL_CIT_YEAR_PATTERNS: readonly RegExp[] = [
+  // Structured tags: [cit:2026], [cit-payment:2026], [cit-provisional:2026], [cit-prior:2026]
+  /\[(?:cit|cit-payment|cit-provisional|cit-prior):(20\d{2})\]/gi,
+  // Quarter + year: Q4/2026, Q4 / 2026, Q4-2026, Q4 2026, Q4.2026, Quy 4/2026, Quy 4 nam 2026, Quy IV/2026
+  /(?:^|[\s(,;:/-])(?:q(?:u[yý])?\s*(?:[1-4]|iv|i{1,3}))\s*(?:[/. -]\s*|n[ăa]m\s+)(20\d{2})(?=$|[\s),.;:/]|-(?!\d{2}))/gi,
+  // Explicit Vietnamese year: nam 2026, nam tai chinh 2026, ky 2026, ky tinh thue 2026
+  /(?:^|[\s(,;:/-])(?:n[ăa]m(?:\s+t[àa]i\s+ch[íi]nh)?|k[ỳy](?:\s+t[íi]nh\s+thu[ếe])?)\s*:?\s*(20\d{2})(?=$|[\s),.;:/]|-(?!\d{2}))/gi,
+  // Explicit English/acronym year: FY2026, FY 2026, tax year 2026, CIT 2026, CIT for 2026, TNDN 2026
+  /(?:^|[\s(,;:/-])(?:fy|tax\s+year|cit(?:\s+for)?|tndn)\s*[-:/ ]?\s*(20\d{2})(?=$|[\s),.;:/]|-(?!\d{2}))/gi,
+];
+
+// Parses an explicit tax year attribution from an account 3334 payment entry description.
+// Ignores bare payment dates (e.g. "UNC ngay 20/01/2027") and returns null if ambiguous (multiple distinct years).
+export function parseProvisionalCitTaxYear(description: string | null | undefined): number | null {
+  if (!description) return null;
+  const normalized = description.normalize('NFC').toLowerCase();
+  const years = new Set<number>();
+  for (const pattern of PROVISIONAL_CIT_YEAR_PATTERNS) {
+    for (const match of normalized.matchAll(pattern)) {
+      const year = Number(match[1]);
+      if (Number.isInteger(year) && year >= 2000 && year <= 2100) {
+        years.add(year);
+      }
+    }
+  }
+  if (years.size !== 1) return null;
+  const [onlyYear] = years;
+  return onlyYear ?? null;
+}
+
+// Separates the account 3334 payment cutoff from the annual estimate cutoff:
+// December audits allow on-time January provisional payments up to (year + 1)-01-30 (Decree 91/2022).
+export function provisionalCitPaymentCutoff(year: number, monthNumber: number, periodLastDate: string): string {
+  return monthNumber === 12 ? `${year + 1}-01-30` : periodLastDate;
+}
+
+// Sums account 3334 debit payments attributable to `year` without double-counting across years:
+// - In-year entries (year-01-01 .. periodLastDate): included unless explicitly attributed to a different tax year.
+// - Post-year-end on-time January entries ((year+1)-01-01 .. (year+1)-01-30, December audits only):
+//   included ONLY when explicitly attributed to `year`.
+export function sumProvisionalCitPayments3334(input: {
+  year: number;
+  monthNumber: number;
+  periodLastDate: string;
+  entries: readonly ProvisionalCit3334Entry[];
+}): Money {
+  const yearStart = `${input.year}-01-01`;
+  const paymentCutoff = provisionalCitPaymentCutoff(input.year, input.monthNumber, input.periodLastDate);
+  let total = money(0);
+
+  for (const entry of input.entries) {
+    if (entry.entryDate < yearStart || entry.entryDate > paymentCutoff) continue;
+    const debit = money(entry.debit);
+    if (!debit.greaterThan(0)) continue;
+
+    const attributedYear = parseProvisionalCitTaxYear(entry.description);
+    if (entry.entryDate <= input.periodLastDate) {
+      if (attributedYear !== null && attributedYear !== input.year) continue;
+      total = total.plus(debit);
+    } else {
+      if (attributedYear !== input.year) continue;
+      total = total.plus(debit);
+    }
+  }
+
+  return canonical(total);
 }
 
 function utcDaysBetween(fromIso: string, toIso: string): number {
@@ -327,7 +414,7 @@ function utcDaysBetween(fromIso: string, toIso: string): number {
 // of the following year; 0.03%/day late-payment interest estimate on shortfall after Jan 30.
 export function evaluateProvisionalCit80Pct(input: ProvisionalCit80PctInput): ProvisionalCit80PctResult {
   const deadline = `${input.year + 1}-01-30`;
-  if (input.monthNumber < 10) {
+  if (input.calendarYear === false || input.monthNumber < 10) {
     return {
       applicable: false,
       deadline,
@@ -396,6 +483,7 @@ export interface TaxRiskPair7Facts {
   ytd334SalaryCredit: Money;
   citEstimateYtd: Money | null;
   provisionalPaid3334: Money;
+  calendarYear?: boolean | undefined;
 }
 
 export interface TaxRiskAuditFacts {
@@ -931,13 +1019,14 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     }
 
     // 5. Decree 126/2020 & Decree 91/2022: 80% Provisional CIT + 0.03%/day late interest after Jan 30
-    if (p7Facts.citEstimateYtd !== null) {
+    if (p7Facts.calendarYear !== false && p7Facts.citEstimateYtd !== null) {
       const prov = evaluateProvisionalCit80Pct({
         year: p7Facts.year,
         monthNumber: p7Facts.monthNumber,
         today: p7Facts.today,
         estimateYtd: p7Facts.citEstimateYtd,
         provisionalPaid3334: p7Facts.provisionalPaid3334,
+        calendarYear: p7Facts.calendarYear ?? true,
       });
       if (prov.applicable && money(prov.shortfall).greaterThan(0)) {
         p7.push({
@@ -970,6 +1059,97 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     legalEntityId: facts.legalEntityId,
     regime: facts.regime,
     ...scored,
+    pairs,
+    findings,
+  };
+}
+
+/**
+ * Resolves the canonical Vietnamese tax-law citation ID for any TaxRiskFinding code as of a YYYY-MM-DD date.
+ * Automatically switches between Circular 219/2013/TT-BTC Art. 15 (< 2025-07-01) and Law 48/2024/QH15 /
+ * Decree 181/2025/ND-CP Art. 26 (>= 2025-07-01), and between TT 133/2016 and TT 99/2025 by regime.
+ */
+export function legalRefIdForTaxRiskCode(
+  code: string,
+  asOfDate: string,
+  regime: StatementsRegime,
+): LegalCitationId {
+  switch (code) {
+    case 'portal_invoice_mismatch':
+    case 'sales_number_gaps':
+    case 'portal_list_not_uploaded':
+    case 'unusual_duplicate_invoice':
+      return 'vn/nd/123-2020-cp/art-10';
+    case 'vat_rate_split_estimate':
+    case 'input_vat_133_mismatch':
+      return asOfDate >= '2025-07-01' ? 'vn/luat/gtgt-48-2024-qh15/art-14' : 'vn/tt/219-2013-btc/art-15';
+    case 'non_cash_invoice_unchecked':
+    case 'cash_voucher_above_threshold':
+      return resolveNonCashPaymentLegalRefId(asOfDate);
+    case 'unfiled_supplementary_sales':
+    case 'output_vat_3331_mismatch':
+    case 'unusual_control_manual':
+    case 'unusual_amount_outlier':
+    case 'unusual_new_account':
+    case 'unusual_off_day':
+      return 'vn/luat/qlt-38-2019-qh14/art-17';
+    case 'stock_close_open':
+    case 'stock_negative_closing':
+    case 'stock_156_ledger_mismatch':
+    case 'stock_1381_waiting_shortage':
+    case 'stock_632_cogs_variance':
+      return 'vn/tt/48-2019-btc/art-4';
+    case 'cit_decree132_interest_cap':
+    case 'cit_decree132_carryforward_expiring':
+      return 'vn/nd/132-2020-cp/art-16';
+    case 'cit_tt96_tk811_penalties':
+    case 'cit_tt96_unpaid_charter_capital':
+    case 'cit_tt96_welfare_cap':
+      return resolveCitDeductibilityLegalRefId(asOfDate);
+    case 'cit_provisional_under_80pct':
+      return 'vn/nd/126-2020-cp/art-8';
+    case 'bank_112_balance_mismatch':
+    case 'negative_cash_111_days':
+    case 'bank_statement_balance_break':
+    case 'unbooked_bank_lines':
+    case 'duplicate_bank_lines':
+    case 'unallocated_ar_ap_lines':
+    case 'open_staff_advances_141':
+    case 'manual_bank_112_vouchers':
+    case 'payroll_334_debit_overpayment':
+    case 'payroll_338_debit_overpayment':
+    case 'payroll_reversed_unreplaced':
+    case 'payroll_pending_proposals':
+    case 'payroll_334_unpaid_balance':
+    case 'payroll_338_outstanding_payable':
+      return regime === 'tt99' && asOfDate >= '2026-01-01'
+        ? 'vn/tt/99-2025-btc/art-1'
+        : 'vn/tt/133-2016-btc/art-12';
+    default:
+      return 'vn/luat/qlt-38-2019-qh14/art-17';
+  }
+}
+
+/**
+ * Attaches canonical legalRefId and asOfDate onto every TaxRiskFinding in a TaxRiskAuditReport
+ * while preserving score, riskBand, counts, pair summaries, and existing explanation metadata.
+ */
+export function attachTaxRiskLegalCitations(
+  report: TaxRiskAuditReport,
+  asOfDate: string,
+): TaxRiskAuditReport {
+  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => ({
+    ...finding,
+    legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, asOfDate, report.regime),
+    asOfDate: finding.asOfDate ?? asOfDate,
+  });
+  const pairs = report.pairs.map((pair) => ({
+    ...pair,
+    findings: pair.findings.map(enrich),
+  }));
+  const findings = pairs.flatMap((pair) => pair.findings);
+  return {
+    ...report,
     pairs,
     findings,
   };

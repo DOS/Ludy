@@ -64,10 +64,17 @@ export function setAppCommand(options: { shipped?: readonly string[]; busy?: Rea
       // The tenant row first, so two switches meet on it and each version is used once.
       const before = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['apps_off', 'apps_version'])
+        .select(['apps_off', 'apps_version', 'base_currency'])
         .where('org_id', '=', ctx.orgId)
         .forUpdate()
         .executeTakeFirstOrThrow();
+      if (input.module === 'finance' && input.enabled && before.base_currency !== 'VND') {
+        throw new DomainError(
+          'FINANCE_REQUIRES_VND',
+          422,
+          'Vietnam Finance currently requires VND as base currency',
+        );
+      }
       const isOff = before.apps_off.includes(input.module);
       const changed = isOff === input.enabled;
       // Turning an app off while its work is open would cut it short (a recording, running spend): refused, until the work is over. The commands that open such

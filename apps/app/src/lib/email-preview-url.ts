@@ -3,7 +3,7 @@
 
 export function isAllowedEmailPreviewOriginUrl(
   rawUrl: string,
-  opts: { userContentUrl: string | null | undefined; serverOrigin: string; pageOrigin: string },
+  opts: { userContentUrl: string | null | undefined; serverOrigin: string; pageOrigin: string; extraAllowedOrigins?: readonly string[] },
 ): boolean {
   try {
     const parsed = new URL(rawUrl, opts.pageOrigin);
@@ -14,6 +14,9 @@ export function isAllowedEmailPreviewOriginUrl(
     }
     const allowed = new Set<string>([opts.pageOrigin]);
     if (opts.serverOrigin) allowed.add(new URL(opts.serverOrigin, opts.pageOrigin).origin);
+    for (const extra of opts.extraAllowedOrigins ?? []) {
+      if (extra) allowed.add(new URL(extra, opts.pageOrigin).origin);
+    }
     return allowed.has(parsed.origin);
   } catch {
     return false;

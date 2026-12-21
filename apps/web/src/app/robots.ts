@@ -1,9 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { MetadataRoute } from 'next';
-import { SITE_URL } from '../content/site';
+import { getRequestEdition } from '../lib/request-edition';
+import { buildRobots } from '../lib/site-routes';
 
-export default function robots(): MetadataRoute.Robots {
-  return {
-    rules: { userAgent: '*', allow: '/' },
-    sitemap: `${SITE_URL}/sitemap.xml`,
-  };
+export default async function robots(): Promise<MetadataRoute.Robots> {
+  return buildRobots(await getRequestEdition());
 }

@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -20,12 +20,14 @@ import { canDecideQuote, financeModuleInstalled, signEnvelopePollMs, useOrderInv
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { OrderZnsPanel } from './order-zns-card.tsx';
-import { ErrorText, Field } from './ui.tsx';
+import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { lineStateOf } from '../lib/order-handoff.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
@@ -39,10 +41,12 @@ const refreshOrderQueries = () => {
   refreshQuoteQueries();
 };
 
+type ManualAcceptedVia = (typeof QUOTE_ACCEPTED_VIA_MANUAL)[number];
+
 // "Khách đã đồng ý": the day the customer said yes (today by default, never later) and how it arrived. The server checks both again and refuses an expired quote.
 function AcceptPanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => void }) {
   const t = useTranslations('quotes.decision');
-  const [via, setVia] = useState<QuoteAcceptedVia | ''>('');
+  const [via, setVia] = useState<ManualAcceptedVia | ''>('');
   const [date, setDate] = useState(vietnamToday());
   const accept = useMutation(
     orpc.crm.quotes.accept.mutationOptions({
@@ -58,15 +62,15 @@ function AcceptPanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => voi
     accept.mutate({ quoteId: quote.id, version: quote.version, acceptedOn: date, ...(via ? { acceptedVia: via } : {}) });
   };
   return (
-    <form onSubmit={submit} className="w-full space-y-2 rounded-md border border-border p-3" aria-label={t('acceptTitle')} data-testid="quote-accept">
+    <form onSubmit={submit} className="w-full space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5" aria-label={t('acceptTitle')} data-testid="quote-accept">
       <h4 className="text-sm font-medium text-foreground">{t('acceptTitle')}</h4>
       <p className="text-xs text-muted-foreground">{t('acceptHint')}</p>
       <Field label={t('date')}>{(c) => <DateInput {...c} max={vietnamToday()} required value={date} onChange={setDate} />}</Field>
       <Field label={t('via')}>
         {(c) => (
-          <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as QuoteAcceptedVia | '')}>
+          <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as ManualAcceptedVia | '')}>
             <option value="">{t('viaNone')}</option>
-            {QUOTE_ACCEPTED_VIA.map((v) => (
+            {QUOTE_ACCEPTED_VIA_MANUAL.map((v) => (
               <option key={v} value={v}>
                 {t(`viaOptions.${v}`)}
               </option>
@@ -75,11 +79,11 @@ function AcceptPanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => voi
         )}
       </Field>
       {accept.error && <ErrorText>{errorMessage(accept.error)}</ErrorText>}
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" loading={accept.isPending}>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" className={PHONE_TARGET} loading={accept.isPending}>
           {t('acceptYes')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
+        <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={onDone}>
           {t('back')}
         </Button>
       </div>
@@ -105,16 +109,16 @@ function DeclinePanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => vo
     decline.mutate({ quoteId: quote.id, version: quote.version, ...(reason.trim() ? { reason: reason.trim() } : {}) });
   };
   return (
-    <form onSubmit={submit} className="w-full space-y-2 rounded-md border border-border p-3" aria-label={t('declineTitle')} data-testid="quote-decline">
+    <form onSubmit={submit} className="w-full space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5" aria-label={t('declineTitle')} data-testid="quote-decline">
       <h4 className="text-sm font-medium text-foreground">{t('declineTitle')}</h4>
       <p className="text-xs text-muted-foreground">{t('declineHint')}</p>
       <Field label={t('reason')}>{(c) => <Input {...c} maxLength={SALES_ORDER_REASON_MAX} autoComplete="off" value={reason} onChange={(e) => setReason(e.target.value)} />}</Field>
       {decline.error && <ErrorText>{errorMessage(decline.error)}</ErrorText>}
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" variant="outline" loading={decline.isPending}>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" variant="outline" className={PHONE_TARGET} loading={decline.isPending}>
           {t('declineYes')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
+        <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={onDone}>
           {t('back')}
         </Button>
       </div>
@@ -147,16 +151,16 @@ function CancelPanel({ order, onDone }: { order: SalesOrderSummary; onDone: () =
     cancel.mutate({ orderId: order.id, version: order.version, reason: reason.trim() });
   };
   return (
-    <form onSubmit={submit} className="w-full space-y-2 rounded-md border border-border p-3" aria-label={t('cancelTitle')} data-testid="order-cancel">
+    <form onSubmit={submit} className="w-full space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5" aria-label={t('cancelTitle')} data-testid="order-cancel">
       <h4 className="text-sm font-medium text-foreground">{t('cancelTitle')}</h4>
       <p className="text-xs text-muted-foreground">{t('cancelHint')}</p>
       <Field label={t('cancelReason')}>{(c) => <Input {...c} required maxLength={SALES_ORDER_REASON_MAX} autoComplete="off" value={reason} onChange={(e) => setReason(e.target.value)} />}</Field>
       {cancel.error && <ErrorText>{errorMessage(cancel.error)}</ErrorText>}
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" variant="outline" loading={cancel.isPending} disabled={reason.trim() === ''}>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" variant="outline" className={PHONE_TARGET} loading={cancel.isPending} disabled={reason.trim() === ''}>
           {t('cancelYes')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
+        <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={onDone}>
           {back}
         </Button>
       </div>
@@ -187,6 +191,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const moveToPostDeliverFocus = useRef(false);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
   };
   const attempt = useRef<KeyHolder | null>(null);
   const stock = useMutation({
@@ -493,6 +498,8 @@ function InvoiceLines({ orderId, held }: { orderId: string; held: ReadonlyMap<nu
   );
 }
 
+type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
+
 function OrderRow({
   order,
   canEdit,
@@ -505,6 +512,7 @@ function OrderRow({
   acceptedQuoteEnvelope,
   reviewAsk,
   reviewLinks,
+  znsVisible,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -517,16 +525,17 @@ function OrderRow({
   acceptedQuoteEnvelope: SignEnvelopeBySourceItem | null;
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
+  znsVisible: boolean;
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const [cancelling, setCancelling] = useState(false);
-  const [delivering, setDelivering] = useState(false);
-  const [shippingOpen, setShippingOpen] = useState(false);
-  const [znsOpen, setZnsOpen] = useState(false);
   const confirmed = order.status === 'confirmed';
   const withFinance = financeInstalled();
+  const hasInvoiceTab = confirmed && withFinance && (canEdit || held !== undefined);
+  // Single mutually exclusive panel per order card: opening any operational panel closes the others (#10656).
+  // Defaults to the invoice panel when Finance is enabled so per-line invoice state and "Lập hóa đơn" remain immediately visible.
+  const [activePanel, setActivePanel] = useState<OrderActivePanel>(confirmed && withFinance ? 'invoice' : null);
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
   // A hint, not the rule: an order with a line on a draft or issued invoice does not offer to cancel from here (A7 of ADR-0050 stays open: the server does not refuse it).
   const cancelBlocked = withFinance && held !== undefined && held.size > 0;
@@ -535,106 +544,189 @@ function OrderRow({
     acceptedQuoteEnvelope && order.acceptedEnvelopeId && acceptedQuoteEnvelope.envelopeId === order.acceptedEnvelopeId
       ? acceptedQuoteEnvelope.certificateCode
       : null;
+  const togglePanel = (panel: Exclude<OrderActivePanel, null>) => {
+    setActivePanel((current) => (current === panel ? null : panel));
+  };
+  const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
+  const showDeliveryPanel = activePanel === 'delivery' && confirmed;
+  const showShippingPanel = activePanel === 'shipping' && confirmed;
+  const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
+  const showCancelPanel = activePanel === 'cancel' && confirmed && canEdit && !cancelBlocked;
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="order-row">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <p className="font-medium text-foreground">
-            {order.number} <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+    <li className="space-y-3 rounded-xl border border-border bg-card p-3.5 text-sm" data-testid="order-row">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-foreground">{order.number}</span>
+            <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+            {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t('dateAndLines', { date: formatDate(order.orderDate, locale), count: String(order.lineCount) })}
           </p>
-          {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
+          {order.quoteNumber && <p className="text-xs text-muted-foreground">{t('fromQuote', { quote: order.quoteNumber })}</p>}
+          {acceptedViaEsign && (
+            <p className="text-xs text-muted-foreground" data-testid="order-accepted-esign">
+              {signEnabled && order.acceptedEnvelopeId ? (
+                <>
+                  {t('acceptedViaEsign')}{' '}
+                  <Link
+                    to="/$slug/sign/envelopes/$id"
+                    params={{ slug, id: order.acceptedEnvelopeId }}
+                    className="inline-flex min-h-11 md:min-h-0 items-center text-link underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                    data-testid="order-accepted-esign-link"
+                  >
+                    {matchingQuoteCert ? t('acceptedViaEsignCert', { code: matchingQuoteCert }) : t('acceptedViaEsignEnvelope')}
+                  </Link>
+                </>
+              ) : (
+                t('acceptedViaEsign')
+              )}
+            </p>
+          )}
         </div>
-        <p className="text-xs text-muted-foreground">{t('meta', { date: formatDate(order.orderDate, locale), count: String(order.lineCount), total: formatMoney(order.total, locale, 'VND') })}</p>
-        {order.quoteNumber && <p className="text-xs text-muted-foreground">{t('fromQuote', { quote: order.quoteNumber })}</p>}
-        {acceptedViaEsign && (
-          <p className="text-xs text-muted-foreground" data-testid="order-accepted-esign">
-            {signEnabled && order.acceptedEnvelopeId ? (
-              <>
-                {t('acceptedViaEsign')}{' '}
-                <Link
-                  to="/$slug/sign/envelopes/$id"
-                  params={{ slug, id: order.acceptedEnvelopeId }}
-                  className="inline-flex min-h-11 md:min-h-0 items-center text-link underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                  data-testid="order-accepted-esign-link"
-                >
-                  {matchingQuoteCert ? t('acceptedViaEsignCert', { code: matchingQuoteCert }) : t('acceptedViaEsignEnvelope')}
-                </Link>
-              </>
-            ) : (
-              t('acceptedViaEsign')
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <MoneyText className="text-sm font-semibold text-foreground" data-testid="order-row-total">
+            {formatMoney(order.total, locale, 'VND')}
+          </MoneyText>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {confirmed && canEdit && reviewAsk && reviewLinks.length > 0 && (
+              <ReviewAskButton
+                slug={slug}
+                conversationId={reviewAsk.conversationId}
+                reviewLinks={reviewLinks}
+                draftForUrl={(url) => t('reviewAskDraft', { url })}
+                label={t('reviewAsk')}
+                ariaLabel={t('reviewAskOf', { number: order.number })}
+                locationLabel={t('reviewAskLocation')}
+                handoffError={t('reviewAskHandoffError')}
+                testId="order-review-ask"
+              />
             )}
-          </p>
-        )}
+            {confirmed && (
+              <OrderSignHandoff
+                order={order}
+                canEdit={canEdit}
+                signEnabled={canHandOffOrderSign}
+                envelope={signEnvelope}
+                envelopeLoading={signEnvelopeLoading}
+              />
+            )}
+            {confirmed && canEdit && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={cancelBlocked}
+                aria-describedby={cancelBlocked ? `order-cancel-blocked-${order.id}` : undefined}
+                onClick={() => togglePanel('cancel')}
+                aria-expanded={showCancelPanel}
+                data-testid="order-cancel-open"
+              >
+                {t('cancelOrder')}
+              </Button>
+            )}
+          </div>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-1">
-        {confirmed && withFinance && canEdit && !draft.hidden && (
-          <Button size="sm" variant="outline" loading={draft.invoice.isPending} disabled={draft.allSkipped} aria-describedby={`order-invoice-note-${order.id}`} onClick={() => draft.invoice.mutate()} data-testid="order-invoice">
-            {t('invoice')}
-          </Button>
-        )}
-        {confirmed && (
-          <Button size="sm" variant="outline" onClick={() => setDelivering((v) => !v)} aria-expanded={delivering} data-testid="order-delivery-open">
+
+      {confirmed && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
+          role="group"
+          aria-label={t('tabsLabel', { number: order.number })}
+          data-testid="order-panel-tabs"
+        >
+          {hasInvoiceTab && (
+            <Button
+              type="button"
+              size="sm"
+              variant={showInvoicePanel ? 'secondary' : 'outline'}
+              className={PHONE_TARGET}
+              onClick={() => togglePanel('invoice')}
+              aria-expanded={showInvoicePanel}
+              data-testid="order-invoice-tab"
+            >
+              {t('invoiceTab')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant={showDeliveryPanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('delivery')}
+            aria-expanded={showDeliveryPanel}
+            data-testid="order-delivery-open"
+          >
             {t('delivery.open')}
           </Button>
-        )}
-        {confirmed && (
-          <Button size="sm" variant="outline" onClick={() => setShippingOpen((v) => !v)} aria-expanded={shippingOpen} data-testid="order-shipping-open">
+          <Button
+            type="button"
+            size="sm"
+            variant={showShippingPanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('shipping')}
+            aria-expanded={showShippingPanel}
+            data-testid="order-shipping-open"
+          >
             {t('shipping.open')}
           </Button>
-        )}
-        {confirmed && canEdit && reviewAsk && reviewLinks.length > 0 && (
-          <ReviewAskButton
-            slug={slug}
-            conversationId={reviewAsk.conversationId}
-            reviewLinks={reviewLinks}
-            draftForUrl={(url) => t('reviewAskDraft', { url })}
-            label={t('reviewAsk')}
-            ariaLabel={t('reviewAskOf', { number: order.number })}
-            locationLabel={t('reviewAskLocation')}
-            handoffError={t('reviewAskHandoffError')}
-            testId="order-review-ask"
-          />
-        )}
-        {confirmed && (
-          <Button size="sm" variant="outline" className="min-h-11" onClick={() => setZnsOpen((v) => !v)} aria-expanded={znsOpen} data-testid="order-zns-open">
-            {t('zns.open')}
-          </Button>
-        )}
-        {confirmed && (
-          <OrderSignHandoff
-            order={order}
-            canEdit={canEdit}
-            signEnabled={canHandOffOrderSign}
-            envelope={signEnvelope}
-            envelopeLoading={signEnvelopeLoading}
-          />
-        )}
-        {confirmed && canEdit && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={cancelBlocked}
-            aria-describedby={cancelBlocked ? `order-cancel-blocked-${order.id}` : undefined}
-            onClick={() => setCancelling((v) => !v)}
-            aria-expanded={cancelling && !cancelBlocked}
-            data-testid="order-cancel-open"
-          >
-            {t('cancelOrder')}
-          </Button>
-        )}
-      </div>
-      {/* Not shown while Kế toán's answer is not known (or failed): "Chưa lập hóa đơn" must not be said on a guess. */}
-      {confirmed && withFinance && held !== undefined && <InvoiceLines orderId={order.id} held={held} />}
-      {confirmed && withFinance && canEdit && <InvoiceNote orderId={order.id} draft={draft} />}
+          {znsVisible && (
+            <Button
+              type="button"
+              size="sm"
+              variant={showZnsPanel ? 'secondary' : 'outline'}
+              className={PHONE_TARGET}
+              onClick={() => togglePanel('zns')}
+              aria-expanded={showZnsPanel}
+              data-testid="order-zns-open"
+            >
+              {t('zns.open')}
+            </Button>
+          )}
+        </div>
+      )}
+
       {confirmed && canEdit && cancelBlocked && (
         <p id={`order-cancel-blocked-${order.id}`} className="w-full text-xs text-muted-foreground" data-testid="order-cancel-blocked">
           {t('cancelBlocked')}
         </p>
       )}
-      {delivering && confirmed && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
-      {shippingOpen && confirmed && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
-      {znsOpen && confirmed && <OrderZnsPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
-      {cancelling && confirmed && canEdit && !cancelBlocked && <CancelPanel order={order} onDone={() => setCancelling(false)} />}
+
+      {showInvoicePanel && (
+        <section
+          className="w-full space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5"
+          aria-label={t('invoicePanelTitle')}
+          data-testid="order-invoice-panel"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-medium text-foreground">{t('invoicePanelTitle')}</h4>
+            {canEdit && !draft.hidden && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={draft.invoice.isPending}
+                disabled={draft.allSkipped}
+                aria-describedby={`order-invoice-note-${order.id}`}
+                onClick={() => draft.invoice.mutate()}
+                data-testid="order-invoice"
+              >
+                {t('invoice')}
+              </Button>
+            )}
+          </div>
+          {/* Not shown while Kế toán's answer is not known (or failed): "Chưa lập hóa đơn" must not be said on a guess. */}
+          {held !== undefined && <InvoiceLines orderId={order.id} held={held} />}
+          {canEdit && <InvoiceNote orderId={order.id} draft={draft} />}
+        </section>
+      )}
+      {showDeliveryPanel && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
+      {showShippingPanel && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
+      {showZnsPanel && <OrderZnsPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
+      {showCancelPanel && <CancelPanel order={order} onDone={() => setActivePanel(null)} />}
     </li>
   );
 }
@@ -651,6 +743,7 @@ export function DealOrders({
 }) {
   const t = useTranslations('quotes.orders');
   const signEnabled = useSignAppEnabled(true);
+  const znsVisible = useZaloZnsVisible();
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
@@ -712,14 +805,21 @@ export function DealOrders({
   const reviewAskByOrderId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'order').map((r) => [r.sourceId, r] as const));
   const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
   return (
-    <section className="space-y-2" aria-label={t('title')} data-testid="deal-orders">
-      <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>
+    <section className="space-y-3" aria-label={t('title')} data-testid="deal-orders">
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="text-sm font-semibold text-foreground">{t('title')}</h4>
+        {orders.data && orders.data.length > 0 && (
+          <Badge variant="outline" className="tabular-nums">
+            {orders.data.length}
+          </Badge>
+        )}
+      </div>
       {orders.error ? (
         <ErrorText>{errorMessage(orders.error)}</ErrorText>
       ) : orders.data?.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('empty')}</p>
+        <Empty compact title={t('empty')} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-2.5">
           {orders.data?.map((o) => (
             <OrderRow
               key={o.id}
@@ -734,6 +834,7 @@ export function DealOrders({
               acceptedQuoteEnvelope={o.quoteId ? (resolvedQuoteEnvelopeMap.get(o.quoteId) ?? null) : null}
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
+              znsVisible={znsVisible}
             />
           ))}
         </ul>

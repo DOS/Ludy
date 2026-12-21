@@ -60,6 +60,7 @@ vi.mock('../src/lib/api.ts', async () => {
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
     fetchFile: () => Promise.reject(new Error('not fetched')),
+    uploadFiles: () => Promise.resolve({ files: [] }),
   };
 });
 

@@ -70,7 +70,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
   const slug = await createOrg(page, 'Cong ty Ky Ket E2E');
 
   const envelopeDetailUrl = await test.step('open eSign app and upload PDF draft', async () => {
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
