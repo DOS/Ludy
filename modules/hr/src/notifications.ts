@@ -203,10 +203,15 @@ export const hrNotificationDispatch = defineCommand({
                 ? 'hr.payroll_budget_plan'
                 : 'hr.headcount_budget_line';
 
+        const dedupeKey =
+          requestKind === 'payroll_budget_overrun' || requestKind === 'hiring_budget_alert'
+            ? `hr_approval_waiting:${requestKind}:${requestId}:${event.id}`
+            : `hr_approval_waiting:${requestKind}:${requestId}`;
+
         const sent = await notifyMembers(ctx, {
           kind: HR_APPROVAL_WAITING_KIND,
           users,
-          key: `hr_approval_waiting:${requestKind}:${requestId}`,
+          key: dedupeKey,
           subject: {
             type: subjectType,
             id: requestId,

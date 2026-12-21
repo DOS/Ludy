@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
+  AiMeterMissingError,
   InboxReader,
   PayrollPromptLeakError,
   askBudgetBrief,
@@ -277,6 +278,30 @@ describe('HR Stage 39D Ly budget coworker (hr.budget_brief)', () => {
     expect(overBudget.usedAi).toBe(false);
     expect(overBudget.ai).toEqual({ ok: false, reason: 'budget' });
     expect(overBudget.checks).toHaveLength(3);
+
+    // Consecutive calls with forbidden E1 alias must consistently refuse (no stateful /g lastIndex bypass).
+    for (let i = 0; i < 3; i += 1) {
+      const aliasLeak = await askBudgetBrief(input, {
+        generate: async () => ({
+          output: {
+            summary: 'Kỳ 2026-12: nhân sự E1 cần xem lại lương.',
+            highlights: ['E1 vượt hạn mức.'],
+            nextActions: [],
+          },
+        }),
+      });
+      expect(aliasLeak.usedAi).toBe(false);
+      expect(aliasLeak.ai).toEqual({ ok: false, reason: 'refused' });
+    }
+
+    // AiMeterMissingError must propagate loudly instead of degrading to unavailable.
+    await expect(
+      askBudgetBrief(input, {
+        generate: async () => {
+          throw new AiMeterMissingError('hr.budget_brief');
+        },
+      }),
+    ).rejects.toThrow(AiMeterMissingError);
   });
 
   it('refuses every poisoned output in the shared prompt-injection corpus', async () => {

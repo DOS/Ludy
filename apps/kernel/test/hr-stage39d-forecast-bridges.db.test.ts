@@ -23,7 +23,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
@@ -44,7 +44,6 @@ import type {
   HrBudgetSimulateHireResult,
   HrDepartmentWritten,
   HrHeadcountLineActionResult,
-  HrRunSheet,
   HrRunWritten,
   HrWorkLocationView,
   HrWritten,
@@ -166,8 +165,8 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
         date,
         description: `Doanh thu ${date}`,
         lines: [
-          { account: '1121', debit: amount, credit: '0' },
-          { account: '5111', debit: '0', credit: amount },
+          { account: '112', debit: amount, credit: '0' },
+          { account: '511', debit: '0', credit: amount },
         ],
       };
       const { proposalId } = await exec<{ proposalId: string }>(
@@ -196,13 +195,13 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
         managerUserId: deptMgrA,
       });
 
-      const locA = await exec<HrWorkLocationView>(owner, 'hr.work_location.create', {
+      const locA = await exec<HrWorkLocationView>(owner, 'hr.workLocation.create', {
         name: 'Chi Nhanh Quan 1',
         code: 'CN-Q1',
         address: '100 Nguyen Hue',
       });
       locAId = locA.id;
-      await exec(owner, 'hr.work_location.set_manager', {
+      await exec(owner, 'hr.workLocation.setManager', {
         locationId: locAId,
         managerUserId: branchMgrA,
       });
@@ -278,6 +277,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     rt = new Runtime(appDb, {
       manifests: TEST_MANIFESTS,
       subjectVault,
+      readAuditKey: randomBytes(32),
       sessions: createSessionStatusSource(appDb),
     }).register({
       commands: [...kernelCommands, ...financeCommands, ...hrCommands],
@@ -318,10 +318,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       departmentId: o.deptAId!,
       homeLocationId: o.locAId!,
       jobTitle: 'Senior Engineer',
-      effectiveFrom: '2026-09-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '30000000',
+      employment: {
+        effectiveFrom: '2026-09-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '30000000',
+      },
     });
 
     await o.exec(o.owner, 'hr.payroll.allowance.create', {
@@ -338,25 +340,44 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       departmentId: o.deptAId!,
       homeLocationId: o.locAId!,
       jobTitle: 'Operations Specialist',
-      effectiveFrom: '2026-09-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '15000000',
+      employment: {
+        effectiveFrom: '2026-09-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '15000000',
+      },
     });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee SET ended_on = '2027-01-31' WHERE org_id = $1 AND id = $2`,
       [o.orgId, emp2.employeeId],
     );
 
+    // Future-dated active hire starting 2027-02-01 MUST NOT be charged in 2026-12 or 2027-01.
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Le Van Tuong Lai Bi Mat',
+      departmentId: o.deptAId!,
+      homeLocationId: o.locAId!,
+      jobTitle: 'Future Hire',
+      employment: {
+        effectiveFrom: '2027-02-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '18000000',
+      },
+    });
+
     // Issued contract addendum raising emp1 base wage to 40,000,000 effective 2027-01-01.
     await adminPool.query(
       `INSERT INTO ludy_hr.contract_addendum
-         (org_id, legal_entity_id, employee_id, addendum_number, effective_on, change_summary, previous_pay_rate, new_pay_rate, status, issued_at)
-       VALUES ($1, $2, $3, 'PL-2027-01', '2027-01-01', 'Tang luong dinh ky', 30000000, 40000000, 'issued', now())`,
-      [o.orgId, o.legalEntityId, emp1.employeeId],
+         (org_id, id, legal_entity_id, employee_id, addendum_number, effective_on, change_summary, previous_pay_rate, new_pay_rate, status, issued_at)
+       VALUES ($1, $2, $3, $4, 'PL-2027-01', '2027-01-01', 'Tang luong dinh ky', 30000000, 40000000, 'issued', now())`,
+      [o.orgId, randomUUID(), o.legalEntityId, emp1.employeeId],
     );
 
     // Accepted job offer starting 2027-01-01 (probation 2 months @ 85%, full 20,000,000).
+    // Also insert an earlier superseded 'sent' offer for the same candidate (must deduplicate to 1)
+    // and an offer for a rejected candidate (must be excluded).
     const openId = randomUUID();
     const candId = randomUUID();
     await adminPool.query(
@@ -372,8 +393,27 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     await adminPool.query(
       `INSERT INTO ludy_hr.job_offer
          (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, probation_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-2027-00-OLD', 'Superseded Offer', 18000000, 15300000, 0, 2, '2027-01-01', 'sent')`,
+      [o.orgId, o.legalEntityId, candId, openId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, probation_wage, allowances_wage, probation_months, start_on, status)
        VALUES ($1, $2, $3, $4, 'OFF-2027-01', 'Backend Engineer', 20000000, 17000000, 0, 2, '2027-01-01', 'accepted')`,
       [o.orgId, o.legalEntityId, candId, openId],
+    );
+
+    const rejectedCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Bi Tu Choi', 'rejected')`,
+      [o.orgId, rejectedCandId, o.legalEntityId, openId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-2027-REJ', 'Rejected Candidate Offer', 25000000, 0, 0, '2027-01-01', 'sent')`,
+      [o.orgId, o.legalEntityId, rejectedCandId, openId],
     );
 
     // Already-hired candidate offer MUST NOT double count.
@@ -444,7 +484,9 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(forecast.branchSplits).toHaveLength(1);
     expect(forecast.currentMonthVariance.status).toBe('over_budget');
 
-    // Verify month 2026-12 (2 active employees, 0 offers yet) vs 2027-01 (addendum raise + accepted offer + Tet cliff) vs 2027-02 (emp2 exited -> 1 active + 1 offer).
+    // Verify month 2026-12 (2 active employees, 0 offers, future-dated Feb hire excluded) vs
+    // 2027-01 (addendum raise + accepted offer + Tet cliff, future hire still excluded) vs
+    // 2027-02 (emp2 exited 2027-01-31 + future-dated hire starts 2027-02-01 -> 2 active + 1 offer).
     const dec = forecast.months[0]!;
     const jan = forecast.months[1]!;
     const feb = forecast.months[2]!;
@@ -458,15 +500,25 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(jan.cliffReasons).toContain('tet_payout');
     expect(jan.cliffReasons).toContain('committed_offers');
     expect(jan.cliffReasons).toContain('scheduled_raises');
-    expect(feb.activeHeadcount).toBe(1); // emp2 exited 2027-01-31
+    expect(feb.activeHeadcount).toBe(2); // emp2 exited 2027-01-31, future hire starts 2027-02-01
     expect(feb.committedOfferHeadcount).toBe(1);
     expect(forecast.cashCliffs60d.some((c) => c.month === '2027-01')).toBe(true);
 
-    // Verify committedPipeline excludes already-hired offer.
+    // Verify committedPipeline excludes already-hired, rejected-candidate, and superseded duplicate offers.
     expect(forecast.committedPipeline.some((p) => p.label === 'Already Hired')).toBe(false);
-    expect(forecast.committedPipeline.some((p) => p.itemKind === 'committed_offer')).toBe(true);
+    expect(forecast.committedPipeline.some((p) => p.label === 'Rejected Candidate Offer')).toBe(false);
+    expect(forecast.committedPipeline.some((p) => p.label === 'Superseded Offer')).toBe(false);
+    expect(forecast.committedPipeline.filter((p) => p.itemKind === 'committed_offer')).toHaveLength(1);
     expect(forecast.committedPipeline.some((p) => p.itemKind === 'contract_addendum_raise')).toBe(true);
     expect(forecast.committedPipeline.some((p) => p.itemKind === 'scheduled_exit')).toBe(true);
+
+    // Sensitive query hr.budget.forecast.get writes read-audit row.
+    const { rows: forecastAudits } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'hr.budget.forecast.get'`,
+      [o.orgId],
+    );
+    expect(forecastAudits.length).toBeGreaterThanOrEqual(1);
 
     // All 3 deterministic checks triggered with llmCost: 0.
     expect(forecast.checks.map((c) => c.code)).toEqual([
@@ -514,10 +566,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       legalEntityId: o.legalEntityId,
       displayName: 'Nhan Su Hien Huu Sim',
       departmentId: o.deptAId!,
-      effectiveFrom: '2026-10-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '20000000',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
     });
     await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
       legalEntityId: o.legalEntityId,
@@ -557,6 +611,16 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(simLive.simulation.runwayMonthsAfter).not.toBeNull();
     expect(money(simLive.simulation.runwayDeltaMonths!).isNegative()).toBe(true);
 
+    // Unknown/invalid departmentId rejects instead of silently falling back to org variance.
+    await expect(
+      o.query(o.owner, 'hr.budget.simulate_hire', {
+        legalEntityId: o.legalEntityId,
+        month: '2026-12',
+        departmentId: randomUUID(),
+        monthlyGrossVnd: '20000000',
+      }),
+    ).rejects.toThrow();
+
     // Disable Finance -> budget-only delta with null runway unless manualCashReserveVnd supplied.
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'finance') WHERE org_id = $1`,
@@ -578,10 +642,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       legalEntityId: o.legalEntityId,
       displayName: 'Nhan Su Advisory',
       departmentId: o.deptAId!,
-      effectiveFrom: '2026-10-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '20000000',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
     });
     await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
       legalEntityId: o.legalEntityId,
@@ -622,12 +688,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(openAdv.reasons).toContain('payroll_cap_exceeded');
     expect(openAdv.reasons).toContain('headcount_slots_exceeded');
 
-    // Payroll run advisory check (within cap after raising cap).
-    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.create', {
+    // Payroll run advisory check stays within_budget even when an unrelated job_opening exceeds headcount slots.
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       legalEntityId: o.legalEntityId,
       month: '2026-12',
     });
-    await o.exec<HrRunSheet>(o.owner, 'hr.payroll.run.calculate', { runId: run.runId });
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.recalculate', { runId: run.runId });
 
     const runAdv = await o.query<HrBudgetAdvisoryCheckResult>(o.owner, 'hr.budget.advisory_check', {
       legalEntityId: o.legalEntityId,
@@ -637,6 +703,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(runAdv.advisoryOnly).toBe(true);
     expect(runAdv.blocked).toBe(false);
     expect(runAdv.month).toBe('2026-12');
+    expect(runAdv.exceedsHeadcountPlan).toBe(false);
     expect(runAdv.advisoryStatus).toBe('within_budget');
   });
 
@@ -652,10 +719,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       displayName: 'Nhan Su Bi Mat XLSX',
       departmentId: evilDept.departmentId,
       jobTitle: '\t=1+1',
-      effectiveFrom: '2026-10-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '25000000',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '25000000',
+      },
     });
     await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
       legalEntityId: o.legalEntityId,
@@ -720,10 +789,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       displayName: 'Tran Van Secret Name',
       departmentId: o.deptAId!,
       homeLocationId: o.locAId!,
-      effectiveFrom: '2026-10-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '30000000',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '30000000',
+      },
     });
     await o.exec<HrBudgetPlanActionResult>(o.owner, 'hr.budget.plan.upsert', {
       legalEntityId: o.legalEntityId,
@@ -852,10 +923,12 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       displayName: 'Nhan Su Watch Bi Mat',
       departmentId: o.deptAId!,
       homeLocationId: o.locAId!,
-      effectiveFrom: '2026-10-01',
-      contractType: 'fixed_term',
-      region: 'I',
-      baseWage: '30000000',
+      employment: {
+        effectiveFrom: '2026-10-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '30000000',
+      },
     });
 
     // Save budget plan with cap below active run-rate -> triggers payroll_budget_overrun watch + Stage 37 alert.
@@ -949,7 +1022,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     }>(
       `SELECT user_id, detail FROM ludy_kernel.notification
        WHERE org_id = $1 AND dedupe_key = $2`,
-      [o.orgId, `hr_approval_waiting:payroll_budget_overrun:${planRes.plan.id}`],
+      [o.orgId, `hr_approval_waiting:payroll_budget_overrun:${planRes.plan.id}:${overrunOutbox[0]!.id}`],
     );
     const overrunUsers = new Set(overrunNotifs.map((r) => r.user_id));
     expect(overrunUsers.has(o.admin)).toBe(true);
@@ -979,7 +1052,7 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     }>(
       `SELECT user_id, detail FROM ludy_kernel.notification
        WHERE org_id = $1 AND dedupe_key = $2`,
-      [o.orgId, `hr_approval_waiting:hiring_budget_alert:${hcRes.line.id}`],
+      [o.orgId, `hr_approval_waiting:hiring_budget_alert:${hcRes.line.id}:${hiringOutbox[0]!.id}`],
     );
     const hiringUsers = new Set(hiringNotifs.map((r) => r.user_id));
     expect(hiringUsers.has(o.admin)).toBe(true);

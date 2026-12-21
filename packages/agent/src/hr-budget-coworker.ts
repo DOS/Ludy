@@ -33,7 +33,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
-import { AiBudgetExhaustedError, metered } from './meter.ts';
+import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
 import { amountText, statedFiguresProblem } from './overview.ts';
 import { PayrollPromptLeakError, promptLeaks } from './payroll-coworker.ts';
 import { hasMarkdownNoise } from './project-weekly-status.ts';
@@ -339,7 +339,7 @@ const VALID_D_ALIAS_RE = /(?<![\p{L}\p{N}])D\d{1,4}(?![\p{L}\p{N}])/giu;
 const VALID_B_ALIAS_RE = /(?<![\p{L}\p{N}])B\d{1,4}(?![\p{L}\p{N}])/giu;
 const VALID_DB_ALIAS_RE = /(?<![\p{L}\p{N}])[DB]\d{1,4}(?![\p{L}\p{N}])/giu;
 const OTHER_ALIAS_RE =
-  /(?<![\p{L}\p{N}])(?:E\d{1,6}|C\d{1,6}|M\d{1,6}|O\d{1,6}|P\d{1,6})(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}])(?:E\d{1,6}|C\d{1,6}|M\d{1,6}|O\d{1,6}|P\d{1,6})(?![\p{L}\p{N}])/iu;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/u;
 const DECIMAL_RE = /^-?\d{1,16}(?:\.\d{1,4})?$/u;
 
@@ -916,7 +916,9 @@ export async function askBudgetBrief(
       prompt,
     });
   } catch (error: unknown) {
-    if (error instanceof PayrollPromptLeakError) throw error;
+    if (error instanceof PayrollPromptLeakError || error instanceof AiMeterMissingError) {
+      throw error;
+    }
     const status = classifyProviderCatch(error);
     if (status) {
       const aiReason: HrBudgetBriefAiReason = status === 'error' ? 'unavailable' : status;

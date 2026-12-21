@@ -92,6 +92,8 @@ export interface BudgetForecastActiveEmployee {
   region?: Region;
   insured?: boolean;
   isForeign?: boolean;
+  /** Optional first working day YYYY-MM-DD (e.g. future-dated or mid-month hire); skips prior months and prorates the joining month. */
+  startOn?: string | null;
   /** Optional probation end date YYYY-MM-DD while still on probation wage. */
   probationEndOn?: string | null;
   /** Optional probation monthly gross in VND prior to probationEndOn. */
@@ -535,6 +537,7 @@ export function projectPayrollCashOutflow(
       emp.probationMonthlyGrossVnd !== undefined && emp.probationMonthlyGrossVnd !== null
         ? parseNonNegative(`activeEmployees[${emp.id}].probationMonthlyGrossVnd`, emp.probationMonthlyGrossVnd).toDecimalPlaces(0)
         : null;
+    const start = emp.startOn ? validateIsoDate(`activeEmployees[${emp.id}].startOn`, emp.startOn) : null;
     const probationEnd = emp.probationEndOn ? validateIsoDate(`activeEmployees[${emp.id}].probationEndOn`, emp.probationEndOn) : null;
     const ended = emp.endedOn ? validateIsoDate(`activeEmployees[${emp.id}].endedOn`, emp.endedOn) : null;
     const raises = (emp.scheduledRaises ?? [])
@@ -549,6 +552,7 @@ export function projectPayrollCashOutflow(
       region: emp.region ?? ('I' as Region),
       insured: emp.insured ?? true,
       isForeign: emp.isForeign ?? false,
+      start,
       probationGross,
       probationEnd,
       probationInsured: emp.probationInsured ?? false,
@@ -622,10 +626,15 @@ export function projectPayrollCashOutflow(
     let tetEligibleGross = ZERO;
 
     for (const emp of employees) {
+      if (emp.start && ym < emp.start.monthKey) continue;
       if (emp.ended && ym > emp.ended.monthKey) continue;
+
+      const activeStartDay = emp.start && ym === emp.start.monthKey ? emp.start.day : 1;
+      const activeEndDay = emp.ended && ym === emp.ended.monthKey ? emp.ended.day : ymDays;
+      if (activeStartDay > activeEndDay) continue;
       activeHeadcount += 1;
 
-      const activeEndDay = emp.ended && ym === emp.ended.monthKey ? emp.ended.day : ymDays;
+      const activeDays = activeEndDay - activeStartDay + 1;
       const hasProbationSpec = emp.probationEnd !== null && emp.probationGross !== null;
       const probationLastDayInMonth =
         hasProbationSpec && ym < emp.probationEnd!.monthKey
@@ -635,7 +644,13 @@ export function projectPayrollCashOutflow(
               ? emp.probationEnd!.day
               : activeEndDay
             : 0;
-      const fullyInProbation = hasProbationSpec && probationLastDayInMonth >= activeEndDay;
+      const probationDays =
+        hasProbationSpec && probationLastDayInMonth >= activeStartDay
+          ? probationLastDayInMonth - activeStartDay + 1
+          : 0;
+      const formalStartDay =
+        probationDays > 0 ? probationLastDayInMonth + 1 : activeStartDay;
+      const fullyInProbation = hasProbationSpec && formalStartDay > activeEndDay;
       const empInsured = fullyInProbation ? emp.probationInsured : emp.insured;
 
       let actualMonthlyGross: Decimal;
@@ -645,12 +660,11 @@ export function projectPayrollCashOutflow(
         const probWage = emp.probationGross!;
         insurableMonthlyGross = probWage;
         actualMonthlyGross =
-          activeEndDay < ymDays ? probWage.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : probWage;
+          activeDays < ymDays ? probWage.times(activeDays).div(ymDays).toDecimalPlaces(0) : probWage;
       } else {
-        // Determine formal wage effective at formalStartDay (either day 1, or probationEnd.day + 1
+        // Determine formal wage effective at formalStartDay (either activeStartDay, or probationEnd.day + 1
         // when probation ends mid-month before activeEndDay), then split any later mid-month raises
         // inside (formalStartDay + 1)..activeEndDay (raises after endedOn are excluded).
-        const formalStartDay = probationLastDayInMonth + 1;
         let formalStartGross = emp.baseGross;
         const midMonthRaiseByDay = new Map<number, Decimal>();
         for (const r of emp.raises) {
@@ -661,12 +675,12 @@ export function projectPayrollCashOutflow(
           }
         }
 
-        if (probationLastDayInMonth === 0 && midMonthRaiseByDay.size === 0) {
+        if (probationDays === 0 && midMonthRaiseByDay.size === 0) {
           insurableMonthlyGross = formalStartGross;
           actualMonthlyGross =
-            activeEndDay < ymDays ? formalStartGross.times(activeEndDay).div(ymDays).toDecimalPlaces(0) : formalStartGross;
+            activeDays < ymDays ? formalStartGross.times(activeDays).div(ymDays).toDecimalPlaces(0) : formalStartGross;
         } else {
-          let weightedSum = probationLastDayInMonth > 0 ? emp.probationGross!.times(probationLastDayInMonth) : ZERO;
+          let weightedSum = probationDays > 0 ? emp.probationGross!.times(probationDays) : ZERO;
           const sortedDays = [...midMonthRaiseByDay.keys()].sort((a, b) => a - b);
           let segStart = formalStartDay;
           let segGross = formalStartGross;

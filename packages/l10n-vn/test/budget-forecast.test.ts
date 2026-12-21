@@ -204,6 +204,38 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(res.totals.totalCashOutflowVnd).toBe('232905000');
     });
 
+    it('skips months before active employee startOn and prorates the joining month while keeping full insurable basis', () => {
+      const res = projectPayrollCashOutflow({
+        startMonth: '2026-11',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [
+          {
+            id: 'emp-future-hire',
+            startOn: '2026-12-16',
+            monthlyGrossVnd: '31000000',
+            region: 'I',
+          },
+        ],
+      });
+
+      // Nov 2026: before startOn -> 0 headcount, 0 cost.
+      expect(res.months[0]!.activeHeadcount).toBe(0);
+      expect(res.months[0]!.activeGrossVnd).toBe('0');
+      expect(res.months[0]!.activeEmployerBurdenVnd).toBe('0');
+
+      // Dec 2026 (31 days): days 16..31 = 16/31 of 31,000,000 = 16,000,000 gross;
+      // statutory burden stays on full monthly 31,000,000 (23.5% = 7,285,000).
+      expect(res.months[1]!.activeHeadcount).toBe(1);
+      expect(res.months[1]!.activeGrossVnd).toBe('16000000');
+      expect(res.months[1]!.activeEmployerBurdenVnd).toBe('7285000');
+
+      // Jan 2027: full month active.
+      expect(res.months[2]!.activeHeadcount).toBe(1);
+      expect(res.months[2]!.activeGrossVnd).toBe('31000000');
+      expect(res.months[2]!.activeEmployerBurdenVnd).toBe('7285000');
+    });
+
     it('prorates mid-month scheduled raises by exact day, excludes raises after endedOn, and preserves full monthly insurable gross', () => {
       const res = projectPayrollCashOutflow({
         startMonth: '2026-11',
