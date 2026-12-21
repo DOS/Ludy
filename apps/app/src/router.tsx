@@ -981,7 +981,11 @@ const accountingOverviewRoute = createRoute({
 const monthEndHubRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/month-end',
-  component: MonthEndHubPage,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <MonthEndHubPage />
+    </VnOnlyRouteGuard>
+  ),
 });
 // Unified SME Accounting Reports Hub (Wave 69c, Refs #8104).
 const financeReportsRoute = createRoute({

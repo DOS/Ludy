@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
   TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
+  isGlobalPack,
   vietnamToday,
   type FinanceMonthEndSummaryOut,
   type ManagerialPnlChannelRow,
@@ -66,6 +67,7 @@ import {
   isValidTaxFilingPeriodClient,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
+import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -1898,22 +1900,25 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
+  const isGlobalOrg = isGlobalPack(orgQuery.data);
+  const queriesEnabled = entity.ready && !isGlobalOrg;
+
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'checklist',
-    refetchInterval: activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'checklist',
+    refetchInterval: !isGlobalOrg && activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const crossAuditQuery = useQuery({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input }),
-    enabled: entity.ready,
-    refetchInterval: activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled,
+    refetchInterval: !isGlobalOrg && activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const managerialPnlQuery = useQuery({
     ...orpc.financeMonthEnd.managerialPnl.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'managerial_pnl',
-    refetchInterval: activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'managerial_pnl',
+    refetchInterval: !isGlobalOrg && activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const receiptsQuery = useQuery({
@@ -1923,11 +1928,11 @@ export function MonthEndHubView({
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && activeTab === 'receipts',
-    refetchInterval: activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'receipts',
+    refetchInterval: !isGlobalOrg && activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
-  const shouldQuerySummary = entity.ready && (ai.status === 'ready' || ai.status === 'unknown');
+  const shouldQuerySummary = queriesEnabled && (ai.status === 'ready' || ai.status === 'unknown');
   const summaryQuery = useQuery({
     ...orpc.financeMonthEnd.summary.queryOptions({
       input: {
@@ -1942,7 +1947,7 @@ export function MonthEndHubView({
 
   const booksHealthQuery = useQuery({
     ...orpc.financeBooksHealth.summary.queryOptions({ input }),
-    enabled: entity.ready,
+    enabled: queriesEnabled,
     staleTime: 60_000,
   });
 
@@ -1956,7 +1961,7 @@ export function MonthEndHubView({
         language: locale,
       },
     }),
-    enabled: entity.ready,
+    enabled: queriesEnabled,
     staleTime: 60_000,
   });
 
@@ -1973,8 +1978,9 @@ export function MonthEndHubView({
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
+    if (isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab]);
+  }, [activeTab, isGlobalOrg]);
 
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;
@@ -1994,6 +2000,10 @@ export function MonthEndHubView({
     : undefined;
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
+
+  if (isGlobalOrg) {
+    return <VnOnlyRouteNotice slug={slug} section="finance" />;
+  }
 
   return (
     <PageCanvas>

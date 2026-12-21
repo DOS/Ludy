@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Global English positioning copy for ludy.so (AI-native Business OS for solo founders
-// and small businesses worldwide, featuring Core Multi-Currency Finance without
-// Vietnam-only tax/accounting claims).
+// and small businesses worldwide: operational apps + Vy at signup, with non-VND
+// book-currency Core Multi-Currency Finance rolling out next under #11177).
 import type { Edition } from '../lib/edition';
 import type { Lang } from '../lib/language';
 import { accountingEn } from './accounting-en';
@@ -14,19 +14,19 @@ export const globalEn: Dictionary = {
   ...en,
   meta: {
     title: 'Ludy: the AI-native Business OS for solo founders and small businesses worldwide',
-    description: `${N.gm} coordinates your AI coworkers across Core Multi-Currency Finance, CRM, Marketing, Teamwork, HR and eSign. You approve every commit. Start free on Ludy Cloud or self-host under AGPL-3.0.`,
+    description: `${N.gm} coordinates your AI coworkers across CRM, Marketing, Teamwork, HR and eSign at signup, with multi-currency non-VND book-currency Finance rolling out next. Start free on Ludy Cloud or self-host under AGPL-3.0.`,
   },
   nav: {
     ...en.nav,
     mega: {
       ...en.nav.mega,
-      subtitle: 'Multi-currency finance, teamwork, CRM, marketing, HR and eSign running on one shared ledger.',
+      subtitle: 'Teamwork, CRM, marketing, HR and eSign live at signup; non-VND book-currency Finance is rolling out next.',
     },
   },
   hero: {
     ...en.hero,
     eyebrow: 'Built for solo founders and small businesses worldwide',
-    tagline: 'AI-native Business OS with Core Multi-Currency Finance and an AI team for every department.',
+    tagline: `AI-native Business OS with all operational apps and ${N.gm} ready at signup, plus multi-currency Finance rolling out next.`,
   },
   appCards: {
     ...en.appCards,
@@ -34,9 +34,9 @@ export const globalEn: Dictionary = {
       app.key === 'finance'
         ? {
             ...app,
-            short: 'Core Multi-Currency Finance, invoices, bank sync and double-entry ledgers.',
+            short: 'Core Multi-Currency Finance: double-entry ledgers and bank sync (non-VND book currency rolling out next).',
             bullets: [
-              'Track multi-currency invoices, receipts and expenses with deterministic checks.',
+              'VND-ledger books are live today; multi-currency non-VND book-currency Finance is rolling out next.',
               'Reconcile bank accounts, manage AR/AP and post double-entry ledgers only on approval.',
             ],
           }
@@ -54,14 +54,14 @@ export const globalEn: Dictionary = {
     ...en.modules,
     finance: {
       ...en.modules.finance,
-      body: 'Core Multi-Currency Finance for solo founders and small businesses: purchase and sales invoices, double-entry general journal and ledgers, draft financial statements, bank statements imported from Excel or CSV, fixed assets and monthly period locks.',
+      body: 'Core Multi-Currency Finance for solo founders and small businesses: purchase and sales invoices, double-entry general journal and ledgers, draft financial statements, bank statements imported from Excel or CSV, fixed assets and monthly period locks. Non-VND book-currency Finance is rolling out next.',
       points: [
-        'Multi-currency invoices and expenses verified with deterministic checks before approval',
+        'Operational apps (CRM, Marketing, Teamwork, HR, eSign) and Vy unlock immediately at signup; non-VND book-currency Finance is rolling out next',
         'Double-entry general journal, AR/AP ledgers and draft financial statements from one source',
         'Import bank statements from Excel or CSV, reconcile cash flow and lock closed months',
         'Export clean Excel journals, ledgers and yearly archive packages anytime',
       ],
-      soon: 'Live bank feed connections and direct accounting integrations',
+      soon: 'Non-VND book-currency Finance, live bank feed connections and direct accounting integrations',
     },
     crm: {
       ...en.modules.crm,
@@ -95,7 +95,7 @@ export const globalEn: Dictionary = {
         ? {
             ...card,
             title: 'Built for global small teams',
-            body: 'Core Multi-Currency Finance, double-entry accounting, e-signing and bank reconciliation out of the box.',
+            body: `Global Mode unlocks all operational apps (CRM, Marketing, Teamwork, HR, eSign) and ${N.gm} immediately at signup. Multi-currency non-VND book-currency Finance is rolling out next.`,
           }
         : card,
     ),
@@ -111,12 +111,12 @@ export const accountingGlobalEn: AccountingCopy = {
   meta: {
     title: 'Ludy Finance: Core Multi-Currency Finance drafted by AI, posted only on approval',
     description:
-      'Ludy Finance runs Core Multi-Currency Finance for solo founders and small businesses: parse invoices, verify every number with fixed rules, reconcile bank accounts and lock periods.',
+      'Ludy Finance drafts double-entry books with fixed rules and 2FA approval. Global Mode unlocks all operational apps and Vy at signup; non-VND book-currency Finance is rolling out next.',
   },
   hero: {
     ...accountingEn.hero,
-    title: 'Multi-currency books drafted cleanly. You approve before posting.',
-    lead: 'Core Multi-Currency Finance for solo founders and small teams. Read invoices, verify totals with fixed rules and draft double-entry journals. Nothing posts until you confirm with 2FA.',
+    title: 'Double-entry books drafted cleanly. You approve before posting.',
+    lead: 'Core Multi-Currency Finance for solo founders and small teams. Global Mode unlocks operational apps and Vy at signup; non-VND book-currency Finance is rolling out next.',
   },
   how: {
     ...accountingEn.how,
@@ -134,7 +134,7 @@ export const accountingGlobalEn: AccountingCopy = {
   },
   groups: {
     ...accountingEn.groups,
-    lead: 'Core Multi-Currency Finance: invoices, multi-currency expenses, bank statements, AR/AP, statements and period close.',
+    lead: 'Invoices, expenses, bank statements, AR/AP, statements and period close. Non-VND book-currency Finance is rolling out next.',
     items: [
       accountingEn.groups.items[0]!,
       {
@@ -143,10 +143,10 @@ export const accountingGlobalEn: AccountingCopy = {
       },
       {
         id: 'tax',
-        title: 'Multi-currency, tax tracking and invoice reconciliation',
-        lead: 'Track multi-currency transactions, compute sales and input tax from your ledger and follow filing deadlines.',
+        title: 'Multi-currency roadmap, tax tracking and invoice reconciliation',
+        lead: 'Compute sales and input tax from your ledger and follow deadlines. Non-VND book-currency support is rolling out next.',
         points: [
-          'Record invoices and expenses across currencies with clear exchange rates and tax summaries',
+          'Record invoices and expenses with deterministic tax summaries; non-VND book-currency Finance is rolling out next',
           'Highlight missing numbers in your sales invoice sequence before closing a period',
           'Follow per-company filing deadlines and request missing vendor invoices early',
         ],
@@ -167,8 +167,8 @@ export const accountingGlobalEn: AccountingCopy = {
     ...accountingEn.soon!,
     items: [
       {
-        title: 'Direct accounting export presets',
-        body: 'Today you export clean Excel and CSV journals, ledgers and financial statements anytime.',
+        title: 'Non-VND book-currency Finance and export presets',
+        body: 'Non-VND book-currency ledgers are rolling out next. Today you export clean Excel and CSV journals, ledgers and statements anytime.',
       },
       accountingEn.soon!.items[1]!,
       accountingEn.soon!.items[2]!,
@@ -195,8 +195,8 @@ export const accountingGlobalEn: AccountingCopy = {
       },
       accountingEn.faq.items[2]!,
       {
-        q: 'How does multi-currency bookkeeping work?',
-        a: 'Record invoices, bills and bank movements in multiple currencies with deterministic math checks and export clean Excel ledgers anytime.',
+        q: 'When is non-VND book-currency Finance available?',
+        a: `Global Mode unlocks all operational apps and ${N.gm} immediately at signup. Multi-currency non-VND book-currency Finance is rolling out next, while VND books and Excel/CSV ledger exports work today.`,
       },
       accountingEn.faq.items[4]!,
     ],
