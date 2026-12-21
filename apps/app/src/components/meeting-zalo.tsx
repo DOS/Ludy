@@ -50,8 +50,6 @@ export function normalizeZaloReplyReason(reason: unknown): ZaloReplyBlockedReaso
     : 'not_supported';
 }
 
-export const normalizeZaloReplyBlockedReason = normalizeZaloReplyReason;
-
 // Fail-closed reply-window expiry check: absent deadlines defer to reply.allowed, while any unparseable or elapsed timestamp treats the window as closed.
 export function isZaloWindowExpired(windowEnd: string | null | undefined, nowMs: number = Date.now()): boolean {
   if (windowEnd == null) return false;
@@ -59,8 +57,6 @@ export function isZaloWindowExpired(windowEnd: string | null | undefined, nowMs:
   const ts = typeof windowEnd === 'string' && windowEnd.trim() !== '' ? Date.parse(windowEnd) : Number.NaN;
   return !Number.isFinite(ts) || ts <= nowMs;
 }
-
-export const isZaloReplyWindowExpired = isZaloWindowExpired;
 
 // Strict YYYY-MM-DD -> DD/MM/YYYY formatting matching dayText in @ludy/kernel-contract plus calendar validity.
 export function formatZaloDueDate(whenDate: string | null | undefined): string | null {

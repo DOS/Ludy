@@ -142,9 +142,7 @@ const {
   PARTY_IDS_MAX,
   dedupeZaloPartyIds,
   formatZaloDueDate,
-  isZaloReplyWindowExpired,
   isZaloWindowExpired,
-  normalizeZaloReplyBlockedReason,
   normalizeZaloReplyReason,
   useZaloSectionActive,
   zaloThreadsOf,
@@ -289,13 +287,11 @@ describe('MeetingZalo hardening helpers (#11052)', () => {
     expect(orderB.map((t) => t.id)).toEqual(['thread-b', 'thread-a']);
   });
 
-  it('exports fail-closed window expiry and replyBlocked reason aliases matching existing helpers', () => {
-    expect(isZaloReplyWindowExpired).toBe(isZaloWindowExpired);
-    expect(normalizeZaloReplyBlockedReason).toBe(normalizeZaloReplyReason);
+  it('fails closed on invalid window expiry timestamps and unknown or prototype replyBlocked reasons', () => {
     const now = Date.parse('2026-12-21T00:00:00.000Z');
-    expect(isZaloReplyWindowExpired('not-a-date', now)).toBe(true);
-    expect(normalizeZaloReplyBlockedReason('unknown_code')).toBe('not_supported');
-    expect(normalizeZaloReplyBlockedReason('constructor')).toBe('not_supported');
+    expect(isZaloWindowExpired('not-a-date', now)).toBe(true);
+    expect(normalizeZaloReplyReason('unknown_code')).toBe('not_supported');
+    expect(normalizeZaloReplyReason('constructor')).toBe('not_supported');
   });
 });
 
