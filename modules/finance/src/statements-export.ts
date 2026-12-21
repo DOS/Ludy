@@ -6,14 +6,16 @@
 // rules as the other exports (export.ts): amounts exact through moneyCell, text never read as a formula. Labels stay
 // Vietnamese in every locale.
 import ExcelJS from 'exceljs';
+import type { StatementVarianceMap } from '@ludy/kernel-contract';
 import {
   resolveBookUnit,
   writeBookHeader,
   writeBookSignatureFooter,
   type BookExportUnit,
 } from './book-export-chrome.ts';
-import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
+import { decimalCell, setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 import type { B09AccountLine, B09NotesReport, B09PartyLine } from './domain/b09-notes.ts';
+import { computeLineVariance } from './domain/statement-variance.ts';
 import { b01For } from './domain/tt99-reports.ts';
 import type { ColumnAmounts, FinancialStatements, StatementLine, UnmappedRow } from './statements.ts';
 
@@ -27,13 +29,34 @@ export const B01_TT99_DRAFT = 'Bản nháp, kế toán chưa xác nhận cách l
 export const MIXED_CHARTS_NOTICE = 'Cảnh báo: kỳ này hoặc một cột so sánh có phần ghi sổ theo hệ thống tài khoản khác; mọi cột đọc theo hệ thống của ngày cuối kỳ nên số liệu có thể lệch.';
 
 // A column beside the period's own: its heading, and the amount of each line by code (a line the column's period has no
-// entries for reads 0).
+// entries for reads 0), paired with its exact Delta VND and Delta % variance columns (#10959).
 interface ComparisonColumn {
   header: string;
   amounts: ColumnAmounts;
+  /** Optional short label appended to variance headers when a sheet carries multiple comparison columns (e.g. B02). */
+  varianceSuffix?: string;
+  variance?: StatementVarianceMap | null;
   // B01's two warnings for the column's date, and the balances of the column's period no line reads.
   balanced?: boolean;
   unmapped: number;
+}
+
+const PCT_NUM_FMT = '+0.00"%";-0.00"%";0.00"%"';
+
+function setPercentCell(cell: ExcelJS.Cell, deltaPct: string | null): void {
+  if (deltaPct === null) {
+    setText(cell, 'N/A');
+    cell.alignment = { horizontal: 'right' };
+    return;
+  }
+  const value = decimalCell(deltaPct);
+  if (value.kind === 'number') {
+    cell.value = value.value;
+    cell.numFmt = PCT_NUM_FMT;
+  } else {
+    setText(cell, `${value.value}%`);
+    cell.alignment = { horizontal: 'right' };
+  }
 }
 
 function statementSheet(
@@ -52,12 +75,16 @@ function statementSheet(
   totals: { assets: string; sources: string } = { assets: '200', sources: '500' },
 ): { sheet: ExcelJS.Worksheet; columnCount: number } {
   const sheet = workbook.addWorksheet(name);
-  const columnCount = 3 + comparisons.length;
+  const columnCount = 3 + comparisons.length * 3;
   sheet.columns = [
     { key: 'label', width: 64 },
     { key: 'code', width: 10 },
     { key: 'amount', width: 22 },
-    ...comparisons.map((_, i) => ({ key: `compare${i}`, width: 28 })),
+    ...comparisons.flatMap((_, i) => [
+      { key: `compare${i}`, width: 26 },
+      { key: `deltaVnd${i}`, width: 22 },
+      { key: `deltaPct${i}`, width: 18 },
+    ]),
   ];
   const headerRows = writeBookHeader(sheet, {
     notices: [DRAFT_NOTICE, ...notices],
@@ -70,7 +97,12 @@ function statementSheet(
   setText(head.getCell('label'), 'Chỉ tiêu');
   setText(head.getCell('code'), 'Mã số');
   setText(head.getCell('amount'), column);
-  comparisons.forEach((c, i) => setText(head.getCell(`compare${i}`), c.header));
+  comparisons.forEach((c, i) => {
+    const suffix = comparisons.length > 1 && c.varianceSuffix ? ` ${c.varianceSuffix}` : '';
+    setText(head.getCell(`compare${i}`), c.header);
+    setText(head.getCell(`deltaVnd${i}`), `Chênh lệch${suffix} (VND)`);
+    setText(head.getCell(`deltaPct${i}`), `Chênh lệch${suffix} (%)`);
+  });
   head.font = { bold: true };
   sheet.views = [{ state: 'frozen', ySplit: headerRows + 1 }];
   for (const line of lines) {
@@ -78,7 +110,13 @@ function statementSheet(
     setText(row.getCell('label'), line.label);
     setText(row.getCell('code'), line.code);
     setMoney(row.getCell('amount'), line.amount);
-    comparisons.forEach((c, i) => setMoney(row.getCell(`compare${i}`), c.amounts[line.code] ?? '0'));
+    comparisons.forEach((c, i) => {
+      const prior = c.amounts[line.code] ?? '0';
+      const variance = c.variance?.[line.code] ?? computeLineVariance(line.amount, prior);
+      setMoney(row.getCell(`compare${i}`), prior);
+      setMoney(row.getCell(`deltaVnd${i}`), variance.deltaVnd);
+      setPercentCell(row.getCell(`deltaPct${i}`), variance.deltaPct);
+    });
     if (line.total) row.font = { bold: true };
   }
   if (unmapped.length > 0) {
@@ -130,7 +168,17 @@ export async function buildStatementsWorkbook(
     `Số cuối kỳ (${statements.b01.asOf})`,
     statements.b01.lines,
     statements.b01.unmapped,
-    startOfYear ? [{ header: `Số đầu năm (${startOfYear.asOf})`, amounts: startOfYear.amounts, balanced: startOfYear.balanced, unmapped: startOfYear.unmapped }] : [],
+    startOfYear
+      ? [
+          {
+            header: `Số đầu năm (${startOfYear.asOf})`,
+            amounts: startOfYear.amounts,
+            variance: statements.variance?.b01StartOfYear ?? null,
+            balanced: startOfYear.balanced,
+            unmapped: startOfYear.unmapped,
+          },
+        ]
+      : [],
     tt99 ? [B01_TT99_DRAFT] : [],
     totals,
   );
@@ -149,8 +197,28 @@ export async function buildStatementsWorkbook(
     statements.b02.lines,
     statements.b02.unmapped,
     [
-      ...(lastYear ? [{ header: `${statements.period.kind === 'year' ? 'Năm trước' : 'Cùng kỳ năm trước'} (${lastYear.period})`, amounts: lastYear.amounts, unmapped: lastYear.unmapped }] : []),
-      ...(previous ? [{ header: `Kỳ liền trước (${previous.period})`, amounts: previous.amounts, unmapped: previous.unmapped }] : []),
+      ...(lastYear
+        ? [
+            {
+              header: `${statements.period.kind === 'year' ? 'Năm trước' : 'Cùng kỳ năm trước'} (${lastYear.period})`,
+              amounts: lastYear.amounts,
+              varianceSuffix: 'cùng kỳ',
+              variance: statements.variance?.b02LastYear ?? null,
+              unmapped: lastYear.unmapped,
+            },
+          ]
+        : []),
+      ...(previous
+        ? [
+            {
+              header: `Kỳ liền trước (${previous.period})`,
+              amounts: previous.amounts,
+              varianceSuffix: 'kỳ trước',
+              variance: statements.variance?.b02Previous ?? null,
+              unmapped: previous.unmapped,
+            },
+          ]
+        : []),
     ],
   );
   if (tt99) setText(b02.sheet.addRow([]).getCell('label'), TT99_NOTICE);
@@ -167,7 +235,14 @@ export async function buildStatementsWorkbook(
       statements.b03.lines,
       [],
       b03Last
-        ? [{ header: `${statements.period.kind === 'year' ? 'Năm trước' : 'Cùng kỳ năm trước'} (${b03Last.period})`, amounts: b03Last.amounts, unmapped: 0 }]
+        ? [
+            {
+              header: `${statements.period.kind === 'year' ? 'Năm trước' : 'Cùng kỳ năm trước'} (${b03Last.period})`,
+              amounts: b03Last.amounts,
+              variance: statements.variance?.b03LastYear ?? null,
+              unmapped: 0,
+            },
+          ]
         : [],
       [B03_DRAFT_NOTICE],
     );
