@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mobile Recurring Series Follow-Through card & Series Picker modal (issue #9709, Refs #4889, Slice 3r):
+// Mobile Recurring Series Follow-Through card & Series Picker modal (issue #9709, #11341, Refs #4889, Slice 3r):
 // displays current recurring series status, carried-over open items from the previous meeting in the
 // series (`meetings.series.openItems`), tap-to-open source meeting, recorder 1-tap carry into rough notes,
 // and a client-side Series Picker backed by `meetings.list({ limit: 100 })` + `meetings.series.set`.
@@ -29,6 +29,7 @@ import {
   setMeetingSeries,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   canAppendContextHistoryToNotes,
   canManageMeetingSeries,
@@ -73,6 +74,7 @@ type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
   epoch?: number;
+  scope?: string;
 };
 
 type InlineFeedback = {
@@ -80,13 +82,38 @@ type InlineFeedback = {
   text: string;
 };
 
-function formatSeriesOutcomeError(outcome: {
+/**
+ * Strict fail-closed user binding check (#11341): requires a non-empty trimmed `userId`
+ * and an exact match `bound === userId` (never `bound === null`).
+ */
+export function isStrictlyBoundSeriesUser(
+  bound: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  if (typeof userId !== 'string' || typeof bound !== 'string') {
+    return false;
+  }
+  return userId.trim().length > 0 && bound === userId;
+}
+
+/**
+ * Validates and ceils positive finite `retryAfterSeconds` values (#11341).
+ */
+export function clampRetryAfterSeconds(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  return Math.ceil(value);
+}
+
+export function formatSeriesOutcomeError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
-  if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+  const retryAfterSeconds = clampRetryAfterSeconds(outcome.retryAfterSeconds);
+  if (outcome.reason === 'rate-limited' && retryAfterSeconds !== null) {
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(retryAfterSeconds),
     });
   }
   if (outcome.reason === 'stale' || outcome.reason === 'notes-stale') {
@@ -131,14 +158,44 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   const [savingSeries, setSavingSeries] = useState(false);
   const [seriesFeedback, setSeriesFeedback] = useState<InlineFeedback | null>(null);
   const [appendingKey, setAppendingKey] = useState<string | null>(null);
+  const [retryingSeries, setRetryingSeries] = useState(false);
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
   const [itemFeedback, setItemFeedback] = useState<Record<string, InlineFeedback>>({});
+  const [, setSessionBindRevision] = useState(0);
+
+  const canView = canViewMeetingSeries({ role });
+  const canManage = canManageMeetingSeries({
+    role,
+    isRecorder,
+    isReadOnly,
+    accessRevoked,
+  });
+  const canAppend =
+    !accessRevoked &&
+    canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly, accessRevoked });
+
+  const seriesQueryKey = useMemo(
+    () => ['meetings', 'series-open-items', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  const notesQueryKey = useMemo(
+    () => ['meetings', 'notes', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const retryingRef = useRef(false);
+  const pickerLoadingRef = useRef(false);
   const actionSeqRef = useRef(0);
+  const retrySeqRef = useRef(0);
   const pickerRequestRef = useRef(0);
   const pickerOpenRef = useRef(false);
+  const canViewRef = useRef(canView);
+  const canManageRef = useRef(canManage);
+  const canAppendRef = useRef(canAppend);
+  const isReadOnlyRef = useRef(isReadOnly);
   const accessRevokedRef = useRef(accessRevoked);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
@@ -146,6 +203,36 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  const prevScopeRef = useRef<{
+    scope: string;
+    serverUrl: string;
+    orgSlug: string;
+    userId: string;
+    queryKey: readonly unknown[];
+  }>({
+    scope: currentScope,
+    serverUrl,
+    orgSlug,
+    userId: userId ?? '',
+    queryKey: seriesQueryKey,
+  });
+
+  function purgeSeriesQuery(targetKey: readonly unknown[] = seriesQueryKey) {
+    if (typeof qc.cancelQueries === 'function') {
+      try {
+        void Promise.resolve(qc.cancelQueries({ queryKey: targetKey, exact: true })).catch(
+          () => undefined,
+        );
+      } catch {
+        // Never block teardown or revocation on query cancel failures.
+      }
+    }
+    try {
+      qc.removeQueries({ queryKey: targetKey, exact: true });
+    } catch {
+      // Never block teardown or revocation on query cache purge failures.
+    }
+  }
 
   function setPickerOpenState(next: boolean) {
     pickerOpenRef.current = next;
@@ -154,8 +241,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
 
   function resetPrivateState() {
     actionSeqRef.current += 1;
+    retrySeqRef.current += 1;
     pickerRequestRef.current += 1;
     actingRef.current = false;
+    retryingRef.current = false;
+    pickerLoadingRef.current = false;
     pickerOpenRef.current = false;
     if (!mountedRef.current) return;
     setPickerOpen(false);
@@ -169,6 +259,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     setSavingSeries(false);
     setSeriesFeedback(null);
     setAppendingKey(null);
+    setRetryingSeries(false);
     setAddedKeys((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
   }
@@ -178,15 +269,29 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     return () => {
       mountedRef.current = false;
       actionSeqRef.current += 1;
+      retrySeqRef.current += 1;
       pickerRequestRef.current += 1;
       actingRef.current = false;
+      retryingRef.current = false;
+      pickerLoadingRef.current = false;
       pickerOpenRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    canViewRef.current = canView;
+    canManageRef.current = canManage;
+    canAppendRef.current = canAppend;
+    isReadOnlyRef.current = isReadOnly;
+  }, [canView, canManage, canAppend, isReadOnly]);
+
+  useEffect(() => {
     accessRevokedRef.current = accessRevoked;
-  }, [accessRevoked]);
+    if (accessRevoked) {
+      resetPrivateState();
+      purgeSeriesQuery();
+    }
+  }, [accessRevoked, qc, seriesQueryKey]);
 
   useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
@@ -197,51 +302,28 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.scope !== currentScope) {
+      const tenantOrUserChanged =
+        prev.serverUrl !== serverUrl ||
+        prev.orgSlug !== orgSlug ||
+        prev.userId !== (userId ?? '');
+      if (tenantOrUserChanged) {
+        purgeSeriesQuery(prev.queryKey);
+      }
+      prevScopeRef.current = {
+        scope: currentScope,
+        serverUrl,
+        orgSlug,
+        userId: userId ?? '',
+        queryKey: seriesQueryKey,
+      };
+    }
     scopeRef.current = currentScope;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     resetPrivateState();
-  }, [currentScope]);
-
-  useEffect(() => {
-    let observedEpoch = meetingsCache.epoch();
-    return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const curEpoch = meetingsCache.epoch();
-      const epochChanged = curEpoch !== observedEpoch;
-      observedEpoch = curEpoch;
-      const stillValid =
-        !epochChanged &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid) {
-        resetPrivateState();
-      }
-    });
-  }, [serverUrl, orgSlug, userId, meetingId]);
-
-  const canView = canViewMeetingSeries({ role });
-  const canManage = canManageMeetingSeries({
-    role,
-    isRecorder,
-    isReadOnly,
-    accessRevoked,
-  });
-  const canAppend =
-    !accessRevoked &&
-    canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly, accessRevoked });
-
-  useEffect(() => {
-    if (!canManage) {
-      pickerRequestRef.current += 1;
-      setPickerOpenState(false);
-      setPickerLoading(false);
-    }
-  }, [canManage]);
+  }, [currentScope, serverUrl, orgSlug, userId, qc, seriesQueryKey]);
 
   function isCurrentTenantSessionActive(): boolean {
     const cur = session.state();
@@ -251,7 +333,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictlyBoundSeriesUser(bound, userId)
     );
   }
 
@@ -268,31 +350,108 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     );
   }
 
-  const seriesQueryKey = useMemo(
-    () => ['meetings', 'series-open-items', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    let wasStrictlyBound = isCurrentTenantSessionActive();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isStrictlyBoundSeriesUser(bound, userId);
+      const nowStrictlyBound =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isStrictlyBoundSeriesUser(bound, userId);
+      if (!stillValid) {
+        resetPrivateState();
+        purgeSeriesQuery();
+      }
+      if (mountedRef.current && wasStrictlyBound !== nowStrictlyBound) {
+        wasStrictlyBound = nowStrictlyBound;
+        setSessionBindRevision((n) => n + 1);
+      }
+    });
+  }, [serverUrl, orgSlug, userId, meetingId, qc, seriesQueryKey]);
 
-  const notesQueryKey = useMemo(
-    () => ['meetings', 'notes', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  useEffect(() => {
+    if (!canManage) {
+      pickerRequestRef.current += 1;
+      pickerLoadingRef.current = false;
+      setPickerOpenState(false);
+      setPickerLoading(false);
+    }
+  }, [canManage]);
+
+  const hasActiveBoundSession = isCurrentTenantSessionActive();
 
   // `meetings.series.openItems` is an audited sensitive read: disable focus refetch.
   const seriesQuery = useQuery<MeetingSeriesOpenItems, QueryReasonError>({
     queryKey: seriesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      const outcome = await loadMeetingSeriesOpenItems(
-        {
-          client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
-        },
-        { meetingId, role },
-      );
+      const activeScope = currentScope;
+      if (
+        signal.aborted ||
+        !canViewRef.current ||
+        isReadOnlyRef.current ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      let outcome: Awaited<ReturnType<typeof loadMeetingSeriesOpenItems>>;
+      try {
+        outcome = await loadMeetingSeriesOpenItems(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => {
+              if (
+                !signal.aborted &&
+                canViewRef.current &&
+                !isReadOnlyRef.current &&
+                isSameTenantEpoch(activeScope, startEpoch)
+              ) {
+                void session.reportKernelError(err);
+              }
+            },
+          },
+          { meetingId, role },
+        );
+      } catch (thrown) {
+        if (
+          signal.aborted ||
+          !canViewRef.current ||
+          isReadOnlyRef.current ||
+          !isSameTenantEpoch(activeScope, startEpoch) ||
+          (thrown instanceof Error && thrown.name === 'AbortError')
+        ) {
+          throw new Error('stale-session');
+        }
+        throw Object.assign(new Error('refused'), {
+          reason: 'refused' as const,
+          retryAfterSeconds: null,
+          epoch: startEpoch,
+          scope: activeScope,
+        });
+      }
+
+      if (
+        signal.aborted ||
+        !canViewRef.current ||
+        isReadOnlyRef.current ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
         throw new Error('stale-session');
       }
 
@@ -301,12 +460,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
           epoch: startEpoch,
+          scope: activeScope,
         });
       }
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && !accessRevoked && hasLiveDetail,
+    enabled: canView && !isReadOnly && !accessRevoked && hasLiveDetail && hasActiveBoundSession,
     staleTime: 5 * 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -322,6 +482,9 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (err.message === 'stale-session') {
       return;
     }
+    if (err.scope !== undefined && err.scope !== scopeRef.current) {
+      return;
+    }
     const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
     if (
       !mountedRef.current ||
@@ -335,6 +498,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        purgeSeriesQuery();
         onScopeRevokedRef.current();
       }
       return;
@@ -342,10 +506,21 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        purgeSeriesQuery();
         onMeetingNotFoundRef.current();
       }
     }
-  }, [seriesQuery.error, isReadOnly, accessRevoked, currentScope, serverUrl, orgSlug, userId]);
+  }, [
+    seriesQuery.error,
+    isReadOnly,
+    accessRevoked,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+    qc,
+    seriesQueryKey,
+  ]);
 
   const filteredCandidates = useMemo(
     () =>
@@ -360,12 +535,69 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     [pickerCandidates, meetingId, startedAt, createdAt, recorderUserId, pickerSearch],
   );
 
+  async function handleRetrySeries() {
+    if (
+      retryingRef.current ||
+      seriesQuery.isFetching ||
+      !canViewRef.current ||
+      isReadOnlyRef.current ||
+      !mountedRef.current ||
+      typeof seriesQuery.refetch !== 'function'
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++retrySeqRef.current;
+    retryingRef.current = true;
+    setRetryingSeries(true);
+    try {
+      await seriesQuery.refetch();
+    } catch {
+      // React Query captures refetch failures; keep the retry control recoverable.
+    } finally {
+      if (retrySeqRef.current === seq && scopeRef.current === activeScope) {
+        retryingRef.current = false;
+        if (mountedRef.current) {
+          setRetryingSeries(false);
+        }
+      }
+    }
+  }
+
+  function handleOpenPreviousMeeting(targetMeetingId: string, startEpoch: number) {
+    if (
+      !onOpenMeeting ||
+      actingRef.current ||
+      savingSeries ||
+      appendingKey !== null ||
+      !mountedRef.current ||
+      !canViewRef.current ||
+      isReadOnlyRef.current ||
+      !isSameTenantEpoch(currentScope, startEpoch)
+    ) {
+      return;
+    }
+    onOpenMeeting(targetMeetingId);
+  }
+
   async function loadPickerOptions() {
-    if (!canManage || !mountedRef.current) return;
+    if (
+      !canManage ||
+      !canManageRef.current ||
+      pickerLoadingRef.current ||
+      !mountedRef.current
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const seq = ++pickerRequestRef.current;
+    pickerLoadingRef.current = true;
     setPickerLoading(true);
     setPickerLoadError(null);
     setPickerSaveError(null);
@@ -375,7 +607,16 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              pickerRequestRef.current === seq &&
+              canManageRef.current &&
+              !isReadOnlyRef.current &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           currentMeetingId: meetingId,
@@ -394,11 +635,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           setPickerOpenState(false);
+          purgeSeriesQuery();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
           setPickerOpenState(false);
+          purgeSeriesQuery();
           onMeetingNotFoundRef.current();
           return;
         }
@@ -413,12 +656,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         setPickerLoadError(t('meetings.detail.series.loadError'));
       }
     } finally {
-      if (
-        pickerRequestRef.current === seq &&
-        scopeRef.current === activeScope &&
-        mountedRef.current
-      ) {
-        setPickerLoading(false);
+      if (pickerRequestRef.current === seq && scopeRef.current === activeScope) {
+        pickerLoadingRef.current = false;
+        if (mountedRef.current) {
+          setPickerLoading(false);
+        }
       }
     }
   }
@@ -426,7 +668,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   function handleOpenPicker() {
     if (
       !canManage ||
+      !canManageRef.current ||
+      isReadOnlyRef.current ||
       actingRef.current ||
+      pickerOpenRef.current ||
+      pickerLoadingRef.current ||
       savingSeries ||
       appendingKey !== null ||
       !mountedRef.current ||
@@ -446,6 +692,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   function handleClosePicker() {
     if (savingSeries) return;
     pickerRequestRef.current += 1;
+    pickerLoadingRef.current = false;
     setPickerOpenState(false);
     setPickerLoading(false);
     setPickerLoadError(null);
@@ -453,7 +700,15 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   }
 
   async function handleApplySeries(previousMeetingId: string | null) {
-    if (!canManage || actingRef.current || !mountedRef.current) return;
+    if (
+      !canManage ||
+      !canManageRef.current ||
+      isReadOnlyRef.current ||
+      actingRef.current ||
+      !mountedRef.current
+    ) {
+      return;
+    }
     const currentData = seriesQuery.data;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
@@ -469,7 +724,15 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              actionSeqRef.current === seq &&
+              !isReadOnlyRef.current &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -482,10 +745,16 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       );
 
       if (!outcome.ok) {
+        const isTerminalScopeFailure =
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-found';
         // If switching failed after step 1 unlinked, refresh series query so UI stays honest.
         if (
+          !isTerminalScopeFailure &&
           previousMeetingId !== null &&
           currentData?.inSeries === true &&
+          !accessRevokedRef.current &&
           isSameTenantSessionEpoch(startEpoch)
         ) {
           void invalidateMeetingQueriesAfterSeriesSet(qc, {
@@ -498,11 +767,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         if (actionSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           setPickerOpenState(false);
+          purgeSeriesQuery();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
           setPickerOpenState(false);
+          purgeSeriesQuery();
           onMeetingNotFoundRef.current();
           return;
         }
@@ -515,7 +786,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
+      if (!accessRevokedRef.current && isSameTenantSessionEpoch(startEpoch)) {
         await invalidateMeetingQueriesAfterSeriesSet(qc, {
           serverUrl,
           orgSlug,
@@ -556,7 +827,15 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   }
 
   async function handleCarryToNotes(itemKey: string, line: string) {
-    if (!canAppend || actingRef.current || !mountedRef.current) return;
+    if (
+      !canAppend ||
+      !canAppendRef.current ||
+      isReadOnlyRef.current ||
+      actingRef.current ||
+      !mountedRef.current
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
@@ -574,7 +853,15 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              actionSeqRef.current === seq &&
+              !isReadOnlyRef.current &&
+              isSameTenantEpoch(activeScope, startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -587,10 +874,12 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       if (!outcome.ok) {
         if (actionSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSeriesQuery();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          purgeSeriesQuery();
           onMeetingNotFoundRef.current();
           return;
         }
@@ -601,7 +890,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
+      if (
+        !accessRevokedRef.current &&
+        scopeRef.current === activeScope &&
+        isSameTenantSessionEpoch(startEpoch)
+      ) {
         qc.setQueryData<MeetingNotes>(notesQueryKey, {
           meetingId: outcome.value.meetingId,
           body: outcome.value.body,
@@ -656,6 +949,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   }
 
   const previous = data?.previous ?? null;
+  const safePreviousTitle = previous ? sanitizeHermesDisplayLine(previous.title) : '';
   const previousDate = previous ? formatDateShort(previous.startedAt, locale) : '';
   const items = data?.items ?? [];
   const currentPreviousId = previous?.meetingId ?? null;
@@ -663,6 +957,9 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     selectedPreviousId !== null &&
     currentPreviousId !== null &&
     selectedPreviousId.toLowerCase() === currentPreviousId.toLowerCase();
+  const isRetryingSeries = retryingSeries || Boolean(seriesQuery.isFetching);
+  const isMutationBusy = savingSeries || appendingKey !== null;
+  const renderedEpoch = meetingsCache.epoch();
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -687,37 +984,40 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         </View>
       ) : seriesQuery.isError && !isStaleSessionError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {errorReason === 'rate-limited' && seriesQuery.error.retryAfterSeconds
-                ? t('meetings.detail.error.rateLimitedWait', {
-                    seconds: String(seriesQuery.error.retryAfterSeconds),
-                  })
-                : errorReason
-                  ? t(safeMeetingErrorKey(errorReason))
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Banner tone="danger">
+              <Body tone="danger">
+                {errorReason
+                  ? formatSeriesOutcomeError({
+                      reason: errorReason,
+                      retryAfterSeconds: seriesQuery.error?.retryAfterSeconds,
+                    })
                   : t('meetings.detail.series.loadError')}
-            </Body>
-          </Banner>
+              </Body>
+            </Banner>
+          </View>
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.detail.series.retry')}
-              busy={Boolean(seriesQuery.isFetching)}
-              disabled={Boolean(seriesQuery.isFetching)}
-              onPress={() => {
-                if (seriesQuery.isFetching) return;
-                void seriesQuery.refetch();
-              }}
+              busy={isRetryingSeries}
+              disabled={isRetryingSeries}
+              onPress={() => void handleRetrySeries()}
             />
           </View>
         </View>
       ) : data ? (
         <View style={{ gap: 10 }}>
           {seriesFeedback ? (
-            <Banner tone={seriesFeedback.tone}>
-              <Body tone={seriesFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                {seriesFeedback.text}
-              </Body>
-            </Banner>
+            <View
+              accessibilityRole={seriesFeedback.tone === 'danger' ? 'alert' : undefined}
+              accessibilityLiveRegion="polite"
+            >
+              <Banner tone={seriesFeedback.tone}>
+                <Body tone={seriesFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                  {seriesFeedback.text}
+                </Body>
+              </Banner>
+            </View>
           ) : null}
 
           {!data.inSeries ? (
@@ -732,25 +1032,28 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('meetings.detail.series.openPreviousA11y', {
-                      title: previous.title,
+                      title: safePreviousTitle,
                     })}
-                    onPress={() => onOpenMeeting(previous.meetingId)}
+                    accessibilityState={{ disabled: isMutationBusy }}
+                    disabled={isMutationBusy}
+                    onPress={() => handleOpenPreviousMeeting(previous.meetingId, renderedEpoch)}
                     style={{
                       minHeight: 48,
                       minWidth: 48,
                       justifyContent: 'center',
                       alignSelf: 'flex-start',
                       paddingVertical: 4,
+                      opacity: isMutationBusy ? 0.6 : 1,
                     }}
                   >
                     <Text style={[styles.cardTitle, { color: palette.primary }]}>
                       {previousDate
                         ? t('meetings.detail.series.previousMeta', {
-                            title: previous.title,
+                            title: safePreviousTitle,
                             date: previousDate,
                           })
                         : t('meetings.detail.series.previousMetaNoDate', {
-                            title: previous.title,
+                            title: safePreviousTitle,
                           })}
                     </Text>
                   </Pressable>
@@ -758,11 +1061,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                   <Text style={[styles.cardTitle, { color: palette.text }]}>
                     {previousDate
                       ? t('meetings.detail.series.previousMeta', {
-                          title: previous.title,
+                          title: safePreviousTitle,
                           date: previousDate,
                         })
                       : t('meetings.detail.series.previousMetaNoDate', {
-                          title: previous.title,
+                          title: safePreviousTitle,
                         })}
                   </Text>
                 )}
@@ -774,12 +1077,17 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                 <View style={{ gap: 10 }}>
                   {items.map((item) => {
                     const itemKey = `series:${previous.meetingId}:${item.id}`;
-                    const who = resolveContextHistoryAssignee(item, orgMembers);
-                    const dueLabel = formatSeriesOpenItemDueLabel(item, locale);
+                    const safeItemTitle = sanitizeHermesDisplayLine(item.title);
+                    const safeWho = sanitizeHermesDisplayLine(
+                      resolveContextHistoryAssignee(item, orgMembers),
+                    );
+                    const dueLabel = sanitizeHermesDisplayLine(
+                      formatSeriesOpenItemDueLabel(item, locale),
+                    );
                     const statusKey = item.taskStatus
                       ? contextHistoryTaskStatusLabelKey(item.taskStatus)
                       : null;
-                    const noteLine = formatContextHistoryNoteLine(item.title, who);
+                    const noteLine = formatContextHistoryNoteLine(safeItemTitle, safeWho);
                     const isAdded = addedKeys[itemKey] === true;
                     const isBusy = appendingKey === itemKey;
                     const fb = itemFeedback[itemKey] ?? null;
@@ -800,22 +1108,28 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('meetings.detail.series.openSourceItemA11y', {
-                              title: previous.title,
-                              item: item.title,
+                              title: safePreviousTitle,
+                              item: safeItemTitle,
                             })}
-                            onPress={() => onOpenMeeting(previous.meetingId)}
+                            accessibilityState={{ disabled: isMutationBusy }}
+                            disabled={isMutationBusy}
+                            onPress={() => handleOpenPreviousMeeting(previous.meetingId, renderedEpoch)}
                             style={{
                               minHeight: 48,
+                              minWidth: 48,
                               justifyContent: 'center',
                               gap: 6,
+                              opacity: isMutationBusy ? 0.6 : 1,
                             }}
                           >
                             <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                              {item.title}
+                              {safeItemTitle}
                             </Text>
                             <View style={styles.actionsRow}>
-                              {who ? (
-                                <Text style={[styles.meta, { color: palette.muted }]}>{who}</Text>
+                              {safeWho ? (
+                                <Text style={[styles.meta, { color: palette.muted }]}>
+                                  {safeWho}
+                                </Text>
                               ) : null}
                               {item.taskHidden === true ? (
                                 <Badge
@@ -845,11 +1159,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                         ) : (
                           <View style={{ gap: 6 }}>
                             <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                              {item.title}
+                              {safeItemTitle}
                             </Text>
                             <View style={styles.actionsRow}>
-                              {who ? (
-                                <Text style={[styles.meta, { color: palette.muted }]}>{who}</Text>
+                              {safeWho ? (
+                                <Text style={[styles.meta, { color: palette.muted }]}>
+                                  {safeWho}
+                                </Text>
                               ) : null}
                               {item.taskHidden === true ? (
                                 <Badge
@@ -888,7 +1204,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                               }
                               accessibilityLabel={t(
                                 'meetings.detail.contextHistory.addOpenItemA11y',
-                                { title: item.title },
+                                { title: safeItemTitle },
                               )}
                               busy={isBusy}
                               disabled={appendingKey !== null || savingSeries}
@@ -898,11 +1214,16 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                         ) : null}
 
                         {fb ? (
-                          <Banner tone={fb.tone}>
-                            <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
-                              {fb.text}
-                            </Body>
-                          </Banner>
+                          <View
+                            accessibilityRole={fb.tone === 'danger' ? 'alert' : undefined}
+                            accessibilityLiveRegion="polite"
+                          >
+                            <Banner tone={fb.tone}>
+                              <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
+                                {fb.text}
+                              </Body>
+                            </Banner>
+                          </View>
                         ) : null}
                       </View>
                     );
@@ -989,9 +1310,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
             />
 
             {pickerSaveError ? (
-              <Banner tone="danger">
-                <Body tone="danger">{pickerSaveError}</Body>
-              </Banner>
+              <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                <Banner tone="danger">
+                  <Body tone="danger">{pickerSaveError}</Body>
+                </Banner>
+              </View>
             ) : null}
 
             {pickerLoading ? (
@@ -1001,14 +1324,20 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
               </View>
             ) : pickerLoadError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">{pickerLoadError}</Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">{pickerLoadError}</Body>
+                  </Banner>
+                </View>
                 <View style={{ alignSelf: 'flex-start' }}>
                   <SecondaryButton
                     label={t('meetings.detail.series.retry')}
-                    disabled={savingSeries}
-                    onPress={() => void loadPickerOptions()}
+                    busy={pickerLoading}
+                    disabled={savingSeries || pickerLoading}
+                    onPress={() => {
+                      if (savingSeries || pickerLoading || pickerLoadingRef.current) return;
+                      void loadPickerOptions();
+                    }}
                   />
                 </View>
               </View>
@@ -1025,6 +1354,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                   const isCurrent =
                     currentPreviousId !== null &&
                     currentPreviousId.toLowerCase() === candidate.id.toLowerCase();
+                  const safeCandidateTitle = sanitizeHermesDisplayLine(candidate.title);
                   const dateText = formatMeetingDateTime(candidate, locale);
 
                   return (
@@ -1032,7 +1362,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                       key={candidate.id}
                       accessibilityRole="button"
                       accessibilityLabel={t('meetings.detail.series.pickerSelectA11y', {
-                        title: candidate.title,
+                        title: safeCandidateTitle,
                       })}
                       accessibilityState={{ selected: isSelected, disabled: savingSeries }}
                       disabled={savingSeries}
@@ -1042,6 +1372,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                       }}
                       style={{
                         minHeight: 48,
+                        minWidth: 48,
                         borderRadius: 10,
                         borderWidth: isSelected ? 2 : 1,
                         borderColor: isSelected ? palette.primary : palette.border,
@@ -1062,7 +1393,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                             },
                           ]}
                         >
-                          {candidate.title}
+                          {safeCandidateTitle}
                         </Text>
                         {isCurrent ? (
                           <Badge
