@@ -97,6 +97,11 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh còn 3 hóa đơn mở cần nhắc để tránh quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm thanh toán.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Còn 2 việc chưa xong.', OBLIGATION],
+    ['Có 2 hóa đơn mở (1 quá hạn).', RECEIVABLE],
+    ['Có 2 hóa đơn mở (trong đó 1 quá hạn).', RECEIVABLE],
+    ['Khách sạn Biển Xanh có 2 hóa đơn mở, 1 hóa đơn quá hạn, cần nhắc để tránh thêm quá hạn.', RECEIVABLE],
+    ['Khách sạn Biển Xanh còn 2 hóa đơn mở, cần nhắc khách sớm.', RECEIVABLE],
+    ['Khách sạn Biển Xanh có 1 hóa đơn quá hạn, cần nhắc.', RECEIVABLE],
     ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
     // a number the title writes, with a wording that is not on the list, is left to the other rules
     ['Hợp đồng 2 bên cung cấp bơ, 1 trên 3 người đã ký.', SIGN_TITLE],

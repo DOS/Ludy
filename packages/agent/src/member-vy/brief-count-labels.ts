@@ -86,7 +86,7 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
 ];
 const PHRASES: ReadonlyArray<readonly [SentenceClass, readonly string[]]> = WORDINGS.flatMap(([cls, list]) => list.map((phrase) => [cls, phrase.split(' ')] as const));
 
-// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "(" ")" "và"; "trong đó", "nhưng", "còn", which open another count; the purpose words "để", "tránh", "nhằm", "nếu", which end what the wording says of the count). A negation ("không", "chưa", "chứ không") does NOT end it: a negated qualifier stays a candidate.
+// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "và"; "trong đó", "nhưng", "còn", which open another count; the purpose words "để", "tránh", "nhằm", "nếu", which end what the wording says of the count). A negation ("không", "chưa", "chứ không") does NOT end it: a negated qualifier stays a candidate.
 const AFTER = 12;
 const BEFORE = 6;
 // A digit word is an ordinary word unless its wording is close: up to four words after it, up to three before it.
@@ -103,13 +103,13 @@ interface Token {
   readonly figure: boolean;
   /** A count (see COUNT_FIGURE) rather than a number that is part of something else. */
   readonly count: boolean;
-  /** A mark or a word that ends a clause ("," ";" "." "(" ")" "và"): no wording and no connector is read across it. */
+  /** A mark or a word that ends a clause ("," ";" "." "và"): no wording and no connector is read across it. */
   readonly barrier: boolean;
   readonly start: number;
   readonly end: number;
 }
 
-const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?()]/gu;
+const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?]/gu;
 
 function tokensOf(clause: string): Token[] {
   const text = clause.normalize('NFKC');
@@ -119,7 +119,7 @@ function tokensOf(clause: string): Token[] {
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
     const word = figure ? match[0] : fold(match[0]);
-    const barrier = /^[,;.!?()]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
+    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
     tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
   // "trong đó" ("of which") opens another count: it ends the window of the count before it.
@@ -162,12 +162,38 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
 // candidate: a negation does not end the window. The head noun alone gives a class only when no qualifier is in reach. A window ends at another figure or at the end of the clause, and the stop words "để", "tránh", "nhằm",
 // "nếu", "nhưng", "còn", "và" and "trong đó" put a qualifier of another phrase out of reach. "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them; "cần" in front of a count next to a signing wording
 // is a total ("hợp đồng cần 2 người ký").
+// An orphan qualifier inside the clause: after the count, a "nhưng", "còn", "but" or "trong đó" opens a stretch with no figure of its own up to the end of the clause ("2 hóa đơn mở nhưng quá hạn"); its qualifiers are
+// candidates for the count too (the same rule as the clause of its own, `orphanClassesOf`). A stretch that holds a figure belongs to that figure.
+function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void {
+  const hard = (token: Token): boolean => /^[,;.!?]$/u.test(token.raw) || token.text === 'va' || token.text === 'and' || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu';
+  let at = from;
+  const limit = Math.min(tokens.length, from + 3 * AFTER);
+  while (at < limit && tokens[at]!.figure === false && !hard(tokens[at]!) && !(tokens[at]!.text === 'nhung' || tokens[at]!.text === 'con' || tokens[at]!.text === 'but' || (tokens[at]!.text === 'trong' && tokens[at + 1]?.text === 'do'))) at += 1;
+  if (at >= limit || tokens[at]!.figure || hard(tokens[at]!)) return;
+  const found: Found[] = [];
+  for (let k = at + 1; k < limit; k += 1) {
+    const token = tokens[k]!;
+    if (token.figure) return;
+    if (hard(token)) break;
+    const hit = token.barrier ? null : phraseAt(tokens, k);
+    if (hit !== null && !NOUNS.has(tokens.slice(k, k + hit.length).map((t) => t.text).join(' '))) found.push({ cls: hit.cls, distance: k - from + 1, noun: false });
+  }
+  out.push(...found);
+}
+
 function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
-  for (let k = from; k < i; k += 1) if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
-  if (from < i) foundIn(tokens, from, i - 1, i, found);
+  let cutByFigure = false;
+  for (let k = from; k < i; k += 1) {
+    if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
+    cutByFigure = tokens[k]!.figure ? true : tokens[k]!.barrier ? false : cutByFigure;
+  }
+  // The words between the figure before and this one belong to the figure before when this count has a qualifier of its own after it ("2 hóa đơn mở (1 quá hạn)": "mở" is the 2's, "quá hạn" the 1's).
+  if (!near) orphanAfter(tokens, afterFrom, found);
+  const ownAfter = found.some((hit) => !hit.noun);
+  if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);
   const qualifiers = found.filter((hit) => !hit.noun);
   const classes = new Set<SentenceClass>((qualifiers.length > 0 ? qualifiers : found).map((hit) => hit.cls));
   if (classes.size === 0) return [];
@@ -178,6 +204,25 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number, qua
     classes.add('all_signed');
   }
   if (quantifier && [...classes].some(signing) && tokens[i - 1]?.text === 'can' && !tokens[i - 1]!.figure) classes.add('signers');
+  return [...classes];
+}
+
+/**
+ * The classes that the qualifiers of a clause with NO figure give to the count before it ("2 hóa đơn mở, quá hạn", "..., đều quá hạn", "nhưng quá hạn", "còn quá hạn"). Fail closed: such an orphan qualifier is a candidate for
+ * the nearest preceding count of the sentence, which must agree with it. Read from the start of the clause (a leading "nhưng", "còn" does not end it) to a purpose word. A head noun alone gives nothing. Linear.
+ */
+export function orphanClassesOf(clause: string): SentenceClass[] {
+  const tokens = tokensOf(clause);
+  let start = 0;
+  while (tokens[start] !== undefined && !tokens[start]!.figure && (tokens[start]!.text === 'nhung' || tokens[start]!.text === 'con' || tokens[start]!.text === 'but')) start += 1;
+  const classes = new Set<SentenceClass>();
+  for (let at = start; at < tokens.length; at += 1) {
+    const token = tokens[at]!;
+    if (token.figure || token.text === 'de' || token.text === 'tranh' || token.text === 'nham' || token.text === 'neu') break;
+    if (token.barrier) continue;
+    const hit = phraseAt(tokens, at);
+    if (hit !== null && !NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '))) classes.add(hit.cls);
+  }
   return [...classes];
 }
 

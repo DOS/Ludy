@@ -78,6 +78,19 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   ['Hợp đồng cung cấp bơ: 2 người ký rồi.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ cần 2 người đã ký.', [SIGN]],
+  // round 5: a bracketed qualifier is read like any other (brackets are transparent)
+  ['Khách sạn Biển Xanh có 2 hóa đơn (quá hạn).', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh (quá hạn) 2 hóa đơn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở (quá hạn).', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở (đều quá hạn).', [RECEIVABLE]],
+  // round 5: a qualifier in a clause of its own after the count, with no figure of its own, is a candidate for the count before it
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở, quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở, đều quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở; quá hạn cả.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở và quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở nhưng quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở còn quá hạn.', [RECEIVABLE]],
+  ['Hợp đồng cung cấp bơ có 2 người ký, đã ký xong.', [SIGN]],
   // "mười hai" is twelve, not the two in it
   ['Khách sạn Biển Xanh có mười hai hóa đơn quá hạn.', [RECEIVABLE]],
   // all of them signed needs a fact whose signed count is its total

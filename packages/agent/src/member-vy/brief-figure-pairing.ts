@@ -10,7 +10,7 @@
 //     fact when it supplies the complementary kind (a date after a figure, or a figure after a date).
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
-import { countsAgreeWith, labelledFactOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact } from './brief-count-labels.ts';
+import { countsAgreeWith, labelledFactOf, orphanClassesOf, sentenceCountsOf, spokenCountsAsDigits, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
 const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
@@ -292,13 +292,21 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): 
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
+  // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
+  let previous: { count: SentenceCount; judges: readonly LabelFact[] } | null = null;
   for (let i = 0, clauseCount = 0; i < parts.length && clauseCount < MAX_CLAUSES; i += 2, clauseCount += 1) {
     const clause = (parts[i] ?? '').trim();
     if (clause === '') continue;
     const clauseDays = daysIn(clause);
     const clauseNoDays = withoutDays(clause);
     const clauseFigures = figuresIn(clauseNoDays);
-    if (clauseDays.length === 0 && clauseFigures.length === 0) continue;
+    if (clauseDays.length === 0 && clauseFigures.length === 0) {
+      if (previous !== null) {
+        const classes = orphanClassesOf(clauseNoDays);
+        if (classes.length > 0 && !previous.judges.every((h) => countsAgreeWith([{ value: previous!.count.value, classes }], h.labelled as LabelledFact))) return false;
+      }
+      continue;
+    }
     const holders = facts.filter((f) => clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) && clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))));
     // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
     if (holders.length === 0) return false;
@@ -308,7 +316,9 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): 
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));
-    if (!(named.length > 0 ? named : labelledHolders).every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
+    const judges = named.length > 0 ? named : labelledHolders;
+    if (!judges.every((h) => countsAgreeWith(counts, h.labelled as LabelledFact))) return false;
+    previous = { count: counts[counts.length - 1] as SentenceCount, judges };
   }
   return true;
 }
