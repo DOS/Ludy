@@ -436,6 +436,11 @@ export interface PreMeetingBriefSectionProps {
   compact?: boolean | undefined;
 }
 
+function isAlreadyDecidedBriefError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'PRE_MEETING_BRIEF_ALREADY_DECIDED';
+}
+
 type BriefNoticeKind = 'acknowledged' | 'dismissed' | null;
 
 interface BriefActionVariables {
@@ -478,24 +483,29 @@ function PreMeetingBriefList({
 
   const mountedRef = useRef(true);
   const activeScopeKeyRef = useRef(scopeKey);
+  const activeSlugRef = useRef(normalizedSlug);
   const scopeEpochRef = useRef(0);
   const busyIdsRef = useRef<Set<string>>(new Set());
 
-  const isSameActiveScope = (vars: BriefActionVariables): boolean => {
-    if (
-      !mountedRef.current ||
-      vars.scopeEpoch !== scopeEpochRef.current ||
-      vars.scopeKey !== activeScopeKeyRef.current ||
-      vars.cacheEpoch !== getCacheEpoch(queryClient)
-    ) {
-      return false;
-    }
+  // Org/epoch check for cache invalidation: allows a committed write to invalidate the same org's
+  // briefs/Today cache even if the user closed the drawer or navigated to another record in the same
+  // org, while strictly blocking cross-org or post-cache-clear invalidation.
+  const isSameOrgCache = (vars: BriefActionVariables): boolean => {
+    if (vars.cacheEpoch !== getCacheEpoch(queryClient)) return false;
     if (vars.originSlug !== null) {
       const liveOrg = readLiveOrgSlug();
       if (liveOrg !== undefined && liveOrg !== vars.originSlug) return false;
+      if (mountedRef.current && activeSlugRef.current !== vars.originSlug) return false;
     }
     return true;
   };
+
+  // Full mount + scope epoch check for local UI state (notice, per-card errors).
+  const isSameActiveScope = (vars: BriefActionVariables): boolean =>
+    mountedRef.current &&
+    vars.scopeEpoch === scopeEpochRef.current &&
+    vars.scopeKey === activeScopeKeyRef.current &&
+    isSameOrgCache(vars);
 
   const releaseCardLock = (vars: BriefActionVariables): void => {
     if (vars.scopeEpoch !== scopeEpochRef.current || vars.scopeKey !== activeScopeKeyRef.current) {
@@ -529,23 +539,30 @@ function PreMeetingBriefList({
       return baseAcknowledge.mutationFn({ briefId }, context);
     },
     onSuccess: (_data, vars) => {
-      if (!isSameActiveScope(vars)) return;
-      setErrorsById((prev) => {
-        if (!prev.has(vars.briefId)) return prev;
-        const next = new Map(prev);
-        next.delete(vars.briefId);
-        return next;
-      });
-      setNotice('acknowledged', vars.scopeKey);
-      invalidate();
+      if (isSameActiveScope(vars)) {
+        setErrorsById((prev) => {
+          if (!prev.has(vars.briefId)) return prev;
+          const next = new Map(prev);
+          next.delete(vars.briefId);
+          return next;
+        });
+        setNotice('acknowledged', vars.scopeKey);
+      }
+      if (isSameOrgCache(vars)) {
+        invalidate();
+      }
     },
     onError: (err, vars) => {
-      if (!isSameActiveScope(vars)) return;
-      setErrorsById((prev) => {
-        const next = new Map(prev);
-        next.set(vars.briefId, err);
-        return next;
-      });
+      if (isSameActiveScope(vars)) {
+        setErrorsById((prev) => {
+          const next = new Map(prev);
+          next.set(vars.briefId, err);
+          return next;
+        });
+      }
+      if (isAlreadyDecidedBriefError(err) && isSameOrgCache(vars)) {
+        invalidate();
+      }
     },
     onSettled: (_data, _err, vars) => {
       releaseCardLock(vars);
@@ -561,23 +578,30 @@ function PreMeetingBriefList({
       return baseDismiss.mutationFn({ briefId }, context);
     },
     onSuccess: (_data, vars) => {
-      if (!isSameActiveScope(vars)) return;
-      setErrorsById((prev) => {
-        if (!prev.has(vars.briefId)) return prev;
-        const next = new Map(prev);
-        next.delete(vars.briefId);
-        return next;
-      });
-      setNotice('dismissed', vars.scopeKey);
-      invalidate();
+      if (isSameActiveScope(vars)) {
+        setErrorsById((prev) => {
+          if (!prev.has(vars.briefId)) return prev;
+          const next = new Map(prev);
+          next.delete(vars.briefId);
+          return next;
+        });
+        setNotice('dismissed', vars.scopeKey);
+      }
+      if (isSameOrgCache(vars)) {
+        invalidate();
+      }
     },
     onError: (err, vars) => {
-      if (!isSameActiveScope(vars)) return;
-      setErrorsById((prev) => {
-        const next = new Map(prev);
-        next.set(vars.briefId, err);
-        return next;
-      });
+      if (isSameActiveScope(vars)) {
+        setErrorsById((prev) => {
+          const next = new Map(prev);
+          next.set(vars.briefId, err);
+          return next;
+        });
+      }
+      if (isAlreadyDecidedBriefError(err) && isSameOrgCache(vars)) {
+        invalidate();
+      }
     },
     onSettled: (_data, _err, vars) => {
       releaseCardLock(vars);
@@ -604,13 +628,14 @@ function PreMeetingBriefList({
   }, []);
 
   useIsomorphicLayoutEffect(() => {
+    activeSlugRef.current = normalizedSlug;
     if (activeScopeKeyRef.current === scopeKey) return;
     activeScopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
     busyIdsRef.current.clear();
     acknowledgeResetRef.current();
     dismissResetRef.current();
-  }, [scopeKey]);
+  }, [scopeKey, normalizedSlug]);
 
   const runCardAction = (kind: 'acknowledge' | 'dismiss', briefId: string) => {
     if (!canEdit) return;
@@ -727,11 +752,13 @@ export function PreMeetingBriefSection({
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   const [notice, setNotice] = useState<BriefNoticeKind>(null);
   const [retrying, setRetrying] = useState(false);
+  const [retainedError, setRetainedError] = useState<unknown>(null);
 
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     if (notice !== null) setNotice(null);
     if (retrying) setRetrying(false);
+    if (retainedError !== null) setRetainedError(null);
   }
 
   const mountedRef = useRef(true);
@@ -787,12 +814,17 @@ export function PreMeetingBriefSection({
   });
 
   const isRetryBusy = retrying || query.isFetching;
+  const activeQueryError = query.isError ? query.error : retrying ? retainedError : null;
+  const hasQueryError = activeQueryError !== null;
 
   useEffect(() => {
-    if (restoreRetryFocusRef.current && !isRetryBusy && query.isError) {
-      restoreRetryFocusRef.current = false;
-      retryButtonRef.current?.focus();
-    } else if (!query.isError) {
+    if (isRetryBusy) return;
+    if (query.isError) {
+      if (restoreRetryFocusRef.current) {
+        restoreRetryFocusRef.current = false;
+        retryButtonRef.current?.focus();
+      }
+    } else {
       restoreRetryFocusRef.current = false;
     }
   }, [isRetryBusy, query.isError]);
@@ -805,10 +837,10 @@ export function PreMeetingBriefSection({
       Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim() !== ''),
   );
 
-  if (items.length === 0 && !notice && !query.isError) return null;
+  if (items.length === 0 && !notice && !hasQueryError) return null;
 
-  const queryErrorText = query.isError
-    ? sanitizePreMeetingBriefText(errorMessage(query.error)) || tCommon('error')
+  const queryErrorText = hasQueryError
+    ? sanitizePreMeetingBriefText(errorMessage(activeQueryError)) || tCommon('error')
     : null;
 
   const handleRetry = () => {
@@ -818,6 +850,7 @@ export function PreMeetingBriefSection({
     restoreRetryFocusRef.current = true;
     const originEpoch = scopeEpochRef.current;
     const originScopeKey = scopeKey;
+    setRetainedError(query.error ?? retainedError);
     setRetrying(true);
 
     const release = () => {
@@ -825,6 +858,7 @@ export function PreMeetingBriefSection({
         retryLockRef.current = false;
         if (mountedRef.current) {
           setRetrying(false);
+          setRetainedError(null);
         }
       }
     };

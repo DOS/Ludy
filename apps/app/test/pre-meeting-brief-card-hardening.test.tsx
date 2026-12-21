@@ -47,6 +47,7 @@ function createDeferred<T>(): Deferred<T> {
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
+  liveOrgSlug: 'org-a' as string | null,
   listCalls: [] as Array<Record<string, unknown>>,
   listImpl: null as null | ((input: Record<string, unknown>) => Promise<{ items: PreMeetingBriefItem[] }>),
   ackCalls: [] as Array<{ briefId: string }>,
@@ -141,6 +142,7 @@ vi.mock('../src/lib/api.ts', async () => {
     client: makeApi([]),
     orpc: makeApi([]),
     queryClient: state.client,
+    getCurrentOrg: () => state.liveOrgSlug,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err ?? '')),
   };
 });
@@ -259,6 +261,7 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
   beforeEach(() => {
     setActiveLocale('vi');
     state.client.clear();
+    state.liveOrgSlug = 'org-a';
     state.listCalls = [];
     state.listImpl = null;
     state.ackCalls = [];
@@ -665,13 +668,15 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
       });
       invalidateSpy.mockClear();
 
-      // Pre-populate org-b cache so PreMeetingBriefList stays mounted in place across the slug switch.
+      // Pre-populate org-b cache so PreMeetingBriefList stays mounted in place across the real org switch.
       state.client.setQueryData(
         ['crm', 'preMeetingBriefs', 'list', { dealId: DEAL_1_ID, status: 'pending', limit: 10 }, { org: 'org-b' }],
         { items: [briefB] },
       );
 
-      // Switch slug to org-b: error clears immediately, and late org-a success is fenced (no notice, no invalidation).
+      // Simulate real org switch to org-b (liveOrgSlug + slug prop): error clears immediately,
+      // and late org-a success is fenced (no notice, no cross-org invalidation).
+      state.liveOrgSlug = 'org-b';
       await act(async () => {
         root.render(wrapMounted(<PreMeetingBriefSection slug="org-b" dealId={DEAL_1_ID} canEdit />));
       });
@@ -822,7 +827,8 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
         container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]')?.getAttribute('aria-busy'),
       ).toBeNull();
 
-      // Unmount while mutation is in flight: late settlement does not invalidate or throw.
+      // Unmount while staying in the same org: committed server write still invalidates the org cache
+      // (avoiding a 60 s stale brief that returns 409) without mutating unmounted component state.
       ackDeferred = createDeferred();
       await act(async () => {
         clickNode(container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]'));
@@ -836,16 +842,49 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
         ackDeferred.resolve({ id: BRIEF_1_ID, status: 'acknowledged', decidedAt: '2026-12-20T01:00:00.000Z' });
         await flushMicrotasks();
       });
-      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
     });
 
-    it('surfaces query.isError with role="alert" and a synchronously locked 44px retry button that recovers on success', async () => {
-      const retryDeferred = createDeferred<{ items: PreMeetingBriefItem[] }>();
+    it('invalidates stale brief list on 409 PRE_MEETING_BRIEF_ALREADY_DECIDED within the same org', async () => {
+      const briefA = sampleBrief({ id: BRIEF_1_ID });
+      state.listImpl = async () => ({ items: [briefA] });
+      state.ackImpl = async () => {
+        const conflict = Object.assign(new Error('Bản chuẩn bị đã được xử lý trước đó'), {
+          code: 'PRE_MEETING_BRIEF_ALREADY_DECIDED',
+        });
+        throw conflict;
+      };
+
+      const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+      const container = document.createElement('div') as unknown as FakeDomNode;
+      document.body.appendChild(container as unknown as Node);
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(wrapMounted(<PreMeetingBriefSection slug="org-a" dealId={DEAL_1_ID} canEdit />));
+      });
+      await waitForCondition(() => container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]') !== null);
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="pre-meeting-brief-acknowledge"]'));
+        await flushMicrotasks();
+      });
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Bản chuẩn bị đã được xử lý trước đó');
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('surfaces query.isError with role="alert", retains locked 44px retry UI during refetch, restores focus after failed retry, and recovers on success', async () => {
+      const retryFailDeferred = createDeferred<{ items: PreMeetingBriefItem[] }>();
+      const retrySuccessDeferred = createDeferred<{ items: PreMeetingBriefItem[] }>();
       let attempt = 0;
       state.listImpl = async () => {
         attempt += 1;
         if (attempt === 1) throw new Error('Mất kết nối máy chủ tạm thời');
-        return retryDeferred.promise;
+        if (attempt === 2) return retryFailDeferred.promise;
+        return retrySuccessDeferred.promise;
       };
 
       const container = document.createElement('div') as unknown as FakeDomNode;
@@ -868,18 +907,34 @@ describe('PreMeetingBriefCard & PreMeetingBriefSection hardening (#11365)', () =
       expect(retryBtn?.className).toContain('max-md:min-w-11');
       expect(state.listCalls).toHaveLength(1);
 
-      // Rapid double-click on Retry triggers at most one refetch while locked.
+      // Rapid double-click on Retry keeps error box visible with locked busy button and fires at most one refetch.
       await act(async () => {
         clickNode(retryBtn);
         clickNode(retryBtn);
       });
       expect(state.listCalls).toHaveLength(2);
+      expect(container.querySelector('[data-testid="pre-meeting-brief-error"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="pre-meeting-brief-retry"]')?.getAttribute('aria-busy')).toBe('true');
       expect(container.querySelector('[data-testid="pre-meeting-brief-retry"]')?.disabled).toBe(true);
 
-      // Retry resolves with brief -> error clears and card renders cleanly.
+      // First retry fails again -> button re-enables and regains keyboard focus.
       await act(async () => {
-        retryDeferred.resolve({ items: [sampleBrief({ id: BRIEF_1_ID })] });
+        retryFailDeferred.reject(new Error('Máy chủ vẫn đang bận'));
+        await flushMicrotasks();
+      });
+      const retryBtnAfterFail = container.querySelector('[data-testid="pre-meeting-brief-retry"]');
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Máy chủ vẫn đang bận');
+      expect(retryBtnAfterFail?.disabled).toBe(false);
+      expect(retryBtnAfterFail?.getAttribute('aria-busy')).toBeNull();
+      expect(document.activeElement).toBe(retryBtnAfterFail);
+
+      // Second retry resolves with brief -> error clears and card renders cleanly.
+      await act(async () => {
+        clickNode(retryBtnAfterFail);
+      });
+      expect(state.listCalls).toHaveLength(3);
+      await act(async () => {
+        retrySuccessDeferred.resolve({ items: [sampleBrief({ id: BRIEF_1_ID })] });
         await flushMicrotasks();
       });
       await waitForCondition(() => container.querySelector('[data-testid="pre-meeting-brief-card"]') !== null);
