@@ -161,7 +161,11 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
         : null;
 
       // The modules this type switches off that the build ships. With no type, or a type that switches nothing (team), nothing more is read: the old query only.
-      const wanted = (input.kind ? ORG_KIND_APPS_OFF[input.kind] : []).filter((module) => !options.shipped || options.shipped.includes(module));
+      // For Global orgs with a non-VND base currency (#11155), also switch off Vietnam-specific Finance (TT133/TT99 statements and VND vouchers) until Global Finance Slice 2 lands.
+      const kindOff = input.kind ? ORG_KIND_APPS_OFF[input.kind] : [];
+      const nonVndGlobal = localeResult !== null && localeResult.localizationPack === 'global' && localeResult.baseCurrency !== 'VND';
+      const combinedOff = nonVndGlobal && !kindOff.includes('finance') ? [...kindOff, 'finance'] : kindOff;
+      const wanted = combinedOff.filter((module) => !options.shipped || options.shipped.includes(module));
       // Only an org whose apps nobody has ever changed (version 1, as the INSERT leaves it): a replay that reached an org already changed by its owner switches nothing.
       let off: readonly string[] = [];
       if (wanted.length > 0) {

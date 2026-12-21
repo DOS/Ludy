@@ -3,6 +3,7 @@
 // localization_pack ('vn' or 'global'), and base_currency (validated against ludy_kernel.currency,
 // set at org creation and immutable thereafter). Owners and admins update country_code and
 // localization_pack; tenant_locale_guard and tenant_locale_requires_audit enforce the rules in PostgreSQL.
+import { sql } from 'kysely';
 import type { LocalizationPack } from '@ludy/db';
 import { zOrgLocaleSetInput, type OrgLocaleSetResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
@@ -35,10 +36,19 @@ export async function applyOrgCreateLocale(
 ): Promise<OrgLocaleSetResult> {
   const current = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
-    .select(['country_code', 'localization_pack', 'base_currency'])
+    .select(['country_code', 'localization_pack', 'base_currency', sql<boolean>`created_at = pg_catalog.now()`.as('is_new')])
     .where('org_id', '=', ctx.orgId)
     .forUpdate()
     .executeTakeFirstOrThrow();
+
+  // Only apply initial locale during the org-creating transaction so a replay never overwrites later set_locale edits.
+  if (!current.is_new) {
+    return {
+      countryCode: current.country_code,
+      localizationPack: current.localization_pack,
+      baseCurrency: current.base_currency,
+    };
+  }
 
   const nextCountryCode = input.countryCode ?? current.country_code;
   const nextLocalizationPack: LocalizationPack = input.localizationPack ?? current.localization_pack;
