@@ -817,7 +817,7 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
     // Transfer private project ownership to org owner and remove original creator from private project.
     // The existing magic link immediately stops working (404), and rotate_link by org owner rebinds created_by and restores access.
     await rt.execute(
-      'projects.project.update',
+      'projects.project.set_owner',
       { projectId: privateProjectId, ownerUserId: owner.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );

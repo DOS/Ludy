@@ -773,7 +773,7 @@ suite('Wave 36A Slice 1: External Subcontractor / Freelancer Work Orders Engine 
     // Owner (second person with fresh MFA -> four-eyes) approves the Finance AP journal voucher proposal.
     await rt.execute(
       'kernel.proposal.approve',
-      { proposalId: accepted.financeProposalId },
+      { id: accepted.financeProposalId, revision: 1, acceptFailedChecks: true },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
 

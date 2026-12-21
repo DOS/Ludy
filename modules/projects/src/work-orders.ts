@@ -1213,9 +1213,7 @@ export const projectWorkOrderCancel = defineCommand({
       projectId: project.id,
       workOrderId: workOrder.id,
       from: existing.status,
-      ...(input.reason
-        ? { reason: auditValue(PROJECT_WORK_ORDER_SUBMISSION, 'decision_note', input.reason) }
-        : {}),
+      hasReason: Boolean(input.reason),
     });
     await ctx.emit('projects.work_order.cancelled', {
       projectId: project.id,
