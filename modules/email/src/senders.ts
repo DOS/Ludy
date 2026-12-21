@@ -42,6 +42,8 @@ import {
   effectiveDmarcPolicy,
   evaluateApiGuardRates,
 } from './deliverability.ts';
+import { defaultQcLabelForPack } from './domain/locale.ts';
+import { readOrgEmailLocale } from './org-locale.ts';
 import {
   MAX_SENDER_DOMAINS_PER_ORG,
   RECHECK_MIN_SECONDS,
@@ -506,6 +508,17 @@ export const emailApiGuardEvaluate = defineCommand({
     }
     if ((lockedSetting?.api_guard_resumed_at?.getTime() ?? null) !== (resumedAt?.getTime() ?? null)) {
       return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+    if (!lockedSetting) {
+      const orgLocale = await readOrgEmailLocale(ctx);
+      await ctx.trx
+        .insertInto('ludy_email.marketing_setting')
+        .values({
+          org_id: ctx.orgId,
+          qc_label_enabled: defaultQcLabelForPack(orgLocale.localizationPack),
+        })
+        .onConflict((oc) => oc.column('org_id').doNothing())
+        .execute();
     }
 
     const complaintRateFixed = Math.min(1, Math.max(0, Number(evaluation.complaintRate.toFixed(5))));

@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale, ResolvedEmailUtmParams } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale, LocalizationPack, ResolvedEmailUtmParams } from '@ludy/kernel-contract';
+import { defaultLegalAddressForPack, resolveEmailDefaultPublicUrl } from './locale.ts';
 import { appendUtmParams } from './utm.ts';
 
 export interface RenderEmailTemplateOptions {
   readonly utm?: ResolvedEmailUtmParams | null | undefined;
   readonly substitute?: boolean | undefined;
+  readonly localizationPack?: LocalizationPack | undefined;
+  readonly countryCode?: string | null | undefined;
+  readonly legalAddress?: string | null | undefined;
+  readonly publicUrl?: string | null | undefined;
 }
 
 export interface MarketingFooterContext {
@@ -280,10 +285,20 @@ export function defaultMarketingFooterContext(
   locale: EmailTemplateLocale,
   orgName: string,
   fields: Readonly<Record<string, string | null | undefined>>,
+  options?: {
+    localizationPack?: LocalizationPack | undefined;
+    countryCode?: string | null | undefined;
+    legalAddress?: string | null | undefined;
+    publicUrl?: string | null | undefined;
+  },
 ): MarketingFooterContext {
+  const base = resolveEmailDefaultPublicUrl({
+    explicitPublicUrl: options?.publicUrl ?? fields.app_url,
+    localizationPack: options?.localizationPack,
+  });
   return {
     legalName: orgName,
-    legalAddress: locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+    legalAddress: options?.legalAddress?.trim() || defaultLegalAddressForPack(options?.localizationPack, locale, options?.countryCode),
     topicReason:
       fields.topic_name && fields.topic_name.trim()
         ? locale === 'vi'
@@ -292,8 +307,8 @@ export function defaultMarketingFooterContext(
         : locale === 'vi'
           ? 'bạn đã đồng ý nhận thông báo tiếp thị'
           : 'you opted in to marketing updates',
-    unsubscribeUrl: fields.unsubscribe_url ?? 'https://ludy.vn/email/unsubscribe',
-    preferencesUrl: fields.preferences_url ?? 'https://ludy.vn/email/preferences',
+    unsubscribeUrl: fields.unsubscribe_url ?? `${base}/email/unsubscribe`,
+    preferencesUrl: fields.preferences_url ?? `${base}/email/preferences`,
   };
 }
 
@@ -315,7 +330,13 @@ export function renderEmailTemplate(
 
   const resolvedFooter =
     template.kind === 'campaign'
-      ? (marketingFooter ?? defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields))
+      ? (marketingFooter ??
+          defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields, {
+            localizationPack: options?.localizationPack,
+            countryCode: options?.countryCode,
+            legalAddress: options?.legalAddress,
+            publicUrl: options?.publicUrl,
+          }))
       : undefined;
   const linkOpts =
     options?.utm || !shouldSubstitute
