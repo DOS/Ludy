@@ -29,8 +29,11 @@ export function IntegrationsSection({
 }) {
   const t = useTranslations('integrations');
   const headingId = useId();
-  const bank = showsBankFeeds(getConfig());
-  const tingeeOffered = Boolean(getConfig().bankFeeds?.tingee);
+  const bankConfig = getConfig().bankFeeds;
+  const sandboxOffered = Boolean(bankConfig?.sandbox);
+  const tingeeOffered = Boolean(bankConfig?.tingee);
+  const sepayOffered = Boolean(bankConfig?.sepay);
+  const bank = showsBankFeeds(getConfig()) && (sandboxOffered || (!isGlobalPack && (tingeeOffered || sepayOffered)));
   // The same queries as the card's, so the answers are shared and nothing is asked twice.
   const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: !isGlobalPack });
   const connections = useQuery({ ...orpc.einvoice.connections.list.queryOptions(), enabled: !isGlobalPack });

@@ -400,8 +400,8 @@ export function OrgLayout() {
     [pathname, screenApp, modulesVersion, roleHere], // oxlint-disable-line react-hooks/exhaustive-deps
   );
   const quickCreateItems = useMemo(
-    () => buildQuickCreateItems({ modules: installedModules(), role: roleHere, canCreateTeamTask, canQuickCapture }),
-    [modulesVersion, roleHere, canCreateTeamTask, canQuickCapture], // oxlint-disable-line react-hooks/exhaustive-deps
+    () => buildQuickCreateItems({ modules: installedModules(), role: roleHere, canCreateTeamTask, canQuickCapture, isGlobalPack: isGlobalOrg }),
+    [modulesVersion, roleHere, canCreateTeamTask, canQuickCapture, isGlobalOrg], // oxlint-disable-line react-hooks/exhaustive-deps
   );
   const orgIdHere = org?.orgId;
   const userIdHere = me.data?.userId;
@@ -441,7 +441,7 @@ export function OrgLayout() {
     };
     tryRecord();
     return subscribeScreenName(tryRecord);
-  }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections]);
+  }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
   const typed = (financeOn || notesOn || projectsOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;

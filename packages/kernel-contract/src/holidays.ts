@@ -97,10 +97,11 @@ function findOverrideForDate(
 export function isEffectiveHoliday(
   date: string,
   overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+  includeVietnamDefaults = true,
 ): boolean {
   const ov = findOverrideForDate(date, overrides);
   if (ov) return ov.kind === 'holiday';
-  return isVietnamHoliday(date);
+  return includeVietnamDefaults ? isVietnamHoliday(date) : false;
 }
 
 /** True when `date` (YYYY-MM-DD) is explicitly marked as an org compensatory workday (`lam bu`). */
@@ -116,8 +117,9 @@ export function isCompensatoryWorkday(
 export function resolveEffectiveDayKind(
   date: string,
   overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+  includeVietnamDefaults = true,
 ): 'holiday' | 'weekly_rest_day' | 'normal_day' {
-  if (isEffectiveHoliday(date, overrides)) return 'holiday';
+  if (isEffectiveHoliday(date, overrides, includeVietnamDefaults)) return 'holiday';
   if (isCompensatoryWorkday(date, overrides)) return 'normal_day';
   const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
   return dow === 0 ? 'weekly_rest_day' : 'normal_day';
@@ -128,8 +130,9 @@ export function isEffectiveWorkday(
   date: string,
   overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
   workweek: 'mon_fri' | 'mon_sat' | 'all_days' = 'mon_sat',
+  includeVietnamDefaults = true,
 ): boolean {
-  if (isEffectiveHoliday(date, overrides)) return false;
+  if (isEffectiveHoliday(date, overrides, includeVietnamDefaults)) return false;
   if (isCompensatoryWorkday(date, overrides)) return true;
   if (workweek === 'all_days') return true;
   const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
@@ -144,6 +147,7 @@ export function countEffectiveLeaveWorkdays(
   endOn: string,
   overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
   workweek: 'mon_fri' | 'mon_sat' | 'all_days' = 'mon_sat',
+  includeVietnamDefaults = true,
 ): {
   workdays: number;
   totalDays: number;
@@ -160,12 +164,12 @@ export function countEffectiveLeaveWorkdays(
   let cursor = startOn;
   while (cursor <= endOn && totalDays < 366) {
     totalDays += 1;
-    if (isEffectiveHoliday(cursor, overrides)) {
+    if (isEffectiveHoliday(cursor, overrides, includeVietnamDefaults)) {
       excludedHolidayCount += 1;
     } else if (isCompensatoryWorkday(cursor, overrides)) {
       workdays += 1;
       compensatoryWorkdayCount += 1;
-    } else if (isEffectiveWorkday(cursor, overrides, workweek)) {
+    } else if (isEffectiveWorkday(cursor, overrides, workweek, includeVietnamDefaults)) {
       workdays += 1;
     }
     cursor = nextIsoDate(cursor);

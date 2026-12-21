@@ -80,14 +80,10 @@ export function formatOrgMoney(
 }
 
 /**
- * Per zPurchaseProposal: when `invoice.foreign` is set, booked invoice totals and line amounts
- * are stored in the organization's base currency (default `'VND'`).
+ * Per zPurchaseProposal: when `invoice.foreign` is set, booked invoice totals and line amounts are stored in VND.
  */
-export function bookedInvoiceCurrency(
-  invoice: { currency: string; foreign?: unknown },
-  orgBaseCurrency?: string | null,
-): string {
-  return invoice.foreign ? resolveOrgCurrency(null, orgBaseCurrency) : invoice.currency;
+export function bookedInvoiceCurrency(invoice: { currency: string; foreign?: unknown }): string {
+  return invoice.foreign ? 'VND' : invoice.currency;
 }
 
 export function isZeroMoney(raw: string | null | undefined): boolean {

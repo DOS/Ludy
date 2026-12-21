@@ -20,12 +20,11 @@ describe('mobile org baseCurrency formatting (#11156)', () => {
     expect(resolveOrgCurrency(null, null)).toBe('VND');
   });
 
-  it('formats org money and booked invoice currency using org baseCurrency', () => {
+  it('formats org money with org baseCurrency while preserving VND booked currency on foreign proposals', () => {
     expect(formatOrgMoney('1250.5', 'USD', 'en')).toBe('1,250.50 USD');
     expect(formatOrgMoney('500000', 'VND', 'vi')).toBe('500.000 ₫');
-    expect(bookedInvoiceCurrency({ currency: 'EUR', foreign: { rate: '1.1' } }, 'USD')).toBe('USD');
     expect(bookedInvoiceCurrency({ currency: 'EUR', foreign: { rate: '27000' } })).toBe('VND');
-    expect(bookedInvoiceCurrency({ currency: 'USD' }, 'EUR')).toBe('USD');
+    expect(bookedInvoiceCurrency({ currency: 'USD' })).toBe('USD');
   });
 
   it('supports org baseCurrency across mobile HR formatting helpers while preserving VND defaults', () => {

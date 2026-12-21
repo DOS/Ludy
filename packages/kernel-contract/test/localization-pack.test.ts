@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  countEffectiveLeaveWorkdays,
   isGlobalPack,
   isVietnamPack,
   listEffectiveHolidaysForYear,
@@ -46,5 +47,9 @@ describe('localization pack helpers (#11156)', () => {
       name: 'Independence Day',
       source: 'org_holiday',
     });
+
+    // Leave workday calculation also respects includeVietnamDefaults=false (2026-04-30 is Thursday).
+    expect(countEffectiveLeaveWorkdays('2026-04-30', '2026-04-30', [], 'mon_fri', true).workdays).toBe(0);
+    expect(countEffectiveLeaveWorkdays('2026-04-30', '2026-04-30', [], 'mon_fri', false).workdays).toBe(1);
   });
 });

@@ -21,6 +21,7 @@ import { orpc } from '../lib/api.ts';
 import {
   FINANCE_REPORTS_CATALOG,
   FINANCE_REPORT_CATEGORIES,
+  VN_ONLY_FINANCE_REPORT_IDS,
   filterFinanceReports,
   loadPinnedFinanceReports,
   togglePinnedFinanceReport,
@@ -111,6 +112,13 @@ export function FinanceReportsPage() {
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const totalAvailableReports = useMemo(
+    () =>
+      isGlobalOrg
+        ? FINANCE_REPORTS_CATALOG.filter((report) => !VN_ONLY_FINANCE_REPORT_IDS.has(report.id)).length
+        : FINANCE_REPORTS_CATALOG.length,
+    [isGlobalOrg],
+  );
 
   const filtered = useMemo(
     () => filterFinanceReports(query, category, pinnedIds, { isGlobalPack: isGlobalOrg }),
@@ -217,7 +225,7 @@ export function FinanceReportsPage() {
             </Button>
           ))}
           <span className="ml-auto text-xs text-subtle-foreground" data-testid="finance-reports-count">
-            {t('resultCount', { shown: String(filtered.length), total: String(FINANCE_REPORTS_CATALOG.length) })}
+            {t('resultCount', { shown: String(filtered.length), total: String(totalAvailableReports) })}
           </span>
         </div>
       </div>

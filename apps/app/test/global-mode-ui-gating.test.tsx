@@ -2,7 +2,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
-import { GlobalFinanceInfoNote } from '../src/components/vn-only-guard.tsx';
+import { GlobalFinanceInfoNote } from '../src/components/vn-only-notice.tsx';
 import {
   ALL_NAV,
   VN_ONLY_SHELL_ROUTES,
