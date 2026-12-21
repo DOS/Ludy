@@ -502,9 +502,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
       ml.source_id::text AS source_id,
       ml.description,
       ml.line_amount,
-      cv.number AS cv_number,
+      cv.number::text AS cv_number,
       cv.bank_line_id::text AS cv_bank_line_id,
-      jv.number AS jv_number,
+      jv.number::text AS jv_number,
       pd.invoice_series AS pd_series,
       pd.invoice_number AS pd_number,
       f.id::text AS pd_file_id,
@@ -656,6 +656,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
   }
 
   // 7. Harvest tax_risk_explanation notes/attachments referencing any of the 7 tracked accounts
+  const maxYearUpper = `${b.month.slice(0, 4)}-Q4`;
   const expRes = await sql<{
     id: string;
     period: string;
@@ -666,7 +667,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
     file_id: string | null;
     filename: string | null;
   }>`
-    SELECT DISTINCT ON (e.finding_key)
+    SELECT DISTINCT ON (e.period, e.finding_key)
       e.id::text AS id,
       e.period,
       e.finding_key,
@@ -680,7 +681,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
       ON f.org_id = e.org_id AND f.id = e.attachment_file_id AND f.original_deleted_at IS NULL
     WHERE e.org_id = ${ctx.orgId}::uuid
       AND e.legal_entity_id = ${entity}::uuid
-    ORDER BY e.finding_key, e.version DESC
+      AND e.period <= ${maxYearUpper}
+    ORDER BY e.period DESC, e.finding_key ASC, e.version DESC
     LIMIT ${TB_EVIDENCE_LIMIT}`.execute(ctx.trx);
 
   for (const row of expRes.rows) {
@@ -795,6 +797,7 @@ async function loadOriginalFileCandidates(
       INNER JOIN ludy_kernel.extraction x
         ON x.org_id = ${ctx.orgId}::uuid
        AND x.original_of_proposal_id = sd.proposal_id
+       AND (x.legal_entity_id IS NULL OR x.legal_entity_id = ${legalEntityId}::uuid)
       WHERE sd.proposal_id IS NOT NULL
     )
     SELECT
@@ -853,6 +856,7 @@ interface CollectedDossierData {
   readonly taxFilingReceipts: readonly DossierTaxFilingReceiptRecord[];
   readonly vatFiledReturns: readonly DossierVatFiledRecord[];
   readonly vatDraftXmls: readonly DossierVatDraftXmlRecord[];
+  readonly vatDraftPeriodCount: number;
   readonly periodStatuses: readonly TaxAuditDossierPeriodStatusContract[];
   readonly missingSourcePeriods: readonly string[];
   readonly missingSourceFindings: readonly TaxAuditDossierMissingSourceFindingContract[];
@@ -940,6 +944,9 @@ async function collectTaxAuditDossierData(
     LIMIT ${DOSSIER_INVOICES_LIMIT + 1}`.execute(ctx.trx);
 
   const invoicesTruncated = invRes.rows.length > DOSSIER_INVOICES_LIMIT;
+  const originalCandidates = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
+  const docsWithOriginalFile = new Set(originalCandidates.map((c) => c.documentId));
+
   const invoices: DossierInvoiceRecord[] = invRes.rows.slice(0, DOSSIER_INVOICES_LIMIT).map((r) => ({
     documentId: r.document_id,
     periodYm: r.period_ym,
@@ -956,10 +963,8 @@ async function collectTaxAuditDossierData(
     total: r.total,
     paymentMethod: r.payment_method,
     taxAuthorityCode: r.tax_authority_code,
-    hasOriginalFile: r.has_original_file,
+    hasOriginalFile: docsWithOriginalFile.has(r.document_id),
   }));
-
-  const originalCandidates = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
 
   // Folders 02, 03, 04: sequentially per month on ctx.trx (single pg.Client)
   const bankChecks: DossierBankCheckRecord[] = [];
@@ -1270,6 +1275,7 @@ async function collectTaxAuditDossierData(
     taxFilingReceipts,
     vatFiledReturns,
     vatDraftXmls,
+    vatDraftPeriodCount: vatDraftPeriodsCovered.size,
     periodStatuses,
     missingSourcePeriods,
     missingSourceFindings,
@@ -1300,13 +1306,12 @@ export const financeTaxAuditDossierPreviewQuery = defineQuery({
       0,
     );
 
-    const vatXmlCount = collected.periodStatuses.filter((p) => p.hasVatDraftXml).length;
     const folderCounts = {
       invoices: 2, // 00_DanhMucHoaDon.csv + invoices_summary.csv (originals added on export if requested)
       bankReconciliation: 3, // tk112_reconciliation.csv + .json + tk112_summary.csv
       tbSupportingDocs: 2 + TB_SUPPORTING_ACCOUNT_CODES.length * 2, // index + summary + 7 * (csv + json)
       citExpenseEvidence: 2, // cit_expense_evidence.csv + summary.csv
-      taxFilings: 2 + (vatXmlCount > 0 ? Math.min(vatXmlCount, collected.periods.length) : 0),
+      taxFilings: 2 + collected.vatDraftPeriodCount,
     };
 
     return {

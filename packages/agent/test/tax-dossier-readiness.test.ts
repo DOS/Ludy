@@ -165,7 +165,7 @@ describe('tax-dossier-readiness coworker (#11096)', () => {
 
     expect(
       checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
-        summary: 'Cần rà soát kỳ 2026-07 — thiếu 3 tài khoản.',
+        summary: 'Cần rà soát kỳ 2026-07 \u2014 thiếu 3 tài khoản.',
       }),
     ).toEqual({ kind: 'none', code: 'FORMAT' });
   });

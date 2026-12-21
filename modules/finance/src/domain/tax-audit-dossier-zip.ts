@@ -53,6 +53,7 @@ const MAX_PATH_CHARS = 180;
 const STORE_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.zip']);
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
 const UNSAFE_CHAR_RE = /[<>:"|?*]/g;
+const UNSAFE_CHAR_TEST_RE = /[<>:"|?*]/;
 const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -180,7 +181,7 @@ export function isSafeTaxDossierZipPath(path: string): boolean {
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') return false;
     if (WINDOWS_RESERVED_RE.test(seg)) return false;
-    if (UNSAFE_CHAR_RE.test(seg)) return false;
+    if (UNSAFE_CHAR_TEST_RE.test(seg)) return false;
   }
   return true;
 }
@@ -817,7 +818,7 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PendingDossierE
     check.ledgerBalance,
     check.difference,
     check.matched ? 'matched' : 'mismatch',
-    check.causes.join(';'),
+    check.likelyCause ?? '',
   ]);
 
   const summaryRows = input.periods.map((ym) => {

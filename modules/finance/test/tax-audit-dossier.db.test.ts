@@ -204,55 +204,100 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       lineDescription?: string;
     },
   ): Promise<string> {
+    if (!adminPool) throw new Error('adminPool not initialized');
     const docId = randomUUID();
+    const entryId = randomUUID();
     const debitAccount = opts.debitAccount ?? '6422';
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, 'VND', $7::numeric, $8::numeric, $9::numeric, 'purchase', $10::uuid)`,
-      [
-        org.orgId,
-        docId,
-        opts.partyId,
-        opts.series,
-        opts.number,
-        opts.invoiceDate,
-        opts.subtotal,
-        opts.vatAmount,
-        opts.total,
-        entityId,
-      ],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_line
-         (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, 1, $3, 'goi', 1, $4::numeric, $5::numeric, $6::numeric, $7, $8::uuid)`,
-      [
-        org.orgId,
-        docId,
-        opts.lineDescription ?? `Dich vu tu van ${opts.number}`,
-        opts.subtotal,
-        opts.subtotal,
-        opts.vatAmount,
-        debitAccount,
-        entityId,
-      ],
-    );
-    const lines: Array<{ accountCode: string; debit: string; credit: string; partyId?: string | null }> = [
-      { accountCode: debitAccount, debit: opts.subtotal, credit: '0' },
-    ];
-    if (opts.vatAmount !== '0') {
-      lines.push({ accountCode: '1331', debit: opts.vatAmount, credit: '0' });
+    const periodMonth = `${opts.invoiceDate.slice(0, 7)}-01`;
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, 'VND', $7::numeric, $8::numeric, $9::numeric, 'purchase', $10::uuid)`,
+        [
+          org.orgId,
+          docId,
+          opts.partyId,
+          opts.series,
+          opts.number,
+          opts.invoiceDate,
+          opts.subtotal,
+          opts.vatAmount,
+          opts.total,
+          entityId,
+        ],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_line
+           (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 1, $3, 'goi', 1, $4::numeric, $5::numeric, $6::numeric, $7, $8::uuid)`,
+        [
+          org.orgId,
+          docId,
+          opts.lineDescription ?? `Dich vu tu van ${opts.number}`,
+          opts.subtotal,
+          opts.subtotal,
+          opts.vatAmount,
+          debitAccount,
+          entityId,
+        ],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, $4, 'finance.purchase_document', $5::uuid, $6::uuid)`,
+        [
+          org.orgId,
+          entryId,
+          opts.invoiceDate,
+          opts.lineDescription ?? `Mua hang ${opts.number}`,
+          docId,
+          entityId,
+        ],
+      );
+      const lines: Array<{ accountCode: string; debit: string; credit: string; partyId: string | null }> = [
+        { accountCode: debitAccount, debit: opts.subtotal, credit: '0', partyId: null },
+      ];
+      if (opts.vatAmount !== '0') {
+        lines.push({ accountCode: '1331', debit: opts.vatAmount, credit: '0', partyId: null });
+      }
+      lines.push({ accountCode: '331', debit: '0', credit: opts.total, partyId: opts.partyId });
+      for (let i = 0; i < lines.length; i += 1) {
+        const l = lines[i]!;
+        await client.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3, $4, $5::numeric, $6::numeric, $7::uuid, $8::uuid)`,
+          [org.orgId, entryId, i + 1, l.accountCode, l.debit, l.credit, l.partyId, entityId],
+        );
+      }
+      await client.query(
+        `INSERT INTO ludy_finance.period_balance_delta
+           (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+         SELECT
+           $1::uuid,
+           $2::uuid,
+           jl.account_code,
+           $3::date,
+           pg_catalog.sum(jl.debit),
+           pg_catalog.sum(jl.credit),
+           pg_catalog.count(*)::int,
+           $4::uuid
+         FROM ludy_finance.journal_line jl
+         WHERE jl.org_id = $1::uuid AND jl.entry_id = $2::uuid
+         GROUP BY jl.account_code`,
+        [org.orgId, entryId, periodMonth, entityId],
+      );
+      await client.query('COMMIT');
+      return docId;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    lines.push({ accountCode: '331', debit: '0', credit: opts.total, partyId: opts.partyId });
-    await seedBalancedEntry(org, entityId, {
-      entryDate: opts.invoiceDate,
-      description: opts.lineDescription ?? `Mua hang ${opts.number}`,
-      sourceType: 'finance.purchase_document',
-      sourceId: docId,
-      lines,
-    });
-    return docId;
   }
 
   beforeAll(async () => {
@@ -403,30 +448,54 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       lineDescription: 'Dich vu tu van chien luoc T07',
     });
 
-    // TK 3411 (rolls up to TK 341): loan of 200M in 2026-06
+    // TK 3411 (rolls up to TK 341): loan of 200M in 2026-06 (single tx for cash_voucher_entry trigger)
+    if (!adminPool) throw new Error('adminPool missing');
     const loanCvId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.cash_voucher
-         (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'bank_credit', 'BC-2026-0601', '2026-06-20'::date, '1121', 'Giai ngan vay ngan hang', 200000000, $4::uuid)`,
-      [org.orgId, loanCvId, org.entity, org.owner],
-    );
-    await seedBalancedEntry(org, org.entity, {
-      entryDate: '2026-06-20',
-      description: 'Giai ngan vay ngan hang',
-      sourceType: 'finance.cash_voucher',
-      sourceId: loanCvId,
-      lines: [
-        { accountCode: '1121', debit: '200000000', credit: '0' },
-        { accountCode: '3411', debit: '0', credit: '200000000' },
-      ],
-    });
+    const loanEntryId = randomUUID();
+    const loanClient = await adminPool.connect();
+    try {
+      await loanClient.query('BEGIN');
+      await loanClient.query(
+        `INSERT INTO ludy_finance.cash_voucher
+           (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'bank_credit', 1, '2026-06-20'::date, '1121', 'Giai ngan vay ngan hang', 200000000, $4::uuid)`,
+        [org.orgId, loanCvId, org.entity, org.owner],
+      );
+      await loanClient.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-06-20'::date, 'Giai ngan vay ngan hang', 'finance.cash_voucher', $3::uuid, $4::uuid)`,
+        [org.orgId, loanEntryId, loanCvId, org.entity],
+      );
+      await loanClient.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '1121', 200000000, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '3411', 0, 200000000, $3::uuid)`,
+        [org.orgId, loanEntryId, org.entity],
+      );
+      await loanClient.query(
+        `INSERT INTO ludy_finance.period_balance_delta
+           (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, '1121', '2026-06-01'::date, 200000000, 0, 1, $3::uuid),
+           ($1::uuid, $2::uuid, '3411', '2026-06-01'::date, 0, 200000000, 1, $3::uuid)`,
+        [org.orgId, loanEntryId, org.entity],
+      );
+      await loanClient.query('COMMIT');
+    } catch (err) {
+      await loanClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      loanClient.release();
+    }
 
-    // Bank line for Folder 02 TK 112 reconciliation
+    // Bank line for Folder 02 TK 112 reconciliation (amount <> 0 per CHECK constraint)
     await adminQuery(
       `INSERT INTO ludy_finance.bank_line
          (org_id, id, bank_account, import_id, position, value_date, description, amount, running_balance, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, '1121', $3::uuid, 1, '2026-07-31'::date, 'So du cuoi ky T07', 0, 166000000, $4::uuid)`,
+       VALUES ($1::uuid, $2::uuid, '1121', $3::uuid, 1, '2026-07-31'::date, 'So du cuoi ky T07', 166000000, 166000000, $4::uuid)`,
       [org.orgId, randomUUID(), randomUUID(), org.entity],
     );
 
@@ -518,9 +587,9 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     // 4. Verify fiscal_year scope respects readFiscalYearEndMonth (non-calendar FY2027 ending March => 2026-04..2027-03)
     await adminQuery('DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1::uuid', [org.orgId]);
     await adminQuery(
-      `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month)
-       VALUES ($1::uuid, ARRAY['vat_return'], 3)`,
-      [org.orgId],
+      `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, updated_by)
+       VALUES ($1::uuid, ARRAY['vat_return'], 3, $2::uuid)`,
+      [org.orgId, org.owner],
     );
     const fyPreview = await rt.query<TaxAuditDossierPreviewOut>(
       'finance.tax_audit_dossier.preview',

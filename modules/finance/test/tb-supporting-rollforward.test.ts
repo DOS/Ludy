@@ -174,8 +174,8 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
       expect(res.guidanceVi.length, tc.name).toBeGreaterThan(10);
       expect(res.guidanceEn.length, tc.name).toBeGreaterThan(10);
       // No em dashes
-      expect(res.guidanceVi).not.toContain('—');
-      expect(res.guidanceEn).not.toContain('—');
+      expect(res.guidanceVi).not.toContain('\u2014');
+      expect(res.guidanceEn).not.toContain('\u2014');
     }
   });
 

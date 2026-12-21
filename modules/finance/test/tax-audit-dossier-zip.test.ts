@@ -15,6 +15,7 @@ import {
   buildDeterministicZip,
   buildNeutralizedCsvBytes,
   buildTaxAuditDossierArchive,
+  isSafeTaxDossierZipPath,
   neutralizeCsvCell,
   parseDeterministicZip,
   sanitizeTaxDossierZipPath,
@@ -112,7 +113,10 @@ function makeSampleInput(): TaxAuditDossierBuildInput {
           ledgerBalance: '150000000',
           difference: '0',
           matched: true,
-          causes: [],
+          likelyCause: null,
+          manualVoucherCount: 0,
+          duplicateLineCount: 0,
+          balanceBreakCount: 0,
         },
       },
     ],
@@ -193,6 +197,12 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     expect(sanitizeTaxDossierZipPath('01_Invoices/AUX.pdf')).toBe('01_Invoices/_AUX.pdf');
     expect(sanitizeTaxDossierZipPath('01_Invoices/COM1.xml')).toBe('01_Invoices/_COM1.xml');
     expect(sanitizeTaxDossierZipPath('01_Invoices/LPT9.json')).toBe('01_Invoices/_LPT9.json');
+
+    // Regression: isSafeTaxDossierZipPath must not use a stateful /g regex whose lastIndex leaks
+    // across consecutive calls when the second unsafe char appears earlier than the first's offset.
+    expect(isSafeTaxDossierZipPath('01_Invoices/very_long_segment_with_bad_char?.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/a?b.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/clean.csv')).toBe(true);
   });
 
   it('enforces maxEntries and maxRawBytes hard caps cleanly', () => {
