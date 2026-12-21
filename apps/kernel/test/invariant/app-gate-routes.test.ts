@@ -194,6 +194,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/work-order/attachment': { app: 'projects', gate: 'sql', why: '#11031 (Wave 36A Slice 1: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_preflight_attachment / work_order_public_record_attachment gate org_app_on + entitlement -> opaque 404)' },
   // #11080 (graduated from Step 0 #11199): public subcontractor work order pending attachment delete route gated in SQL + publicPageAllowed -> opaque 404.
   '/api/projects/work-order/attachments/:id': { app: 'projects', gate: 'sql', why: '#11080 (graduated from Step 0 #11199: ludy_projects.public_page_org + runtime.appEntitled + work_order_public_delete_attachment gate org_app_on + entitlement -> opaque 404)' },
+  // #11285 (Wave 37C Slice 105 Step 0b): pending PR moves public eSign page engagement telemetry route from 'pending' to 'sql'.
+  '/api/public/sign/engagement': { app: 'sign', gate: 'pending', why: '#11285 Wave 37C Slice 105 pending public page engagement route (resolvePublicToken + ludy_sign.public_record_page_engagement gate org_app_on + entitlement + passcode/OTP -> opaque 204/404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

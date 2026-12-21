@@ -20613,6 +20613,7 @@ export const vi = {
       for: 'Gửi {party}, từ deal "{deal}".',
       readOnly: 'Báo giá đã gửi là bản khách đã nhận nên không sửa được. Muốn đổi, hãy tạo bản sửa đổi.',
       buyer: 'Người mua trên báo giá đã gửi: {name}',
+      currency: 'Đơn vị tiền tệ',
       validUntil: 'Hiệu lực đến ngày',
       copyFrom: 'Chép dòng từ báo giá trước',
       copyPick: 'Chọn một báo giá của khách này',
@@ -45339,6 +45340,9 @@ export const vi = {
       TEMPLATE_API_SLUG_FORBIDDEN: 'Chỉ mẫu email giao dịch tùy chỉnh mới đặt được mã API.',
       TEMPLATE_API_SLUG_REQUIRED: 'Mẫu email giao dịch tùy chỉnh cần có mã API hoặc vị trí hệ thống.',
       TEMPLATE_SLOT_API_SLUG_CONFLICT: 'Không thể dùng đồng thời cả vị trí hệ thống và mã API trên cùng một mẫu.',
+      EINVOICE_CURRENCY_UNSUPPORTED: 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ đơn hàng bằng VND.',
+      PROJECT_BUDGET_CURRENCY_UNSUPPORTED: 'Đơn vị tiền tệ của báo giá này chưa được hỗ trợ cho ngân sách dự án.',
+      SHIPPING_CURRENCY_UNSUPPORTED: 'Vận đơn GHN chỉ hỗ trợ đơn hàng bằng VND.',
     },
     rules: {
       org_create_busy: 'Bạn đang tạo nhiều tổ chức cùng lúc, hãy thử lại sau',

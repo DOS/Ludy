@@ -43,13 +43,22 @@ export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date 
   const quote = await loadQuote(ctx, quoteId, now);
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['sent_at', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
+    .select(['sent_at', 'sent_localization_pack', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .executeTakeFirstOrThrow();
-  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name', 'tax_code', 'address', 'contact_email']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  const org = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['name', 'tax_code', 'address', 'contact_email', 'base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirstOrThrow();
+  const currency = quote.currency ?? org.base_currency ?? 'VND';
   const sentAt = row.sent_at;
   const sent = sentAt !== null && row.buyer_name !== null;
+  // Sent quotes stay locked to the localization pack captured at send time (NULL on legacy rows sent before Global Mode means 'vn');
+  // drafts reflect the org's live localization pack.
+  const rawPack = sent ? (row.sent_localization_pack ?? 'vn') : org.localization_pack;
+  const localizationPack = rawPack === 'global' ? 'global' : 'vn';
   const snapshot =
     row.seller_name === null
       ? null
@@ -66,11 +75,11 @@ export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date 
       .where('id', '=', quote.partyId)
       .executeTakeFirstOrThrow();
     const buyer: QuoteParty = { name: party.name, taxCode: party.tax_code, address: party.address, phone: party.phone, email: party.email };
-    return { quote, seller, buyer, issuedOn: vietnamToday(new Date(quote.createdAt)), logoFile };
+    return { quote, seller, buyer, issuedOn: vietnamToday(new Date(quote.createdAt)), currency, localizationPack, logoFile };
   }
   // The snapshot holds what the customer's page shows (name, tax code, address) and the address the mail went to; it holds no phone.
   const buyer: QuoteParty = { name: row.buyer_name ?? quote.partyName, taxCode: row.buyer_tax_code, address: row.buyer_address, phone: null, email: row.buyer_email };
-  return { quote, seller, buyer, issuedOn: vietnamToday(new Date(sentAt ?? quote.createdAt)), logoFile };
+  return { quote, seller, buyer, issuedOn: vietnamToday(new Date(sentAt ?? quote.createdAt)), currency, localizationPack, logoFile };
 }
 
 export const quoteDocument = defineQuery({

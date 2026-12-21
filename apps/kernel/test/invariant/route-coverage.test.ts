@@ -245,6 +245,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/public/sign/engagement':
+    'public eSign privacy-preserving page-by-page signer engagement telemetry (#11285, Wave 37C Slice 105 Step 0b): POST JSON with 43-char 256-bit signing token in body (never URL), enforces per-IP and per-token-hash rate limits, 2048B body cap, no-store/no-referrer headers, org_app_on(org_id, sign) + billing entitlement + passcode/OTP verification -> uniform opaque 204/404, and clamps page (1..500) and dwell (100..600000 ms) via ludy_sign.public_record_page_engagement',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

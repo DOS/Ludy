@@ -35,7 +35,7 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
   const f = useFormat();
   const [copied, setCopied] = useState<'link' | 'message' | null>(null);
   const url = quoteUrl(link);
-  const message = t('message', { number: quoteLabel(quote), total: f.money(quote.total, 'VND'), date: f.date(quote.validUntil), url });
+  const message = t('message', { number: quoteLabel(quote), total: f.money(quote.total, quote.currency ?? 'VND'), date: f.date(quote.validUntil), url });
   const copy = async (what: 'link' | 'message') => {
     try {
       await navigator.clipboard.writeText(what === 'link' ? url : message);
@@ -306,7 +306,7 @@ export function QuoteReplyInsert({ conversationId, partyId, canReply, paused = f
   const insert = useMutation({
     mutationFn: async (quote: QuoteSummary) => {
       const link = await client.crm.quotes.createLink({ quoteId: quote.id });
-      const text = t('message', { number: quoteLabel(quote), total: f.money(quote.total, 'VND'), date: f.date(quote.validUntil), url: quoteUrl(link) });
+      const text = t('message', { number: quoteLabel(quote), total: f.money(quote.total, quote.currency ?? 'VND'), date: f.date(quote.validUntil), url: quoteUrl(link) });
       window.dispatchEvent(new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, { detail: { conversationId, text } }));
     },
     onSuccess: refreshQuoteQueries,
@@ -322,7 +322,7 @@ export function QuoteReplyInsert({ conversationId, partyId, canReply, paused = f
           <li key={q.id} className="flex items-center justify-between gap-2 px-2 py-1.5">
             <span className="min-w-0 text-xs text-muted-foreground">
               <span className="block truncate text-foreground">{quoteLabel(q)}</span>
-              {f.money(q.total, 'VND')}
+              {f.money(q.total, q.currency ?? 'VND')}
             </span>
             <Button type="button" size="sm" variant="outline" disabled={!canReply} loading={insert.isPending && insert.variables?.id === q.id} onClick={() => insert.mutate(q)}>
               {t('replyInsert')}
