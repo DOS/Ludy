@@ -674,6 +674,7 @@ describe('Typed RPC actions, offline guards, and salary isolation', () => {
     ];
     for (const rel of commissionFiles) {
       const code = readFileSync(join(MOBILE_ROOT, rel), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
         .split('\n')
         .filter((line) => !line.trim().startsWith('//'))
         .join('\n');

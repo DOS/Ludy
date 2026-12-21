@@ -197,7 +197,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
+        if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
           setNeedsMfaStepUp(true);
         }
         if (
@@ -213,7 +213,9 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
           reason: outcome.reason,
         });
       }
-      setNeedsMfaStepUp(false);
+      if (mountedRef.current) {
+        setNeedsMfaStepUp(false);
+      }
       return outcome.value;
     },
     enabled: queryEnabled,
@@ -222,7 +224,34 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     gcTime: 0,
   });
 
+  const data = statementQuery.data ?? null;
+
+  // Probe 1 historical line across all months only when current month has no plan and no lines,
+  // so reps whose plan expired/archived can still use the month switcher to view past statements
+  // while non-sales staff stay cleanly hidden.
+  const shouldProbeHistory =
+    queryEnabled && !hasCommissionAccess && data !== null && !shouldShowSelfCommissionSection(data);
+
+  const historyProbeQuery = useQuery<HrSelfCommissionStatementListResult | null, QueryError>({
+    queryKey: hrSelfCommissionQueryKey(serverUrl, orgSlug, userId, '__history_probe__'),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSelfCommissionStatement(actionDeps, { limit: 1 });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return null;
+      }
+      return outcome.value;
+    },
+    enabled: shouldProbeHistory,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
   const { refetch: refetchStatement } = statementQuery;
+  const { refetch: refetchHistoryProbe } = historyProbeQuery;
 
   useEffect(() => {
     if (refreshSignal !== lastRefreshSignalRef.current) {
@@ -230,17 +259,21 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
       if (queryEnabled) {
         setMfaFeedback(null);
         void refetchStatement();
+        if (shouldProbeHistory) {
+          void refetchHistoryProbe();
+        }
       }
     }
-  }, [refreshSignal, queryEnabled, refetchStatement]);
-
-  const data = statementQuery.data ?? null;
+  }, [refreshSignal, queryEnabled, shouldProbeHistory, refetchStatement, refetchHistoryProbe]);
 
   useEffect(() => {
-    if (shouldShowSelfCommissionSection(data)) {
+    if (
+      shouldShowSelfCommissionSection(data) ||
+      shouldShowSelfCommissionSection(historyProbeQuery.data ?? null)
+    ) {
       setHasCommissionAccess(true);
     }
-  }, [data]);
+  }, [data, historyProbeQuery.data]);
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
@@ -291,7 +324,11 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     ) {
       return null;
     }
-    if (!statementQuery.isError && !shouldShowSelfCommissionSection(data)) {
+    if (
+      !statementQuery.isError &&
+      !shouldShowSelfCommissionSection(data) &&
+      !shouldShowSelfCommissionSection(historyProbeQuery.data ?? null)
+    ) {
       return null;
     }
   }

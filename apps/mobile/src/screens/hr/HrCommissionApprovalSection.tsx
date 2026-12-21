@@ -150,6 +150,8 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     !isOwnerMode && departmentId.trim().length > 0 ? departmentId.trim() : localDepartmentId;
 
   const mountedRef = useRef(true);
+  const managerAccessConfirmedRef = useRef(managerAccessConfirmed);
+  managerAccessConfirmedRef.current = managerAccessConfirmed;
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const isReadOnlyRef = useRef(isReadOnly);
@@ -311,11 +313,12 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
       if (!outcome.ok) {
         if (
           mode === 'manager' &&
+          !managerAccessConfirmedRef.current &&
           (outcome.reason === 'forbidden' || outcome.reason === 'department-forbidden')
         ) {
           return null;
         }
-        if (outcome.reason === 'kernel-step-up') {
+        if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
           setNeedsMfaStepUp(true);
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
@@ -326,7 +329,9 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
           reason: outcome.reason,
         });
       }
-      setNeedsMfaStepUp(false);
+      if (mountedRef.current) {
+        setNeedsMfaStepUp(false);
+      }
       return outcome.value;
     },
     enabled: queryEnabled,
@@ -335,7 +340,65 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
     gcTime: 0,
   });
 
+  const data = listQuery.data ?? null;
+  const allItems = data?.items ?? [];
+  const summary = data?.summary ?? null;
+
+  // When a period reaches the 500-row cap and a status/kind filter is active, query the server
+  // with those filters applied before LIMIT 500 so older matching rows are never truncated.
+  const needsServerFilter =
+    queryEnabled &&
+    data !== null &&
+    allItems.length >= 500 &&
+    (statusFilter !== 'all' || kindFilter !== 'all');
+
+  const filteredListQuery = useQuery<HrCommissionStatementListResult, QueryError>({
+    queryKey: hrCommissionApprovalQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      mode,
+      selectedMonth,
+      statusFilter === 'all' ? '' : statusFilter,
+      kindFilter === 'all' ? '' : kindFilter,
+      effectiveDepartmentId,
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrCommissionStatementsForApproval(actionDeps, {
+        periodMonth: selectedMonth,
+        departmentId: effectiveDepartmentId || undefined,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        lineKind: kindFilter === 'all' ? undefined : kindFilter,
+        limit: 500,
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeCommissionApprovalQueries(qc);
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      if (mountedRef.current) {
+        setNeedsMfaStepUp(false);
+      }
+      return outcome.value;
+    },
+    enabled: needsServerFilter,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
   const { refetch: refetchList } = listQuery;
+  const { refetch: refetchFilteredList } = filteredListQuery;
 
   useEffect(() => {
     if (refreshSignal !== lastRefreshSignalRef.current) {
@@ -348,23 +411,23 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
         setMfaFeedback(null);
         setBriefResult(null);
         void refetchList();
+        if (needsServerFilter) {
+          void refetchFilteredList();
+        }
       }
     }
-  }, [refreshSignal, queryEnabled, refetchList]);
+  }, [refreshSignal, queryEnabled, needsServerFilter, refetchList, refetchFilteredList]);
 
-  const data = listQuery.data ?? null;
-  const allItems = data?.items ?? [];
-  const summary = data?.summary ?? null;
-
-  const items = useMemo(
-    () =>
-      allItems.filter(
-        (item) =>
-          (statusFilter === 'all' || item.status === statusFilter) &&
-          (kindFilter === 'all' || item.lineKind === kindFilter),
-      ),
-    [allItems, statusFilter, kindFilter],
-  );
+  const items = useMemo(() => {
+    if (needsServerFilter) {
+      return filteredListQuery.data?.items ?? [];
+    }
+    return allItems.filter(
+      (item) =>
+        (statusFilter === 'all' || item.status === statusFilter) &&
+        (kindFilter === 'all' || item.lineKind === kindFilter),
+    );
+  }, [needsServerFilter, filteredListQuery.data, allItems, statusFilter, kindFilter]);
 
   useEffect(() => {
     if (data !== null) {
@@ -906,7 +969,10 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
       ) : null}
 
       {listQuery.isPending ||
-      (listQuery.isError && listQuery.error.message === 'stale-session') ? (
+      (listQuery.isError && listQuery.error.message === 'stale-session') ||
+      (needsServerFilter &&
+        (filteredListQuery.isPending ||
+          (filteredListQuery.isError && filteredListQuery.error.message === 'stale-session'))) ? (
         <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
           <ActivityIndicator accessibilityLabel={t('hr.commission.approval.loading')} />
           <Body tone="muted">{t('hr.commission.approval.loading')}</Body>
@@ -920,6 +986,19 @@ export function HrCommissionApprovalSection(props: HrCommissionApprovalSectionPr
             label={t('home.retry')}
             disabled={isReadOnly}
             onPress={() => void listQuery.refetch()}
+          />
+        </Banner>
+      ) : needsServerFilter &&
+        filteredListQuery.isError &&
+        filteredListQuery.error.reason !== 'kernel-step-up' ? (
+        <Banner tone="danger">
+          <Body tone="danger">
+            {t(commissionFailureMessageKey(filteredListQuery.error.reason ?? 'refused'))}
+          </Body>
+          <SecondaryButton
+            label={t('home.retry')}
+            disabled={isReadOnly}
+            onPress={() => void filteredListQuery.refetch()}
           />
         </Banner>
       ) : items.length === 0 ? (
