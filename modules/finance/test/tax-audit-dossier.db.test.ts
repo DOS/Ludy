@@ -26,11 +26,13 @@ import {
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import {
+  TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES,
   financeCommands,
   financeManifest,
   financeQueries,
   parseDeterministicZip,
   verifyTaxAuditDossierManifest,
+  type TaxAuditDossierVerifiedFileMeta,
 } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -474,13 +476,20 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       );
     }
 
-    // TK 3411 (rolls up to TK 341): loan of 200M in 2026-06 (single tx for cash_voucher_entry trigger)
+    // TK 3411 (rolls up to TK 341): loan of 200M in 2026-06 verified via bank_line + bank_line_voucher_link
     if (!adminPool) throw new Error('adminPool missing');
+    const loanBankLineId = randomUUID();
     const loanCvId = randomUUID();
     const loanEntryId = randomUUID();
     const loanClient = await adminPool.connect();
     try {
       await loanClient.query('BEGIN');
+      await loanClient.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '1121', $3::uuid, 1, '2026-06-20'::date, 'Giai ngan vay ngan hang', 200000000, $4::uuid)`,
+        [org.orgId, loanBankLineId, randomUUID(), org.entity],
+      );
       await loanClient.query(
         `INSERT INTO ludy_finance.cash_voucher
            (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, created_by)
@@ -509,6 +518,12 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
            ($1::uuid, $2::uuid, '3411', '2026-06-01'::date, 0, 200000000, 1, $3::uuid)`,
         [org.orgId, loanEntryId, org.entity],
       );
+      await loanClient.query(
+        `INSERT INTO ludy_finance.bank_line_voucher_link
+           (org_id, id, legal_entity_id, bank_line_id, voucher_id, linked_by)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid)`,
+        [org.orgId, randomUUID(), org.entity, loanBankLineId, loanCvId, org.owner],
+      );
       await loanClient.query('COMMIT');
     } catch (err) {
       await loanClient.query('ROLLBACK');
@@ -516,6 +531,18 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     } finally {
       loanClient.release();
     }
+
+    // Bare TK 335 journal_entry without attached file/explanation must report needs_evidence (never self-certify)
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-20',
+      description: 'Trich truoc chi phi khong co chung tu dinh kem',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '6422', debit: '12000000', credit: '0' },
+        { accountCode: '335', debit: '0', credit: '12000000' },
+      ],
+    });
 
     // Reversal of the 2026-06 loan entry posted in a LATER month (2026-08-05):
     // historical 2026-07 roll-forward must still retain the 2026-06-20 cash_voucher evidence as of 2026-07-31.
@@ -588,8 +615,12 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(tbByCode.get('331')?.folderStatus).toBe('needs_evidence');
     expect(tbByCode.get('331')?.totalEvidenceCount).toBe(0);
     expect(tbByCode.get('331')?.currentClosingNet).toBe('16500000');
+    expect(tbByCode.get('335')?.folderStatus).toBe('needs_evidence');
+    expect(tbByCode.get('335')?.totalEvidenceCount).toBe(0);
+    expect(tbByCode.get('335')?.currentClosingNet).toBe('12000000');
     expect(tbByCode.get('341')?.folderStatus).toBe('carried_forward');
     expect(tbByCode.get('341')?.totalEvidenceCount).toBe(1);
+    expect(tbByCode.get('341')?.evidence[0]?.status).toBe('bank_verified');
     expect(tbByCode.get('341')?.currentClosingNet).toBe('200000000');
 
     // 2. Verify finance.tax_audit_dossier.preview (month scope)
@@ -808,5 +839,308 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(csvA1).toContain('0009101');
     expect(csvA1).not.toContain('0009102');
     expect(csvA1).not.toContain('0009103');
+  });
+
+  it('enforces two-sided 131/331, unnested DRI files, SQL explanation period cutoff, household VAT skip, preview/export VAT parity, non-calendar FY & superseded receipts, and batched original-file verification (#11232)', async () => {
+    const org = await makeOrg('r13-2', '0108877665');
+    const custA = await seedParty(org, 'Khach hang A', { taxCode: '0104000001' });
+    const custB = await seedParty(org, 'Khach hang B', { taxCode: '0104000002' });
+    const suppKept = await seedParty(org, 'NCC Goc', { taxCode: '0105000001' });
+    const suppDup = await seedParty(org, 'NCC Trung', { taxCode: '0105000001' });
+    await adminQuery(
+      'UPDATE ludy_kernel.party SET duplicate_of = $1::uuid WHERE org_id = $2::uuid AND id = $3::uuid',
+      [suppKept, org.orgId, suppDup],
+    );
+
+    // 1. Two-sided TK 131: +100M Dr Customer A & -100M Cr Customer B (net 0, gross 200M) => needs_evidence (never no_balance!)
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-05',
+      description: 'Ban hang KH A',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '131', debit: '100000000', credit: '0', partyId: custA },
+        { accountCode: '5111', debit: '0', credit: '100000000' },
+      ],
+    });
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-06',
+      description: 'KH B ung truoc tien hang',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '1121', debit: '100000000', credit: '0' },
+        { accountCode: '131', debit: '0', credit: '100000000', partyId: custB },
+      ],
+    });
+
+    // Duplicate party folding on TK 331: +50M Dr on duplicate + -50M Cr on kept => same canonical party => no_balance
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-07',
+      description: 'Mua hang NCC Goc',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '6422', debit: '50000000', credit: '0' },
+        { accountCode: '331', debit: '0', credit: '50000000', partyId: suppKept },
+      ],
+    });
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-08',
+      description: 'Tra tien NCC Trung (duplicate_of NCC Goc)',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '331', debit: '50000000', credit: '0', partyId: suppDup },
+        { accountCode: '1121', debit: '0', credit: '50000000' },
+      ],
+    });
+
+    // 2. TK 244 purchase_document (no source_file_id) + document_request_item with TWO received_file_ids => both unnested!
+    const depositDocId = await seedPurchaseDoc(org, org.entity, {
+      partyId: suppKept,
+      series: '1C26TDC',
+      number: '0000244',
+      invoiceDate: '2026-07-10',
+      subtotal: '30000000',
+      vatAmount: '0',
+      total: '30000000',
+      debitAccount: '244',
+      lineDescription: 'Ky quy thue van phong',
+    });
+    // Settle the 331 leg of depositDocId so 331 stays 0 for the duplicate-party test
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-10',
+      description: 'TT dat coc',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '331', debit: '30000000', credit: '0', partyId: suppKept },
+        { accountCode: '1121', debit: '0', credit: '30000000' },
+      ],
+    });
+    const driBankLineId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.bank_line
+         (org_id, id, bank_account, import_id, position, value_date, description, amount, legal_entity_id)
+       VALUES ($1::uuid, $2::uuid, '1121', $3::uuid, 1, '2026-07-10'::date, 'CK dat coc 244', -30000000, $4::uuid)`,
+      [org.orgId, driBankLineId, randomUUID(), org.entity],
+    );
+    const driReqId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.document_request
+         (org_id, id, legal_entity_id, recipient_name, channel, status, due_date, created_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'NCC Goc', 'link', 'completed', '2026-07-25'::date, $4::uuid)`,
+      [org.orgId, driReqId, org.entity, org.owner],
+    );
+    const driFile1 = await seedFile(org, 'hop-dong-dat-coc-1.pdf', 'application/pdf');
+    const driFile2 = await seedFile(org, 'phu-luc-dat-coc-2.pdf', 'application/pdf');
+    await adminQuery(
+      `INSERT INTO ludy_finance.document_request_item
+         (org_id, id, legal_entity_id, request_id, bank_line_id, matched_document_id, status, received_at, received_file_ids)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, 'matched', '2026-07-15T00:00:00Z'::timestamptz, ARRAY[$7::uuid, $8::uuid])`,
+      [org.orgId, randomUUID(), org.entity, driReqId, driBankLineId, depositDocId, driFile1.id, driFile2.id],
+    );
+
+    // 3. SQL normalized period cutoff & 7-account filter on tax_risk_explanation:
+    //    Seed TK 335 balance + future-period (2026-08) explanation + unrelated 2026-07 explanation + valid 2026-07 TK 335 explanation
+    await seedBalancedEntry(org, org.entity, {
+      entryDate: '2026-07-18',
+      description: 'Trich truoc tien dien T07',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '6422', debit: '8000000', credit: '0' },
+        { accountCode: '335', debit: '0', credit: '8000000' },
+      ],
+    });
+    const fp = 'a'.repeat(64);
+    await adminQuery(
+      `INSERT INTO ludy_finance.tax_risk_explanation
+         (org_id, id, legal_entity_id, period, finding_key, finding_code, version, disposition, evidence_fingerprint, evidence_snapshot, explanation, recorded_by)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, '2026-08', 'tk-335-future', 'TK_335_FUTURE', 1, 'explained', $4, '{}'::jsonb, 'Future period explanation must be excluded in 2026-07', $5::uuid),
+         ($1::uuid, $6::uuid, $3::uuid, '2026-07', 'unrelated-finding', 'OTHER_RISK', 1, 'explained', $4, '{}'::jsonb, 'Unrelated risk note', $5::uuid),
+         ($1::uuid, $7::uuid, $3::uuid, '2026-07', 'tk-335-accrual', 'TK_335_ACCRUAL', 1, 'explained', $4, '{}'::jsonb, 'Bang tinh trich truoc chi phi dien T07', $5::uuid)`,
+      [org.orgId, randomUUID(), org.entity, fp, org.owner, randomUUID(), randomUUID()],
+    );
+
+    const tb = await rt.query<TbSupportingRollForwardOut>(
+      'finance.tb_supporting.period',
+      { month: '2026-07', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const byCode = new Map(tb.accounts.map((a) => [a.accountCode, a]));
+    // Two-sided 131: net 0, still needs_evidence (never no_balance)
+    expect(byCode.get('131')?.currentClosingNet).toBe('0');
+    expect(byCode.get('131')?.balanceChange).toBe('new_balance');
+    expect(byCode.get('131')?.folderStatus).toBe('needs_evidence');
+    // Canonical duplicate_of folded 331 => no_balance
+    expect(byCode.get('331')?.folderStatus).toBe('no_balance');
+    // Unnested DRI files on TK 244 => both files harvested
+    expect(byCode.get('244')?.folderStatus).toBe('complete');
+    expect(byCode.get('244')?.totalEvidenceCount).toBe(2);
+    expect(byCode.get('244')?.evidence.map((e) => e.filename).sort()).toEqual([
+      'hop-dong-dat-coc-1.pdf',
+      'phu-luc-dat-coc-2.pdf',
+    ]);
+    // TK 335 matched only the 2026-07 explanation, excluding future 2026-08 and unrelated
+    expect(byCode.get('335')?.folderStatus).toBe('complete');
+    expect(byCode.get('335')?.totalEvidenceCount).toBe(1);
+    expect(byCode.get('335')?.evidence[0]?.reference).toBe('TK_335_ACCRUAL');
+
+    // 4. Non-calendar FY2027 (ends March) annual receipt matching & superseded receipt exclusion
+    await adminQuery('DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1::uuid', [org.orgId]);
+    await adminQuery(
+      `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, updated_by)
+       VALUES ($1::uuid, ARRAY['vat_return', 'cit_annual'], 3, $2::uuid)`,
+      [org.orgId, org.owner],
+    );
+    const recOldFile = await seedFile(org, 'cit-2027-v1.pdf', 'application/pdf');
+    const recNewFile = await seedFile(org, 'cit-2027-v2.pdf', 'application/pdf');
+    const recWrongFyFile = await seedFile(org, 'cit-2026.pdf', 'application/pdf');
+    const recOldId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.tax_filing_receipt
+         (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, receipt_number, submitted_on, recorded_by)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, '2027', 'cit_03_tndn', $4::uuid, $5, 'cit-2027-v1.pdf', 'application/pdf', 'CIT-V1', '2027-06-01'::date, $6::uuid),
+         ($1::uuid, $7::uuid, $3::uuid, '2026', 'cit_03_tndn', $8::uuid, $9, 'cit-2026.pdf', 'application/pdf', 'CIT-2026', '2026-06-01'::date, $6::uuid)`,
+      [org.orgId, recOldId, org.entity, recOldFile.id, recOldFile.sha256, org.owner, randomUUID(), recWrongFyFile.id, recWrongFyFile.sha256],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.tax_filing_receipt
+         (org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, receipt_number, submitted_on, supersedes_receipt_id, recorded_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2027', 'cit_03_tndn', $4::uuid, $5, 'cit-2027-v2.pdf', 'application/pdf', 'CIT-V2', '2027-06-15'::date, $6::uuid, $7::uuid)`,
+      [org.orgId, randomUUID(), org.entity, recNewFile.id, recNewFile.sha256, recOldId, org.owner],
+    );
+
+    const fyExport = await rt.execute<TaxAuditDossierExportOut>(
+      'finance.tax_audit_dossier.export',
+      { scope: 'fiscal_year', period: '2027', legalEntityId: org.entity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const fyZip = parseDeterministicZip(Buffer.from(fyExport.contentBase64, 'base64'));
+    const filingJson = JSON.parse(
+      fyZip.find((e) => e.path === '05_Tax_Filings/filing_records.json')!.data.toString('utf8'),
+    ) as { taxFilingReceipts: Array<{ receiptNumber: string | null; period: string }> };
+    // Only the non-superseded FY2027 receipt (CIT-V2) is included; superseded CIT-V1 and prior FY 2026 are excluded!
+    expect(filingJson.taxFilingReceipts.map((r) => r.receiptNumber)).toEqual(['CIT-V2']);
+
+    // 5. Household entity skips 01/GTGT draft XML identically in preview & export
+    const hhRows = await adminQuery<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, created_by)
+       VALUES ($1::uuid, 'Ho kinh doanh Minh Anh', 'household', '8012345678', $2::uuid)
+       RETURNING id`,
+      [org.orgId, org.owner],
+    );
+    const hhEntity = hhRows[0]!.id;
+    const hhPreview = await rt.query<TaxAuditDossierPreviewOut>(
+      'finance.tax_audit_dossier.preview',
+      { scope: 'month', period: '2026-07', legalEntityId: hhEntity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const hhExport = await rt.execute<TaxAuditDossierExportOut>(
+      'finance.tax_audit_dossier.export',
+      { scope: 'month', period: '2026-07', legalEntityId: hhEntity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(hhPreview.periodStatuses[0]?.hasVatDraftXml).toBe(false);
+    expect(hhPreview.folderCounts.taxFilings).toBe(2);
+    expect(hhExport.folderCounts.taxFilings).toBe(2);
+    const hhPaths = parseDeterministicZip(Buffer.from(hhExport.contentBase64, 'base64')).map(
+      (e) => e.path,
+    );
+    expect(hhPaths.some((p) => p.includes('HTKK_01GTGT'))).toBe(false);
+
+    // 6. Preview/export VAT XML eligibility parity when entity has unsupported other-rate output VAT
+    const otherRateEntityRows = await adminQuery<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, created_by)
+       VALUES ($1::uuid, 'Cong ty Other Rate', 'company', '0107766554', $2::uuid)
+       RETURNING id`,
+      [org.orgId, org.owner],
+    );
+    const otherRateEntity = otherRateEntityRows[0]!.id;
+    const saleDocId = randomUUID();
+    const saleEntryId = randomUUID();
+    const saleClient = await adminPool!.connect();
+    try {
+      await saleClient.query('BEGIN');
+      await saleClient.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, '1C26TKH', '0000888', '2026-07-12'::date, 'VND', 10000000, 700000, 10700000, 'sale', $4::uuid)`,
+        [org.orgId, saleDocId, custA, otherRateEntity],
+      );
+      await saleClient.query(
+        `INSERT INTO ludy_finance.purchase_line
+           (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 1, 'Hang hoa thue suat khac', 'goi', 1, 10000000, 10000000, 700000, '5111', $3::uuid)`,
+        [org.orgId, saleDocId, otherRateEntity],
+      );
+      await saleClient.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-07-12'::date, 'Ban hang KHAC', 'finance.purchase_document', $3::uuid, $4::uuid)`,
+        [org.orgId, saleEntryId, saleDocId, otherRateEntity],
+      );
+      await saleClient.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '131', 10700000, 0, $3::uuid, $4::uuid),
+           ($1::uuid, $2::uuid, 2, '5111', 0, 10000000, NULL, $4::uuid),
+           ($1::uuid, $2::uuid, 3, '33311', 0, 700000, NULL, $4::uuid)`,
+        [org.orgId, saleEntryId, custA, otherRateEntity],
+      );
+      await saleClient.query('COMMIT');
+    } catch (err) {
+      await saleClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      saleClient.release();
+    }
+
+    const otherPreview = await rt.query<TaxAuditDossierPreviewOut>(
+      'finance.tax_audit_dossier.preview',
+      { scope: 'month', period: '2026-07', legalEntityId: otherRateEntity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const otherExport = await rt.execute<TaxAuditDossierExportOut>(
+      'finance.tax_audit_dossier.export',
+      { scope: 'month', period: '2026-07', legalEntityId: otherRateEntity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(otherPreview.periodStatuses[0]?.hasVatDraftXml).toBe(false);
+    expect(otherPreview.folderCounts.taxFilings).toBe(2);
+    expect(otherExport.folderCounts.taxFilings).toBe(2);
+    expect(
+      otherPreview.missingSourceFindings.some((f) => f.code === 'VAT_XML_SKIPPED_UNSUPPORTED'),
+    ).toBe(true);
+    expect(
+      otherExport.missingSourceFindings.some((f) => f.code === 'VAT_XML_SKIPPED_UNSUPPORTED'),
+    ).toBe(true);
+
+    // 7. Batched RLS-scoped finance.tax_audit_dossier.verify_original_files query + RBAC
+    const verifiedBatch = await rt.query<TaxAuditDossierVerifiedFileMeta[]>(
+      'finance.tax_audit_dossier.verify_original_files',
+      { legalEntityId: org.entity, fileIds: [driFile1.id, driFile2.id, randomUUID()] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(verifiedBatch.map((f) => f.id).sort()).toEqual([driFile1.id, driFile2.id].sort());
+    expect(TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES).toBe(1900);
+
+    const viewer = await identity('viewer-r13-2');
+    await adminQuery(
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'viewer')",
+      [org.orgId, viewer],
+    );
+    await expect(
+      rt.query(
+        'finance.tax_audit_dossier.verify_original_files',
+        { legalEntityId: org.entity, fileIds: [driFile1.id] },
+        { actor: asUser(viewer), orgId: org.orgId },
+      ),
+    ).rejects.toThrow();
   });
 });

@@ -12,6 +12,9 @@ import { evaluateCitExpenseEvidence } from '../src/domain/cit-expense-evidence.t
 import { evaluateTbSupportingRollForward } from '../src/domain/tb-supporting-rollforward.ts';
 import {
   TAX_AUDIT_DOSSIER_INDEX_HEADER,
+  TAX_AUDIT_DOSSIER_MAX_ENTRIES,
+  TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES,
+  TAX_AUDIT_DOSSIER_MAX_RAW_BYTES,
   buildDeterministicZip,
   buildNeutralizedCsvBytes,
   buildTaxAuditDossierArchive,
@@ -28,6 +31,8 @@ import {
   claimTaxAuditDossierOriginalFiles,
   collectPeriodMissingSourceFindings,
   detectTrackedAccountsFromExplanation,
+  normalizeExplanationPeriodYm,
+  taxFilingPeriodsForMonths,
   withTaxAuditDossierOriginalFiles,
 } from '../src/tax-audit-dossier.ts';
 
@@ -477,5 +482,193 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
       ),
     ).toBe(true);
     expect(findings.some((f) => f.code === 'NO_BANK_RECONCILIATION')).toBe(false);
+  });
+
+  it('rejects EOCD tampering, multi-disk archives, entry-count overflow, zip bombs, overlapping ranges, and LFH/CD desync (#11232)', () => {
+    // 0-byte deflated file parses cleanly without Node zlib maxOutputLength=0 RangeError
+    const emptyDeflate = buildDeterministicZip([
+      { path: 'empty.txt', data: Buffer.alloc(0), compression: 'deflate' },
+    ]);
+    const parsedEmpty = parseDeterministicZip(emptyDeflate.bytes);
+    expect(parsedEmpty).toHaveLength(1);
+    expect(parsedEmpty[0]?.data.byteLength).toBe(0);
+
+    const valid = buildDeterministicZip([
+      { path: 'a.txt', data: Buffer.from('hello world', 'utf8'), compression: 'deflate' },
+      { path: 'b.txt', data: Buffer.from('second file', 'utf8'), compression: 'deflate' },
+    ]);
+
+    // 1. EOCD trailing garbage / commentLen mismatch
+    const withTrailing = Buffer.concat([Buffer.from(valid.bytes), Buffer.from('TRAILING')]);
+    expect(() => parseDeterministicZip(withTrailing)).toThrow(/EOCD comment length invalid/);
+
+    // 2. Multi-disk EOCD rejected
+    const multiDisk = Buffer.from(valid.bytes);
+    multiDisk.writeUInt16LE(1, multiDisk.length - 22 + 4);
+    expect(() => parseDeterministicZip(multiDisk)).toThrow(/Multi-disk/);
+
+    // 3. diskEntries !== totalEntries rejected
+    const diskMismatch = Buffer.from(valid.bytes);
+    diskMismatch.writeUInt16LE(1, diskMismatch.length - 22 + 8);
+    expect(() => parseDeterministicZip(diskMismatch)).toThrow(/entry count mismatch/);
+
+    // 4. totalEntries > TAX_AUDIT_DOSSIER_MAX_ENTRIES rejected
+    const tooManyEntries = Buffer.from(valid.bytes);
+    tooManyEntries.writeUInt16LE(TAX_AUDIT_DOSSIER_MAX_ENTRIES + 1, tooManyEntries.length - 22 + 8);
+    tooManyEntries.writeUInt16LE(TAX_AUDIT_DOSSIER_MAX_ENTRIES + 1, tooManyEntries.length - 22 + 10);
+    expect(() => parseDeterministicZip(tooManyEntries)).toThrow(/entry count exceeds maximum/);
+
+    // 5. Cumulative raw bytes > TAX_AUDIT_DOSSIER_MAX_RAW_BYTES (21 x 1 MiB highly compressible zeros)
+    const oneMiB = Buffer.alloc(1024 * 1024, 0);
+    const bombEntries = Array.from({ length: 21 }, (_, idx) => ({
+      path: `bomb_${String(idx).padStart(2, '0')}.txt`,
+      data: oneMiB,
+      compression: 'deflate' as const,
+    }));
+    const bombZip = buildDeterministicZip(bombEntries, {
+      maxRawBytes: TAX_AUDIT_DOSSIER_MAX_RAW_BYTES + 2 * 1024 * 1024,
+    });
+    expect(() => parseDeterministicZip(bombZip.bytes)).toThrow(/maximum uncompressed size/);
+
+    // 6. Overlapping [localOffset, dataEnd) ranges rejected
+    const overlapping = Buffer.from(valid.bytes);
+    const eocdPos = overlapping.length - 22;
+    const cdOffset = overlapping.readUInt32LE(eocdPos + 16);
+    const firstNameLen = overlapping.readUInt16LE(cdOffset + 28);
+    const firstExtraLen = overlapping.readUInt16LE(cdOffset + 30);
+    const firstCommentLen = overlapping.readUInt16LE(cdOffset + 32);
+    const secondCdPos = cdOffset + 46 + firstNameLen + firstExtraLen + firstCommentLen;
+    // Clone first CD header into second slot so both point to localOffset 0 with matching LFH fields
+    overlapping.copy(overlapping, secondCdPos, cdOffset, secondCdPos);
+    expect(() => parseDeterministicZip(overlapping)).toThrow(/Overlapping ZIP entry data range/);
+
+    // 7. LFH / CD desync rejected (tamper LFH flags, method, crc32, name)
+    const desyncFlags = Buffer.from(valid.bytes);
+    desyncFlags.writeUInt16LE(0x0000, 6); // LFH flags != CD flags (0x0800)
+    expect(() => parseDeterministicZip(desyncFlags)).toThrow(/Local file header mismatch/);
+
+    const desyncCrc = Buffer.from(valid.bytes);
+    desyncCrc.writeUInt32LE(0xdeadbeef, 14); // LFH crc != CD crc
+    expect(() => parseDeterministicZip(desyncCrc)).toThrow(/Local file header mismatch/);
+
+    const desyncName = Buffer.from(valid.bytes);
+    desyncName[30] = 'x'.charCodeAt(0); // LFH filename 'x.txt' != CD filename 'a.txt'
+    expect(() => parseDeterministicZip(desyncName)).toThrow(/Local file header mismatch/);
+  });
+
+  it('hardens Windows reserved space-before-dot, Bidi/overlength/trailing-dot paths, prefix tail truncation, and masked CSV formulas (#11232)', () => {
+    // Windows reserved with whitespace before extension
+    expect(sanitizeTaxDossierZipPath('01_Invoices/CON .pdf')).toBe('01_Invoices/_CON .pdf');
+    expect(isSafeTaxDossierZipPath('01_Invoices/CON .pdf')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/nul .csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/COM1 .xml')).toBe(false);
+
+    // Bidi RLO / zero-width invisible chars, over-length paths, leading/trailing spaces & trailing dots
+    expect(isSafeTaxDossierZipPath('01_Invoices/inv\u202Efdp.exe')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/inv\u200B.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath(`01_Invoices/${'a'.repeat(175)}.csv`)).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/ trailing.csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/trailing .csv')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/trailing-dot.')).toBe(false);
+    expect(isSafeTaxDossierZipPath('01_Invoices/sub./file.csv')).toBe(false);
+
+    // Prefix truncation landing on a Windows reserved dir name ("CON") or trailing dot gets re-sanitized
+    const longDir = `${'a'.repeat(70)}/${'b'.repeat(60)}/CONSOLIDATED_DIR_NAME`;
+    const sanitizedLong = sanitizeTaxDossierZipPath(`${longDir}/${'leaf_invoice_file_name_'.repeat(3)}.xml`);
+    expect(Array.from(sanitizedLong).length).toBeLessThanOrEqual(180);
+    expect(isSafeTaxDossierZipPath(sanitizedLong)).toBe(true);
+
+    // CSV formula neutralization after leading control chars and invisible Unicode chars
+    expect(neutralizeCsvCell('\x00=1+1')).toBe("'\x00=1+1");
+    expect(neutralizeCsvCell('\u200B=HYPERLINK("https://evil.example")')).toBe(
+      "'\u200B=HYPERLINK(\"https://evil.example\")",
+    );
+    expect(neutralizeCsvCell('\x01\u202E +SUM(A1:A2)')).toBe("'\x01\u202E +SUM(A1:A2)");
+    expect(neutralizeCsvCell('\x00-1500')).toBe("'\x00-1500");
+
+    // Max original-file cap reserves 100 slots below TAX_AUDIT_DOSSIER_MAX_ENTRIES
+    expect(TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES).toBe(TAX_AUDIT_DOSSIER_MAX_ENTRIES - 100);
+  });
+
+  it('computes non-calendar FY annual periods and deduplicates cross-period Folder 04 TOTAL invoices by documentId (#11232)', () => {
+    // Non-calendar FY2027 (fiscalYearEndMonth = 3 => 2026-04..2027-03)
+    const fy2027Periods = taxFilingPeriodsForMonths(['2026-04', '2026-07', '2027-03'], 3);
+    expect(fy2027Periods).toContain('2027');
+    expect(fy2027Periods).not.toContain('2026');
+    expect(normalizeExplanationPeriodYm('2027', 3)).toBe('2027-03');
+    expect(normalizeExplanationPeriodYm('2026', 12)).toBe('2026-12');
+    expect(normalizeExplanationPeriodYm('2026-Q2', 3)).toBe('2026-06');
+
+    // Cross-period Folder 04 TOTAL deduplication by documentId
+    const sharedDocId = '00000000-0000-4000-8000-000000000901';
+    const secondDocId = '00000000-0000-4000-8000-000000000902';
+    const makeDocInput = (id: string, invoiceDate: string, subtotal: string) => ({
+      id,
+      partyId: null,
+      sellerName: 'Cong ty Tu van ABC',
+      sellerTaxCode: '0101234567',
+      invoiceSeries: '1C26TAA',
+      invoiceNumber: id.slice(-4),
+      invoiceDate,
+      entryDate: invoiceDate,
+      dueDate: null,
+      currency: 'VND',
+      subtotal,
+      vatAmount: '0',
+      total: subtotal,
+      paymentMethod: 'CK',
+      debitAccounts: ['6422'],
+      lineDescriptions: ['Dich vu tu van chien luoc'],
+      paidByInputVatCheck: true,
+      supplierPaymentSettledVnd: subtotal,
+      bankVoucherSettledVnd: '0',
+      hasFixedAssetRecord: false,
+      hasPurchaseLineSourceLink: false,
+      bankLineId: null,
+      bankLineMatchKind: 'none' as const,
+      documentRequest: null,
+      candidateFiles: [],
+    });
+
+    const clJune = evaluateCitExpenseEvidence([makeDocInput(sharedDocId, '2026-06-28', '10000000')], {
+      month: '2026-06',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-06-30',
+      citRate: '0.2',
+    });
+    const clJuly = evaluateCitExpenseEvidence(
+      [
+        makeDocInput(sharedDocId, '2026-06-28', '10000000'),
+        makeDocInput(secondDocId, '2026-07-10', '20000000'),
+      ],
+      {
+        month: '2026-07',
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2026-07-31',
+        citRate: '0.2',
+      },
+    );
+
+    const sample = makeSampleInput();
+    const archive = buildTaxAuditDossierArchive({
+      ...sample,
+      scope: 'fiscal_year',
+      period: '2026',
+      periods: ['2026-06', '2026-07'],
+      citChecklists: [clJune, clJuly],
+    });
+    const entries = parseDeterministicZip(archive.zipBytes);
+    const summaryCsv = entries
+      .find((e) => e.path === '04_CIT_Expense_Evidence/cit_expense_evidence_summary.csv')!
+      .data.toString('utf8');
+    const totalLine = summaryCsv
+      .trim()
+      .split('\n')
+      .find((l) => l.startsWith('TOTAL,'))!;
+    const cols = totalLine.split(',');
+    // Unique flagged invoices = 2 (sharedDocId + secondDocId), NOT 3;
+    // total CIT exposure = 20% * (10M + 20M) = 6,000,000, NOT 8,000,000!
+    expect(cols[2]).toBe('2');
+    expect(cols[10]).toBe('6000000');
   });
 });

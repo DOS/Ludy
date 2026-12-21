@@ -560,7 +560,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -9104,70 +9104,135 @@ export function createRpcHandler(
           const verifiedFiles: DossierOriginalInvoiceFile[] = [];
           let skippedCount = 0;
           let usedBytes = 0;
-          for (const candidate of origMeta.candidates) {
-            if (
-              !store ||
-              !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
-              !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
-              candidate.sizeBytes <= 0 ||
-              candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES ||
-              usedBytes + candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
-            ) {
-              skippedCount += 1;
-              continue;
-            }
-            try {
-              // Defense-in-depth: enforce kernel.file.get + exact org/file/sha256/storage binding
-              // before reading verified bytes from BlobStore.
-              const file = await runtime.query<{
-                id: string;
-                sha256: string;
-                storage_key: string;
-                generation: string | null;
-                size_bytes: string;
-                source: string;
-                content_type: string;
-              }>('kernel.file.get', { id: candidate.fileId }, { actor, orgId });
+          if (!store || origMeta.candidates.length === 0) {
+            skippedCount = origMeta.candidates.length;
+          } else {
+            const prefiltered: TaxAuditDossierOriginalFilesMeta['candidates'][number][] = [];
+            for (const candidate of origMeta.candidates) {
               if (
-                file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
-                !isAllowedTaxDossierOriginalFileSource(file.source) ||
-                !isAllowedTaxDossierOriginalContentType(file.content_type) ||
-                file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
-                file.storage_key !== candidate.storageKey ||
-                file.generation !== candidate.generation ||
-                Number(file.size_bytes) !== candidate.sizeBytes
+                !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
+                !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
+                candidate.sizeBytes <= 0 ||
+                candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES
               ) {
                 skippedCount += 1;
                 continue;
               }
-              const bytes = await readVerified(
-                store,
-                {
-                  key: file.storage_key,
-                  generation: file.generation,
-                  sha256: file.sha256.toLowerCase(),
-                },
-                TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
+              prefiltered.push(candidate);
+            }
+
+            if (prefiltered.length > 0) {
+              // Single batched RLS-scoped metadata verification query instead of sequential per-file transactions.
+              const uniqueFileIds = [...new Set(prefiltered.map((c) => c.fileId))];
+              const verifiedMetaRows = await runtime.query<TaxAuditDossierVerifiedFileMeta[]>(
+                'finance.tax_audit_dossier.verify_original_files',
+                { legalEntityId: origMeta.legalEntityId, fileIds: uniqueFileIds },
+                { actor, orgId },
               );
-              if (usedBytes + bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
-                skippedCount += 1;
-                continue;
+              const verifiedMetaById = new Map(
+                verifiedMetaRows.map((row) => [row.id.toLowerCase(), row]),
+              );
+
+              const eligible: Array<{
+                candidate: TaxAuditDossierOriginalFilesMeta['candidates'][number];
+                file: TaxAuditDossierVerifiedFileMeta;
+              }> = [];
+              for (const candidate of prefiltered) {
+                const file = verifiedMetaById.get(candidate.fileId.toLowerCase());
+                if (
+                  !file ||
+                  file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
+                  !isAllowedTaxDossierOriginalFileSource(file.source) ||
+                  !isAllowedTaxDossierOriginalContentType(file.content_type) ||
+                  file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
+                  file.storage_key !== candidate.storageKey ||
+                  file.generation !== candidate.generation ||
+                  Number(file.size_bytes) !== candidate.sizeBytes
+                ) {
+                  skippedCount += 1;
+                  continue;
+                }
+                eligible.push({ candidate, file });
               }
-              usedBytes += bytes.byteLength;
-              verifiedFiles.push({
-                documentId: candidate.documentId,
-                fileId: candidate.fileId,
-                periodYm: candidate.periodYm,
-                direction: candidate.direction,
-                invoiceSeries: candidate.invoiceSeries,
-                invoiceNumber: candidate.invoiceNumber,
-                filename: candidate.filename,
-                contentType: file.content_type,
-                sha256: file.sha256.toLowerCase(),
-                bytes,
-              });
-            } catch {
-              skippedCount += 1;
+
+              // Read verified blobs with bounded concurrency (8), stopping immediately at entry/byte cap.
+              const ORIGINAL_READ_CONCURRENCY = 8;
+              let idx = 0;
+              while (idx < eligible.length) {
+                const remainingCount = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES - verifiedFiles.length;
+                if (remainingCount <= 0 || usedBytes >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                  skippedCount += eligible.length - idx;
+                  break;
+                }
+                const batch: typeof eligible = [];
+                let batchPlannedBytes = 0;
+                const remainingBytes = TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES - usedBytes;
+                while (
+                  idx < eligible.length &&
+                  batch.length < ORIGINAL_READ_CONCURRENCY &&
+                  batch.length < remainingCount
+                ) {
+                  const item = eligible[idx]!;
+                  if (usedBytes + item.candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                    skippedCount += 1;
+                    idx += 1;
+                    continue;
+                  }
+                  if (batch.length > 0 && batchPlannedBytes + item.candidate.sizeBytes > remainingBytes) {
+                    break;
+                  }
+                  batch.push(item);
+                  batchPlannedBytes += item.candidate.sizeBytes;
+                  idx += 1;
+                }
+                if (batch.length === 0) break;
+
+                const results = await Promise.all(
+                  batch.map(async ({ candidate, file }) => {
+                    try {
+                      const bytes = await readVerified(
+                        store,
+                        {
+                          key: file.storage_key,
+                          generation: file.generation,
+                          sha256: file.sha256.toLowerCase(),
+                        },
+                        TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
+                      );
+                      return { ok: true as const, candidate, file, bytes };
+                    } catch {
+                      return { ok: false as const };
+                    }
+                  }),
+                );
+
+                for (const res of results) {
+                  if (!res.ok) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  if (
+                    verifiedFiles.length >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES ||
+                    usedBytes + res.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
+                  ) {
+                    skippedCount += 1;
+                    continue;
+                  }
+                  usedBytes += res.bytes.byteLength;
+                  verifiedFiles.push({
+                    documentId: res.candidate.documentId,
+                    fileId: res.candidate.fileId,
+                    periodYm: res.candidate.periodYm,
+                    direction: res.candidate.direction,
+                    invoiceSeries: res.candidate.invoiceSeries,
+                    invoiceNumber: res.candidate.invoiceNumber,
+                    filename: res.candidate.filename,
+                    contentType: res.file.content_type,
+                    sha256: res.file.sha256.toLowerCase(),
+                    bytes: res.bytes,
+                  });
+                }
+              }
             }
           }
           return withTaxAuditDossierOriginalFiles(

@@ -12,12 +12,15 @@
 //   returning base64 deterministic 5-folder ZIP + INDEX.csv + MANIFEST.sha256.json and recording
 //   metadata-only audit_event via Runtime.execute().
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
   TAX_AUDIT_DOSSIER_STATUS,
   TB_SUPPORTING_ACCOUNT_CODES,
   fiscalYearMonths,
+  fiscalYearOfDate,
+  zId,
   zTaxAuditDossierAsk,
   zTaxAuditDossierExportAsk,
   zTbSupportingRollForwardAsk,
@@ -39,6 +42,8 @@ import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
 import type { CitEvidenceChecklistResult } from './domain/cit-expense-evidence.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
+  TAX_AUDIT_DOSSIER_MAX_ENTRIES,
+  TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES,
   TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
   TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES,
   buildTaxAuditDossierArchive,
@@ -105,6 +110,17 @@ export interface TaxAuditDossierOriginalFilesMeta {
   readonly scope: 'month' | 'fiscal_year';
   readonly period: string;
   readonly candidates: readonly TaxAuditDossierOriginalFileCandidate[];
+  readonly truncated: boolean;
+}
+
+export interface TaxAuditDossierVerifiedFileMeta {
+  readonly id: string;
+  readonly sha256: string;
+  readonly storage_key: string;
+  readonly generation: string | null;
+  readonly size_bytes: string;
+  readonly source: string;
+  readonly content_type: string;
 }
 
 export interface TaxAuditDossierVerifiedOriginalsGrant {
@@ -197,14 +213,30 @@ export async function withTaxAuditDossierOriginalFiles<T>(
   }
 }
 
-function normalizeExplanationPeriodYm(period: string): string | null {
+const TRACKED_ACCOUNT_TOKEN_REGEXES: readonly {
+  readonly code: TbSupportingAccountCodeContract;
+  readonly regex: RegExp;
+}[] = TB_SUPPORTING_ACCOUNT_CODES.map((code) => ({
+  code,
+  regex: new RegExp(`(?<![A-Za-z0-9])${code}(?![A-Za-z0-9])`),
+}));
+
+const TRACKED_ACCOUNTS_PG_REGEX = `(^|[^A-Za-z0-9])(${TB_SUPPORTING_ACCOUNT_CODES.join('|')})([^A-Za-z0-9]|$)`;
+
+export function normalizeExplanationPeriodYm(
+  period: string,
+  fiscalYearEndMonth = 12,
+): string | null {
   if (/^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(period)) return period;
   const qMatch = /^(20[0-9]{2}|2100)-Q([1-4])$/.exec(period);
   if (qMatch) {
     const endMonth = String(Number(qMatch[2]) * 3).padStart(2, '0');
     return `${qMatch[1]}-${endMonth}`;
   }
-  if (/^(20[0-9]{2}|2100)$/.test(period)) return `${period}-12`;
+  if (/^(20[0-9]{2}|2100)$/.test(period)) {
+    const endMonth = String(fiscalYearEndMonth).padStart(2, '0');
+    return `${period}-${endMonth}`;
+  }
   return null;
 }
 
@@ -214,15 +246,18 @@ export function detectTrackedAccountsFromExplanation(
 ): TbSupportingAccountCodeContract[] {
   const text = `${findingCode} ${findingKey}`;
   const hits: TbSupportingAccountCodeContract[] = [];
-  for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
-    if (new RegExp(`(?<![A-Za-z0-9])${code}(?![A-Za-z0-9])`).test(text)) {
+  for (const { code, regex } of TRACKED_ACCOUNT_TOKEN_REGEXES) {
+    if (regex.test(text)) {
       hits.push(code);
     }
   }
   return hits;
 }
 
-function taxFilingPeriodsForMonths(periods: readonly string[]): string[] {
+export function taxFilingPeriodsForMonths(
+  periods: readonly string[],
+  fiscalYearEndMonth = 12,
+): string[] {
   const out = new Set<string>();
   for (const ym of periods) {
     out.add(ym);
@@ -230,28 +265,32 @@ function taxFilingPeriodsForMonths(periods: readonly string[]): string[] {
     const monthNum = Number(ym.slice(5, 7));
     const q = Math.ceil(monthNum / 3);
     out.add(`${year}-Q${q}`);
-    out.add(year);
+    out.add(String(fiscalYearOfDate(`${ym}-01`, fiscalYearEndMonth)));
   }
   return [...out].sort(compareCodePoints);
 }
 
 /**
  * Evaluates the 7-account Balance-Sheet Supporting-Docs Roll-Forward for one
- * (org_id, legal_entity_id, month). Single indexed query on ludy_finance.period_balance_delta
- * plus bounded RLS-scoped auto-harvest from existing Ludy tables (zero migrations).
+ * (org_id, legal_entity_id, month). Uses a single indexed period_balance_delta query for
+ * 141/242/244/335/341, per-canonical-party two-sided (luong tinh) journal_line aggregation for
+ * 131/331, plus bounded RLS-scoped auto-harvest from existing Ludy tables (zero migrations).
  */
 export async function evaluateTbSupportingRollForwardPeriod(
   ctx: QueryContext,
   input: TbSupportingRollForwardAsk,
+  options?: { fiscalYearEndMonth?: number },
 ): Promise<TbSupportingRollForwardOut> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const fiscalYearEndMonth =
+    options?.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, entity));
   const b = monthBounds(input.month);
   const priorMonth = previousMonthYm(b.month);
   const priorBounds = monthBounds(priorMonth);
 
-  // 1. Single indexed query on ludy_finance.period_balance_delta with leakproof ucs_basic prefix ranges
+  // 1A. Single indexed query on ludy_finance.period_balance_delta for non-two-sided accounts
   const deltaRes = await sql<{
-    bucket: TbSupportingAccountCodeContract;
+    bucket: '141' | '242' | '244' | '335' | '341';
     prior_debit: string;
     prior_credit: string;
     current_debit: string;
@@ -260,11 +299,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
   }>`
     SELECT
       CASE
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '131')} THEN '131'
         WHEN ${prefixConditionSql(sql.ref('d.account_code'), '141')} THEN '141'
         WHEN ${prefixConditionSql(sql.ref('d.account_code'), '242')} THEN '242'
         WHEN ${prefixConditionSql(sql.ref('d.account_code'), '244')} THEN '244'
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '331')} THEN '331'
         WHEN ${prefixConditionSql(sql.ref('d.account_code'), '335')} THEN '335'
         WHEN ${prefixConditionSql(sql.ref('d.account_code'), '341')} THEN '341'
       END AS bucket,
@@ -281,17 +318,88 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND d.legal_entity_id = ${entity}::uuid
       AND d.period_month <= ${b.from}::date
       AND (
-        ${prefixConditionSql(sql.ref('d.account_code'), '131')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '141')}
+        ${prefixConditionSql(sql.ref('d.account_code'), '141')}
         OR ${prefixConditionSql(sql.ref('d.account_code'), '242')}
         OR ${prefixConditionSql(sql.ref('d.account_code'), '244')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '331')}
         OR ${prefixConditionSql(sql.ref('d.account_code'), '335')}
         OR ${prefixConditionSql(sql.ref('d.account_code'), '341')}
       )
     GROUP BY 1`.execute(ctx.trx);
 
-  const deltaByCode = new Map(deltaRes.rows.map((r) => [r.bucket, r]));
+  const deltaByCode = new Map<
+    TbSupportingAccountCodeContract,
+    {
+      prior_debit: string;
+      prior_credit: string;
+      current_debit: string;
+      current_credit: string;
+      last_movement_ym: string | null;
+    }
+  >(deltaRes.rows.map((r) => [r.bucket, r]));
+
+  // 1B. Two-sided (luong tinh) TK 131 & TK 331 aggregated per canonical party
+  //     COALESCE(dp.duplicate_of, jl.party_id) so offsetting customers/suppliers never net to zero.
+  const partyDeltaRes = await sql<{
+    bucket: '131' | '331';
+    prior_debit: string;
+    prior_credit: string;
+    current_debit: string;
+    current_credit: string;
+    prior_gross_debit: string;
+    prior_gross_credit: string;
+    current_gross_debit: string;
+    current_gross_credit: string;
+    party_balance_changed: boolean;
+    last_movement_ym: string | null;
+  }>`
+    WITH per_party AS (
+      SELECT
+        CASE
+          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '131')} THEN '131'
+          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '331')} THEN '331'
+        END AS bucket,
+        COALESCE(dp.duplicate_of, jl.party_id) AS canonical_party_id,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE je.entry_date <= ${priorBounds.last}::date), 0) AS prior_debit,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE je.entry_date <= ${priorBounds.last}::date), 0) AS prior_credit,
+        COALESCE(pg_catalog.sum(jl.debit), 0) AS current_debit,
+        COALESCE(pg_catalog.sum(jl.credit), 0) AS current_credit,
+        pg_catalog.max(pg_catalog.to_char(je.entry_date, 'YYYY-MM'))
+          FILTER (WHERE jl.debit <> 0 OR jl.credit <> 0) AS last_movement_ym
+      FROM ludy_finance.journal_line jl
+      INNER JOIN ludy_finance.journal_entry je
+        ON je.org_id = jl.org_id
+       AND je.id = jl.entry_id
+       AND je.legal_entity_id = jl.legal_entity_id
+      LEFT JOIN ludy_kernel.party dp
+        ON dp.org_id = jl.org_id
+       AND dp.id = jl.party_id
+      WHERE jl.org_id = ${ctx.orgId}::uuid
+        AND jl.legal_entity_id = ${entity}::uuid
+        AND je.org_id = ${ctx.orgId}::uuid
+        AND je.legal_entity_id = ${entity}::uuid
+        AND je.entry_date <= ${b.last}::date
+        AND (
+          ${prefixConditionSql(sql.ref('jl.account_code'), '131')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '331')}
+        )
+      GROUP BY 1, 2
+    )
+    SELECT
+      bucket,
+      COALESCE(pg_catalog.sum(prior_debit), 0)::text AS prior_debit,
+      COALESCE(pg_catalog.sum(prior_credit), 0)::text AS prior_credit,
+      COALESCE(pg_catalog.sum(current_debit), 0)::text AS current_debit,
+      COALESCE(pg_catalog.sum(current_credit), 0)::text AS current_credit,
+      COALESCE(pg_catalog.sum(GREATEST(prior_debit - prior_credit, 0)), 0)::text AS prior_gross_debit,
+      COALESCE(pg_catalog.sum(GREATEST(prior_credit - prior_debit, 0)), 0)::text AS prior_gross_credit,
+      COALESCE(pg_catalog.sum(GREATEST(current_debit - current_credit, 0)), 0)::text AS current_gross_debit,
+      COALESCE(pg_catalog.sum(GREATEST(current_credit - current_debit, 0)), 0)::text AS current_gross_credit,
+      COALESCE(pg_catalog.bool_or((current_debit - current_credit) <> (prior_debit - prior_credit)), FALSE) AS party_balance_changed,
+      pg_catalog.max(last_movement_ym) AS last_movement_ym
+    FROM per_party
+    GROUP BY bucket`.execute(ctx.trx);
+
+  const partyDeltaByCode = new Map(partyDeltaRes.rows.map((r) => [r.bucket, r]));
 
   const evidenceByCode = new Map<
     TbSupportingAccountCodeContract,
@@ -526,8 +634,10 @@ export async function evaluateTbSupportingRollForwardPeriod(
     });
   }
 
-  // 5. TK 244 / 335 / 341: bounded LIMIT 500 open-balance journal_entry, cash_voucher,
-  //    journal_voucher, purchase_document sources + linked document_request_item files.
+  // 5. TK 244 / 335 / 341: bounded LIMIT 500 open-balance sources backed by real supporting
+  //    evidence (file-attached purchase_document, bank-line-verified cash_voucher including
+  //    bank_line_voucher_link, plus linked document_request_item files). Bare journal_entry /
+  //    journal_voucher / unverified cash_voucher rows never self-certify as complete evidence.
   const openSourcesRes = await sql<{
     bucket: '244' | '335' | '341';
     entry_id: string;
@@ -538,7 +648,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
     line_amount: string;
     cv_number: string | null;
     cv_bank_line_id: string | null;
-    jv_number: string | null;
+    cv_counter_bank_line_id: string | null;
+    blvl_bank_line_id: string | null;
     pd_series: string | null;
     pd_number: string | null;
     pd_file_id: string | null;
@@ -564,6 +675,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
         AND je.legal_entity_id = ${entity}::uuid
         AND je.entry_date <= ${b.last}::date
         AND je.reverses_entry_id IS NULL
+        AND je.source_type IN ('finance.cash_voucher', 'finance.purchase_document')
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry later
           WHERE later.org_id = je.org_id
@@ -597,7 +709,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
       ml.line_amount,
       cv.number::text AS cv_number,
       cv.bank_line_id::text AS cv_bank_line_id,
-      jv.number::text AS jv_number,
+      cv.counter_bank_line_id::text AS cv_counter_bank_line_id,
+      blvl.bank_line_id::text AS blvl_bank_line_id,
       pd.invoice_series AS pd_series,
       pd.invoice_number AS pd_number,
       f.id::text AS pd_file_id,
@@ -608,11 +721,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
      AND cv.org_id = ${ctx.orgId}::uuid
      AND cv.legal_entity_id = ${entity}::uuid
      AND cv.id = ml.source_id
-    LEFT JOIN ludy_finance.journal_voucher jv
-      ON ml.source_type = 'finance.journal_voucher'
-     AND jv.org_id = ${ctx.orgId}::uuid
-     AND jv.legal_entity_id = ${entity}::uuid
-     AND jv.id = ml.source_id
+    LEFT JOIN ludy_finance.bank_line_voucher_link blvl
+      ON blvl.org_id = cv.org_id
+     AND blvl.legal_entity_id = cv.legal_entity_id
+     AND blvl.voucher_id = cv.id
+     AND blvl.unlinked_at IS NULL
     LEFT JOIN ludy_finance.purchase_document pd
       ON ml.source_type = 'finance.purchase_document'
      AND pd.org_id = ${ctx.orgId}::uuid
@@ -629,69 +742,64 @@ export async function evaluateTbSupportingRollForwardPeriod(
     truncatedByCode.set('341', true);
   }
 
-  const linkedDocBuckets = new Map<string, '244' | '335' | '341'>();
-  const linkedBankLineBuckets = new Map<string, '244' | '335' | '341'>();
+  const linkedDocBuckets = new Map<string, Set<'244' | '335' | '341'>>();
+  const linkedBankLineBuckets = new Map<string, Set<'244' | '335' | '341'>>();
+  const addBucketLink = (
+    map: Map<string, Set<'244' | '335' | '341'>>,
+    id: string | null,
+    bucket: '244' | '335' | '341',
+  ) => {
+    if (!id) return;
+    let set = map.get(id);
+    if (!set) {
+      set = new Set();
+      map.set(id, set);
+    }
+    set.add(bucket);
+  };
 
   for (const row of openSourcesRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
     const periodYm = row.entry_date.slice(0, 7);
     if (row.source_type === 'finance.cash_voucher' && row.source_id && row.cv_number) {
-      if (row.cv_bank_line_id) linkedBankLineBuckets.set(row.cv_bank_line_id, row.bucket);
-      pushEvidence(row.bucket, {
-        id: row.source_id,
-        source: 'cash_voucher',
-        date: row.entry_date,
-        periodYm,
-        reference: row.cv_number,
-        summary: row.description,
-        amount: row.line_amount,
-        status: 'posted',
-        fileId: null,
-        filename: null,
-      });
-    } else if (row.source_type === 'finance.journal_voucher' && row.source_id && row.jv_number) {
-      pushEvidence(row.bucket, {
-        id: row.source_id,
-        source: 'journal_voucher',
-        date: row.entry_date,
-        periodYm,
-        reference: row.jv_number,
-        summary: row.description,
-        amount: row.line_amount,
-        status: 'posted',
-        fileId: null,
-        filename: null,
-      });
+      addBucketLink(linkedBankLineBuckets, row.cv_bank_line_id, row.bucket);
+      addBucketLink(linkedBankLineBuckets, row.cv_counter_bank_line_id, row.bucket);
+      addBucketLink(linkedBankLineBuckets, row.blvl_bank_line_id, row.bucket);
+      const effectiveBankLineId =
+        row.cv_bank_line_id ?? row.cv_counter_bank_line_id ?? row.blvl_bank_line_id;
+      if (effectiveBankLineId) {
+        pushEvidence(row.bucket, {
+          id: row.source_id,
+          source: 'cash_voucher',
+          date: row.entry_date,
+          periodYm,
+          reference: row.cv_number,
+          summary: row.description,
+          amount: row.line_amount,
+          status: 'bank_verified',
+          fileId: null,
+          filename: null,
+        });
+      }
     } else if (row.source_type === 'finance.purchase_document' && row.source_id && row.pd_number) {
-      linkedDocBuckets.set(row.source_id, row.bucket);
-      pushEvidence(row.bucket, {
-        id: row.source_id,
-        source: 'purchase_document',
-        date: row.entry_date,
-        periodYm,
-        reference: row.pd_series ? `${row.pd_series}-${row.pd_number}` : row.pd_number,
-        summary: row.description,
-        amount: row.line_amount,
-        status: 'posted',
-        fileId: row.pd_file_id,
-        filename: row.pd_filename,
-      });
-    } else {
-      pushEvidence(row.bucket, {
-        id: row.entry_id,
-        source: 'journal_entry',
-        date: row.entry_date,
-        periodYm,
-        reference: `JE-${row.entry_date}`,
-        summary: row.description,
-        amount: row.line_amount,
-        status: 'posted',
-        fileId: null,
-        filename: null,
-      });
+      addBucketLink(linkedDocBuckets, row.source_id, row.bucket);
+      if (row.pd_file_id) {
+        pushEvidence(row.bucket, {
+          id: row.source_id,
+          source: 'purchase_document',
+          date: row.entry_date,
+          periodYm,
+          reference: row.pd_series ? `${row.pd_series}-${row.pd_number}` : row.pd_number,
+          summary: row.description,
+          amount: row.line_amount,
+          status: 'posted',
+          fileId: row.pd_file_id,
+          filename: row.pd_filename,
+        });
+      }
     }
   }
 
-  // 6. Harvest document_request_item files linked to 244/335/341 purchase docs or bank lines
+  // 6. Harvest ALL unnested document_request_item files linked to 244/335/341 purchase docs or bank lines
   const linkedDocIds = [...linkedDocBuckets.keys()];
   const linkedBankLineIds = [...linkedBankLineBuckets.keys()];
   if (linkedDocIds.length > 0 || linkedBankLineIds.length > 0) {
@@ -710,13 +818,17 @@ export async function evaluateTbSupportingRollForwardPeriod(
         dri.bank_line_id::text AS bank_line_id,
         dri.status,
         pg_catalog.to_char(COALESCE(dri.received_at, dri.created_at), 'YYYY-MM-DD') AS ev_date,
-        f.id::text AS file_id,
-        f.filename
+        rf.file_id::text AS file_id,
+        rf.filename
       FROM ludy_finance.document_request_item dri
-      LEFT JOIN ludy_kernel.file f
-        ON f.org_id = dri.org_id
-       AND f.id = dri.received_file_ids[1]
-       AND f.original_deleted_at IS NULL
+      LEFT JOIN LATERAL (
+        SELECT f.id AS file_id, f.filename, u.ord
+        FROM pg_catalog.unnest(dri.received_file_ids) WITH ORDINALITY AS u(file_id, ord)
+        INNER JOIN ludy_kernel.file f
+          ON f.org_id = dri.org_id
+         AND f.id = u.file_id
+         AND f.original_deleted_at IS NULL
+      ) rf ON TRUE
       WHERE dri.org_id = ${ctx.orgId}::uuid
         AND dri.legal_entity_id = ${entity}::uuid
         AND dri.status IN ('received', 'matched')
@@ -725,31 +837,51 @@ export async function evaluateTbSupportingRollForwardPeriod(
           ${linkedDocIds.length > 0 ? sql`dri.matched_document_id = ANY(${linkedDocIds}::uuid[])` : sql`FALSE`}
           OR ${linkedBankLineIds.length > 0 ? sql`dri.bank_line_id = ANY(${linkedBankLineIds}::uuid[])` : sql`FALSE`}
         )
-      ORDER BY COALESCE(dri.received_at, dri.created_at) DESC, dri.id ASC
-      LIMIT ${TB_EVIDENCE_LIMIT}`.execute(ctx.trx);
+      ORDER BY COALESCE(dri.received_at, dri.created_at) DESC, dri.id ASC, rf.ord ASC NULLS LAST
+      LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
-    for (const row of driRes.rows) {
-      const bucket =
-        (row.matched_document_id ? linkedDocBuckets.get(row.matched_document_id) : undefined) ??
-        linkedBankLineBuckets.get(row.bank_line_id);
-      if (!bucket) continue;
-      pushEvidence(bucket, {
-        id: row.id,
-        source: 'document_request_item',
-        date: row.ev_date,
-        periodYm: row.ev_date.slice(0, 7),
-        reference: `DOCREQ-${row.ev_date}`,
-        summary: row.filename ? `Chứng từ bổ sung: ${row.filename}` : 'Chứng từ đã đối chiếu theo yêu cầu',
-        amount: null,
-        status: row.status,
-        fileId: row.file_id,
-        filename: row.filename,
-      });
+    if (driRes.rows.length > TB_EVIDENCE_LIMIT) {
+      for (const buckets of linkedDocBuckets.values()) {
+        for (const bkt of buckets) truncatedByCode.set(bkt, true);
+      }
+      for (const buckets of linkedBankLineBuckets.values()) {
+        for (const bkt of buckets) truncatedByCode.set(bkt, true);
+      }
+    }
+
+    for (const row of driRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
+      const targetBuckets = new Set<'244' | '335' | '341'>();
+      if (row.matched_document_id) {
+        for (const bkt of linkedDocBuckets.get(row.matched_document_id) ?? []) {
+          targetBuckets.add(bkt);
+        }
+      }
+      for (const bkt of linkedBankLineBuckets.get(row.bank_line_id) ?? []) {
+        targetBuckets.add(bkt);
+      }
+      for (const bucket of targetBuckets) {
+        pushEvidence(bucket, {
+          id: row.file_id ? `${row.id}:${row.file_id}` : row.id,
+          source: 'document_request_item',
+          date: row.ev_date,
+          periodYm: row.ev_date.slice(0, 7),
+          reference: `DOCREQ-${row.ev_date}`,
+          summary: row.filename
+            ? `Chứng từ bổ sung: ${row.filename}`
+            : 'Chứng từ đã đối chiếu theo yêu cầu',
+          amount: null,
+          status: row.status,
+          fileId: row.file_id,
+          filename: row.filename,
+        });
+      }
     }
   }
 
   // 7. Harvest tax_risk_explanation notes/attachments referencing any of the 7 tracked accounts
+  //    with SQL-level normalized period cutoff and 7-account token filter before LIMIT + 1.
   const maxYearUpper = `${b.month.slice(0, 4)}-Q4`;
+  const fyEndMm = String(fiscalYearEndMonth).padStart(2, '0');
   const expRes = await sql<{
     id: string;
     period: string;
@@ -775,11 +907,29 @@ export async function evaluateTbSupportingRollForwardPeriod(
     WHERE e.org_id = ${ctx.orgId}::uuid
       AND e.legal_entity_id = ${entity}::uuid
       AND e.period <= ${maxYearUpper}
+      AND (
+        CASE
+          WHEN e.period ~ '^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$' THEN e.period
+          WHEN e.period ~ '^(20[0-9]{2}|2100)-Q[1-4]$' THEN
+            pg_catalog.substr(e.period, 1, 4) || '-' ||
+            pg_catalog.lpad((pg_catalog.substr(e.period, 7, 1)::int * 3)::text, 2, '0')
+          WHEN e.period ~ '^(20[0-9]{2}|2100)$' THEN
+            e.period || '-' || ${fyEndMm}
+          ELSE NULL
+        END
+      ) <= ${b.month}
+      AND (e.finding_code || ' ' || e.finding_key) ~ ${TRACKED_ACCOUNTS_PG_REGEX}
     ORDER BY e.period DESC, e.finding_key ASC, e.version DESC
-    LIMIT ${TB_EVIDENCE_LIMIT}`.execute(ctx.trx);
+    LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
-  for (const row of expRes.rows) {
-    const periodYm = normalizeExplanationPeriodYm(row.period);
+  if (expRes.rows.length > TB_EVIDENCE_LIMIT) {
+    for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
+      truncatedByCode.set(code, true);
+    }
+  }
+
+  for (const row of expRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
+    const periodYm = normalizeExplanationPeriodYm(row.period, fiscalYearEndMonth);
     if (!periodYm || periodYm > b.month) continue;
     const hits = detectTrackedAccountsFromExplanation(row.finding_code, row.finding_key);
     if (hits.length === 0) continue;
@@ -801,6 +951,26 @@ export async function evaluateTbSupportingRollForwardPeriod(
   }
 
   const accountInputs: TbSupportingAccountInput[] = TB_SUPPORTING_ACCOUNT_CODES.map((code) => {
+    if (code === '131' || code === '331') {
+      const pd = partyDeltaByCode.get(code);
+      return {
+        accountCode: code,
+        priorCumulativeDebit: pd?.prior_debit ?? '0',
+        priorCumulativeCredit: pd?.prior_credit ?? '0',
+        currentCumulativeDebit: pd?.current_debit ?? '0',
+        currentCumulativeCredit: pd?.current_credit ?? '0',
+        twoSided: {
+          priorGrossDebit: pd?.prior_gross_debit ?? '0',
+          priorGrossCredit: pd?.prior_gross_credit ?? '0',
+          currentGrossDebit: pd?.current_gross_debit ?? '0',
+          currentGrossCredit: pd?.current_gross_credit ?? '0',
+          partyBalanceChanged: pd?.party_balance_changed ?? false,
+        },
+        evidence: evidenceByCode.get(code) ?? [],
+        evidenceTruncated: truncatedByCode.get(code) ?? false,
+        lastMovementPeriodYm: pd?.last_movement_ym ?? null,
+      };
+    }
     const d = deltaByCode.get(code);
     return {
       accountCode: code,
@@ -840,8 +1010,8 @@ async function loadOriginalFileCandidates(
   ctx: QueryContext,
   legalEntityId: string,
   periods: readonly string[],
-): Promise<TaxAuditDossierOriginalFileCandidate[]> {
-  if (periods.length === 0) return [];
+): Promise<{ candidates: TaxAuditDossierOriginalFileCandidate[]; truncated: boolean }> {
+  if (periods.length === 0) return { candidates: [], truncated: false };
   const firstFrom = monthBounds(periods[0]!).from;
   const lastTo = monthBounds(periods[periods.length - 1]!).last;
 
@@ -878,7 +1048,7 @@ async function loadOriginalFileCandidates(
           SELECT 1 FROM ludy_finance.purchase_document_void v
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )
-      ORDER BY d.invoice_date ASC, d.id ASC
+      ORDER BY d.invoice_date ASC, d.direction ASC, d.id ASC
       LIMIT ${DOSSIER_INVOICES_LIMIT}
     ),
     candidate_links AS (
@@ -918,23 +1088,27 @@ async function loadOriginalFileCandidates(
       AND pg_catalog.lower(f.content_type) = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES]}::text[])
       AND (f.upload_entity_id IS NULL OR f.upload_entity_id = ${legalEntityId}::uuid)
     ORDER BY cl.period_ym ASC, cl.direction ASC, cl.document_id ASC, f.id ASC
-    LIMIT ${DOSSIER_INVOICES_LIMIT}`.execute(ctx.trx);
+    LIMIT ${DOSSIER_INVOICES_LIMIT + 1}`.execute(ctx.trx);
 
-  return rows.map((r) => ({
-    documentId: r.document_id,
-    fileId: r.file_id,
-    periodYm: r.period_ym,
-    direction: r.direction,
-    invoiceSeries: r.invoice_series,
-    invoiceNumber: r.invoice_number,
-    filename: r.filename,
-    contentType: r.content_type,
-    sha256: r.sha256,
-    storageKey: r.storage_key,
-    generation: r.generation,
-    sizeBytes: Number(r.size_bytes),
-    source: r.source,
-  }));
+  const truncated = rows.length > DOSSIER_INVOICES_LIMIT;
+  return {
+    truncated,
+    candidates: rows.slice(0, DOSSIER_INVOICES_LIMIT).map((r) => ({
+      documentId: r.document_id,
+      fileId: r.file_id,
+      periodYm: r.period_ym,
+      direction: r.direction,
+      invoiceSeries: r.invoice_series,
+      invoiceNumber: r.invoice_number,
+      filename: r.filename,
+      contentType: r.content_type,
+      sha256: r.sha256,
+      storageKey: r.storage_key,
+      generation: r.generation,
+      sizeBytes: Number(r.size_bytes),
+      source: r.source,
+    })),
+  };
 }
 
 interface CollectedDossierData {
@@ -1167,7 +1341,8 @@ async function collectTaxAuditDossierData(
     LIMIT ${DOSSIER_INVOICES_LIMIT + 1}`.execute(ctx.trx);
 
   const invoicesTruncated = invRes.rows.length > DOSSIER_INVOICES_LIMIT;
-  const originalCandidates = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
+  const { candidates: originalCandidates, truncated: originalCandidatesTruncated } =
+    await loadOriginalFileCandidates(ctx, legalEntityId, periods);
   const docsWithOriginalFile = new Set(originalCandidates.map((c) => c.documentId));
 
   const invoices: DossierInvoiceRecord[] = invRes.rows.slice(0, DOSSIER_INVOICES_LIMIT).map((r) => ({
@@ -1197,11 +1372,17 @@ async function collectTaxAuditDossierData(
   const citChecklists: CitEvidenceChecklistResult[] = [];
 
   for (const ym of periods) {
-    const checks = await bankBalanceChecks(ctx, legalEntityId, ym, { diagnose: true });
+    const checks = await bankBalanceChecks(ctx, legalEntityId, ym, {
+      diagnose: options.generateVatXml,
+    });
     for (const check of checks) {
       bankChecks.push({ periodYm: ym, check });
     }
-    const tbRf = await evaluateTbSupportingRollForwardPeriod(ctx, { month: ym, legalEntityId });
+    const tbRf = await evaluateTbSupportingRollForwardPeriod(
+      ctx,
+      { month: ym, legalEntityId },
+      { fiscalYearEndMonth },
+    );
     tbRollForwards.push(tbRf);
 
     // Direct zero-duplication integration with Wave 8A-1 Folder 04_CIT_Expense_Evidence
@@ -1209,8 +1390,8 @@ async function collectTaxAuditDossierData(
     citChecklists.push(citCl);
   }
 
-  // Folder 05: archived tax_filing_receipt + vat_return_filed + draft HTKK_01GTGT XML
-  const filingPeriods = taxFilingPeriodsForMonths(periods);
+  // Folder 05: archived non-superseded tax_filing_receipt + vat_return_filed + draft HTKK_01GTGT XML
+  const filingPeriods = taxFilingPeriodsForMonths(periods, fiscalYearEndMonth);
   const receiptsRes = await sql<{
     id: string;
     period: string;
@@ -1236,23 +1417,31 @@ async function collectTaxAuditDossierData(
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.legal_entity_id = ${legalEntityId}::uuid
       AND r.period = ANY(${filingPeriods}::text[])
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.tax_filing_receipt s
+        WHERE s.org_id = r.org_id
+          AND s.supersedes_receipt_id = r.id
+      )
     ORDER BY r.period ASC, r.return_kind ASC, r.created_at ASC, r.id ASC
-    LIMIT ${DOSSIER_RECEIPTS_LIMIT}`.execute(ctx.trx);
+    LIMIT ${DOSSIER_RECEIPTS_LIMIT + 1}`.execute(ctx.trx);
 
-  const taxFilingReceipts: DossierTaxFilingReceiptRecord[] = receiptsRes.rows.map((r) => ({
-    id: r.id,
-    period: r.period,
-    returnKind: r.return_kind,
-    fileName: r.file_name,
-    contentType: r.content_type,
-    fileSha256: r.file_sha256,
-    receiptNumber: r.receipt_number,
-    submittedOn: r.submitted_on,
-    recordedAt:
-      r.created_at instanceof Date
-        ? r.created_at.toISOString()
-        : new Date(String(r.created_at)).toISOString(),
-  }));
+  const receiptsTruncated = receiptsRes.rows.length > DOSSIER_RECEIPTS_LIMIT;
+  const taxFilingReceipts: DossierTaxFilingReceiptRecord[] = receiptsRes.rows
+    .slice(0, DOSSIER_RECEIPTS_LIMIT)
+    .map((r) => ({
+      id: r.id,
+      period: r.period,
+      returnKind: r.return_kind,
+      fileName: r.file_name,
+      contentType: r.content_type,
+      fileSha256: r.file_sha256,
+      receiptNumber: r.receipt_number,
+      submittedOn: r.submitted_on,
+      recordedAt:
+        r.created_at instanceof Date
+          ? r.created_at.toISOString()
+          : new Date(String(r.created_at)).toISOString(),
+    }));
 
   const vatFiledRes = await sql<{
     period: string;
@@ -1298,7 +1487,7 @@ async function collectTaxAuditDossierData(
 
   const entityRow = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity')
-    .select(['name', 'tax_code'])
+    .select(['name', 'tax_code', 'kind'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', legalEntityId)
     .executeTakeFirst();
@@ -1312,7 +1501,9 @@ async function collectTaxAuditDossierData(
   const vatDraftXmls: DossierVatDraftXmlRecord[] = [];
   const vatDraftPeriodsCovered = new Set<string>();
 
-  if (!effectiveTaxCode) {
+  if (entityRow?.kind === 'household') {
+    // Household entities file 01/CNKD (TT 40/TT 88), never 01/GTGT XML.
+  } else if (!effectiveTaxCode) {
     missingSourceFindings.push({
       code: 'VAT_XML_SKIPPED_NO_TAX_CODE',
       folder: '05_Tax_Filings',
@@ -1333,43 +1524,43 @@ async function collectTaxAuditDossierData(
           ].sort(compareCodePoints)
         : [...periods];
 
+    // Run identical eligibility validation in both preview and export so hasVatDraftXml,
+    // folderCounts.taxFilings, and VAT_XML_SKIPPED_UNSUPPORTED findings match 1-to-1.
     for (const vatPeriodStr of vatTargets) {
-      if (options.generateVatXml) {
-        try {
-          const report = await loadVatReport(ctx, vatPeriodStr, legalEntityId);
-          const xml = buildVat01Xml(
-            {
-              report,
-              taxpayer: {
-                taxCode: effectiveTaxCode,
-                name: effectiveTaxpayerName,
-                address: tenant?.address ?? null,
-              },
+      try {
+        const report = await loadVatReport(ctx, vatPeriodStr, legalEntityId);
+        const xml = buildVat01Xml(
+          {
+            report,
+            taxpayer: {
+              taxCode: effectiveTaxCode,
+              name: effectiveTaxpayerName,
+              address: tenant?.address ?? null,
             },
-            today,
-            {
-              carriedForward: report.carryForward.amount,
-              deductible: report.paymentChecks.suggested25,
-            },
-          );
+          },
+          today,
+          {
+            carriedForward: report.carryForward.amount,
+            deductible: report.paymentChecks.suggested25,
+          },
+        );
+        if (options.generateVatXml) {
           vatDraftXmls.push({ period: vatPeriodStr, xml });
-          vatDraftPeriodsCovered.add(vatPeriodStr);
-        } catch (err) {
-          if (err instanceof DomainError) {
-            missingSourceFindings.push({
-              code: 'VAT_XML_SKIPPED_UNSUPPORTED',
-              folder: '05_Tax_Filings',
-              periodYm: /^\d{4}-\d{2}$/.test(vatPeriodStr) ? vatPeriodStr : null,
-              severity: 'warning',
-              messageVi: `Không thể tạo tờ khai nháp HTKK 01/GTGT kỳ ${vatPeriodStr} (${err.code}); vẫn giữ bảng tổng hợp và biên nhận.`,
-              messageEn: `Skipped draft HTKK 01/GTGT XML for ${vatPeriodStr} (${err.code}); summary and receipts remain included.`,
-            });
-          } else {
-            throw err;
-          }
         }
-      } else {
         vatDraftPeriodsCovered.add(vatPeriodStr);
+      } catch (err) {
+        if (err instanceof DomainError) {
+          missingSourceFindings.push({
+            code: 'VAT_XML_SKIPPED_UNSUPPORTED',
+            folder: '05_Tax_Filings',
+            periodYm: /^\d{4}-\d{2}$/.test(vatPeriodStr) ? vatPeriodStr : null,
+            severity: 'warning',
+            messageVi: `Không thể tạo tờ khai nháp HTKK 01/GTGT kỳ ${vatPeriodStr} (${err.code}); vẫn giữ bảng tổng hợp và biên nhận.`,
+            messageEn: `Skipped draft HTKK 01/GTGT XML for ${vatPeriodStr} (${err.code}); summary and receipts remain included.`,
+          });
+        } else {
+          throw err;
+        }
       }
     }
   }
@@ -1382,6 +1573,26 @@ async function collectTaxAuditDossierData(
       severity: 'warning',
       messageVi: `Danh mục hóa đơn vượt giới hạn ${DOSSIER_INVOICES_LIMIT} chứng từ trong một lần xuất; hãy chia nhỏ theo tháng để xuất đủ toàn bộ.`,
       messageEn: `Invoice list reached the ${DOSSIER_INVOICES_LIMIT}-document cap for one archive; export monthly for full coverage.`,
+    });
+  } else if (originalCandidatesTruncated) {
+    missingSourceFindings.push({
+      code: 'SOURCE_TRUNCATED',
+      folder: '01_Invoices',
+      periodYm: null,
+      severity: 'warning',
+      messageVi: `Danh sách tệp gốc hóa đơn vượt giới hạn ${DOSSIER_INVOICES_LIMIT} tệp trong một lần xuất; hãy chia nhỏ theo tháng để xuất đủ toàn bộ.`,
+      messageEn: `Original invoice file candidates reached the ${DOSSIER_INVOICES_LIMIT}-file cap for one archive; export monthly for full coverage.`,
+    });
+  }
+
+  if (receiptsTruncated) {
+    missingSourceFindings.push({
+      code: 'SOURCE_TRUNCATED',
+      folder: '05_Tax_Filings',
+      periodYm: null,
+      severity: 'warning',
+      messageVi: `Danh sách biên nhận nộp tờ khai thuế vượt giới hạn ${DOSSIER_RECEIPTS_LIMIT} bản ghi trong một lần xuất; hãy chia nhỏ theo tháng để xuất đủ toàn bộ.`,
+      messageEn: `Tax filing receipts reached the ${DOSSIER_RECEIPTS_LIMIT}-record cap for one archive; export monthly for full coverage.`,
     });
   }
 
@@ -1398,8 +1609,9 @@ async function collectTaxAuditDossierData(
     const tbRf = tbRollForwards[i]!;
     const citCl = citChecklists[i]!;
     const quarterOfYm = `${ym.slice(0, 4)}-Q${Math.ceil(Number(ym.slice(5, 7)) / 3)}`;
+    const fyOfYm = String(fiscalYearOfDate(`${ym}-01`, fiscalYearEndMonth));
     const receiptCount = taxFilingReceipts.filter(
-      (r) => r.period === ym || r.period === quarterOfYm || r.period === ym.slice(0, 4),
+      (r) => r.period === ym || r.period === quarterOfYm || r.period === fyOfYm,
     ).length;
     const hasVatDraftXml =
       vatDraftPeriodsCovered.has(ym) || vatDraftPeriodsCovered.has(quarterOfYm);
@@ -1544,13 +1756,64 @@ export const financeTaxAuditDossierOriginalFilesQuery = defineQuery({
   handler: async (ctx, input): Promise<TaxAuditDossierOriginalFilesMeta> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const { periods } = await resolveScopePeriods(ctx, legalEntityId, input.scope, input.period);
-    const candidates = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
+    const { candidates, truncated } = await loadOriginalFileCandidates(ctx, legalEntityId, periods);
     return {
       legalEntityId,
       scope: input.scope,
       period: input.period,
       candidates,
+      truncated,
     };
+  },
+});
+
+export const financeTaxAuditDossierVerifyOriginalFilesQuery = defineQuery({
+  name: 'finance.tax_audit_dossier.verify_original_files',
+  input: z.object({
+    legalEntityId: zId,
+    fileIds: z.array(zId).max(TAX_AUDIT_DOSSIER_MAX_ENTRIES),
+  }),
+  access: EXPORTERS,
+  handler: async (ctx, input): Promise<TaxAuditDossierVerifiedFileMeta[]> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    if (input.fileIds.length === 0) return [];
+    const { rows } = await sql<{
+      id: string;
+      sha256: string;
+      storage_key: string;
+      generation: string | null;
+      size_bytes: string;
+      source: string;
+      content_type: string;
+    }>`
+      SELECT
+        f.id::text AS id,
+        pg_catalog.lower(f.sha256) AS sha256,
+        f.storage_key,
+        f.generation,
+        f.size_bytes::text AS size_bytes,
+        f.source,
+        f.content_type
+      FROM ludy_kernel.file f
+      WHERE f.org_id = ${ctx.orgId}::uuid
+        AND f.id = ANY(${input.fileIds}::uuid[])
+        AND f.original_deleted_at IS NULL
+        AND f.size_bytes > 0
+        AND f.source = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES]}::text[])
+        AND pg_catalog.lower(f.content_type) = ANY(${[...TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES]}::text[])
+        AND (f.upload_entity_id IS NULL OR f.upload_entity_id = ${legalEntityId}::uuid)`.execute(
+      ctx.trx,
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      sha256: r.sha256,
+      storage_key: r.storage_key,
+      generation: r.generation,
+      size_bytes: r.size_bytes,
+      source: r.source,
+      content_type: r.content_type,
+    }));
   },
 });
 
@@ -1599,6 +1862,7 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
             continue;
           }
           if (
+            verifiedOriginals.length >= TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES ||
             !f.bytes ||
             f.bytes.byteLength <= 0 ||
             f.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES ||
@@ -1621,8 +1885,8 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
           folder: '01_Invoices',
           periodYm: null,
           severity: 'warning',
-          messageVi: `Đã bỏ qua ${originalFilesSkippedCount} tệp gốc hóa đơn do vượt giới hạn 2 MiB/tệp, tổng ngân sách 16 MiB tệp gốc, không tồn tại trong kho lưu trữ hoặc lỗi xác thực SHA-256.`,
-          messageEn: `Skipped ${originalFilesSkippedCount} original invoice file(s) due to 2 MiB per-file limit, 16 MiB total original budget, missing storage object, or SHA-256 check.`,
+          messageVi: `Đã bỏ qua ${originalFilesSkippedCount} tệp gốc hóa đơn do vượt giới hạn ${TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES} tệp gốc, 2 MiB/tệp, tổng ngân sách 16 MiB tệp gốc, không tồn tại trong kho lưu trữ hoặc lỗi xác thực SHA-256.`,
+          messageEn: `Skipped ${originalFilesSkippedCount} original invoice file(s) due to ${TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES}-file cap, 2 MiB per-file limit, 16 MiB total original budget, missing storage object, or SHA-256 check.`,
         });
       }
     }
@@ -1682,7 +1946,11 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
       missingSourceFindings: findings,
       originalFilesIncludedCount: verifiedOriginals.length,
       originalFilesSkippedCount,
-      contentBase64: Buffer.from(built.zipBytes).toString('base64'),
+      contentBase64: Buffer.from(
+        built.zipBytes.buffer,
+        built.zipBytes.byteOffset,
+        built.zipBytes.byteLength,
+      ).toString('base64'),
     };
   },
 });
@@ -1691,6 +1959,7 @@ export const taxAuditDossierQueries = [
   financeTbSupportingPeriodQuery,
   financeTaxAuditDossierPreviewQuery,
   financeTaxAuditDossierOriginalFilesQuery,
+  financeTaxAuditDossierVerifyOriginalFilesQuery,
 ] as const;
 
 export const taxAuditDossierCommands = [financeTaxAuditDossierExportCommand] as const;
