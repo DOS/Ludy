@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS ludy_sign.signer_page_view (
 CREATE INDEX IF NOT EXISTS signer_page_view_org_envelope_idx
   ON ludy_sign.signer_page_view (org_id, envelope_id);
 
+CREATE INDEX IF NOT EXISTS signer_page_view_org_signer_idx
+  ON ludy_sign.signer_page_view (org_id, signer_id);
+
 CREATE OR REPLACE FUNCTION ludy_sign.signer_page_view_touch_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
