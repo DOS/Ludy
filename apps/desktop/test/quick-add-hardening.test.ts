@@ -73,6 +73,8 @@ describe('Quick Add text hygiene (#11443)', () => {
       '\u{E0001}\u{E0041}\u{E007F}',
       '\u2028\u2029',
       '\u200d',
+      '\ufe0f',
+      '\u17b4\u180b\u{E0100}',
     ]) {
       expect(validateQuickAddDraft({ kind: 'note', title }), JSON.stringify(title)).toEqual({
         ok: false,
@@ -115,6 +117,13 @@ describe('Quick Add text hygiene (#11443)', () => {
     expect(
       validateQuickAddDraft({ kind: 'note', title: `Họp ${family}`, body: `${heart} ${technologist} a\u200Db \u{1F525}\u200D` }),
     ).toMatchObject({ ok: true, title: `Họp ${family}`, body: `${heart} ${technologist} ab \u{1F525}` });
+  });
+
+  it('cuts a run of stacked marks to 30 before NFC, which is quadratic on it', () => {
+    const res = validateQuickAddDraft({ kind: 'note', title: 'x', body: `a${'\u0316\u0301'.repeat(200_000)}` });
+    expect(res).toMatchObject({ ok: true });
+    expect(res.ok && res.kind === 'note' ? res.body.length : 0).toBeLessThanOrEqual(31);
+    expect(parseQuickAddTags(`a${'\u0316\u0301'.repeat(5_000)}`)).toHaveLength(1);
   });
 
   it('refuses an invisible character in the time zone and the due date', () => {
@@ -248,7 +257,10 @@ describe('Quick Add address and answer checks (#11443)', () => {
     for (const id of [undefined, null, 42, {}, '', '   ', '\u200b\u2060', '\u3164']) {
       const { fetchImpl } = recorder({ json: { noteId: id, todoId: id } });
       for (const draft of [NOTE, TODO]) {
-        expect(await submitQuickAdd(fetchImpl, SESSION, draft), JSON.stringify(id)).toMatchObject({ ok: false, error: expect.any(String) });
+        expect(await submitQuickAdd(fetchImpl, SESSION, draft), JSON.stringify(id)).toEqual({
+          ok: false,
+          error: 'Máy chủ Ludy trả lời không đúng dạng. Hãy mở Ludy kiểm tra trước khi lưu lại.',
+        });
       }
     }
     const { fetchImpl } = recorder({ json: { noteId: ' n-1\u200b ', todoId: '\ufefft-1' } });

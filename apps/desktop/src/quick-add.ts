@@ -27,6 +27,10 @@ const UNSAFE_CHARS_RE = new RegExp(UNSAFE_CHAR_RE.source, 'gu');
 // A zero-width joiner stays only between two emoji, where removing it would split one visible symbol into several.
 const EMOJI_JOINER_RE = /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic})/uy;
 
+// Unicode's stream-safe limit (UAX #15): real text never stacks more than 30 marks, and NFC is quadratic on a longer run.
+const LONG_MARK_RUN_RE = /(\p{M}{30})\p{M}+/gu;
+const IGNORABLE_RE = /[\p{Default_Ignorable_Code_Point}\s]/gu;
+
 function hasControlOrInvisibleChar(value: string): boolean {
   return UNSAFE_CHAR_RE.test(value);
 }
@@ -47,6 +51,7 @@ function cleanText(value: string): string {
     .replace(UNSAFE_CHARS_RE, (char, offset: number, whole: string) =>
       char === '\n' || char === '\t' || (char === '\u200D' && isEmojiJoiner(whole, offset)) ? char : '',
     )
+    .replace(LONG_MARK_RUN_RE, '$1')
     .normalize('NFC')
     .trim();
 }
@@ -194,6 +199,7 @@ export function parseQuickAddTags(raw: string): string[] {
     const part = raw.slice(start, end);
     start = end + 1;
     const clean = stripUnsafeChars(part)
+      .replace(LONG_MARK_RUN_RE, '$1')
       .trim()
       .replace(/^#+/, '')
       .trim()
@@ -223,7 +229,7 @@ export function validateQuickAddDraft(input: QuickAddInput): ValidatedQuickAdd {
   }
   const title = cleanText(draft.title).replace(/\s+/g, ' ');
   const titleLen = countCodePoints(title);
-  if (titleLen === 0) {
+  if (title.replace(IGNORABLE_RE, '') === '') {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
   }
   if (titleLen > QUICK_ADD_TITLE_MAX) {
@@ -314,11 +320,13 @@ export type QuickAddSubmitResult =
   | { ok: true; kind: QuickAddKind; id: string }
   | { ok: false; error: string; unauthorized?: boolean };
 
+const BAD_ANSWER = 'Máy chủ Ludy trả lời không đúng dạng. Hãy mở Ludy kiểm tra trước khi lưu lại.';
+
 // The server answered 2xx here, so the item may be saved: ask for a look before a second save instead of a blind retry.
 function savedResult(kind: QuickAddKind, rawId: unknown): QuickAddSubmitResult {
   const id = typeof rawId === 'string' ? stripUnsafeChars(rawId).trim() : '';
   if (id.length === 0) {
-    return { ok: false, error: 'Máy chủ Ludy trả lời không đúng dạng. Hãy mở Ludy kiểm tra trước khi lưu lại.' };
+    return { ok: false, error: BAD_ANSWER };
   }
   return { ok: true, kind, id };
 }
@@ -372,6 +380,8 @@ export async function submitQuickAdd(
     return savedResult('todo', res.todoId);
   } catch (error: unknown) {
     if (error instanceof DesktopApiError) {
+      // A 2xx answer server-api.ts could not read (no id, not JSON): the item may be saved too.
+      if (error.code === 'BAD_RESPONSE') return { ok: false, error: BAD_ANSWER };
       if (error.status === 401) {
         return { ok: false, error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.', unauthorized: true };
       }
