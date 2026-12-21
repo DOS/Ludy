@@ -10,6 +10,7 @@ export const CLIP_BODY_MAX = 97_000;
 export const CLIP_URL_MAX = 2048;
 export const CLIP_TAG_MAX = 40;
 export const CLIP_TAGS_MAX = 20;
+export const CLIP_RAW_HTML_MAX = 300_000;
 
 export interface PageCapture {
   // What the click read: nothing else leaves the page.
@@ -31,25 +32,21 @@ export function capturePage(feature: PageCaptureFeature, clicked: boolean, read:
   return { command: feature.command, input: feature.toInput({ page: read() }) };
 }
 
-const WHITESPACE_RUN_RE = /[\s\u0085]+/g;
-const UNSAFE_TEXT_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
-
-function isBidiControlCodePoint(code: number): boolean {
-  return (
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069) ||
-    code === 0x200e ||
-    code === 0x200f ||
-    code === 0x061c
-  );
-}
+// Strip C0/C1 controls, Unicode format controls (ZWSP/ZWNJ/ZWJ/BOM/bidi), line/paragraph separators, and Unicode Tags.
+const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/gu;
+const UNSAFE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/u;
+const UNSAFE_CODE_POINT_RE = /^[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]$/u;
+const EDGE_ASCII_WS_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 
 function isUnsafeDecodedCodePoint(code: number): boolean {
-  if (code === 0) return true;
+  if (code === 0x09 || code === 0x0a || code === 0x0d) return false;
+  if (code >= 0x20 && code <= 0x7e) return false;
+  if (code < 0 || code > 0x10ffff) return true;
   if (code >= 0xd800 && code <= 0xdfff) return true;
-  if (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) return true;
-  if (code >= 0x7f && code <= 0x9f) return true;
-  return isBidiControlCodePoint(code);
+  if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  if (code === 0x2028 || code === 0x2029) return true;
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  return UNSAFE_CODE_POINT_RE.test(String.fromCodePoint(code));
 }
 
 function stripLoneSurrogates(value: string): string {
@@ -75,7 +72,7 @@ function stripLoneSurrogates(value: string): string {
 }
 
 /** Truncates `value` to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
-function clampCodePoints(value: string, maxUnits: number): string {
+function clampUtf16Units(value: string, maxUnits: number): string {
   if (maxUnits <= 0 || value.length === 0) return '';
   if (value.length <= maxUnits) return value;
   let end = maxUnits;
@@ -88,21 +85,23 @@ function clampCodePoints(value: string, maxUnits: number): string {
 
 function clampBodyWithEllipsis(value: string, maxUnits: number): string {
   if (maxUnits <= 0 || value.length === 0) return '';
-  if (maxUnits < 3) return clampCodePoints(value, maxUnits);
+  if (maxUnits < 3) return clampUtf16Units(value, maxUnits);
   if (value.length <= maxUnits) return value;
-  return `${clampCodePoints(value, maxUnits - 3).trimEnd()}...`;
+  return `${clampUtf16Units(value, maxUnits - 3).trimEnd()}...`;
 }
 
-/** Strips lone surrogates, control characters, and bidi override/isolate controls while collapsing inline whitespace. */
+/**
+ * Strips lone surrogates, Unicode format/tag controls, line/paragraph separators, and C0/C1 controls while collapsing
+ * inline whitespace.
+ */
 function sanitizeInlineText(value: string): string {
-  return stripLoneSurrogates(value)
-    .replace(WHITESPACE_RUN_RE, ' ')
-    .replace(UNSAFE_TEXT_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return sanitizeMultilineText(value).replace(/\s+/g, ' ').trim();
 }
 
-/** Strips lone surrogates, unsafe C0/C1 controls (preserving tab/LF/CR), and bidi override/isolate controls. */
+/**
+ * Strips lone surrogates, unsafe C0/C1 controls (preserving tab/LF/CR), Unicode format/tag controls, and
+ * line/paragraph separators.
+ */
 function sanitizeMultilineText(value: string): string {
   return stripLoneSurrogates(value).replace(UNSAFE_TEXT_RE, (ch) =>
     ch === '\t' || ch === '\n' || ch === '\r' ? ch : '',
@@ -110,9 +109,9 @@ function sanitizeMultilineText(value: string): string {
 }
 
 function hasControlChar(value: string): boolean {
+  if (UNSAFE_CONTROL_OR_FORMAT_RE.test(value)) return true;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || isBidiControlCodePoint(code)) return true;
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
       if (next < 0xdc00 || next > 0xdfff) return true;
@@ -129,7 +128,7 @@ export function validateClipUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > CLIP_URL_MAX) return null;
-  if (hasControlChar(trimmed)) return null;
+  if (hasControlChar(raw)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -143,13 +142,13 @@ export function validateClipUrl(raw: string): string | null {
   return normalized;
 }
 
-/** Parses comma-separated tags from user input into lowercase deduplicated tags within server limits. */
+/** Parses comma-separated tags from user input into NFC-normalized lowercase deduplicated tags within server UTF-16 limits. */
 export function parseTagsInput(raw: string): string[] {
   if (typeof raw !== 'string') return [];
   const tags: string[] = [];
   const seen = new Set<string>();
   for (const part of raw.split(',')) {
-    const clean = sanitizeInlineText(part).replace(/^#+/, '').trim().toLowerCase();
+    const clean = sanitizeInlineText(part).normalize('NFC').replace(/^#+/, '').trim().toLowerCase().normalize('NFC');
     if (!clean || clean.length > CLIP_TAG_MAX || seen.has(clean)) continue;
     seen.add(clean);
     tags.push(clean);
@@ -168,9 +167,9 @@ export const NOTES_CLIP_FEATURE: PageCaptureFeature = {
     const rawBody = typeof page.selectedText === 'string' ? page.selectedText : '';
     return {
       title:
-        clampCodePoints(sanitizeInlineText(rawTitle), CLIP_TITLE_MAX) ||
-        (sourceUrl ? clampCodePoints(sourceUrl, CLIP_TITLE_MAX) : 'Untitled page'),
-      body: clampCodePoints(sanitizeMultilineText(rawBody).replace(/\r\n?/g, '\n').trim(), CLIP_BODY_MAX),
+        clampUtf16Units(sanitizeInlineText(rawTitle), CLIP_TITLE_MAX) ||
+        (sourceUrl ? clampUtf16Units(sourceUrl, CLIP_TITLE_MAX) : 'Untitled page'),
+      body: clampUtf16Units(sanitizeMultilineText(rawBody).replace(/\r\n?/g, '\n').trim(), CLIP_BODY_MAX),
       ...(sourceUrl ? { sourceUrl } : {}),
     };
   },
@@ -215,20 +214,33 @@ const SKIP_TAGS = new Set([
 const VOID_SKIP_TAGS = new Set(['input', 'embed']);
 const RAW_TEXT_SKIP_TAGS = new Set(['script', 'style', 'noscript', 'textarea', 'iframe']);
 
-const HEADING_LEVEL: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
+const HEADING_LEVEL: ReadonlyMap<string, number> = new Map([
+  ['h1', 1],
+  ['h2', 2],
+  ['h3', 3],
+  ['h4', 4],
+  ['h5', 5],
+  ['h6', 6],
+]);
 const BLOCK_BREAK_TAGS = new Set(['p', 'div', 'section', 'article', 'main', 'figure', 'figcaption', 'table', 'tr', 'dt', 'dd']);
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  ndash: '-',
-  mdash: '-',
-  hellip: '...',
-};
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', ' '],
+  ['ndash', '-'],
+  ['mdash', '-'],
+  ['hellip', '...'],
+]);
+
+const ENTITY_RE = /&(#x[0-9a-f]{1,8}|#\d{1,8}|[a-z]{1,16});/gi;
+const HREF_ATTR_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+const TAG_PATTERN_RE = /<\/?([a-z][a-z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
+const MAX_STRIP_DELIMITED_ITERATIONS = 10_000;
+const MAX_STRIP_DELIMITED_PASSES = 16;
 
 function decodeNumericEntity(raw: string, radix: 10 | 16, full: string): string {
   const code = Number.parseInt(raw, radix);
@@ -238,23 +250,23 @@ function decodeNumericEntity(raw: string, radix: 10 | 16, full: string): string 
 }
 
 function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, body: string) => {
+  return text.replace(ENTITY_RE, (full, body: string) => {
     const lower = body.toLowerCase();
     if (lower.startsWith('#x')) return decodeNumericEntity(lower.slice(2), 16, full);
     if (lower.startsWith('#')) return decodeNumericEntity(lower.slice(1), 10, full);
-    return Object.hasOwn(NAMED_ENTITIES, lower) ? NAMED_ENTITIES[lower]! : full;
+    return NAMED_ENTITIES.get(lower) ?? full;
   });
 }
 
-function readAttr(attrs: string, name: string): string | null {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\\`]+))`, 'i');
-  const match = re.exec(attrs);
+function readHrefAttr(attrs: string): string | null {
+  const match = HREF_ATTR_RE.exec(attrs);
   const raw = match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
-  return raw === null ? null : decodeEntities(raw).trim();
+  return raw === null ? null : decodeEntities(raw.replace(EDGE_ASCII_WS_RE, ''));
 }
 
 function resolveSafeHref(rawHref: string | null, baseUrl: string | null): string | null {
   if (!rawHref) return null;
+  if (hasControlChar(rawHref)) return null;
   const trimmed = rawHref.trim();
   if (!trimmed || trimmed.startsWith('#')) return null;
   if (baseUrl) {
@@ -275,32 +287,121 @@ function escapeLinkHref(url: string): string {
   return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
 }
 
-function stripDelimited(input: string, open: string, close: string): string {
-  let out = input;
-  let searchFrom = 0;
-  let start = out.indexOf(open, searchFrom);
-  while (start !== -1) {
-    const end = out.indexOf(close, start + open.length);
-    if (end === -1) {
-      out = out.slice(0, start);
-      break;
+interface TextSlice {
+  text: string;
+  end: number;
+}
+
+function readTail(chunks: readonly TextSlice[], count: number): string {
+  if (count <= 0 || chunks.length === 0) return '';
+  let remaining = count;
+  const parts: string[] = [];
+  for (let i = chunks.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const slice = chunks[i]!;
+    if (slice.end <= remaining) {
+      parts.push(slice.text.slice(0, slice.end));
+      remaining -= slice.end;
+    } else {
+      parts.push(slice.text.slice(slice.end - remaining, slice.end));
+      remaining = 0;
     }
-    out = out.slice(0, start) + out.slice(end + close.length);
-    searchFrom = Math.max(0, start - (open.length - 1));
-    start = out.indexOf(open, searchFrom);
+  }
+  parts.reverse();
+  return parts.join('');
+}
+
+function dropTail(chunks: TextSlice[], count: number): void {
+  let remaining = count;
+  while (remaining > 0 && chunks.length > 0) {
+    const top = chunks[chunks.length - 1]!;
+    if (top.end <= remaining) {
+      chunks.pop();
+      remaining -= top.end;
+    } else {
+      top.end -= remaining;
+      remaining = 0;
+    }
+  }
+}
+
+function joinSlices(chunks: readonly TextSlice[]): string {
+  if (chunks.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < chunks.length; i += 1) {
+    const slice = chunks[i]!;
+    out += slice.end === slice.text.length ? slice.text : slice.text.slice(0, slice.end);
   }
   return out;
+}
+
+function stripDelimited(input: string, open: string, close: string): string {
+  const openLen = open.length;
+  const closeLen = close.length;
+  const overlap = openLen - 1;
+  const chunks: TextSlice[] = [];
+  let pos = 0;
+  let iterations = 0;
+
+  while (pos < input.length) {
+    const start = input.indexOf(open, pos);
+    if (start === -1) {
+      const tail = input.slice(pos);
+      if (tail.length > 0) chunks.push({ text: tail, end: tail.length });
+      break;
+    }
+    if (start > pos) {
+      const kept = input.slice(pos, start);
+      chunks.push({ text: kept, end: kept.length });
+    }
+    iterations += 1;
+    if (iterations > MAX_STRIP_DELIMITED_ITERATIONS) {
+      break;
+    }
+    let end = input.indexOf(close, start + openLen);
+    if (end === -1) {
+      break;
+    }
+    pos = end + closeLen;
+
+    while (overlap > 0 && pos < input.length) {
+      const tail = readTail(chunks, overlap);
+      if (tail.length === 0) break;
+      const head = input.slice(pos, pos + overlap);
+      const junctionIdx = (tail + head).indexOf(open);
+      if (junctionIdx === -1) break;
+      const fromLeft = tail.length - junctionIdx;
+      dropTail(chunks, fromLeft);
+      iterations += 1;
+      if (iterations > MAX_STRIP_DELIMITED_ITERATIONS) {
+        return joinSlices(chunks);
+      }
+      const fromRight = openLen - fromLeft;
+      end = input.indexOf(close, pos + fromRight);
+      if (end === -1) {
+        return joinSlices(chunks);
+      }
+      pos = end + closeLen;
+    }
+  }
+  return joinSlices(chunks);
 }
 
 /** Converts untrusted HTML into bounded, readable Markdown with only http/https links retained. */
 export function htmlToMarkdown(html: string, baseUrl: string | null = null): string {
   if (typeof html !== 'string' || html.trim() === '') return '';
-  let cleaned = stripLoneSurrogates(html);
-  let prev: string;
-  do {
+  let cleaned = stripLoneSurrogates(clampUtf16Units(html, CLIP_RAW_HTML_MAX));
+  let prev = '';
+  for (let pass = 0; pass < MAX_STRIP_DELIMITED_PASSES && cleaned !== prev; pass += 1) {
     prev = cleaned;
     cleaned = stripDelimited(stripDelimited(cleaned, '<!--', '-->'), '<![CDATA[', ']]>');
-  } while (cleaned !== prev);
+  }
+  const strayComment = cleaned.indexOf('<!--');
+  const strayCdata = cleaned.indexOf('<![CDATA[');
+  if (strayComment !== -1 || strayCdata !== -1) {
+    const cutAt =
+      strayComment === -1 ? strayCdata : strayCdata === -1 ? strayComment : Math.min(strayComment, strayCdata);
+    cleaned = cleaned.slice(0, cutAt);
+  }
   const parts: string[] = [];
   const skipStack: string[] = [];
   const listStack: Array<{ kind: 'ul' | 'ol'; index: number }> = [];
@@ -349,8 +450,7 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
     if (trailingNewlines < count) emitOut('\n'.repeat(count - trailingNewlines));
   };
 
-  const tagPattern = /<\/?([a-z][a-z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
-  for (const match of cleaned.matchAll(tagPattern)) {
+  for (const match of cleaned.matchAll(TAG_PATTERN_RE)) {
     const idx = match.index ?? 0;
     if (idx > lastIndex && skipStack.length === 0) {
       const rawText = sanitizeMultilineText(decodeEntities(cleaned.slice(lastIndex, idx)));
@@ -408,7 +508,7 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
       continue;
     }
 
-    const heading = HEADING_LEVEL[tag];
+    const heading = HEADING_LEVEL.get(tag);
     if (heading !== undefined) {
       if (!closing) {
         ensureLineBreak(2);
@@ -547,7 +647,7 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
 
     if (tag === 'a') {
       if (!closing && !selfClosing) {
-        const href = resolveSafeHref(readAttr(attrs, 'href'), baseUrl);
+        const href = resolveSafeHref(readHrefAttr(attrs), baseUrl);
         linkStack.push({ href, buf: [], lastChar: '' });
       } else if (closing && linkStack.length > 0) {
         const popped = linkStack.pop()!;
@@ -723,16 +823,20 @@ export function snapshotDomPage(): DomClipSnapshot {
   };
 }
 
+function hasOwnString(record: Record<string, unknown>, key: string): boolean {
+  return Object.hasOwn(record, key) && typeof record[key] === 'string';
+}
+
 function isValidDomClipSnapshot(value: unknown): value is DomClipSnapshot {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   return (
-    typeof candidate.url === 'string' &&
-    typeof candidate.title === 'string' &&
-    typeof candidate.selectedHtml === 'string' &&
-    typeof candidate.selectedText === 'string' &&
-    typeof candidate.contentHtml === 'string' &&
-    typeof candidate.textFallback === 'string'
+    hasOwnString(candidate, 'url') &&
+    hasOwnString(candidate, 'title') &&
+    hasOwnString(candidate, 'selectedHtml') &&
+    hasOwnString(candidate, 'selectedText') &&
+    hasOwnString(candidate, 'contentHtml') &&
+    hasOwnString(candidate, 'textFallback')
   );
 }
 
@@ -741,8 +845,8 @@ export function snapshotToClip(snapshot: DomClipSnapshot): ClippedPagePayload | 
   if (!isValidDomClipSnapshot(snapshot)) return null;
   const sourceUrl = validateClipUrl(snapshot.url);
   if (!sourceUrl) return null;
-  const cleanTitle = clampCodePoints(sanitizeInlineText(snapshot.title), CLIP_TITLE_MAX);
-  const title = cleanTitle || clampCodePoints(sanitizeInlineText(new URL(sourceUrl).hostname), CLIP_TITLE_MAX);
+  const cleanTitle = clampUtf16Units(sanitizeInlineText(snapshot.title), CLIP_TITLE_MAX);
+  const title = cleanTitle || clampUtf16Units(sanitizeInlineText(new URL(sourceUrl).hostname), CLIP_TITLE_MAX);
 
   const hasSelection = sanitizeInlineText(snapshot.selectedText).length > 0;
   const rawHtml = hasSelection ? snapshot.selectedHtml : snapshot.contentHtml;
@@ -774,23 +878,42 @@ export interface ActiveTabCaptureApis {
  * `http`/`https` URL safety before calling `chrome.scripting.executeScript`.
  */
 export async function captureActiveTab(apis: ActiveTabCaptureApis): Promise<ActiveTabCaptureResult> {
+  if (!apis || typeof apis !== 'object') return { ok: false, reason: 'failed' };
   if (!apis.clicked) return { ok: false, reason: 'notClicked' };
-  const granted = await apis.permissions.contains({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
+  let granted = false;
+  try {
+    if (typeof apis.permissions?.contains === 'function') {
+      granted = (await apis.permissions.contains({ permissions: [...WEB_CLIPPER_PERMISSIONS] })) === true;
+    }
+  } catch {
+    granted = false;
+  }
   if (!granted) return { ok: false, reason: 'permission' };
-  const tabs = await apis.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-  const tab = tabs[0];
-  if (typeof tab?.id !== 'number' || !Number.isInteger(tab.id) || tab.id < 0) {
+  if (typeof apis.tabs?.query !== 'function') {
+    return { ok: false, reason: 'failed' };
+  }
+  let tabs: unknown;
+  try {
+    tabs = await apis.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+  const tab = Array.isArray(tabs) ? (tabs[0] as chrome.tabs.Tab | undefined) : undefined;
+  if (!tab || typeof tab !== 'object' || typeof tab.id !== 'number' || !Number.isInteger(tab.id) || tab.id < 0) {
     return { ok: false, reason: 'failed' };
   }
   const pendingUrl = (tab as chrome.tabs.Tab & { pendingUrl?: unknown }).pendingUrl;
   const tabUrl =
-    typeof tab.url === 'string' && tab.url.length > 0
+    typeof tab.url === 'string' && tab.url.trim().length > 0
       ? tab.url
-      : typeof pendingUrl === 'string' && pendingUrl.length > 0
+      : typeof pendingUrl === 'string' && pendingUrl.trim().length > 0
         ? pendingUrl
         : null;
   if (tabUrl !== null && !validateClipUrl(tabUrl)) {
     return { ok: false, reason: 'unsupportedUrl' };
+  }
+  if (typeof apis.scripting?.executeScript !== 'function') {
+    return { ok: false, reason: 'failed' };
   }
   let results: Array<chrome.scripting.InjectionResult<DomClipSnapshot>>;
   try {
