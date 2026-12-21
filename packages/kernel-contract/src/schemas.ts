@@ -380,9 +380,9 @@ export const zOrgSummary = z.object({
   slug: z.string(),
   name: z.string(),
   role: zRole,
-  countryCode: zCountryCode,
-  localizationPack: zLocalizationPack,
-  baseCurrency: z.string(),
+  countryCode: zCountryCode.optional(),
+  localizationPack: zLocalizationPack.optional(),
+  baseCurrency: z.string().optional(),
   // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
   externallySynced: z.boolean().optional(),
 });

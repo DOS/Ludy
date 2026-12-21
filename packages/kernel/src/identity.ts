@@ -49,31 +49,15 @@ export interface OrgSummary {
   slug: string;
   name: string;
   role: MemberRole;
-  countryCode: string;
-  localizationPack: LocalizationPack;
-  baseCurrency: string;
+  countryCode?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
+  baseCurrency?: string | undefined;
 }
 
 export async function myOrgs(db: Db, userId: string): Promise<OrgSummary[]> {
-  const { rows } = await sql<{
-    org_id: string;
-    slug: string;
-    name: string;
-    role: MemberRole;
-    country_code: string;
-    localization_pack: LocalizationPack;
-    base_currency: string;
-  }>`
-    SELECT org_id, slug, name, role, country_code, localization_pack, base_currency FROM ludy_kernel.my_orgs(${userId}::uuid)`.execute(db);
-  return rows.map((r) => ({
-    orgId: r.org_id,
-    slug: r.slug,
-    name: r.name,
-    role: r.role,
-    countryCode: r.country_code,
-    localizationPack: r.localization_pack,
-    baseCurrency: r.base_currency,
-  }));
+  const { rows } = await sql<{ org_id: string; slug: string; name: string; role: MemberRole }>`
+    SELECT org_id, slug, name, role FROM ludy_kernel.my_orgs(${userId}::uuid)`.execute(db);
+  return rows.map((r) => ({ orgId: r.org_id, slug: r.slug, name: r.name, role: r.role }));
 }
 
 function trimDashes(value: string): string {
@@ -156,44 +140,61 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
       return orgId;
     },
     handler: async (ctx, input): Promise<OrgSummary> => {
+      const hasLocaleInput =
+        input.countryCode !== undefined ||
+        input.localizationPack !== undefined ||
+        input.baseCurrency !== undefined;
+
       const tenant = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
-        .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency'])
+        .select(['org_id', 'slug', 'name'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow();
 
-      let countryCode = tenant.country_code;
-      let localizationPack: LocalizationPack = tenant.localization_pack;
-      let baseCurrency = tenant.base_currency;
-
-      const nextCountryCode = input.countryCode ?? countryCode;
-      const nextLocalizationPack: LocalizationPack = input.localizationPack ?? localizationPack;
-      const nextBaseCurrency = input.baseCurrency ?? baseCurrency;
-
-      if (nextBaseCurrency !== baseCurrency) {
-        const currencyRow = await ctx.trx
-          .selectFrom('ludy_kernel.currency')
-          .select('code')
-          .where('code', '=', nextBaseCurrency)
-          .executeTakeFirst();
-        if (!currencyRow) {
-          throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
-        }
-      }
-
-      if (nextCountryCode !== countryCode || nextLocalizationPack !== localizationPack || nextBaseCurrency !== baseCurrency) {
-        await ctx.trx
-          .updateTable('ludy_kernel.tenant')
-          .set({
-            country_code: nextCountryCode,
-            localization_pack: nextLocalizationPack,
-            base_currency: nextBaseCurrency,
-          })
+      let localeResult: { countryCode: string; localizationPack: LocalizationPack; baseCurrency: string } | null = null;
+      if (hasLocaleInput) {
+        const currentLocale = await ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select(['country_code', 'localization_pack', 'base_currency'])
           .where('org_id', '=', ctx.orgId)
-          .execute();
-        countryCode = nextCountryCode;
-        localizationPack = nextLocalizationPack;
-        baseCurrency = nextBaseCurrency;
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+
+        const nextCountryCode = input.countryCode ?? currentLocale.country_code;
+        const nextLocalizationPack: LocalizationPack = input.localizationPack ?? currentLocale.localization_pack;
+        const nextBaseCurrency = input.baseCurrency ?? currentLocale.base_currency;
+
+        if (nextBaseCurrency !== currentLocale.base_currency) {
+          const currencyRow = await ctx.trx
+            .selectFrom('ludy_kernel.currency')
+            .select('code')
+            .where('code', '=', nextBaseCurrency)
+            .executeTakeFirst();
+          if (!currencyRow) {
+            throw new DomainError('UNKNOWN_CURRENCY', 422, `Unsupported base currency: ${nextBaseCurrency}`);
+          }
+        }
+
+        if (
+          nextCountryCode !== currentLocale.country_code ||
+          nextLocalizationPack !== currentLocale.localization_pack ||
+          nextBaseCurrency !== currentLocale.base_currency
+        ) {
+          await ctx.trx
+            .updateTable('ludy_kernel.tenant')
+            .set({
+              country_code: nextCountryCode,
+              localization_pack: nextLocalizationPack,
+              base_currency: nextBaseCurrency,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .execute();
+        }
+        localeResult = {
+          countryCode: nextCountryCode,
+          localizationPack: nextLocalizationPack,
+          baseCurrency: nextBaseCurrency,
+        };
       }
 
       // The modules this type switches off that the build ships. With no type, or a type that switches nothing (team), nothing more is read: the old query only.
@@ -207,9 +208,7 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
       for (const module of off) await ctx.run('kernel.org.set_app', { module, enabled: false });
       ctx.audit({
         slug: tenant.slug,
-        countryCode,
-        localizationPack,
-        baseCurrency,
+        ...(localeResult ? localeResult : {}),
         ...(input.kind ? { kind: input.kind, appsOff: off } : {}),
       });
       return {
@@ -217,9 +216,7 @@ export function orgCreateCommand(limits: OrgCreateLimits = DEFAULT_ORG_CREATE_LI
         slug: tenant.slug,
         name: tenant.name,
         role: 'owner',
-        countryCode,
-        localizationPack,
-        baseCurrency,
+        ...(localeResult ? localeResult : {}),
       };
     },
   });

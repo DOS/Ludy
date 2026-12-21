@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Global Mode v1 Slice 1 (#11155): org country_code, localization_pack, and base_currency onboarding,
-// CHECK constraints, owner/admin RBAC guard, my_orgs / org.get / mcp.about DTOs on PostgreSQL 17.
+// CHECK constraints, owner/admin RBAC guard, base_currency ledger lock, and org.get DTOs on PostgreSQL 17.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, myOrgs, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -83,20 +83,6 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
 
   it('defaults existing and newly created VN orgs to VN / vn / VND', async () => {
     const created = await createOrg(runtime, asUser(ownerId), 'Default VN Co', randomUUID());
-    expect(created).toMatchObject({
-      countryCode: 'VN',
-      localizationPack: 'vn',
-      baseCurrency: 'VND',
-    });
-
-    const orgs = await myOrgs(db, ownerId);
-    const listed = orgs.find((o) => o.orgId === created.orgId);
-    expect(listed).toMatchObject({
-      countryCode: 'VN',
-      localizationPack: 'vn',
-      baseCurrency: 'VND',
-    });
-
     const detail = await runtime.query<{ countryCode: string; localizationPack: string; baseCurrency: string }>(
       'kernel.org.get',
       {},
@@ -109,7 +95,7 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     });
   });
 
-  it('creates Global orgs (US/USD and AU/AUD) and exposes locale in myOrgs and org.get', async () => {
+  it('creates Global orgs (US/USD and AU/AUD) and exposes locale in org.create and org.get', async () => {
     const usOrg = await createOrg(runtime, asUser(ownerId), 'Acme Global US', randomUUID(), 'team', {
       countryCode: 'US',
       localizationPack: 'global',
@@ -130,13 +116,6 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       countryCode: 'AU',
       localizationPack: 'global',
       baseCurrency: 'AUD',
-    });
-
-    const orgs = await myOrgs(db, ownerId);
-    expect(orgs.find((o) => o.orgId === usOrg.orgId)).toMatchObject({
-      countryCode: 'US',
-      localizationPack: 'global',
-      baseCurrency: 'USD',
     });
 
     const detail = await runtime.query<{ countryCode: string; localizationPack: string; baseCurrency: string; taxCode: string | null }>(
@@ -168,7 +147,7 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     ).rejects.toThrow(/tenant_localization_pack_check/);
   });
 
-  it('allows owner/admin to update org locale via kernel.org.set_locale and blocks member/viewer and direct SQL', async () => {
+  it('allows owner/admin to update org locale, refuses member/viewer, and locks base_currency after ledger posting', async () => {
     const org = await createOrg(runtime, asUser(ownerId), 'RBAC Locale Org', randomUUID());
     await withAdmin(async (c) => {
       await c.query(
@@ -220,5 +199,37 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
     } finally {
       await memberClient.end();
     }
+
+    // Post a journal entry in this org, then verify base_currency is locked while countryCode remains editable
+    const appClient = new pg.Client({ connectionString: appUrl });
+    await appClient.connect();
+    try {
+      await appClient.query('BEGIN');
+      await appClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);
+      await appClient.query(
+        `SELECT ludy_finance.post_journal_entry('2026-10-01', 'locale', 'lock test', $1::uuid, $2::jsonb)`,
+        [
+          randomUUID(),
+          JSON.stringify([
+            { line_no: 1, account_code: '6422', debit: '10.00', credit: '0' },
+            { line_no: 2, account_code: '331', debit: '0', credit: '10.00' },
+          ]),
+        ],
+      );
+      await appClient.query('COMMIT');
+    } finally {
+      await appClient.end();
+    }
+
+    await expect(
+      runtime.execute('kernel.org.set_locale', { baseCurrency: 'USD' }, { actor: asUser(ownerId), orgId: org.orgId }),
+    ).rejects.toMatchObject({ code: 'BASE_CURRENCY_LOCKED', status: 409 });
+
+    const countryOnly = await runtime.execute<{ countryCode: string; localizationPack: string; baseCurrency: string }>(
+      'kernel.org.set_locale',
+      { countryCode: 'US' },
+      { actor: asUser(ownerId), orgId: org.orgId },
+    );
+    expect(countryOnly).toEqual({ countryCode: 'US', localizationPack: 'global', baseCurrency: 'GBP' });
   });
 });

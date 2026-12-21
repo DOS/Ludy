@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import type { Db, MemberRole } from '@ludy/db';
+import type { Db, LocalizationPack, MemberRole } from '@ludy/db';
 import { zBuiltinRoleKey, zId, zInviteLegalEntityIds, zInviteRole, zInviteToken } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type SessionStatusSource } from '@ludy/kernel-runtime';
 import { createMailMessage, type DirectMail } from './mail.ts';
@@ -431,6 +431,9 @@ export interface AcceptedInvite {
   slug: string;
   name: string;
   role: MemberRole;
+  countryCode?: string | undefined;
+  localizationPack?: LocalizationPack | undefined;
+  baseCurrency?: string | undefined;
 }
 
 // Accepts an invite as the signed-in user (org-less: the user is not a member until the definer has run). The

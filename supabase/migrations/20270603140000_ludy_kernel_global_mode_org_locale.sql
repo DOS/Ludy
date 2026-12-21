@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Global Mode v1 Slice 1 (#11155): add country_code and localization_pack to ludy_kernel.tenant,
--- extend ludy_kernel.currency with AUD and CAD, guard locale/currency updates on tenant under
--- owner/admin RBAC, and expose country_code, localization_pack, and base_currency from my_orgs.
+-- extend ludy_kernel.currency with AUD and CAD, and guard locale/currency updates on tenant under
+-- owner/admin RBAC, active-org status, ledger base-currency lock, and audit-row enforcement.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -33,6 +33,7 @@ ALTER TABLE ludy_kernel.tenant VALIDATE CONSTRAINT tenant_localization_pack_chec
 -- ---------------------------------------------------------------------------
 -- 3. Guard tenant locale and base_currency updates under owner/admin RBAC
 -- ---------------------------------------------------------------------------
+-- migration-lint: cross-module #11155: checks ludy_finance.journal_entry to prevent re-denominating posted ledger balances when changing tenant.base_currency
 CREATE OR REPLACE FUNCTION ludy_kernel.tenant_locale_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -57,6 +58,11 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF OLD.status IS DISTINCT FROM 'active' THEN
+    RAISE EXCEPTION 'ORG_CLOSED' USING ERRCODE = '42501',
+      DETAIL = 'cannot change locale or base_currency on a non-active organization';
+  END IF;
+
   v_user := ludy_kernel.ctx_user_id();
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
      OR (ludy_kernel.ctx_verified() ->> 'kind') IS NOT DISTINCT FROM 'member_briefing'
@@ -74,6 +80,10 @@ BEGIN
       RAISE EXCEPTION 'UNKNOWN_CURRENCY' USING ERRCODE = '22023',
         DETAIL = 'base_currency must exist in ludy_kernel.currency';
     END IF;
+    IF EXISTS (SELECT 1 FROM ludy_finance.journal_entry je WHERE je.org_id = NEW.org_id) THEN
+      RAISE EXCEPTION 'BASE_CURRENCY_LOCKED' USING ERRCODE = '22023',
+        DETAIL = 'base_currency cannot be changed after journal entries have been posted';
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -89,31 +99,52 @@ CREATE TRIGGER tenant_locale_guard
 ALTER TABLE ludy_kernel.tenant ENABLE ALWAYS TRIGGER tenant_locale_guard;
 
 -- ---------------------------------------------------------------------------
--- 4. Expose country_code, localization_pack, and base_currency from my_orgs
+-- 4. Require an audited kernel.org.create or kernel.org.set_locale row in the same tx
 -- ---------------------------------------------------------------------------
-DROP FUNCTION IF EXISTS ludy_kernel.my_orgs(uuid);
-CREATE FUNCTION ludy_kernel.my_orgs(p_user_id uuid)
-RETURNS TABLE (
-  org_id uuid,
-  slug text,
-  name text,
-  role text,
-  country_code text,
-  localization_pack text,
-  base_currency text
-)
-LANGUAGE sql
-STABLE
+CREATE OR REPLACE FUNCTION ludy_kernel.tenant_locale_requires_audit()
+RETURNS trigger
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT t.org_id, t.slug, t.name, m.role, t.country_code, t.localization_pack, t.base_currency
-  FROM ludy_kernel.tenant_member m
-  JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
-  WHERE m.user_id = p_user_id
-    AND (t.status = 'active' OR (t.status = 'offboarding' AND m.role = 'owner'))
-  ORDER BY t.created_at
-$$;
+DECLARE
+  v_staff boolean;
+BEGIN
+  IF NEW.country_code IS NOT DISTINCT FROM OLD.country_code
+     AND NEW.localization_pack IS NOT DISTINCT FROM OLD.localization_pack
+     AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency THEN
+    RETURN NEW;
+  END IF;
 
-REVOKE ALL ON FUNCTION ludy_kernel.my_orgs(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ludy_kernel.my_orgs(uuid) TO ludy_tenant;
+  SELECT r.rolsuper
+         OR pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+    INTO v_staff
+  FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
+  IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM ludy_kernel.audit_event a
+     WHERE a.org_id = NEW.org_id
+       AND a.command IN ('kernel.org.create', 'kernel.org.set_locale')
+       AND a.outcome = 'ok'
+       AND a.xact_id = pg_catalog.pg_current_xact_id()
+  ) THEN
+    RAISE EXCEPTION 'ORG_LOCALE_AUDIT_REQUIRED' USING ERRCODE = '42501',
+      DETAIL = 'tenant locale changes must run through kernel.org.create or kernel.org.set_locale';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.tenant_locale_requires_audit()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS tenant_locale_requires_audit ON ludy_kernel.tenant;
+CREATE CONSTRAINT TRIGGER tenant_locale_requires_audit
+  AFTER UPDATE OF country_code, localization_pack, base_currency ON ludy_kernel.tenant
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION ludy_kernel.tenant_locale_requires_audit();
+ALTER TABLE ludy_kernel.tenant ENABLE ALWAYS TRIGGER tenant_locale_requires_audit;
