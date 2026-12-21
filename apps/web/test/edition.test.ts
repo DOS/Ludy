@@ -3,7 +3,6 @@
 // host detection, language defaults, canonical metadata origins, primary app CTA URLs,
 // and Global SME / Core Multi-Currency Finance positioning copy.
 import { describe, expect, it } from 'vitest';
-import { appPageMetadata, landingMetadata, legalPageMetadata } from '../src/components/root-document';
 import { accountingEn } from '../src/content/accounting-en';
 import { accountingVi } from '../src/content/accounting-vi';
 import { en } from '../src/content/en';
@@ -23,6 +22,7 @@ import {
   VN_SITE_URL,
 } from '../src/lib/edition';
 import { chooseLanguage } from '../src/lib/language';
+import { appPageMetadata, landingMetadata, legalPageMetadata } from '../src/lib/metadata';
 import { buildRobots, buildSitemap } from '../src/lib/site-routes';
 
 describe('host and edition resolution (#11157)', () => {
@@ -89,12 +89,13 @@ describe('edition URLs and metadata origins (#11157)', () => {
   });
 
   it('sets metadataBase to https://ludy.so on global and https://ludy.vn on vn', () => {
-    expect(landingMetadata(globalEn, '/', 'global').metadataBase?.origin).toBe(GLOBAL_SITE_URL);
-    expect(landingMetadata(en, '/', 'vn').metadataBase?.origin).toBe(VN_SITE_URL);
-    expect(appPageMetadata(accountingGlobalEn, 'en', '/ke-toan', 'global').metadataBase?.origin).toBe(GLOBAL_SITE_URL);
-    expect(appPageMetadata(accountingEn, 'en', '/ke-toan', 'vn').metadataBase?.origin).toBe(VN_SITE_URL);
-    expect(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'global').metadataBase?.origin).toBe(GLOBAL_SITE_URL);
-    expect(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'vn').metadataBase?.origin).toBe(VN_SITE_URL);
+    const originOf = (base: string | URL | null | undefined) => new URL(String(base)).origin;
+    expect(originOf(landingMetadata(globalEn, '/', 'global').metadataBase)).toBe(GLOBAL_SITE_URL);
+    expect(originOf(landingMetadata(en, '/', 'vn').metadataBase)).toBe(VN_SITE_URL);
+    expect(originOf(appPageMetadata(accountingGlobalEn, 'en', '/ke-toan', 'global').metadataBase)).toBe(GLOBAL_SITE_URL);
+    expect(originOf(appPageMetadata(accountingEn, 'en', '/ke-toan', 'vn').metadataBase)).toBe(VN_SITE_URL);
+    expect(originOf(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'global').metadataBase)).toBe(GLOBAL_SITE_URL);
+    expect(originOf(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'vn').metadataBase)).toBe(VN_SITE_URL);
   });
 
   it('generates host-aware sitemap and robots URLs for both global and vn editions', () => {
