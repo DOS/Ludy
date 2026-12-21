@@ -436,12 +436,9 @@ function hasForeignCurrencyMention(
   text: string,
   allowedCurrency: WorkOrderAuditCurrencyAgent,
 ): boolean {
-  FOREIGN_CURRENCY_CODE_RE.lastIndex = 0;
-  let match: RegExpExecArray | null = FOREIGN_CURRENCY_CODE_RE.exec(text);
-  while (match !== null) {
+  for (const match of text.matchAll(FOREIGN_CURRENCY_CODE_RE)) {
     const code = match[1]!.toUpperCase();
     if (code !== allowedCurrency) return true;
-    match = FOREIGN_CURRENCY_CODE_RE.exec(text);
   }
   for (const check of CURRENCY_SYMBOL_CHECKS) {
     if (check.allowedFor !== allowedCurrency && check.symbol.test(text)) {
@@ -470,8 +467,8 @@ export function evaluateWorkOrderSubmissionRisk(
   input: WorkOrderSubmissionAuditAgentInput,
 ): WorkOrderDeterministicRiskResult {
   const { locale, workOrder, submission, asOfDate } = input;
-  const agreedDec = new Decimal(workOrder.agreedAmount);
-  const claimedDec = new Decimal(submission.claimedAmount);
+  const agreedDec = parseSafeDecimal(workOrder.agreedAmount) ?? new Decimal(0);
+  const claimedDec = parseSafeDecimal(submission.claimedAmount) ?? new Decimal(0);
   const deltaDec = claimedDec.minus(agreedDec);
   const absDeltaStr = formatNormalizedDecimal(deltaDec.abs());
   const amountDelta = formatNormalizedDecimal(deltaDec);
@@ -523,7 +520,7 @@ export function evaluateWorkOrderSubmissionRisk(
           : isOver
             ? `Số tiền đề nghị thanh toán (${claimedFmt} ${ccy}) cao hơn giá trị thỏa thuận (${agreedFmt} ${ccy}) là ${deltaFmt} ${ccy}.`
             : `Số tiền đề nghị thanh toán (${claimedFmt} ${ccy}) thấp hơn giá trị thỏa thuận (${agreedFmt} ${ccy}) là ${deltaFmt} ${ccy}.`,
-      deltaAmount,
+      deltaAmount: amountDelta,
       deltaDirection: amountDeltaDirection,
       daysLate: null,
     });
@@ -1457,9 +1454,6 @@ export async function auditWorkOrderSubmission(
     return {
       agent: PROJECT_WORK_ORDER_AUDIT_AGENT,
       operation: PROJECT_WORK_ORDER_AUDIT_OPERATION,
-      overallRisk: risk.overallRisk,
-      metrics: risk.metrics,
-      flags: risk.flags,
       ...deterministic,
       source: 'deterministic',
       aiUnavailable: true,
@@ -1481,9 +1475,6 @@ export async function auditWorkOrderSubmission(
       return {
         agent: PROJECT_WORK_ORDER_AUDIT_AGENT,
         operation: PROJECT_WORK_ORDER_AUDIT_OPERATION,
-        overallRisk: risk.overallRisk,
-        metrics: risk.metrics,
-        flags: risk.flags,
         ...deterministic,
         source: 'deterministic',
         aiUnavailable: true,
@@ -1495,9 +1486,6 @@ export async function auditWorkOrderSubmission(
     return {
       agent: PROJECT_WORK_ORDER_AUDIT_AGENT,
       operation: PROJECT_WORK_ORDER_AUDIT_OPERATION,
-      overallRisk: risk.overallRisk,
-      metrics: risk.metrics,
-      flags: risk.flags,
       ...deterministic,
       source: 'deterministic',
       aiUnavailable: true,
@@ -1514,9 +1502,6 @@ export async function auditWorkOrderSubmission(
     return {
       agent: PROJECT_WORK_ORDER_AUDIT_AGENT,
       operation: PROJECT_WORK_ORDER_AUDIT_OPERATION,
-      overallRisk: risk.overallRisk,
-      metrics: risk.metrics,
-      flags: risk.flags,
       ...deterministic,
       source: 'deterministic',
       aiUnavailable: true,

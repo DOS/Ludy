@@ -43407,6 +43407,7 @@ export const vi = {
       PROJECT_WORK_ORDER_CURRENCY_MISMATCH: 'Đơn vị tiền tệ của lệnh giao việc phải khớp với tiền tệ dự toán của dự án',
       PROJECT_WORK_ORDER_INVALID_ACCOUNTS: 'Tài khoản hạch toán không hợp lệ cho đề xuất công nợ nhà cung cấp',
       PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND: 'Không tìm thấy tệp đính kèm của lệnh giao việc này',
+      PROJECT_WORK_ORDER_SUBMISSION_NOT_FOUND: 'Không tìm thấy bản nộp bàn giao nào cho lệnh giao việc này',
       PROJECT_MILESTONE_NOT_FOUND: 'Không tìm thấy cột mốc này trong dự án',
       PROJECT_TASK_NOT_FOUND: 'Không tìm thấy công việc này trong dự án',
       WORK_ORDER_LINK_INVALID: 'Liên kết lệnh giao việc không hợp lệ, đã bị thu hồi hoặc đã hết hạn',

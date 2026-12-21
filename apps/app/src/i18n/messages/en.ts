@@ -43382,6 +43382,7 @@ export const en = {
       PROJECT_WORK_ORDER_CURRENCY_MISMATCH: 'Work order currency must match the project budget currency.',
       PROJECT_WORK_ORDER_INVALID_ACCOUNTS: 'The selected accounting codes are invalid for the Accounts Payable proposal.',
       PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND: 'This work order attachment was not found.',
+      PROJECT_WORK_ORDER_SUBMISSION_NOT_FOUND: 'No delivery submission was found for this work order.',
       PROJECT_MILESTONE_NOT_FOUND: 'This project milestone was not found.',
       PROJECT_TASK_NOT_FOUND: 'This project task was not found.',
       WORK_ORDER_LINK_INVALID: 'This work order link is invalid, revoked, or expired.',
