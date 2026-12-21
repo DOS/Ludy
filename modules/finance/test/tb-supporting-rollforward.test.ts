@@ -388,4 +388,44 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
       totalEvidenceCount: 5,
     });
   });
+
+  it('clamps oversized evidence summary, reference, filename, status, and id fields to contract bounds', () => {
+    const out = evaluateTbSupportingRollForward({
+      month: '2026-07',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-07-31',
+      accounts: [
+        {
+          accountCode: '141',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '15000000',
+          currentCumulativeCredit: '0',
+          evidence: [
+            {
+              id: 'i'.repeat(200),
+              source: 'employee_advance',
+              date: '2026-07-10',
+              periodYm: '2026-07',
+              reference: 'R'.repeat(320),
+              summary: `Nguyễn Văn A: ${'X'.repeat(600)}`,
+              amount: '15000000',
+              status: 'S'.repeat(100),
+              fileId: null,
+              filename: `${'f'.repeat(600)}.pdf`,
+            },
+          ],
+        },
+      ],
+    });
+
+    const parsed = zTbSupportingRollForwardOut.safeParse(out);
+    expect(parsed.success).toBe(true);
+    const ev = out.accounts.find((a) => a.accountCode === '141')?.evidence[0];
+    expect(ev?.id).toHaveLength(128);
+    expect(ev?.reference).toHaveLength(256);
+    expect(ev?.summary).toHaveLength(512);
+    expect(ev?.status).toHaveLength(64);
+    expect(ev?.filename).toHaveLength(512);
+  });
 });

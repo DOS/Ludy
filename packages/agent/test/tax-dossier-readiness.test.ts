@@ -34,6 +34,7 @@ const SAMPLE_FACTS_VI: TaxDossierReadinessFacts = {
     tk341: 'needs_new_evidence',
   },
   tbAttentionCount: 3,
+  bankMismatchedCount: 0,
   missingSourcePeriodCount: 0,
   missingSourceFindingCount: 4,
   originalFileCandidateCount: 6,
@@ -86,6 +87,28 @@ describe('tax-dossier-readiness coworker (#11096)', () => {
     expect(
       checkTaxDossierReadinessOutput({ ...cleanFacts, language: 'en' }, { summary: cleanEn }).kind,
     ).toBe('summary');
+
+    // TK 112 bank mismatch alone must prevent "clean" wording and surface TK 112 in VI & EN
+    const bankMismatchVi: TaxDossierReadinessFacts = {
+      ...cleanFacts,
+      bankMismatchedCount: 2,
+      missingSourceFindingCount: 1,
+    };
+    const mismatchFbVi = deterministicTaxDossierReadinessFallback(bankMismatchVi);
+    expect(mismatchFbVi).toContain('TK 112');
+    expect(mismatchFbVi).toContain('2');
+    expect(checkTaxDossierReadinessOutput(bankMismatchVi, { summary: mismatchFbVi })).toEqual({
+      kind: 'summary',
+      summary: mismatchFbVi,
+    });
+    const bankMismatchEn: TaxDossierReadinessFacts = { ...bankMismatchVi, language: 'en' };
+    const mismatchFbEn = deterministicTaxDossierReadinessFallback(bankMismatchEn);
+    expect(mismatchFbEn).toContain('TK 112');
+    expect(mismatchFbEn).toContain('2');
+    expect(checkTaxDossierReadinessOutput(bankMismatchEn, { summary: mismatchFbEn })).toEqual({
+      kind: 'summary',
+      summary: mismatchFbEn,
+    });
   });
 
   it('keeps prompt strictly PII-free with zero currency units or amounts', () => {

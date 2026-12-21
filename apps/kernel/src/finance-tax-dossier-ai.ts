@@ -67,6 +67,7 @@ export function buildTaxDossierReadinessFacts(
     | 'periods'
     | 'folderCounts'
     | 'tbAccountStatuses'
+    | 'periodStatuses'
     | 'missingSourcePeriods'
     | 'missingSourceFindings'
     | 'originalFileCandidateCount'
@@ -84,6 +85,10 @@ export function buildTaxDossierReadinessFacts(
   const tbAttentionCount = [tk131, tk141, tk242, tk244, tk331, tk335, tk341].filter(
     isAttentionStatus,
   ).length;
+  const bankMismatchedCount = preview.periodStatuses.reduce(
+    (sum, p) => sum + p.bankMismatchedCount,
+    0,
+  );
 
   return {
     scope: preview.scope,
@@ -104,6 +109,7 @@ export function buildTaxDossierReadinessFacts(
       tk341,
     },
     tbAttentionCount,
+    bankMismatchedCount,
     missingSourcePeriodCount: preview.missingSourcePeriods.length,
     missingSourceFindingCount: preview.missingSourceFindings.length,
     originalFileCandidateCount: preview.originalFileCandidateCount,
@@ -127,6 +133,7 @@ export async function explainTaxDossierReadiness(
     | 'periods'
     | 'folderCounts'
     | 'tbAccountStatuses'
+    | 'periodStatuses'
     | 'missingSourcePeriods'
     | 'missingSourceFindings'
     | 'originalFileCandidateCount'

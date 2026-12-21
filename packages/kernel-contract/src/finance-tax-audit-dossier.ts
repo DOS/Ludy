@@ -143,6 +143,7 @@ export type TaxAuditDossierFolderContract = z.infer<typeof zTaxAuditDossierFolde
 export const TAX_AUDIT_DOSSIER_MISSING_CODE_VALUES = [
   'NO_INVOICES',
   'NO_BANK_RECONCILIATION',
+  'BANK_RECONCILIATION_MISMATCH',
   'TB_EVIDENCE_MISSING',
   'CIT_EVIDENCE_INCOMPLETE',
   'NO_TAX_FILING_RECEIPT',

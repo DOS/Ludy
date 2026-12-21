@@ -1074,6 +1074,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 tk341: 'needs_new_evidence',
               },
               tbAttentionCount: 3,
+              bankMismatchedCount: 0,
               missingSourcePeriodCount: 0,
               missingSourceFindingCount: 4,
               originalFileCandidateCount: 6,

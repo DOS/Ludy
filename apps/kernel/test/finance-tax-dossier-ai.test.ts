@@ -100,6 +100,7 @@ describe('finance-tax-dossier-ai (#11096)', () => {
         tk341: 'needs_new_evidence',
       },
       tbAttentionCount: 3,
+      bankMismatchedCount: 0,
       missingSourcePeriodCount: 0,
       missingSourceFindingCount: 1,
       originalFileCandidateCount: 4,
@@ -194,6 +195,26 @@ describe('finance-tax-dossier-ai (#11096)', () => {
     );
     expect(rEn.summary).toContain('lần 4');
 
+    // Changing bankMismatchedCount in periodStatuses changes factsDigest and misses cache
+    const mismatchedPreview: TaxAuditDossierPreviewOut = {
+      ...SAMPLE_PREVIEW,
+      periodStatuses: SAMPLE_PREVIEW.periodStatuses.map((p) => ({
+        ...p,
+        bankMismatchedCount: 1,
+      })),
+    };
+    const rBankMismatch = await explainTaxDossierReadiness(
+      ai,
+      'org-1',
+      entityA,
+      'u1',
+      mismatchedPreview,
+      'vi',
+      () => 3_750,
+    );
+    expect(rBankMismatch.summary).toContain('lần 5');
+    expect(received.at(-1)?.bankMismatchedCount).toBe(1);
+
     // TTL expiration triggers fresh call
     const rExpired = await explainTaxDossierReadiness(
       ai,
@@ -204,7 +225,7 @@ describe('finance-tax-dossier-ai (#11096)', () => {
       'vi',
       () => 1_000 + TAX_DOSSIER_READINESS_KEEP_MS + 1,
     );
-    expect(rExpired.summary).toContain('lần 5');
+    expect(rExpired.summary).toContain('lần 6');
 
     // Bounded max-200 LRU cap
     for (let i = 0; i < TAX_DOSSIER_READINESS_KEEP_MAX + 5; i += 1) {

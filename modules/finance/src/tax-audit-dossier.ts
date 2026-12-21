@@ -305,7 +305,14 @@ export async function evaluateTbSupportingRollForwardPeriod(
     code: TbSupportingAccountCodeContract,
     item: Omit<TbSupportingEvidenceItemContract, 'carriedForward'>,
   ) => {
-    evidenceByCode.get(code)?.push(item);
+    evidenceByCode.get(code)?.push({
+      ...item,
+      id: item.id.slice(0, 128),
+      reference: item.reference.slice(0, 256),
+      summary: item.summary.slice(0, 512),
+      status: item.status ? item.status.slice(0, 64) : null,
+      filename: item.filename ? item.filename.slice(0, 512) : null,
+    });
   };
 
   // 2. TK 131 & 331: balance_confirmation_request
@@ -950,6 +957,131 @@ interface CollectedDossierData {
   readonly tbAccountStatuses: readonly TaxAuditDossierTbAccountStatusContract[];
 }
 
+export interface PeriodMissingSourceFindingInput {
+  periodYm: string;
+  invoiceCount: number;
+  bankCheckCount: number;
+  bankMismatchedCount: number;
+  tbAttentionCount: number;
+  tbEvidenceTruncated: boolean;
+  citIncompleteInvoiceCount: number;
+  citWaitingClientInvoiceCount: number;
+  citPendingReviewInvoiceCount: number;
+  citSourceTruncated: boolean;
+  receiptCount: number;
+}
+
+/**
+ * Pure per-period missing-source / readiness findings collector shared by preview & export.
+ * Exported for direct unit testing of Folder 02 mismatch and Folder 04 truncation warnings.
+ */
+export function collectPeriodMissingSourceFindings(
+  input: PeriodMissingSourceFindingInput,
+): TaxAuditDossierMissingSourceFindingContract[] {
+  const findings: TaxAuditDossierMissingSourceFindingContract[] = [];
+  const ym = input.periodYm;
+
+  if (input.invoiceCount === 0) {
+    findings.push({
+      code: 'NO_INVOICES',
+      folder: '01_Invoices',
+      periodYm: ym,
+      severity: 'info',
+      messageVi: `Kỳ ${ym} chưa có hóa đơn mua vào hoặc bán ra nào được ghi nhận.`,
+      messageEn: `Period ${ym} has no recorded purchase or sales invoices.`,
+    });
+  }
+  if (input.bankCheckCount === 0) {
+    findings.push({
+      code: 'NO_BANK_RECONCILIATION',
+      folder: '02_Bank_Reconciliation',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} chưa có số dư sao kê ngân hàng TK 112 để đối chiếu với sổ cái.`,
+      messageEn: `Period ${ym} has no imported TK 112 bank statement running balance for reconciliation.`,
+    });
+  } else if (input.bankMismatchedCount > 0) {
+    findings.push({
+      code: 'BANK_RECONCILIATION_MISMATCH',
+      folder: '02_Bank_Reconciliation',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} có ${input.bankMismatchedCount} tài khoản ngân hàng TK 112 lệch số dư giữa sao kê và sổ cái.`,
+      messageEn: `Period ${ym} has ${input.bankMismatchedCount} TK 112 bank account(s) with statement-vs-ledger balance mismatch.`,
+    });
+  }
+  if (input.tbAttentionCount > 0) {
+    findings.push({
+      code: 'TB_EVIDENCE_MISSING',
+      folder: '03_TB_Supporting_Docs',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} có ${input.tbAttentionCount} tài khoản CĐKT cần bổ sung hoặc rà soát chứng từ gốc.`,
+      messageEn: `Period ${ym} has ${input.tbAttentionCount} balance-sheet account(s) requiring supporting documents or settlement checks.`,
+    });
+  }
+  if (input.tbEvidenceTruncated) {
+    findings.push({
+      code: 'SOURCE_TRUNCATED',
+      folder: '03_TB_Supporting_Docs',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} có tài khoản CĐKT chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`,
+      messageEn: `Period ${ym} has one or more balance-sheet accounts exceeding the ${TB_EVIDENCE_LIMIT}-record per-source evidence cap; supporting docs list was truncated.`,
+    });
+  }
+  const citUnresolvedCount =
+    input.citIncompleteInvoiceCount +
+    input.citWaitingClientInvoiceCount +
+    input.citPendingReviewInvoiceCount;
+  if (citUnresolvedCount > 0) {
+    const viParts: string[] = [];
+    const enParts: string[] = [];
+    if (input.citIncompleteInvoiceCount > 0) {
+      viParts.push(`${input.citIncompleteInvoiceCount} thiếu chứng từ`);
+      enParts.push(`${input.citIncompleteInvoiceCount} incomplete`);
+    }
+    if (input.citWaitingClientInvoiceCount > 0) {
+      viParts.push(`${input.citWaitingClientInvoiceCount} chờ đối tác`);
+      enParts.push(`${input.citWaitingClientInvoiceCount} waiting client`);
+    }
+    if (input.citPendingReviewInvoiceCount > 0) {
+      viParts.push(`${input.citPendingReviewInvoiceCount} chờ duyệt`);
+      enParts.push(`${input.citPendingReviewInvoiceCount} pending review`);
+    }
+    findings.push({
+      code: 'CIT_EVIDENCE_INCOMPLETE',
+      folder: '04_CIT_Expense_Evidence',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí được trừ thuế TNDN (${viParts.join(', ')}).`,
+      messageEn: `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved CIT deductible expense evidence (${enParts.join(', ')}).`,
+    });
+  }
+  if (input.citSourceTruncated) {
+    findings.push({
+      code: 'SOURCE_TRUNCATED',
+      folder: '04_CIT_Expense_Evidence',
+      periodYm: ym,
+      severity: 'warning',
+      messageVi: `Kỳ ${ym} có danh mục chứng từ chi phí TNDN chạm giới hạn quét; một số hóa đơn mua vào chưa được kiểm tra đầy đủ.`,
+      messageEn: `Period ${ym} CIT expense evidence checklist reached the scan cap; some purchase invoices were truncated.`,
+    });
+  }
+  if (input.receiptCount === 0) {
+    findings.push({
+      code: 'NO_TAX_FILING_RECEIPT',
+      folder: '05_Tax_Filings',
+      periodYm: ym,
+      severity: 'info',
+      messageVi: `Kỳ ${ym} chưa lưu biên nhận nộp tờ khai thuế điện tử nào.`,
+      messageEn: `Period ${ym} has no archived electronic tax filing receipts.`,
+    });
+  }
+
+  return findings;
+}
+
 async function collectTaxAuditDossierData(
   ctx: QueryContext,
   input: TaxAuditDossierAsk,
@@ -1284,84 +1416,25 @@ async function collectTaxAuditDossierData(
       missingSourcePeriods.push(ym);
     }
 
-    if (invCount === 0) {
-      missingSourceFindings.push({
-        code: 'NO_INVOICES',
-        folder: '01_Invoices',
-        periodYm: ym,
-        severity: 'info',
-        messageVi: `Kỳ ${ym} chưa có hóa đơn mua vào hoặc bán ra nào được ghi nhận.`,
-        messageEn: `Period ${ym} has no recorded purchase or sales invoices.`,
-      });
-    }
-    if (bChecks.length === 0) {
-      missingSourceFindings.push({
-        code: 'NO_BANK_RECONCILIATION',
-        folder: '02_Bank_Reconciliation',
-        periodYm: ym,
-        severity: 'warning',
-        messageVi: `Kỳ ${ym} chưa có số dư sao kê ngân hàng TK 112 để đối chiếu với sổ cái.`,
-        messageEn: `Period ${ym} has no imported TK 112 bank statement running balance for reconciliation.`,
-      });
-    }
-    if (tbRf.summary.attentionRequiredCount > 0) {
-      missingSourceFindings.push({
-        code: 'TB_EVIDENCE_MISSING',
-        folder: '03_TB_Supporting_Docs',
-        periodYm: ym,
-        severity: 'warning',
-        messageVi: `Kỳ ${ym} có ${tbRf.summary.attentionRequiredCount} tài khoản CĐKT cần bổ sung hoặc rà soát chứng từ gốc.`,
-        messageEn: `Period ${ym} has ${tbRf.summary.attentionRequiredCount} balance-sheet account(s) requiring supporting documents or settlement checks.`,
-      });
-    }
-    if (tbRf.accounts.some((a) => a.evidenceTruncated)) {
-      missingSourceFindings.push({
-        code: 'SOURCE_TRUNCATED',
-        folder: '03_TB_Supporting_Docs',
-        periodYm: ym,
-        severity: 'warning',
-        messageVi: `Kỳ ${ym} có tài khoản CĐKT chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`,
-        messageEn: `Period ${ym} has one or more balance-sheet accounts exceeding the ${TB_EVIDENCE_LIMIT}-record per-source evidence cap; supporting docs list was truncated.`,
-      });
-    }
     const citUnresolvedCount =
       citCl.summary.incompleteInvoiceCount +
       citCl.summary.waitingClientInvoiceCount +
       citCl.summary.pendingReviewInvoiceCount;
-    if (citUnresolvedCount > 0) {
-      const viParts: string[] = [];
-      const enParts: string[] = [];
-      if (citCl.summary.incompleteInvoiceCount > 0) {
-        viParts.push(`${citCl.summary.incompleteInvoiceCount} thiếu chứng từ`);
-        enParts.push(`${citCl.summary.incompleteInvoiceCount} incomplete`);
-      }
-      if (citCl.summary.waitingClientInvoiceCount > 0) {
-        viParts.push(`${citCl.summary.waitingClientInvoiceCount} chờ đối tác`);
-        enParts.push(`${citCl.summary.waitingClientInvoiceCount} waiting client`);
-      }
-      if (citCl.summary.pendingReviewInvoiceCount > 0) {
-        viParts.push(`${citCl.summary.pendingReviewInvoiceCount} chờ duyệt`);
-        enParts.push(`${citCl.summary.pendingReviewInvoiceCount} pending review`);
-      }
-      missingSourceFindings.push({
-        code: 'CIT_EVIDENCE_INCOMPLETE',
-        folder: '04_CIT_Expense_Evidence',
+    missingSourceFindings.push(
+      ...collectPeriodMissingSourceFindings({
         periodYm: ym,
-        severity: 'warning',
-        messageVi: `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí được trừ thuế TNDN (${viParts.join(', ')}).`,
-        messageEn: `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved CIT deductible expense evidence (${enParts.join(', ')}).`,
-      });
-    }
-    if (receiptCount === 0) {
-      missingSourceFindings.push({
-        code: 'NO_TAX_FILING_RECEIPT',
-        folder: '05_Tax_Filings',
-        periodYm: ym,
-        severity: 'info',
-        messageVi: `Kỳ ${ym} chưa lưu biên nhận nộp tờ khai thuế điện tử nào.`,
-        messageEn: `Period ${ym} has no archived electronic tax filing receipts.`,
-      });
-    }
+        invoiceCount: invCount,
+        bankCheckCount: bChecks.length,
+        bankMismatchedCount,
+        tbAttentionCount: tbRf.summary.attentionRequiredCount,
+        tbEvidenceTruncated: tbRf.accounts.some((a) => a.evidenceTruncated),
+        citIncompleteInvoiceCount: citCl.summary.incompleteInvoiceCount,
+        citWaitingClientInvoiceCount: citCl.summary.waitingClientInvoiceCount,
+        citPendingReviewInvoiceCount: citCl.summary.pendingReviewInvoiceCount,
+        citSourceTruncated: citCl.sourceTruncated || citCl.summary.sourceTruncated,
+        receiptCount,
+      }),
+    );
 
     periodStatuses.push({
       periodYm: ym,

@@ -26,6 +26,7 @@ import {
 import {
   activeTaxAuditDossierGrantCount,
   claimTaxAuditDossierOriginalFiles,
+  collectPeriodMissingSourceFindings,
   detectTrackedAccountsFromExplanation,
   withTaxAuditDossierOriginalFiles,
 } from '../src/tax-audit-dossier.ts';
@@ -443,5 +444,38 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
       '141',
       '331',
     ]);
+  });
+
+  it('emits BANK_RECONCILIATION_MISMATCH for Folder 02 and SOURCE_TRUNCATED for Folder 04', () => {
+    const findings = collectPeriodMissingSourceFindings({
+      periodYm: '2026-07',
+      invoiceCount: 12,
+      bankCheckCount: 2,
+      bankMismatchedCount: 1,
+      tbAttentionCount: 0,
+      tbEvidenceTruncated: false,
+      citIncompleteInvoiceCount: 0,
+      citWaitingClientInvoiceCount: 1,
+      citPendingReviewInvoiceCount: 0,
+      citSourceTruncated: true,
+      receiptCount: 1,
+    });
+
+    expect(
+      findings.some(
+        (f) => f.code === 'BANK_RECONCILIATION_MISMATCH' && f.folder === '02_Bank_Reconciliation',
+      ),
+    ).toBe(true);
+    expect(
+      findings.some(
+        (f) => f.code === 'SOURCE_TRUNCATED' && f.folder === '04_CIT_Expense_Evidence',
+      ),
+    ).toBe(true);
+    expect(
+      findings.some(
+        (f) => f.code === 'CIT_EVIDENCE_INCOMPLETE' && f.folder === '04_CIT_Expense_Evidence',
+      ),
+    ).toBe(true);
+    expect(findings.some((f) => f.code === 'NO_BANK_RECONCILIATION')).toBe(false);
   });
 });

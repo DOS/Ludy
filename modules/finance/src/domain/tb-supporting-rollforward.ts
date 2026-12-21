@@ -359,6 +359,11 @@ export function evaluateTbSupportingRollForward(params: {
       seen.add(key);
       taggedEvidence.push({
         ...ev,
+        id: ev.id.slice(0, 128),
+        reference: ev.reference.slice(0, 256),
+        summary: ev.summary.slice(0, 512),
+        status: ev.status ? ev.status.slice(0, 64) : null,
+        filename: ev.filename ? ev.filename.slice(0, 512) : null,
         carriedForward: ev.periodYm < params.month,
       });
     }
