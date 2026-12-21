@@ -55,7 +55,7 @@ test('a multi-org user lands directly on their org and keeps Social review posts
     exec(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = (SELECT org_id FROM ludy_kernel.tenant WHERE slug = :'slug')`, { slug: first });
     await page.setViewportSize({ width: 360, height: 780 });
     await page.goto(`/${first}/social/channels`);
-    await expect(page.getByText('Fanpage An Bình')).toBeVisible();
+    await expect(page.getByTestId('connected-channels-list').getByText('Fanpage An Bình', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   });
 });
