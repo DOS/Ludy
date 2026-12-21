@@ -156,6 +156,7 @@ export function OnboardingPage() {
               <NativeSelect
                 id={currencyId}
                 value={baseCurrency}
+                disabled={localizationPack === 'vn'}
                 onChange={(e) => setBaseCurrency(e.target.value)}
                 className="min-h-11 w-full"
                 data-testid="onboarding-currency-select"

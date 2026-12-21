@@ -219,6 +219,14 @@ suite('Global Mode v1 Slice 1: org country_code, localization_pack, base_currenc
       ).rejects.toThrow(/BASE_CURRENCY_IMMUTABLE/);
       await ownerClient.query('ROLLBACK');
 
+      // Two-statement bypass attempt (rewriting created_at = now() before base_currency) is refused
+      await ownerClient.query('BEGIN');
+      await ownerClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);
+      await expect(
+        ownerClient.query(`UPDATE ludy_kernel.tenant SET created_at = pg_catalog.now() WHERE org_id = $1`, [org.orgId]),
+      ).rejects.toThrow(/TENANT_CREATED_AT_IMMUTABLE/);
+      await ownerClient.query('ROLLBACK');
+
       // Direct SQL update of country_code as owner without audit row fails at COMMIT via tenant_locale_requires_audit
       await ownerClient.query('BEGIN');
       await ownerClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [org.orgId, contextToken(ownerId, org.orgId)]);

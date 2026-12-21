@@ -46,7 +46,6 @@ export const ORG_BASE_CURRENCIES: readonly string[] = [
   'THB',
   'KWD',
   'BHD',
-  'CLF',
 ].filter((code) => CURRENCY_MINOR_UNITS[code] !== undefined);
 
 export function defaultLocaleForPack(pack: LocalizationPack): OrgLocaleDefaults {

@@ -41,6 +41,10 @@ export async function applyOrgCreateLocale(
   const nextLocalizationPack: LocalizationPack = input.localizationPack ?? current.localization_pack;
   const nextBaseCurrency = input.baseCurrency ?? current.base_currency;
 
+  if (nextLocalizationPack === 'vn' && nextBaseCurrency !== 'VND') {
+    throw new DomainError('VN_PACK_REQUIRES_VND', 422, 'Vietnam localization pack requires VND as base currency');
+  }
+
   if (nextBaseCurrency !== current.base_currency) {
     const currencyRow = await ctx.trx
       .selectFrom('ludy_kernel.currency')

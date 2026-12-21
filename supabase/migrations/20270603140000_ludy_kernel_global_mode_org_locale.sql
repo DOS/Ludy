@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Global Mode v1 Slice 1 (#11155): add country_code and localization_pack to ludy_kernel.tenant,
--- extend ludy_kernel.currency with AUD and CAD, and guard locale/currency updates on tenant under
--- owner/admin RBAC, active-org status, post-creation base_currency immutability, and audit enforcement.
+-- extend ludy_kernel.currency with AUD and CAD, and guard locale/currency/created_at updates on tenant
+-- under owner/admin RBAC, active-org status, post-creation base_currency immutability, and audit enforcement.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -31,7 +31,7 @@ ALTER TABLE ludy_kernel.tenant
 ALTER TABLE ludy_kernel.tenant VALIDATE CONSTRAINT tenant_localization_pack_check;
 
 -- ---------------------------------------------------------------------------
--- 3. Guard tenant locale and base_currency updates under owner/admin RBAC
+-- 3. Guard tenant locale, base_currency, and created_at updates under owner/admin RBAC
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_kernel.tenant_locale_guard()
 RETURNS trigger
@@ -45,7 +45,8 @@ DECLARE
 BEGIN
   IF NEW.country_code IS NOT DISTINCT FROM OLD.country_code
      AND NEW.localization_pack IS NOT DISTINCT FROM OLD.localization_pack
-     AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency THEN
+     AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency
+     AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
     RETURN NEW;
   END IF;
 
@@ -55,6 +56,11 @@ BEGIN
   FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
   IF COALESCE(v_staff, false) THEN
     RETURN NEW;
+  END IF;
+
+  IF NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'TENANT_CREATED_AT_IMMUTABLE' USING ERRCODE = '42501',
+      DETAIL = 'tenant.created_at cannot be modified by runtime roles';
   END IF;
 
   IF OLD.status IS DISTINCT FROM 'active' THEN
@@ -95,12 +101,12 @@ REVOKE ALL ON FUNCTION ludy_kernel.tenant_locale_guard()
 
 DROP TRIGGER IF EXISTS tenant_locale_guard ON ludy_kernel.tenant;
 CREATE TRIGGER tenant_locale_guard
-  BEFORE UPDATE OF country_code, localization_pack, base_currency ON ludy_kernel.tenant
+  BEFORE UPDATE OF country_code, localization_pack, base_currency, created_at ON ludy_kernel.tenant
   FOR EACH ROW EXECUTE FUNCTION ludy_kernel.tenant_locale_guard();
 ALTER TABLE ludy_kernel.tenant ENABLE ALWAYS TRIGGER tenant_locale_guard;
 
 -- ---------------------------------------------------------------------------
--- 4. Require an audited kernel.org.create or kernel.org.set_locale row in the same tx
+-- 4. Require an audited kernel.org.create or kernel.org.set_locale row matching NEW in the same tx
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_kernel.tenant_locale_requires_audit()
 RETURNS trigger
@@ -131,13 +137,26 @@ BEGIN
       JOIN ludy_kernel.tenant_member m
         ON m.org_id = a.org_id AND m.user_id = a.actor_id AND m.role IN ('owner', 'admin')
      WHERE a.org_id = NEW.org_id
-       AND a.command IN ('kernel.org.create', 'kernel.org.set_locale')
        AND a.outcome = 'ok'
        AND a.actor_type = 'user'
        AND a.occurred_at = pg_catalog.now()
+       AND (
+         (
+           a.command = 'kernel.org.create'
+           AND a.detail ->> 'countryCode' IS NOT DISTINCT FROM NEW.country_code
+           AND a.detail ->> 'localizationPack' IS NOT DISTINCT FROM NEW.localization_pack
+           AND a.detail ->> 'baseCurrency' IS NOT DISTINCT FROM NEW.base_currency
+         )
+         OR (
+           a.command = 'kernel.org.set_locale'
+           AND NEW.base_currency IS NOT DISTINCT FROM OLD.base_currency
+           AND a.detail -> 'current' ->> 'countryCode' IS NOT DISTINCT FROM NEW.country_code
+           AND a.detail -> 'current' ->> 'localizationPack' IS NOT DISTINCT FROM NEW.localization_pack
+         )
+       )
   ) THEN
     RAISE EXCEPTION 'ORG_LOCALE_AUDIT_REQUIRED' USING ERRCODE = '42501',
-      DETAIL = 'tenant locale changes must run through kernel.org.create or kernel.org.set_locale';
+      DETAIL = 'tenant locale changes must run through kernel.org.create or kernel.org.set_locale with matching audited values';
   END IF;
 
   RETURN NULL;
