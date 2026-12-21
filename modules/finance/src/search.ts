@@ -93,7 +93,7 @@ export function searchAmount(text: string, bookCurrency = 'VND'): string | null 
   const sepIdx = Math.max(dotIdx, commaIdx);
   if (sepIdx > 0) {
     const after = t.slice(sepIdx + 1);
-    const sepChar = t[sepIdx];
+    const sepChar = t.charAt(sepIdx);
     const before = t.slice(0, sepIdx);
     const sepCount = t.split(sepChar).length - 1;
     const isGroupedInteger = /^\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*$/.test(t);
