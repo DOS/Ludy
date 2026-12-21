@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link, useLocation, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -261,41 +263,51 @@ export function SettingsSalesPage() {
 export function SettingsAccountingPage() {
   return (
     <SettingsFrame>
-      {({ org, canManage }) => (
-        <>
-          {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
-          <Anchor id={SETTINGS_CARD.booksRegime}>
-            <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
-          </Anchor>
-          {/* Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461). Optional view over TT133, Draft/Preview until #61. */}
-          <Anchor id={SETTINGS_CARD.tt58Profile}>
-            <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
-          </Anchor>
-          {/* The chart of accounts belongs to the finance module (#319). */}
-          <Anchor id={SETTINGS_CARD.chartOfAccounts}>
-            <ChartOfAccountsCard canManage={canManage} />
-          </Anchor>
-          {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
-          <Anchor id={SETTINGS_CARD.misaGoodsCodes}>
-            <MisaGoodsCodesCard key={`misa-goods:${org.slug}`} canManage={canManage} />
-          </Anchor>
-          {/* The account rules learned from approvals, and keyword rules (#1399). */}
-          <Anchor id={SETTINGS_CARD.accountRules}>
-            <AccountRulesCard key={`account-rules:${org.slug}`} canManage={canManage} />
-          </Anchor>
-          <Card className="block divide-y p-0">
-            <Anchor id={SETTINGS_CARD.bankPartyRules}>
-              <BankPartyRulesCard embedded key={`bank-party-rules:${org.slug}`} canManage={canManage} />
+      {({ org, canManage }) => {
+        const isGlobal = isGlobalPack(org);
+        return (
+          <>
+            {isGlobal && <GlobalFinanceInfoNote />}
+            {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.booksRegime}>
+                <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
+              </Anchor>
+            )}
+            {/* Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461). Optional view over TT133, Draft/Preview until #61. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.tt58Profile}>
+                <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
+              </Anchor>
+            )}
+            {/* The chart of accounts belongs to the finance module (#319). */}
+            <Anchor id={SETTINGS_CARD.chartOfAccounts}>
+              <ChartOfAccountsCard canManage={canManage} />
             </Anchor>
-            {/* Learned bank-line account rules when no party is named (#5427). */}
-            <Anchor id={SETTINGS_CARD.bankAccountRules}>
-              <BankAccountRulesCard embedded key={`bank-account-rules:${org.slug}`} canManage={canManage} />
+            {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
+            {!isGlobal && (
+              <Anchor id={SETTINGS_CARD.misaGoodsCodes}>
+                <MisaGoodsCodesCard key={`misa-goods:${org.slug}`} canManage={canManage} />
+              </Anchor>
+            )}
+            {/* The account rules learned from approvals, and keyword rules (#1399). */}
+            <Anchor id={SETTINGS_CARD.accountRules}>
+              <AccountRulesCard key={`account-rules:${org.slug}`} canManage={canManage} />
             </Anchor>
-          </Card>
-          {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
-          <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />
-        </>
-      )}
+            <Card className="block divide-y p-0">
+              <Anchor id={SETTINGS_CARD.bankPartyRules}>
+                <BankPartyRulesCard embedded key={`bank-party-rules:${org.slug}`} canManage={canManage} />
+              </Anchor>
+              {/* Learned bank-line account rules when no party is named (#5427). */}
+              <Anchor id={SETTINGS_CARD.bankAccountRules}>
+                <BankAccountRulesCard embedded key={`bank-account-rules:${org.slug}`} canManage={canManage} />
+              </Anchor>
+            </Card>
+            {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
+            {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+          </>
+        );
+      }}
     </SettingsFrame>
   );
 }
@@ -309,7 +321,14 @@ export function SettingsConnectionsPage() {
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
-          {modules.includes('finance') && <IntegrationsSection key={`integrations:${org.slug}`} role={org.role} orgSlug={org.slug} />}
+          {modules.includes('finance') && (
+            <IntegrationsSection
+              key={`integrations:${org.slug}`}
+              role={org.role}
+              orgSlug={org.slug}
+              isGlobalPack={isGlobalPack(org)}
+            />
+          )}
           {/* The numbers of the bank accounts (#2183): how a statement file finds its account without a bank feed; owners and admins. */}
           {modules.includes('finance') && canManage && (
             <Anchor id={SETTINGS_CARD.bankAccountNumbers}>

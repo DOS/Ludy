@@ -9,6 +9,7 @@ import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
+import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
@@ -992,25 +993,41 @@ const financeReportsRoute = createRoute({
 const riskControlRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/risk-control',
-  component: RiskControlPage,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <RiskControlPage />
+    </VnOnlyRouteGuard>
+  ),
 });
 // Circular 78/96 Form 01/TNDN: purchases without invoice (Wave 70d, Refs #8128).
 const form01TndnRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/form-01-tndn',
-  component: Form01TndnPage,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <Form01TndnPage />
+    </VnOnlyRouteGuard>
+  ),
 });
 // Circular 103/2014 Form 01/NTNN: Foreign Contractor Tax (FCT-2, Refs #8574).
 const fctRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/fct',
-  component: FctPage,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <FctPage />
+    </VnOnlyRouteGuard>
+  ),
 });
 // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, Refs #9887).
 const taxCalendarRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/tax-calendar',
-  component: TaxCalendarPage,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <TaxCalendarPage />
+    </VnOnlyRouteGuard>
+  ),
 });
 // Standalone TK 141 Employee Advances & Expense Claims Workspace (Wave 5C-B2, Refs #10103).
 const accountingAdvancesRoute = createRoute({
@@ -1052,7 +1069,11 @@ const stockRoute = createRoute({ getParentRoute: () => orgRoute, path: 'stock', 
 // The Household screen opens on the household a notice is about (?legalEntityId=).
 function HouseholdScreen() {
   const search: HouseholdSearch = useSearch({ strict: false });
-  return <HouseholdPage initialEntityId={search.legalEntityId} />;
+  return (
+    <VnOnlyRouteGuard section="finance">
+      <HouseholdPage initialEntityId={search.legalEntityId} />
+    </VnOnlyRouteGuard>
+  );
 }
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
@@ -1112,8 +1133,24 @@ const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'h
 // The HR app's pay run (#2531): the months, the sheet, the approval and the payslips.
 const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/payroll', component: HrPayrollPage });
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
-const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
-const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
+const hrDeclarationsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/declarations',
+  component: () => (
+    <VnOnlyRouteGuard section="hr">
+      <HrDeclarationsPage />
+    </VnOnlyRouteGuard>
+  ),
+});
+const hrBankTemplatesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/bank-templates',
+  component: () => (
+    <VnOnlyRouteGuard section="hr">
+      <HrBankTemplatesPage />
+    </VnOnlyRouteGuard>
+  ),
+});
 type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin' | 'timesheet' | 'shifts' | 'payslips';
 
 interface HrMySearch {
@@ -1175,9 +1212,27 @@ const fixedAssetsRoute = createRoute({
 });
 const financeBudgetsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'budgets', component: FinanceBudgetsPage });
 // VAT working per month or quarter (issue #316); ?period= keeps the one picked (#1513), as on the portal list.
-const vatRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vat', validateSearch: parsePeriodSearch, component: VatPage });
+const vatRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'vat',
+  validateSearch: parsePeriodSearch,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <VatPage />
+    </VnOnlyRouteGuard>
+  ),
+});
 // Reconciliation with the tax portal's purchase list (issue #465).
-const portalListRoute = createRoute({ getParentRoute: () => orgRoute, path: 'portal-invoices', validateSearch: parsePortalSearch, component: PortalListPage });
+const portalListRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'portal-invoices',
+  validateSearch: parsePortalSearch,
+  component: () => (
+    <VnOnlyRouteGuard section="finance">
+      <PortalListPage />
+    </VnOnlyRouteGuard>
+  ),
+});
 // Ledger reports per month, quarter or year (issue #321); ?period=&report=&account= keep what is shown (#1513).
 const ledgerRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ledger', validateSearch: parseLedgerSearch, component: LedgerPage });
 // Bank statements per bank account (issue #326). ?account=1121&month=2026-09 opens that account and month (the Inbox

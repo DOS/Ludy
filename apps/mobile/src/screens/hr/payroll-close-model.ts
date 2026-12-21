@@ -427,17 +427,19 @@ const UNSIGNED_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 export function formatSignedVndDelta(
   raw: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
+  const code = currency.trim().toUpperCase() || 'VND';
   if (!raw || isZeroMoney(raw)) {
-    return formatMoney('0', 'VND', locale);
+    return formatMoney('0', code, locale);
   }
   const trimmed = raw.trim();
   const isNegative = trimmed.startsWith('-');
   const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
   if (!UNSIGNED_DECIMAL_RE.test(unsigned) || isZeroMoney(unsigned)) {
-    return formatMoney('0', 'VND', locale);
+    return formatMoney('0', code, locale);
   }
-  const formatted = formatMoney(unsigned, 'VND', locale);
+  const formatted = formatMoney(unsigned, code, locale);
   return isNegative ? `-${formatted}` : `+${formatted}`;
 }
 

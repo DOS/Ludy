@@ -320,13 +320,29 @@ export interface InstalledApp {
   groups: readonly { id: AppGroupId; items: readonly NavItem[] }[];
 }
 
+export const VN_ONLY_SHELL_ROUTES: ReadonlySet<string> = new Set([
+  '/$slug/vat',
+  '/$slug/accounting/tax-calendar',
+  '/$slug/accounting/fct',
+  '/$slug/accounting/form-01-tndn',
+  '/$slug/portal-invoices',
+  '/$slug/household',
+  '/$slug/accounting/risk-control',
+  '/$slug/hr/declarations',
+  '/$slug/hr/bank-templates',
+]);
+
 export interface ShellVisibility {
   manager: boolean;
   hrMember: boolean;
   showAiConnections: boolean;
+  isGlobalPack?: boolean | undefined;
 }
 
 export function isShellItemHidden(item: NavItem, visibility: ShellVisibility): boolean {
+  if (visibility.isGlobalPack && VN_ONLY_SHELL_ROUTES.has(item.to)) {
+    return true;
+  }
   return (
     (item.module === 'hr' && (item.label === 'hrMy' ? !visibility.hrMember : !visibility.manager)) ||
     // Ngân sách AI and Kết nối AI are no menu items since lean nav F8 (#4798), but Ctrl K and the tab strip list them as screens: the same rules decide.

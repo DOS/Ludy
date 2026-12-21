@@ -109,15 +109,17 @@ export function roundDecimalStringToInteger(raw: string | null | undefined): str
 export function formatSignedVndDelta(
   raw: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
-  if (!raw || isZeroMoney(raw)) return formatMoney('0', 'VND', locale);
+  const code = currency.trim().toUpperCase() || 'VND';
+  if (!raw || isZeroMoney(raw)) return formatMoney('0', code, locale);
   const trimmed = raw.trim();
   const match = DECIMAL_RE.exec(trimmed);
   if (!match) return trimmed;
   const neg = Boolean(match[1]);
   const absRaw = neg ? trimmed.slice(1) : trimmed;
-  const formattedAbs = formatMoney(absRaw, 'VND', locale);
-  if (formattedAbs === formatMoney('0', 'VND', locale)) {
+  const formattedAbs = formatMoney(absRaw, code, locale);
+  if (formattedAbs === formatMoney('0', code, locale)) {
     return formattedAbs;
   }
   return `${neg ? '-' : '+'}${formattedAbs}`;

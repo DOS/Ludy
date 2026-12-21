@@ -525,6 +525,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   };
 
   const renderFinanceTaxBlock = () => {
+    if (isGlobalOrg) return null;
     const canCollapseEmpty = Boolean(overview.data) && dues.length === 0 && (!noFilingPeriod || !canChooseVat);
     if (canCollapseEmpty) {
       return (
