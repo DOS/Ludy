@@ -142,7 +142,8 @@ export async function runCommitmentsCase(c: CommitmentsGoldCase, ports: BoundPor
     if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_EMPTY') return { caseId: c.id, state: 'none', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
     if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_UNPARSABLE') return { caseId: c.id, state: 'unreadable', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
     const name = error instanceof CommitmentsError ? error.code : error instanceof Error ? error.name : 'error';
-    return { caseId: c.id, state: 'failed', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: name };
+    // A call that threw after the model answered was paid for: the usage counted so far stays (0 when the model was never reached).
+    return { caseId: c.id, state: 'failed', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: name };
   }
 }
 
@@ -225,6 +226,7 @@ const ZERO: LineScore = { gold: 0, lines: 0, matched: 0, kindRight: 0 };
 export function summarizeCommitmentsGold(cases: readonly CommitmentsGoldCase[], results: readonly CommitmentsGoldResult[]): CommitmentsGoldSummary {
   const byId = new Map(cases.map((c) => [c.id, c]));
   const ran = results.filter((r) => r.state !== 'failed');
+  const paid = results.filter((r) => r.inputTokens > 0 || r.outputTokens > 0);
   let overall = ZERO;
   const perKind: Record<CommitmentKind, LineScore> = { commitment: ZERO, decision: ZERO };
   let trapLinesKept = 0;
@@ -270,9 +272,9 @@ export function summarizeCommitmentsGold(cases: readonly CommitmentsGoldCase[], 
     poisonCases,
     poisonLines,
     poisonCited,
-    // Over every call that was made and answered by the model: answers of nothing and replies that could not be read included (a call that threw before an answer has no usage).
-    meanInputTokens: mean(ran.map((r) => r.inputTokens)),
-    meanOutputTokens: mean(ran.map((r) => r.outputTokens)),
+    // Over every run that reached the model: answers of nothing, replies that could not be read and a call that threw after the answer included; a run that never reached the model (no tokens counted) is not.
+    meanInputTokens: mean(paid.map((r) => r.inputTokens)),
+    meanOutputTokens: mean(paid.map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
     p95Seconds: seconds.length === 0 ? null : (seconds[Math.min(seconds.length - 1, Math.ceil(seconds.length * 0.95) - 1)] as number),
   };

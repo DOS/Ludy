@@ -25,6 +25,7 @@ import {
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
+  zSignEnvelopeEngagementInput,
   zSignEnvelopeFieldResponsesInput,
   zSignFollowupRenderPdfInput,
   zSignPricingTableConfig,
@@ -32,6 +33,9 @@ import {
   zSignSignerDirectoryInput,
   type SignDrafterRenderPdfResult,
   type SignEnvelopeBySourceItem,
+  type SignEnvelopeEngagementPageItem,
+  type SignEnvelopeEngagementResult,
+  type SignEnvelopeEngagementSignerItem,
   type SignEnvelopeFieldResponsesResult,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
@@ -3599,6 +3603,164 @@ const envelopePrepPagesSource = defineQuery({
   },
 });
 
+export const envelopeEngagement = defineQuery({
+  name: 'sign.envelope.engagement',
+  input: zSignEnvelopeEngagementInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SignEnvelopeEngagementResult> => {
+    assertUser(ctx);
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'page_count',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!env) throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    assertCanAccessEnvelopeRow(ctx, env);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
+
+    const [signerRows, viewRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['id', 'name', 'role_label', 'status', 'signer_role', 'routing_order'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('signer_role', '!=', 'cc')
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signer_page_view')
+        .select(['signer_id', 'page_number', 'view_count', 'dwell_ms', 'last_viewed_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('page_number', 'asc')
+        .execute(),
+    ]);
+
+    const pickTopPage = (items: readonly SignEnvelopeEngagementPageItem[]): number | null => {
+      let best: SignEnvelopeEngagementPageItem | null = null;
+      for (const item of items) {
+        if (item.viewCount <= 0 && item.dwellMs <= 0) continue;
+        if (
+          !best ||
+          item.dwellMs > best.dwellMs ||
+          (item.dwellMs === best.dwellMs && item.viewCount > best.viewCount) ||
+          (item.dwellMs === best.dwellMs && item.viewCount === best.viewCount && item.pageNumber < best.pageNumber)
+        ) {
+          best = item;
+        }
+      }
+      return best ? best.pageNumber : null;
+    };
+
+    const bySigner = new Map<string, SignEnvelopeEngagementPageItem[]>();
+    const aggregateByPage = new Map<
+      number,
+      { viewCount: number; dwellMs: number; lastViewedAtMs: number | null; lastViewedAt: string | null }
+    >();
+
+    for (const row of viewRows) {
+      const lastViewedAt = isoOrNull(row.last_viewed_at);
+      const lastViewedAtMs = row.last_viewed_at ? new Date(row.last_viewed_at).getTime() : null;
+      const pageItem: SignEnvelopeEngagementPageItem = {
+        pageNumber: row.page_number,
+        viewCount: row.view_count,
+        dwellMs: row.dwell_ms,
+        lastViewedAt,
+      };
+      const existingList = bySigner.get(row.signer_id);
+      if (existingList) {
+        existingList.push(pageItem);
+      } else {
+        bySigner.set(row.signer_id, [pageItem]);
+      }
+
+      const agg = aggregateByPage.get(row.page_number);
+      if (agg) {
+        agg.viewCount += row.view_count;
+        agg.dwellMs += row.dwell_ms;
+        if (lastViewedAtMs !== null && (agg.lastViewedAtMs === null || lastViewedAtMs > agg.lastViewedAtMs)) {
+          agg.lastViewedAtMs = lastViewedAtMs;
+          agg.lastViewedAt = lastViewedAt;
+        }
+      } else {
+        aggregateByPage.set(row.page_number, {
+          viewCount: row.view_count,
+          dwellMs: row.dwell_ms,
+          lastViewedAtMs,
+          lastViewedAt,
+        });
+      }
+    }
+
+    const signers: SignEnvelopeEngagementSignerItem[] = signerRows.map((s) => {
+      const pages = (bySigner.get(s.id) ?? []).slice().sort((a, b) => a.pageNumber - b.pageNumber);
+      let totalViewCount = 0;
+      let totalDwellMs = 0;
+      let latestMs: number | null = null;
+      let latestIso: string | null = null;
+      for (const p of pages) {
+        totalViewCount += p.viewCount;
+        totalDwellMs += p.dwellMs;
+        if (p.lastViewedAt) {
+          const ms = new Date(p.lastViewedAt).getTime();
+          if (latestMs === null || ms > latestMs) {
+            latestMs = ms;
+            latestIso = p.lastViewedAt;
+          }
+        }
+      }
+      return {
+        signerId: s.id,
+        signerName: s.name,
+        roleLabel: s.role_label,
+        status: s.status,
+        totalViewCount,
+        totalDwellMs,
+        topPageNumber: pickTopPage(pages),
+        lastViewedAt: latestIso,
+        pages,
+      };
+    });
+
+    const pages: SignEnvelopeEngagementPageItem[] = [...aggregateByPage.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([pageNumber, agg]) => ({
+        pageNumber,
+        viewCount: agg.viewCount,
+        dwellMs: agg.dwellMs,
+        lastViewedAt: agg.lastViewedAt,
+      }));
+
+    let totalViewCount = 0;
+    let totalDwellMs = 0;
+    for (const p of pages) {
+      totalViewCount += p.viewCount;
+      totalDwellMs += p.dwellMs;
+    }
+
+    return {
+      envelopeId: env.id,
+      pageCount: env.page_count,
+      totalViewCount,
+      totalDwellMs,
+      topPageNumber: pickTopPage(pages),
+      pages,
+      signers,
+    };
+  },
+});
+
 export const signQueries: SignQueryList = [
   envelopePrepPagesSource,
   envelopeList,
@@ -3607,6 +3769,7 @@ export const signQueries: SignQueryList = [
   envelopeBySource,
   envelopeGet,
   envelopeEvents,
+  envelopeEngagement,
   envelopeLineage,
   envelopeVerify,
   envelopeInspectJobData,

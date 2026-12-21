@@ -15156,6 +15156,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     );
   });
 
+  // A whole-tree scan of packages/agent/src: 2.8 s on a CI runner in the recent runs; it has 60 s, as the other whole-tree scans of this file (#3624, #3931).
   it('keeps every org-level feature to plain strings: none imports a member-Vy module or the PrivateText brand', () => {
     const bad = getRepoSources(SRC)
       .filter((file) => !file.startsWith(`${MEMBER_VY}/`) && !file.endsWith('/private-text.ts'))
@@ -15165,7 +15166,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
         return orgFeatureViolations(text, rel, getRepoSourceBundle(rel, text)).map((v) => `${rel}: ${v}`);
       });
     expect(bad).toEqual([]);
-  });
+  }, 60_000);
 
   // Tripwires: the boundary cannot be dodged by putting the feature where the scan does not look.
   it('flags a member-Vy name or a notes feature key outside member-vy/ (the tripwire is not vacuous)', () => {
@@ -16996,6 +16997,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
     }
   });
 
+  // A whole-tree scan: 22 to 23 s on a CI runner in the recent runs, 31.7 s under load (it timed out at 30 s); it has 60 s, as the whole-tree scans of job-egress.test.ts have (#3624, #3931).
   it('keeps the member-Vy names inside packages/agent/src/member-vy (and the three files that join it to the rest)', () => {
     const JOINTS = new Set(['meter.ts', 'index.ts', 'private-text.ts']);
     const relFromSrc = (file: string): string => relative(SRC, file).replace(/\\/g, '/');
@@ -17077,7 +17079,7 @@ describe('member-Vy feature modules are pure (ADR-0049, stage A write boundary)'
       workspaceLeaks,
       'only packages/agent/src/index.ts and apps/kernel/src/member-vy-ports.ts may touch note-ai-model exports',
     ).toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   it('has member-vy source files once the store command exists in the kernel', () => {
     const kernelSrc = join(ROOT, 'packages/kernel/src');

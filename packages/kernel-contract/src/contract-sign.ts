@@ -309,6 +309,8 @@ import {
   zSignReminderSettingsSaveResult,
   zSignCounterpartyLineageInput,
   zSignCounterpartyLineageResult,
+  zSignEnvelopeEngagementInput,
+  zSignEnvelopeEngagementResult,
 } from './sign.ts';
 import {
   zSignBulkCancelInput,
@@ -337,6 +339,7 @@ export const signContract = {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
     by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
     events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),
+    engagement: oc.input(zSignEnvelopeEngagementInput).output(zSignEnvelopeEngagementResult),
     lineage: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeLineageResult),
     counterparty_lineage: oc.input(zSignCounterpartyLineageInput).output(zSignCounterpartyLineageResult),
     verify: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeVerifyResult),

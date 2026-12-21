@@ -134,7 +134,38 @@ function isControlOrInvisibleCodePoint(cp: number): boolean {
   );
 }
 
+const SCOPE_DISALLOWED_RE = /[\s\p{White_Space}\p{Cc}\p{Cf}]/u;
+
+function toRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readOwn(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function trimAsciiSpaces(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 0x20) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 0x20) end -= 1;
+  return value.slice(start, end);
+}
+
+function hasDisallowedScopeChar(value: string): boolean {
+  if (SCOPE_DISALLOWED_RE.test(value)) return true;
+  for (const ch of value) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) return true;
+    if (isLineBreakOrTabCodePoint(cp) || isControlOrInvisibleCodePoint(cp)) return true;
+  }
+  return false;
+}
+
 function cleanSingleLine(value: string): string {
+  if (typeof value !== 'string') return '';
   let out = '';
   for (const ch of value) {
     const cp = ch.codePointAt(0);
@@ -148,7 +179,12 @@ function cleanSingleLine(value: string): string {
   return out.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
+function cleanLabel(value: unknown): string {
+  return typeof value === 'string' ? cleanSingleLine(value) : '';
+}
+
 function parseTimestampMs(raw: string): number {
+  if (typeof raw !== 'string') return Number.NaN;
   const trimmed = raw.trim();
   if (trimmed === '') return Number.NaN;
   if (ISO_YMD_RE.test(trimmed)) {
@@ -169,7 +205,7 @@ function parseTimestampMs(raw: string): number {
 }
 
 function normalizePrepDueDate(raw: string | null): string | null {
-  if (raw === null) return null;
+  if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (trimmed === '') return null;
   if (ISO_YMD_RE.test(trimmed)) {
@@ -181,6 +217,7 @@ function normalizePrepDueDate(raw: string | null): string | null {
 }
 
 function isValidYmd(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const match = ISO_YMD_RE.exec(raw);
   if (!match) return false;
   const year = Number(match[1]);
@@ -213,6 +250,7 @@ export function vietnamTodayIso(nowMs: number = Date.now()): string {
 }
 
 function parseCalendarYmd(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (ISO_YMD_RE.test(trimmed)) {
     return isValidYmd(trimmed) ? trimmed : null;
@@ -226,7 +264,7 @@ function parseCalendarYmd(raw: string): string | null {
  * Checks whether an action item due date is strictly before the given Vietnam YYYY-MM-DD date.
  */
 export function isPrepActionOverdue(dueDate: string | null | undefined, todayIso: string): boolean {
-  if (!dueDate) return false;
+  if (typeof dueDate !== 'string' || typeof todayIso !== 'string') return false;
   const today = todayIso.trim();
   if (!isValidYmd(today)) return false;
   const dueYmd = parseCalendarYmd(dueDate);
@@ -238,6 +276,7 @@ export function isPrepActionOverdue(dueDate: string | null | undefined, todayIso
  * Formats a YYYY-MM-DD date or ISO timestamp as DD/MM in Vietnam UTC+7.
  */
 export function formatPrepShortDate(raw: string): string {
+  if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (trimmed === '') return '';
   const ymd = ISO_YMD_RE.exec(trimmed);
@@ -255,6 +294,40 @@ export function formatPrepShortDate(raw: string): string {
   return `${day}/${month}`;
 }
 
+function collectVisiblePrepActions(rawActions: unknown): AgendaPrepActionItem[] {
+  if (!Array.isArray(rawActions)) return [];
+  const actions: AgendaPrepActionItem[] = [];
+  for (let i = 0; i < rawActions.length; i += 1) {
+    if (actions.length >= MAX_PREP_ACTIONS) break;
+    if (!Object.hasOwn(rawActions, i)) continue;
+    const entry = toRecord(rawActions[i]);
+    if (!entry) continue;
+    const rawTitle = entry.title;
+    if (typeof rawTitle !== 'string') continue;
+    const title = trimCodePoints(rawTitle, MAX_PREP_TEXT_CODEPOINTS);
+    if (title === '') continue;
+    const rawDueDate = entry.dueDate;
+    const dueDate = typeof rawDueDate === 'string' ? normalizePrepDueDate(rawDueDate) : null;
+    actions.push({ title, dueDate });
+  }
+  return actions;
+}
+
+function collectVisiblePrepDecisions(rawDecisions: unknown): string[] {
+  if (!Array.isArray(rawDecisions)) return [];
+  const decisions: string[] = [];
+  for (let i = 0; i < rawDecisions.length; i += 1) {
+    if (decisions.length >= MAX_PREP_DECISIONS) break;
+    if (!Object.hasOwn(rawDecisions, i)) continue;
+    const entry: unknown = rawDecisions[i];
+    if (typeof entry !== 'string') continue;
+    const text = trimCodePoints(entry, MAX_PREP_TEXT_CODEPOINTS);
+    if (text === '') continue;
+    decisions.push(text);
+  }
+  return decisions;
+}
+
 /**
  * Formats compact open-action and prior-decision counts for the prep card <summary>.
  */
@@ -262,18 +335,25 @@ export function formatAgendaPrepCounts(
   item: Pick<AgendaPrepItem, 'openActions' | 'decisions'>,
   labels: AgendaPrepCountLabels,
 ): string {
-  const actionCount = Math.min(item.openActions.length, MAX_PREP_ACTIONS);
-  const decisionCount = Math.min(item.decisions.length, MAX_PREP_DECISIONS);
-  const parts: string[] = [];
-  if (actionCount > 0) {
-    const tpl = actionCount === 1 ? labels.actionOne : labels.actionMany;
-    parts.push(tpl.replace('{count}', () => String(actionCount)));
+  try {
+    const itemRec = toRecord(item);
+    const labelRec = toRecord(labels);
+    if (!itemRec || !labelRec) return '';
+    const actionCount = collectVisiblePrepActions(itemRec.openActions).length;
+    const decisionCount = collectVisiblePrepDecisions(itemRec.decisions).length;
+    const parts: string[] = [];
+    if (actionCount > 0) {
+      const tpl = cleanLabel(actionCount === 1 ? labelRec.actionOne : labelRec.actionMany);
+      if (tpl !== '') parts.push(tpl.replace('{count}', () => String(actionCount)));
+    }
+    if (decisionCount > 0) {
+      const tpl = cleanLabel(decisionCount === 1 ? labelRec.decisionOne : labelRec.decisionMany);
+      if (tpl !== '') parts.push(tpl.replace('{count}', () => String(decisionCount)));
+    }
+    return parts.join(' · ');
+  } catch {
+    return '';
   }
-  if (decisionCount > 0) {
-    const tpl = decisionCount === 1 ? labels.decisionOne : labels.decisionMany;
-    parts.push(tpl.replace('{count}', () => String(decisionCount)));
-  }
-  return parts.join(' · ');
 }
 
 /**
@@ -285,63 +365,75 @@ export function formatAgendaPrepForCopy(
   labels: AgendaPrepCopyLabels,
   options?: { readonly todayIso?: string },
 ): string {
-  const actions = item.openActions
-    .slice(0, MAX_PREP_ACTIONS)
-    .map((a) => ({ title: cleanSingleLine(a.title), dueDate: a.dueDate?.trim() || null }))
-    .filter((a) => a.title !== '');
-  const decisions = item.decisions
-    .slice(0, MAX_PREP_DECISIONS)
-    .map((d) => cleanSingleLine(d))
-    .filter((d) => d !== '');
-  if (actions.length === 0 && decisions.length === 0) return '';
+  try {
+    const itemRec = toRecord(item);
+    const labelRec = toRecord(labels);
+    if (!itemRec || !labelRec) return '';
+    const actions = collectVisiblePrepActions(itemRec.openActions);
+    const decisions = collectVisiblePrepDecisions(itemRec.decisions);
+    if (actions.length === 0 && decisions.length === 0) return '';
 
-  const todayIso = options?.todayIso ?? vietnamTodayIso();
-  const titleLabel = cleanSingleLine(labels.title);
-  const fromTemplate = cleanSingleLine(labels.from);
-  const actionsHeading = cleanSingleLine(labels.actionsHeading);
-  const decisionsHeading = cleanSingleLine(labels.decisionsHeading);
-  const dueTemplate = cleanSingleLine(labels.due);
-  const overdueLabel = cleanSingleLine(labels.overdue);
+    const optionsRec = toRecord(options);
+    const rawTodayIso = optionsRec && typeof optionsRec.todayIso === 'string' ? optionsRec.todayIso.trim() : '';
+    const todayIso = isValidYmd(rawTodayIso) ? rawTodayIso : vietnamTodayIso();
+    const titleLabel = cleanLabel(labelRec.title);
+    const fromTemplate = cleanLabel(labelRec.from);
+    const actionsHeading = cleanLabel(labelRec.actionsHeading);
+    const decisionsHeading = cleanLabel(labelRec.decisionsHeading);
+    const dueTemplate = cleanLabel(labelRec.due);
+    const overdueLabel = cleanLabel(labelRec.overdue);
 
-  const prevDate = formatPrepShortDate(item.previousMeetingDate);
-  const cleanTitle = cleanSingleLine(item.previousMeetingTitle);
-  const fromArg = cleanTitle && prevDate ? `${cleanTitle} (${prevDate})` : cleanTitle || prevDate;
-  const fromLine = fromArg !== '' && fromTemplate !== '' ? fromTemplate.replace('{title}', () => fromArg) : '';
-  const header = titleLabel && fromLine ? `${titleLabel} - ${fromLine}` : titleLabel || fromLine;
-  const sections: string[] = header ? [header] : [];
+    const rawPrevDate = itemRec.previousMeetingDate;
+    const validPrevDate = typeof rawPrevDate === 'string' ? normalizePrepDueDate(rawPrevDate) : null;
+    const prevDate = validPrevDate ? formatPrepShortDate(validPrevDate) : '';
+    const rawPrevTitle = itemRec.previousMeetingTitle;
+    const cleanTitle = typeof rawPrevTitle === 'string' ? trimCodePoints(rawPrevTitle, MAX_PREP_TEXT_CODEPOINTS) : '';
+    const fromArg = cleanTitle && prevDate ? `${cleanTitle} (${prevDate})` : cleanTitle || prevDate;
+    const fromLine = fromArg !== '' && fromTemplate !== '' ? fromTemplate.replace('{title}', () => fromArg) : '';
+    const header = titleLabel && fromLine ? `${titleLabel} - ${fromLine}` : titleLabel || fromLine;
+    const sections: string[] = header ? [header] : [];
 
-  if (actions.length > 0) {
-    const lines = actions.map((action) => {
-      if (!action.dueDate) return `- ${action.title}`;
-      const formattedDue = formatPrepShortDate(action.dueDate);
-      if (!formattedDue) return `- ${action.title}`;
-      const dueLabel = dueTemplate ? dueTemplate.replace('{date}', () => formattedDue) : formattedDue;
-      const overdue = isPrepActionOverdue(action.dueDate, todayIso);
-      return overdue && overdueLabel ? `- ${action.title} (${dueLabel}, ${overdueLabel})` : `- ${action.title} (${dueLabel})`;
-    });
-    sections.push(actionsHeading ? `${actionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
+    if (actions.length > 0) {
+      const lines = actions.map((action) => {
+        if (!action.dueDate) return `- ${action.title}`;
+        const formattedDue = formatPrepShortDate(action.dueDate);
+        if (!formattedDue) return `- ${action.title}`;
+        const dueLabel = dueTemplate ? dueTemplate.replace('{date}', () => formattedDue) : formattedDue;
+        const overdue = isPrepActionOverdue(action.dueDate, todayIso);
+        return overdue && overdueLabel ? `- ${action.title} (${dueLabel}, ${overdueLabel})` : `- ${action.title} (${dueLabel})`;
+      });
+      sections.push(actionsHeading ? `${actionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
+    }
+
+    if (decisions.length > 0) {
+      const lines = decisions.map((decision) => `- ${decision}`);
+      sections.push(decisionsHeading ? `${decisionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
+    }
+
+    return sections.join('\n\n');
+  } catch {
+    return '';
   }
-
-  if (decisions.length > 0) {
-    const lines = decisions.map((decision) => `- ${decision}`);
-    sections.push(decisionsHeading ? `${decisionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
-  }
-
-  return sections.join('\n\n');
 }
 
 /**
  * Builds the collapsed recording options summary strip shown on #recording-options <summary>.
  */
 export function formatRecordingOptionsSummary(input: RecordingOptionsSummaryInput): string {
-  const parts = [
-    cleanSingleLine(input.templateLabel),
-    cleanSingleLine(input.languageLabel),
-    cleanSingleLine(input.visibilityLabel),
-    input.projectName ? cleanSingleLine(input.projectName) : '',
-    input.partyName ? cleanSingleLine(input.partyName) : '',
-  ].filter((part) => part !== '');
-  return parts.join(' · ');
+  try {
+    const rec = toRecord(input);
+    if (!rec) return '';
+    const parts = [
+      cleanLabel(rec.templateLabel),
+      cleanLabel(rec.languageLabel),
+      cleanLabel(rec.visibilityLabel),
+      cleanLabel(rec.projectName),
+      cleanLabel(rec.partyName),
+    ].filter((part) => part !== '');
+    return parts.join(' · ');
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -354,144 +446,207 @@ export function formatAgendaCountdown(
   nowMs: number,
   labels: AgendaCountdownLabels,
 ): AgendaCountdownBadge | null {
-  if (!Number.isFinite(nowMs)) return null;
-  const startsAtMs = parseTimestampMs(startsAt);
-  const endsAtMs = parseTimestampMs(endsAt);
-  if (Number.isNaN(startsAtMs) || Number.isNaN(endsAtMs) || endsAtMs < startsAtMs) return null;
-
-  if (nowMs >= startsAtMs) {
-    if (nowMs < endsAtMs) {
-      return { tone: 'in_progress', label: labels.inProgress };
+  try {
+    const labelRec = toRecord(labels);
+    if (
+      typeof startsAt !== 'string' ||
+      typeof endsAt !== 'string' ||
+      typeof nowMs !== 'number' ||
+      !Number.isFinite(nowMs) ||
+      !labelRec
+    ) {
+      return null;
     }
+    const startsAtMs = parseTimestampMs(startsAt);
+    const endsAtMs = parseTimestampMs(endsAt);
+    if (Number.isNaN(startsAtMs) || Number.isNaN(endsAtMs) || endsAtMs < startsAtMs) return null;
+
+    if (nowMs >= startsAtMs) {
+      if (nowMs < endsAtMs) {
+        const label = cleanLabel(labelRec.inProgress);
+        return label === '' ? null : { tone: 'in_progress', label };
+      }
+      return null;
+    }
+
+    const deltaMs = startsAtMs - nowMs;
+    if (deltaMs < MINUTE_MS) {
+      const label = cleanLabel(labelRec.startingSoon);
+      return label === '' ? null : { tone: 'imminent', label };
+    }
+
+    const totalMinutes = Math.ceil(deltaMs / MINUTE_MS);
+    let label: string;
+    if (totalMinutes < 60) {
+      const tpl = cleanLabel(labelRec.inMinutes);
+      if (tpl === '') return null;
+      label = tpl.replace('{minutes}', () => String(totalMinutes));
+    } else {
+      const hours = Math.floor(totalMinutes / 60);
+      const mins = totalMinutes % 60;
+      if (mins === 0) {
+        const tpl = cleanLabel(labelRec.inHours);
+        if (tpl === '') return null;
+        label = tpl.replace('{hours}', () => String(hours));
+      } else {
+        const tpl = cleanLabel(labelRec.inHoursMinutes);
+        if (tpl === '') return null;
+        label = tpl
+          .replace('{hours}', () => String(hours))
+          .replace('{minutes}', () => String(mins));
+      }
+    }
+
+    return {
+      tone: deltaMs <= IMMINENT_THRESHOLD_MS ? 'imminent' : 'upcoming',
+      label,
+    };
+  } catch {
     return null;
   }
-
-  const deltaMs = startsAtMs - nowMs;
-  if (deltaMs < MINUTE_MS) {
-    return { tone: 'imminent', label: labels.startingSoon };
-  }
-
-  const totalMinutes = Math.ceil(deltaMs / MINUTE_MS);
-  let label: string;
-  if (totalMinutes < 60) {
-    label = labels.inMinutes.replace('{minutes}', () => String(totalMinutes));
-  } else {
-    const hours = Math.floor(totalMinutes / 60);
-    const mins = totalMinutes % 60;
-    label =
-      mins === 0
-        ? labels.inHours.replace('{hours}', () => String(hours))
-        : labels.inHoursMinutes
-            .replace('{hours}', () => String(hours))
-            .replace('{minutes}', () => String(mins));
-  }
-
-  return {
-    tone: deltaMs <= IMMINENT_THRESHOLD_MS ? 'imminent' : 'upcoming',
-    label,
-  };
 }
 
 function trimCodePoints(value: string, max: number): string {
-  if (!Number.isFinite(max) || max <= 0) return '';
+  if (typeof value !== 'string' || !Number.isFinite(max) || max <= 0) return '';
   return [...cleanSingleLine(value)].slice(0, Math.floor(max)).join('').trim();
 }
 
 // The answer of meetings.agenda.next, checked, not trusted: a damaged answer is no card at all (null). At most 5 events, every field the right kind.
 export function readAgendaNext(raw: unknown): AgendaNext | null {
-  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
-  const { enabled, events } = body as { enabled?: unknown; events?: unknown };
-  if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > 5) return null;
-  const out: AgendaEvent[] = [];
-  const seenIds = new Set<string>();
-  for (const e of events) {
-    if (typeof e !== 'object' || e === null || Array.isArray(e)) return null;
-    const { id, title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
-    if (id !== undefined && (typeof id !== 'string' || !AGENDA_UUID_RE.test(id))) return null;
-    if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string') return null;
-    const startsAtMs = parseTimestampMs(startsAt);
-    const endsAtMs = parseTimestampMs(endsAt);
-    if (Number.isNaN(startsAtMs) || Number.isNaN(endsAtMs) || endsAtMs < startsAtMs) return null;
-    if (joinHost !== null && typeof joinHost !== 'string') return null;
-    const normalizedId = typeof id === 'string' ? id.toLowerCase() : undefined;
-    if (normalizedId !== undefined) {
-      if (seenIds.has(normalizedId)) continue;
-      seenIds.add(normalizedId);
+  try {
+    const rawRec = toRecord(raw);
+    const body = rawRec && Object.hasOwn(rawRec, 'json') ? rawRec.json : raw;
+    const bodyRec = toRecord(body);
+    if (!bodyRec) return null;
+    const enabled = readOwn(bodyRec, 'enabled');
+    const events = readOwn(bodyRec, 'events');
+    if (typeof enabled !== 'boolean' || !Array.isArray(events)) return null;
+    const eventCount = events.length;
+    if (eventCount > 5) return null;
+    const out: AgendaEvent[] = [];
+    const seenIds = new Set<string>();
+    for (let i = 0; i < eventCount; i += 1) {
+      if (!Object.hasOwn(events, i)) return null;
+      const eventRec = toRecord(events[i]);
+      if (!eventRec) return null;
+      const id = readOwn(eventRec, 'id');
+      const title = readOwn(eventRec, 'title');
+      const startsAt = readOwn(eventRec, 'startsAt');
+      const endsAt = readOwn(eventRec, 'endsAt');
+      const joinHost = readOwn(eventRec, 'joinHost');
+      if (id !== undefined && (typeof id !== 'string' || !AGENDA_UUID_RE.test(id))) return null;
+      if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string') return null;
+      const startsAtMs = parseTimestampMs(startsAt);
+      const endsAtMs = parseTimestampMs(endsAt);
+      if (Number.isNaN(startsAtMs) || Number.isNaN(endsAtMs) || endsAtMs < startsAtMs) return null;
+      if (joinHost !== null && typeof joinHost !== 'string') return null;
+      const normalizedId = typeof id === 'string' ? id.toLowerCase() : undefined;
+      if (normalizedId !== undefined) {
+        if (seenIds.has(normalizedId)) continue;
+        seenIds.add(normalizedId);
+      }
+      const cleanedHost = joinHost === null ? null : trimCodePoints(joinHost, MAX_JOIN_HOST_CODEPOINTS);
+      out.push({
+        ...(normalizedId !== undefined ? { id: normalizedId } : {}),
+        title: trimCodePoints(title, MAX_EVENT_TITLE_CODEPOINTS),
+        startsAt: startsAt.trim(),
+        endsAt: endsAt.trim(),
+        joinHost: cleanedHost === null || cleanedHost === '' ? null : cleanedHost,
+      });
     }
-    const cleanedHost = joinHost === null ? null : trimCodePoints(joinHost, MAX_JOIN_HOST_CODEPOINTS);
-    out.push({
-      ...(normalizedId !== undefined ? { id: normalizedId } : {}),
-      title: trimCodePoints(title, MAX_EVENT_TITLE_CODEPOINTS),
-      startsAt: startsAt.trim(),
-      endsAt: endsAt.trim(),
-      joinHost: cleanedHost === null || cleanedHost === '' ? null : cleanedHost,
-    });
+    return { enabled, events: out };
+  } catch {
+    return null;
   }
-  return { enabled, events: out };
 }
 
 // The answer of meetings.agenda.prep (#8914), strictly parsed and bounded: malformed payloads return null and empty items are omitted.
 export function readAgendaPrep(raw: unknown): AgendaPrep | null {
-  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
-  const { enabled, items } = body as { enabled?: unknown; items?: unknown };
-  if (typeof enabled !== 'boolean' || !Array.isArray(items) || items.length > MAX_PREP_ITEMS) return null;
-  const out: AgendaPrepItem[] = [];
-  const seen = new Set<string>();
-  for (const row of items) {
-    if (typeof row !== 'object' || row === null || Array.isArray(row)) return null;
-    const rec = row as Record<string, unknown>;
-    if (typeof rec.agendaId !== 'string' || !AGENDA_UUID_RE.test(rec.agendaId)) return null;
-    if (typeof rec.previousMeetingId !== 'string' || !AGENDA_UUID_RE.test(rec.previousMeetingId)) return null;
-    if (
-      typeof rec.previousMeetingTitle !== 'string' ||
-      typeof rec.previousMeetingDate !== 'string' ||
-      Number.isNaN(parseTimestampMs(rec.previousMeetingDate))
-    ) {
-      return null;
-    }
-    if (!Array.isArray(rec.decisions) || rec.decisions.length > MAX_PREP_DECISIONS) return null;
-    if (!Array.isArray(rec.openActions) || rec.openActions.length > MAX_PREP_ACTIONS) return null;
+  try {
+    const rawRec = toRecord(raw);
+    const body = rawRec && Object.hasOwn(rawRec, 'json') ? rawRec.json : raw;
+    const bodyRec = toRecord(body);
+    if (!bodyRec) return null;
+    const enabled = readOwn(bodyRec, 'enabled');
+    const items = readOwn(bodyRec, 'items');
+    if (typeof enabled !== 'boolean' || !Array.isArray(items)) return null;
+    const itemCount = items.length;
+    if (itemCount > MAX_PREP_ITEMS) return null;
+    const out: AgendaPrepItem[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < itemCount; i += 1) {
+      if (!Object.hasOwn(items, i)) return null;
+      const rec = toRecord(items[i]);
+      if (!rec) return null;
+      const rawAgendaId = readOwn(rec, 'agendaId');
+      const rawPreviousMeetingId = readOwn(rec, 'previousMeetingId');
+      const rawPreviousMeetingTitle = readOwn(rec, 'previousMeetingTitle');
+      const rawPreviousMeetingDate = readOwn(rec, 'previousMeetingDate');
+      const rawDecisions = readOwn(rec, 'decisions');
+      const rawOpenActions = readOwn(rec, 'openActions');
+      if (typeof rawAgendaId !== 'string' || !AGENDA_UUID_RE.test(rawAgendaId)) return null;
+      if (typeof rawPreviousMeetingId !== 'string' || !AGENDA_UUID_RE.test(rawPreviousMeetingId)) return null;
+      if (
+        typeof rawPreviousMeetingTitle !== 'string' ||
+        typeof rawPreviousMeetingDate !== 'string' ||
+        Number.isNaN(parseTimestampMs(rawPreviousMeetingDate))
+      ) {
+        return null;
+      }
+      if (!Array.isArray(rawDecisions)) return null;
+      const decisionCount = rawDecisions.length;
+      if (decisionCount > MAX_PREP_DECISIONS) return null;
+      if (!Array.isArray(rawOpenActions)) return null;
+      const actionCount = rawOpenActions.length;
+      if (actionCount > MAX_PREP_ACTIONS) return null;
 
-    const decisions: string[] = [];
-    for (const d of rec.decisions) {
-      if (typeof d !== 'string') return null;
-      const clean = trimCodePoints(d, MAX_PREP_TEXT_CODEPOINTS);
-      if (clean !== '') decisions.push(clean);
-    }
+      const decisions: string[] = [];
+      for (let j = 0; j < decisionCount; j += 1) {
+        if (!Object.hasOwn(rawDecisions, j)) return null;
+        const d: unknown = rawDecisions[j];
+        if (typeof d !== 'string') return null;
+        const clean = trimCodePoints(d, MAX_PREP_TEXT_CODEPOINTS);
+        if (clean !== '') decisions.push(clean);
+      }
 
-    const openActions: AgendaPrepActionItem[] = [];
-    for (const a of rec.openActions) {
-      if (typeof a !== 'object' || a === null || Array.isArray(a)) return null;
-      const itemRec = a as Record<string, unknown>;
-      if (typeof itemRec.title !== 'string') return null;
-      if (itemRec.dueDate !== null && typeof itemRec.dueDate !== 'string') return null;
-      const cleanTitle = trimCodePoints(itemRec.title, MAX_PREP_TEXT_CODEPOINTS);
-      if (cleanTitle === '') continue;
-      const dueDate = normalizePrepDueDate(itemRec.dueDate);
-      openActions.push({ title: cleanTitle, dueDate });
-    }
+      const openActions: AgendaPrepActionItem[] = [];
+      for (let j = 0; j < actionCount; j += 1) {
+        if (!Object.hasOwn(rawOpenActions, j)) return null;
+        const itemRec = toRecord(rawOpenActions[j]);
+        if (!itemRec) return null;
+        const rawTitle = readOwn(itemRec, 'title');
+        const rawDueDate = readOwn(itemRec, 'dueDate');
+        if (typeof rawTitle !== 'string') return null;
+        if (rawDueDate !== null && typeof rawDueDate !== 'string') return null;
+        const cleanTitle = trimCodePoints(rawTitle, MAX_PREP_TEXT_CODEPOINTS);
+        if (cleanTitle === '') continue;
+        const dueDate = normalizePrepDueDate(rawDueDate);
+        openActions.push({ title: cleanTitle, dueDate });
+      }
 
-    const previousMeetingTitle = trimCodePoints(rec.previousMeetingTitle, MAX_PREP_TEXT_CODEPOINTS);
-    if (previousMeetingTitle === '' || (decisions.length === 0 && openActions.length === 0)) continue;
-    const agendaId = rec.agendaId.toLowerCase();
-    if (seen.has(agendaId)) continue;
-    seen.add(agendaId);
-    out.push({
-      agendaId,
-      previousMeetingId: rec.previousMeetingId.toLowerCase(),
-      previousMeetingTitle,
-      previousMeetingDate: rec.previousMeetingDate.trim(),
-      decisions,
-      openActions,
-    });
+      const previousMeetingTitle = trimCodePoints(rawPreviousMeetingTitle, MAX_PREP_TEXT_CODEPOINTS);
+      if (previousMeetingTitle === '' || (decisions.length === 0 && openActions.length === 0)) continue;
+      const agendaId = rawAgendaId.toLowerCase();
+      if (seen.has(agendaId)) continue;
+      seen.add(agendaId);
+      out.push({
+        agendaId,
+        previousMeetingId: rawPreviousMeetingId.toLowerCase(),
+        previousMeetingTitle,
+        previousMeetingDate: rawPreviousMeetingDate.trim(),
+        decisions,
+        openActions,
+      });
+    }
+    return { enabled, items: out };
+  } catch {
+    return null;
   }
-  return { enabled, items: out };
 }
 
 // Builds a safe Ludy deep link to the prior meeting after strict UUID, org slug, and origin validation via ludyUrl (#8914).
 export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, orgSlug?: string): string | null {
+  if (typeof baseAddress !== 'string' || typeof previousMeetingId !== 'string') return null;
   const id = previousMeetingId.trim().toLowerCase();
   if (!AGENDA_UUID_RE.test(id)) return null;
   const parsed = parseAddress(baseAddress, { allowLoopbackIp: true });
@@ -507,7 +662,7 @@ export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, or
 
 // The name of the service a join host belongs to, or null for a host the card does not name.
 export function serviceOfHost(host: string | null): 'meet' | 'zoom' | 'teams' | null {
-  if (!host) return null;
+  if (typeof host !== 'string') return null;
   const h = host.trim().toLowerCase();
   if (h === '') return null;
   if (h === 'meet.google.com') return 'meet';
@@ -536,36 +691,67 @@ function formatLocalTime(date: Date, locale?: string): string {
 
 // The line of one card: "Sắp họp: <title> 09:00 (Google Meet)", the place only when the host is one of the three the card names. `time` is the start in the browser's own clock.
 export function agendaLine(template: string, untitled: string, event: AgendaEvent, locale?: string): string {
-  const service = serviceOfHost(event.joinHost);
-  const parsedMs = parseTimestampMs(event.startsAt);
-  const parsedDate = Number.isFinite(parsedMs) ? new Date(parsedMs) : null;
-  const time = parsedDate && !Number.isNaN(parsedDate.getTime()) ? formatLocalTime(parsedDate, locale) : '';
-  const cleanedTitle = cleanSingleLine(event.title);
-  const cleanUntitled = cleanSingleLine(untitled);
-  const normalizedTemplate =
-    time === ''
-      ? template.replace(/([ \t]+)\{time\}([ \t]+)/g, ' ').replace(/[ \t]*\{time\}[ \t]*/g, '')
-      : template;
-  // One pass with function replacers: a title is data, so a `$&`, a `$'` or a `{time}` in it is shown as written and never read as part of the template.
-  const values: Record<string, string> = {
-    title: cleanedTitle === '' ? cleanUntitled : cleanedTitle,
-    time,
-    where: service ? ` (${SERVICE_NAMES[service]})` : '',
-  };
-  const rendered = normalizedTemplate.replace(/\{(title|time|where)\}/g, (_match, key: string) => values[key] ?? '');
-  return time === '' ? rendered.trim() : rendered;
+  try {
+    const eventRec = toRecord(event);
+    if (typeof template !== 'string' || !eventRec) return '';
+    const rawJoinHost = eventRec.joinHost;
+    const service = serviceOfHost(typeof rawJoinHost === 'string' ? rawJoinHost : null);
+    const rawStartsAt = eventRec.startsAt;
+    const parsedMs = typeof rawStartsAt === 'string' ? parseTimestampMs(rawStartsAt) : Number.NaN;
+    const parsedDate = Number.isFinite(parsedMs) ? new Date(parsedMs) : null;
+    const safeLocale = typeof locale === 'string' ? locale : undefined;
+    const time = parsedDate && !Number.isNaN(parsedDate.getTime()) ? formatLocalTime(parsedDate, safeLocale) : '';
+    const rawTitle = eventRec.title;
+    const cleanedTitle = typeof rawTitle === 'string' ? cleanSingleLine(rawTitle) : '';
+    const cleanUntitled = typeof untitled === 'string' ? cleanSingleLine(untitled) : '';
+    const normalizedTemplate =
+      time === ''
+        ? template.replace(/([ \t]+)\{time\}([ \t]+)/g, ' ').replace(/[ \t]*\{time\}[ \t]*/g, '')
+        : template;
+    // One pass with function replacers: a title is data, so a `$&`, a `$'` or a `{time}` in it is shown as written and never read as part of the template.
+    const values: Record<string, string> = {
+      title: cleanedTitle === '' ? cleanUntitled : cleanedTitle,
+      time,
+      where: service ? ` (${SERVICE_NAMES[service]})` : '',
+    };
+    const rendered = normalizedTemplate.replace(/\{(title|time|where)\}/g, (_match, key: string) => values[key] ?? '');
+    return time === '' ? rendered.trim() : rendered;
+  } catch {
+    return '';
+  }
 }
 
 // The scopes a sign-in asks for: the features' own, plus the agenda scope only when the member chose it.
 export function signInScopes(featureScopes: readonly string[], withAgenda: boolean): string[] {
-  const scopes = withAgenda ? [...featureScopes, AGENDA_SCOPE] : [...featureScopes];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const raw of scopes) {
-    const scope = raw.trim();
-    if (scope === '' || seen.has(scope)) continue;
+  const appendScope = (raw: unknown): void => {
+    if (typeof raw !== 'string') return;
+    const scope = trimAsciiSpaces(raw);
+    if (scope === '' || hasDisallowedScopeChar(scope) || seen.has(scope)) return;
     seen.add(scope);
     out.push(scope);
+  };
+  if (Array.isArray(featureScopes)) {
+    let count = 0;
+    try {
+      count = featureScopes.length;
+    } catch {
+      count = 0;
+    }
+    for (let i = 0; i < count; i += 1) {
+      let raw: unknown;
+      try {
+        if (!Object.hasOwn(featureScopes, i)) continue;
+        raw = featureScopes[i];
+      } catch {
+        continue;
+      }
+      appendScope(raw);
+    }
+  }
+  if (withAgenda === true) {
+    appendScope(AGENDA_SCOPE);
   }
   return out;
 }
