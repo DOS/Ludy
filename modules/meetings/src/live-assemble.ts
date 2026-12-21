@@ -13,6 +13,7 @@
 // Nothing here is read by the system or by Vy: the recorder reads their own pieces, as they read their own recording. Nothing is AI: no run, no meter, no budget.
 import { sql } from 'kysely';
 import {
+  LIVE_CHUNK_MAX_COUNT,
   LIVE_CHUNK_WINDOW_SECONDS,
   zLiveRef,
   zMeetingLiveAssemble,
@@ -51,9 +52,16 @@ export interface AssembleFacts {
   reason: LiveAssembleReason | null;
 }
 
+// The time a query or command decides by: ctx.now when the runtime gave a real instant (commands always do), else the wall clock (#11048).
+export function clockNow(ctx: { now?: unknown }): Date {
+  const now = 'now' in ctx ? ctx.now : undefined;
+  return now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+}
+
 // What the meeting holds and whether its pieces may be joined now. The caller has opened the meeting; the reads are the recorder's (the pieces' policies admit nobody else, so for
-// anyone else the list is empty and the reason is `no_pieces`).
-export async function assembleFacts(ctx: CommandContext | QueryContext, meetingId: string, now: Date): Promise<AssembleFacts> {
+// anyone else the list is empty and the reason is `no_pieces`). With `recorderOnly`, anyone but the recorder is refused right after the meeting row is read, before any
+// piece, segment or video is (#11048).
+export async function assembleFacts(ctx: CommandContext | QueryContext, meetingId: string, now: Date, opts: { recorderOnly?: boolean } = {}): Promise<AssembleFacts> {
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select(['recorder_user_id', 'started_at', sql<string>`audio_retention_date::text`.as('audio_day'), sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -61,30 +69,39 @@ export async function assembleFacts(ctx: CommandContext | QueryContext, meetingI
     .where('id', '=', meetingId)
     .executeTakeFirst();
   if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  if (opts.recorderOnly === true && meeting.recorder_user_id !== userOf(ctx.actor)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
+  // A meeting holds at most LIVE_CHUNK_MAX_COUNT pieces (seq is 0..LIVE_CHUNK_MAX_COUNT - 1 and unique), so the read and the gap loop below are bounded by it.
   const rows = await ctx.trx
     .selectFrom('ludy_meetings.live_chunk')
     .select(['seq', 'length_seconds', 'file_id', 'size_bytes', 'created_at'])
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .orderBy('seq')
+    .limit(LIVE_CHUNK_MAX_COUNT)
     .execute();
   const pieces: AssemblePiece[] = rows.map((r) => ({ seq: r.seq, lengthSeconds: r.length_seconds, fileId: r.file_id, sizeBytes: Number(r.size_bytes), createdAt: new Date(r.created_at) }));
   // The numbers between 0 and the last piece that no piece holds: a lost piece, reported and never fatal (except piece 0).
   const have = new Set(pieces.map((p) => p.seq));
-  const last = pieces.at(-1)?.seq ?? -1;
+  const last = Math.min(pieces.at(-1)?.seq ?? -1, LIVE_CHUNK_MAX_COUNT - 1);
   const missing: number[] = [];
   for (let seq = 0; seq <= last; seq += 1) if (!have.has(seq)) missing.push(seq);
   const { rows: ended } = await sql<{ done: boolean }>`
     SELECT (EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)
          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)) AS done`.execute(ctx.trx);
   // The window counts from the start; a meeting with no start time counts from its last piece, so the final recording is never raced.
-  const lastPieceAt = pieces.reduce<number>((at, p) => Math.max(at, p.createdAt.getTime()), 0);
-  const reference = meeting.started_at ? new Date(meeting.started_at).getTime() : lastPieceAt;
+  // A timestamp that is not a real instant never counts: a NaN would make the window check false and let the pieces be joined early (#11048). No usable time at all
+  // keeps the window open (fail closed).
+  const lastPieceAt = pieces.reduce<number>((at, p) => {
+    const t = p.createdAt.getTime();
+    return Number.isFinite(t) ? Math.max(at, t) : at;
+  }, 0);
+  const startedAt = meeting.started_at ? new Date(meeting.started_at).getTime() : Number.NaN;
+  const reference = Number.isFinite(startedAt) ? startedAt : lastPieceAt > 0 ? lastPieceAt : Number.POSITIVE_INFINITY;
   let reason: LiveAssembleReason | null = null;
   if (meeting.audio_day <= vnDay(now) || (meeting.text_day !== null && meeting.text_day <= vnDay(now))) reason = 'expired';
   else if (ended[0]?.done === true) reason = 'audio_recorded';
   else if (pieces.length === 0) reason = 'no_pieces';
-  else if (now.getTime() <= reference + LIVE_CHUNK_WINDOW_SECONDS * 1000) reason = 'still_recording';
+  else if (!Number.isFinite(now.getTime()) || !Number.isFinite(reference) || now.getTime() <= reference + LIVE_CHUNK_WINDOW_SECONDS * 1000) reason = 'still_recording';
   else if (!have.has(0)) reason = 'first_piece_missing';
   return { recorderUserId: meeting.recorder_user_id, audioDay: meeting.audio_day, pieces, missing, reason };
 }
@@ -109,6 +126,12 @@ export function refuseAssemble(reason: LiveAssembleReason): DomainError {
   }
 }
 
+// Piece 0 holds the container header: it is never a gap the route may leave out (the plan refuses it too), and a piece is left out at most once (#11048).
+export function assertLeftOutIntegrity(leftOut: readonly number[]): void {
+  if (leftOut.includes(0)) throw refuseAssemble('first_piece_missing');
+  if (new Set(leftOut).size !== leftOut.length) throw new DomainError('LIVE_PIECES_CHANGED', 409, 'The live pieces changed while they were joined; try again');
+}
+
 function recorderOnly(ctx: CommandContext | QueryContext, facts: AssembleFacts): void {
   if (facts.recorderUserId !== userOf(ctx.actor)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
 }
@@ -121,7 +144,10 @@ export const liveAssemblePlan = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<LiveAssemblePlan> => {
-    const facts = await assembleFacts(ctx, input.meetingId, new Date());
+    userOf(ctx.actor);
+    // An extension token never reads the wrapped keys of the pieces: the join is the app's, as in meetings.live.assemble_record (#11048).
+    if (ctx.actor.type === 'user' && ctx.actor.extension) throw new DomainError('FORBIDDEN', 403, 'Only the app can join live pieces');
+    const facts = await assembleFacts(ctx, input.meetingId, clockNow(ctx), { recorderOnly: true });
     recorderOnly(ctx, facts);
     if (facts.reason) throw refuseAssemble(facts.reason);
     const files = await ctx.trx
@@ -188,9 +214,10 @@ export const liveAssembleRecord = defineCommand({
     if (ctx.actor.type === 'user' && ctx.actor.extension) throw new DomainError('FORBIDDEN', 403, 'Only the app can join live pieces');
     // The lock first, so a final upload or a piece in flight is either committed before the check below or waits for this transaction.
     await lockMeetingMedia(ctx, input.meetingId);
-    const facts = await assembleFacts(ctx, input.meetingId, ctx.now);
+    const facts = await assembleFacts(ctx, input.meetingId, clockNow(ctx), { recorderOnly: true });
     recorderOnly(ctx, facts);
     if (facts.reason) throw refuseAssemble(facts.reason);
+    assertLeftOutIntegrity(input.leftOut);
     // The set the route joined is the set that is here now (no piece can arrive after the window, so a difference is a retry of another click or a delete).
     const held = new Set(facts.pieces.map((p) => p.seq));
     if (facts.pieces.length !== input.pieces + input.leftOut.length || (facts.pieces.at(-1)?.seq ?? -1) !== input.lastSeq || input.leftOut.some((seq) => !held.has(seq))) {
