@@ -225,7 +225,7 @@ vi.mock('react', async (importOriginal) => {
         return fn;
       }
       return existing.value as T;
-    }) as typeof actual.useCallback,
+    }) as unknown as typeof actual.useCallback,
     useEffect: ((effect: () => Cleanup, deps?: readonly unknown[]) => {
       const idx = hookDriver.effectCursor++;
       const existing = hookDriver.effects[idx];
@@ -398,6 +398,7 @@ const ORG_SLUG_B = 'org-beta';
 const USER_A = '00000000-0000-4000-8000-000000000101';
 const USER_B = '00000000-0000-4000-8000-000000000102';
 const MEETING_UUID = '00000000-0000-4000-8000-000000000901';
+const AGENDA_UUID = '00000000-0000-4000-8000-000000000902';
 
 function makeAsset(overrides: Partial<RecordedMeetingAudio> = {}): RecordedMeetingAudio {
   return {
@@ -475,6 +476,7 @@ function createFakeRecorder(initialStatus?: Partial<AudioRecorderStatus>) {
   };
   const port: AudioRecorderPort = {
     checkAvailability: vi.fn(async () => true),
+    requestPermission: vi.fn(async () => 'granted' as const),
     getStatus: vi.fn(async () => ({ ...status })),
     start: vi.fn(async () => {
       status = { state: 'recording', durationMs: 0, canPause: true, backgroundEnabled: true };
@@ -508,13 +510,25 @@ function createFakeController(initialItems: QueuedMeetingRecording[] = []) {
   const listeners = new Set<() => void>();
   const controller: MeetingRecordingController = {
     load: vi.fn(async (_scope: MeetingRecordingScope) => [...items]),
-    enqueue: vi.fn(async () => ({ ok: true as const, item: makeQueueItem({ status: 'queued' }) })),
-    drain: vi.fn(async () => undefined),
-    retryItem: vi.fn(async () => undefined),
-    retryAllFailed: vi.fn(async () => undefined),
-    removeItem: vi.fn(async () => undefined),
-    clearCompleted: vi.fn(async () => undefined),
+    enqueue: vi.fn(async () => {
+      const item = makeQueueItem({ status: 'queued' });
+      return { ok: true as const, item, items: [...items, item] };
+    }),
+    drain: vi.fn(async () => ({
+      items: [...items],
+      uploadedCount: 0,
+      failedCount: 0,
+      remainingQueued: 0,
+      stoppedReason: 'completed' as const,
+    })),
+    retryItem: vi.fn(async () => [...items]),
+    retryAllFailed: vi.fn(async () => ({ items: [...items], retriedCount: 0 })),
+    removeItem: vi.fn(async () => [...items]),
+    clearCompleted: vi.fn(async () => [...items]),
+    clearScope: vi.fn(async () => undefined),
+    clearAll: vi.fn(async () => undefined),
     isBusy: () => false,
+    refresh: vi.fn(),
     subscribe: vi.fn((listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -933,13 +947,11 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
         asset: makeAsset({ uri: 'file:///tmp/held-b.m4a' }),
       });
 
-      // Case A: epoch bumps while deleteLocalFile is in flight -> heldStore is NOT cleared.
+      // Case A: epoch bumps between Tap 1 and Tap 2 with held entry unchanged -> neither clears heldStore nor deletes file.
       {
         const heldStore = createHeldRecordingStore();
         heldStore.set(heldA);
-        const delDeferred = createDeferred<void>();
         const fakeRecorder = createFakeRecorder();
-        fakeRecorder.port.deleteLocalFile = vi.fn(() => delDeferred.promise);
         const props = makeProps({ recorderPort: fakeRecorder.port, heldStore });
 
         activeDriver = createScreenDriver();
@@ -952,20 +964,46 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
         tree = await activeDriver.settle();
         expect(heldStore.get()).toEqual(heldA);
 
-        // Tap 2 starts discard, epoch moves and new held recording is stored before delete resolves.
+        // Epoch moves before Tap 2 even while heldA is still in store.
+        runtimeHarness.epoch += 1;
         const discardBtn2 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
         (discardBtn2.props['onPress'] as () => void)();
-        runtimeHarness.epoch += 1;
-        heldStore.set(heldB);
-        delDeferred.resolve(undefined);
         await activeDriver.settle();
 
-        expect(heldStore.get()).toEqual(heldB);
+        expect(heldStore.get()).toEqual(heldA);
+        expect(fakeRecorder.port.deleteLocalFile).not.toHaveBeenCalled();
         activeDriver.unmount();
         activeDriver = null;
       }
 
-      // Case B: same epoch/scope, but heldStore was replaced with another recording -> heldStore is NOT cleared.
+      // Case B: same epoch/scope, but heldStore was replaced with another recording before Tap 2 -> neither clears nor deletes.
+      {
+        const heldStore = createHeldRecordingStore();
+        heldStore.set(heldA);
+        const fakeRecorder = createFakeRecorder();
+        const props = makeProps({ recorderPort: fakeRecorder.port, heldStore });
+
+        activeDriver = createScreenDriver();
+        activeDriver.render(props);
+        let tree = await activeDriver.settle();
+
+        const discardBtn1 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
+        (discardBtn1.props['onPress'] as () => void)();
+        tree = await activeDriver.settle();
+
+        // Replace heldStore before Tap 2 executes on stale closure.
+        heldStore.set(heldB);
+        const discardBtn2 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
+        (discardBtn2.props['onPress'] as () => void)();
+        await activeDriver.settle();
+
+        expect(heldStore.get()).toEqual(heldB);
+        expect(fakeRecorder.port.deleteLocalFile).not.toHaveBeenCalled();
+        activeDriver.unmount();
+        activeDriver = null;
+      }
+
+      // Case C: same epoch/scope and heldStore matches -> clears heldA before async delete, protecting any new heldB stored during delete.
       {
         const heldStore = createHeldRecordingStore();
         heldStore.set(heldA);
@@ -984,35 +1022,14 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
 
         const discardBtn2 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
         (discardBtn2.props['onPress'] as () => void)();
+        expect(heldStore.get()).toBeNull();
+        expect(fakeRecorder.port.deleteLocalFile).toHaveBeenCalledWith('file:///tmp/held-a.m4a');
+
+        // A new recording held while file deletion finishes stays intact.
         heldStore.set(heldB);
         delDeferred.resolve(undefined);
         await activeDriver.settle();
-
         expect(heldStore.get()).toEqual(heldB);
-        activeDriver.unmount();
-        activeDriver = null;
-      }
-
-      // Case C: same epoch/scope and heldStore still matches currentHeld -> clears heldStore cleanly.
-      {
-        const heldStore = createHeldRecordingStore();
-        heldStore.set(heldA);
-        const fakeRecorder = createFakeRecorder();
-        const props = makeProps({ recorderPort: fakeRecorder.port, heldStore });
-
-        activeDriver = createScreenDriver();
-        activeDriver.render(props);
-        let tree = await activeDriver.settle();
-
-        const discardBtn1 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
-        (discardBtn1.props['onPress'] as () => void)();
-        tree = await activeDriver.settle();
-
-        const discardBtn2 = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.held.discardButton'));
-        (discardBtn2.props['onPress'] as () => void)();
-        await activeDriver.settle();
-        expect(fakeRecorder.port.deleteLocalFile).toHaveBeenCalledWith('file:///tmp/held-a.m4a');
-        expect(heldStore.get()).toBeNull();
       }
     });
   });
@@ -1021,7 +1038,7 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
     it('scrubs invisible/bidi/control chars and normalizes NFC in sanitizeNoteDraft', () => {
       expect(sanitizeNoteDraft('')).toBe('');
       expect(sanitizeNoteDraft('   \t\n\u2028\u2029  ')).toBe('');
-      expect(sanitizeNoteDraft('\u200b\u200c\u200d\u202e\u2066\u2069\ufeff\u0000\u0007\u001f')).toBe('');
+      expect(sanitizeNoteDraft('\u200b\u200c\u200d\u202e\u2066\u2069\ufeff\u0000\u0007\u001f\u3164\u2800')).toBe('');
       expect(sanitizeNoteDraft('\u200b  Cho\u0302\u0301t\ngia\u0301\u202e  ')).toBe('Chốt giá');
       expect(sanitizeNoteDraft('e\u0301')).toBe('é');
     });
@@ -1060,11 +1077,12 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
       (updatedInput!.props['onSubmitEditing'] as () => void)();
       expect(activeStore.get()?.pendingNotes).toEqual([]);
 
-      // Valid NFD + bidi text is scrubbed and normalized to NFC.
+      // Valid NFD + bidi text is scrubbed and normalized to NFC, and synchronous double-tap appends once.
       (updatedInput!.props['onChangeText'] as (v: string) => void)('\u200b  Cho\u0302\u0301t gia\u0301\u202e  ');
       tree = activeDriver.flushDirty();
       const enabledAddBtn = requireByLabel(tree, stubComponents.SecondaryButton, t('meetings.record.addNoteButton'));
       expect(enabledAddBtn.props['disabled']).toBe(false);
+      (enabledAddBtn.props['onPress'] as () => void)();
       (enabledAddBtn.props['onPress'] as () => void)();
       expect(activeStore.get()?.pendingNotes).toEqual([{ elapsedSeconds: 15, text: 'Chốt giá' }]);
     });
@@ -1278,7 +1296,7 @@ describe('RecordMeetingScreen hardening (#10933)', () => {
           orgId: null,
           recorderPort: fakeRecorder.port,
           controller: fakeCtrl.controller,
-          initialPrefill: { title: 'Họp dự án', agendaId: 'agenda-1' },
+          initialPrefill: { title: 'Họp dự án', agendaId: AGENDA_UUID },
         }),
       );
       let tree = await activeDriver.settle();

@@ -32,6 +32,7 @@ import {
   routeRefusedRecording,
   type ActiveRecordingSessionMeta,
   type ActiveRecordingStore,
+  type HeldRecording,
   type HeldRecordingStore,
 } from './active-recording.ts';
 import {
@@ -85,6 +86,7 @@ import {
   resolveEffectiveConsentPolicy,
   resolveOpenableUploadedMeetingId,
   resolveRecordPrefillDraft,
+  sanitizeQuickNoteText,
   selectRetryableFailedIds,
   shouldClearOrphanedActiveRecording,
   shouldShowRetryAllFailed,
@@ -125,17 +127,9 @@ export interface RecordMeetingScreenProps {
   heldStore?: HeldRecordingStore;
 }
 
-const NOTE_LINE_BREAK_RE = /[\r\n\t\u0085\u2028\u2029]+/gu;
-const NOTE_INVISIBLE_CHARS_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
-
 export function sanitizeNoteDraft(raw: string): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  return raw
-    .replace(NOTE_LINE_BREAK_RE, ' ')
-    .replace(NOTE_INVISIBLE_CHARS_RE, '')
-    .normalize('NFC')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return sanitizeQuickNoteText(raw);
 }
 
 function queueStatusBadge(
@@ -353,6 +347,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const actionLockRef = useRef(false);
   const backLockRef = useRef(false);
   const openMeetingLockRef = useRef(false);
+  const discardConfirmRef = useRef<{
+    held: HeldRecording;
+    tenant: string;
+    key: string;
+    epoch: number;
+  } | null>(null);
   const uiResetGenRef = useRef(0);
   const queueLoadSeqRef = useRef(0);
   const recorderStatusStateRef = useRef<AudioRecorderStatus['state']>(recorderStatus.state);
@@ -367,14 +367,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     mountedRef.current = true;
     backLockRef.current = false;
     openMeetingLockRef.current = false;
+    discardConfirmRef.current = null;
     return () => {
       mountedRef.current = false;
       backLockRef.current = false;
       openMeetingLockRef.current = false;
+      discardConfirmRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    discardConfirmRef.current = null;
     setConfirmingDiscard(false);
   }, [heldRecording]);
 
@@ -436,6 +439,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setConsentConfirmed(false);
     setConsentMethod(null);
     setFeedback(null);
+    discardConfirmRef.current = null;
     setConfirmingDiscard(false);
     setConfirmingQueueDiscardId(null);
     queueLocksRef.current = {};
@@ -660,7 +664,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const expectedOrgSlug = orgSlug;
       const expectedUserId = normalizedUserId;
       const expectedTenantScope = tenantScopeRef.current;
-      const expectedEpoch = meetingRecordingQueueStore.epoch();
+      const expectedEpoch = queueEpoch;
       return loadMeetingLinkTargets({
         client,
         isOffline: isReadOnly,
@@ -701,6 +705,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
+    noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
     if (prev !== '' && prev !== scopeKey) {
@@ -765,8 +770,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     try {
       const loaded = await ctrl.load(scope);
       if (
-        !mountedRef.current ||
-        scopeKeyRef.current !== targetKey ||
+        !mountedRef.current || scopeKeyRef.current !== targetKey ||
         queueLoadSeqRef.current !== seq ||
         meetingRecordingQueueStore.epoch() !== epochBefore
       ) {
@@ -1022,6 +1026,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         pendingNotes: [],
       });
       setConsentConfirmed(false);
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
       const nextStatus: AudioRecorderStatus = status ?? {
@@ -1108,6 +1113,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     setConsentConfirmed(false);
+    noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
   }
@@ -1270,28 +1276,41 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   async function handleDiscardHeld() {
-    if (!heldStore.get() || busyAction !== null || actionLockRef.current || startLockRef.current) return;
+    const currentHeld = heldRecording;
+    if (!currentHeld || heldStore.get() !== currentHeld || busyAction !== null || actionLockRef.current || startLockRef.current) {
+      return;
+    }
     if (!confirmingDiscard) {
+      discardConfirmRef.current = {
+        held: currentHeld,
+        tenant: tenantScopeRef.current,
+        key: scopeKeyRef.current,
+        epoch: meetingRecordingQueueStore.epoch(),
+      };
       setConfirmingDiscard(true);
       return;
     }
-    const currentHeld = heldStore.get();
-    if (!currentHeld) return;
-    const tenantBefore = tenantScopeRef.current;
-    const keyBefore = scopeKeyRef.current;
-    const epochBefore = meetingRecordingQueueStore.epoch();
+    const confirmed = discardConfirmRef.current;
     const isStale = () =>
-      tenantScopeRef.current !== tenantBefore ||
-      (keyBefore !== '' && scopeKeyRef.current !== keyBefore) ||
-      meetingRecordingQueueStore.epoch() !== epochBefore;
+      !confirmed ||
+      confirmed.held !== currentHeld ||
+      heldStore.get() !== currentHeld ||
+      tenantScopeRef.current !== confirmed.tenant ||
+      (confirmed.key !== '' && scopeKeyRef.current !== confirmed.key) ||
+      meetingRecordingQueueStore.epoch() !== confirmed.epoch;
+    if (isStale()) {
+      discardConfirmRef.current = null;
+      setConfirmingDiscard(false);
+      return;
+    }
     actionLockRef.current = true;
     setBusyAction('discarding');
     try {
+      if (isStale()) return;
       const belongsHere = recordingBelongsTo(currentHeld.meta, scopeIdentityRef.current);
       const discardedAgendaId = currentHeld.meta.agendaId ?? null;
       const uri = currentHeld.asset.uri;
-      if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
-      if (isStale() || heldStore.get() !== currentHeld) return;
+      discardConfirmRef.current = null;
       heldStore.clear();
       if (mountedRef.current) {
         setConfirmingDiscard(false);
@@ -1299,6 +1318,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           setPendingAgendaId(null);
         }
       }
+      if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
     } finally {
       actionLockRef.current = false;
       if (mountedRef.current) {
@@ -1310,7 +1330,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   function holdRecording(meta: ActiveRecordingSessionMeta, asset: RecordedMeetingAudio, reason: 'queue_full' | 'invalid_scope') {
     heldStore.set({ meta, asset, reason });
     if (mountedRef.current) {
+      discardConfirmRef.current = null;
       setConfirmingDiscard(false);
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
       setFeedback({ tone: 'danger', text: refusalText(reason) });
@@ -1474,7 +1496,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       busyAction !== null ||
       actionLockRef.current ||
       startLockRef.current ||
-      backLockRef.current
+      backLockRef.current ||
+      openMeetingLockRef.current
     ) {
       return;
     }
@@ -1489,7 +1512,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   function handleOpenMeeting(meetingId: string) {
     if (
       !onOpenMeeting ||
+      !meetingId.trim() ||
       openMeetingLockRef.current ||
+      backLockRef.current ||
       isActiveRecording ||
       activeMetaHere !== null ||
       busyAction !== null ||
@@ -1547,6 +1572,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     if (box.outcome?.ok) {
+      noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
     }
