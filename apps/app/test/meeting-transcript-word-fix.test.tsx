@@ -343,10 +343,10 @@ describe('WordFixList', () => {
 
   it('clamps non-finite and negative timestamps to 0:00 without rendering NaN or Infinity (#11189)', () => {
     const edgeSegments = [
-      segment('nan', Number.NaN, 'Crôp ở dòng NaN'),
-      segment('neg', -5, 'Crôp ở dòng âm'),
-      segment('inf', Number.POSITIVE_INFINITY, 'Crôp ở dòng vô cực'),
-      segment('ninf', Number.NEGATIVE_INFINITY, 'Crôp ở dòng âm vô cực'),
+      segment('edge-1', Number.NaN, 'Crôp ở dòng thứ nhất'),
+      segment('edge-2', -5, 'Crôp ở dòng thứ hai'),
+      segment('edge-3', Number.POSITIVE_INFINITY, 'Crôp ở dòng thứ ba'),
+      segment('edge-4', Number.NEGATIVE_INFINITY, 'Crôp ở dòng thứ tư'),
     ];
     const html = offer({
       segments: edgeSegments,
