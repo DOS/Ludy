@@ -73,6 +73,14 @@ import {
   zHrStaffExpenseSettleVoucherResult,
 } from './hr-stage39b.ts';
 import {
+  zHrCommissionBriefAsk,
+  zHrCommissionBriefResult,
+  zHrCommissionClawbackCreate,
+  zHrCommissionClawbackCreateResult,
+  zHrCommissionClawbackScan,
+  zHrCommissionClawbackScanResult,
+  zHrCommissionExportXlsxAsk,
+  zHrCommissionExportXlsxResult,
   zHrCommissionPlanActionResult,
   zHrCommissionPlanList,
   zHrCommissionPlanListResult,
@@ -81,10 +89,16 @@ import {
   zHrCommissionStatementActionResult,
   zHrCommissionStatementApprove,
   zHrCommissionStatementCreateManual,
+  zHrCommissionStatementGenerate,
+  zHrCommissionStatementGenerateResult,
   zHrCommissionStatementList,
   zHrCommissionStatementListResult,
+  zHrCommissionStatementPreview,
+  zHrCommissionStatementPreviewResult,
   zHrCommissionStatementRef,
   zHrCommissionStatementReject,
+  zHrCommissionSyncPayroll,
+  zHrCommissionSyncPayrollResult,
   zHrSelfCommissionStatementList,
   zHrSelfCommissionStatementListResult,
 } from './hr-stage39c.ts';
@@ -309,6 +323,8 @@ import {
   zQuoteDecline,
   zSalesOrder,
   zSalesOrderCancel,
+  zSalesOrderCommissionFactsQuery,
+  zSalesOrderCommissionFactsResult,
   zSalesOrderDeliver,
   zSalesOrderDeliveryChanged,
   zSalesOrderHandoff,
@@ -368,9 +384,13 @@ import {
   zDeal,
   zDealAnalytics,
   zDealAnalyticsQuery,
+  zDealBulkUpdate,
+  zDealBulkUpdateResult,
   zDealCreate,
   zDealDelete,
   zDealDeleted,
+  zDealForecast,
+  zDealForecastQuery,
   zDealImportCsvInput,
   zDealImportCsvResult,
   zDealListQuery,
@@ -1401,8 +1421,9 @@ export const crmContract = {
     list: oc.input(zDealListQuery).output(zDealPage),
     get: oc.input(zDealRef).output(zDeal),
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
-    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084).
+    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084) and weighted forecast (#11029).
     analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
+    forecast: oc.input(zDealForecastQuery).output(zDealForecast),
     insights: oc.input(zDealAnalyticsQuery).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
@@ -1416,6 +1437,8 @@ export const crmContract = {
     delete: oc.input(zDealDelete).output(zDealDeleted),
     // Batch Deals CSV import (#10560): up to 200 rows in one transaction with optional missing-party creation and duplicate skip.
     importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
+    // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
+    bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
   },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {
@@ -1530,6 +1553,9 @@ export const crmContract = {
     get: oc.input(zSalesOrderRef).output(zSalesOrder),
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
+    commissionFacts: oc
+      .input(zSalesOrderCommissionFactsQuery)
+      .output(zSalesOrderCommissionFactsResult),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
     // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
@@ -1980,6 +2006,10 @@ export const hrContract = {
     },
     statement: {
       list: oc.input(zHrCommissionStatementList).output(zHrCommissionStatementListResult),
+      preview: oc.input(zHrCommissionStatementPreview).output(zHrCommissionStatementPreviewResult),
+      generate: oc
+        .input(zHrCommissionStatementGenerate)
+        .output(zHrCommissionStatementGenerateResult),
       createManual: oc
         .input(zHrCommissionStatementCreateManual)
         .output(zHrCommissionStatementActionResult),
@@ -1989,6 +2019,13 @@ export const hrContract = {
       reject: oc.input(zHrCommissionStatementReject).output(zHrCommissionStatementActionResult),
       cancel: oc.input(zHrCommissionStatementRef).output(zHrCommissionStatementActionResult),
     },
+    clawback: {
+      scan: oc.input(zHrCommissionClawbackScan).output(zHrCommissionClawbackScanResult),
+      create: oc.input(zHrCommissionClawbackCreate).output(zHrCommissionClawbackCreateResult),
+    },
+    syncPayroll: oc.input(zHrCommissionSyncPayroll).output(zHrCommissionSyncPayrollResult),
+    exportXlsx: oc.input(zHrCommissionExportXlsxAsk).output(zHrCommissionExportXlsxResult),
+    brief: oc.input(zHrCommissionBriefAsk).output(zHrCommissionBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

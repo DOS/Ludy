@@ -274,7 +274,7 @@ async function assertReferrer(ctx: CommandContext, partyId: string, referredByPa
   }
 }
 
-async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
+export async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
   if (userId === null) return;
   const member = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst();
   if (!member) throw new DomainError('DEAL_OWNER_INVALID', 422, 'Người phụ trách phải là thành viên của tổ chức');
@@ -413,7 +413,26 @@ export const dealUpdate = defineCommand({
     if (nextReferrer !== null && (nextReferrer !== before.referred_by_party_id || input.partyId !== before.party_id)) {
       await assertReferrer(ctx, input.partyId, nextReferrer);
     }
-    if (input.ownerUserId !== before.owner_user_id) await assertOwner(ctx, input.ownerUserId);
+    if (input.ownerUserId !== before.owner_user_id) {
+      if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+        const confirmedOrder = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('deal_id', '=', input.dealId)
+          .where('status', '=', 'confirmed')
+          .limit(1)
+          .executeTakeFirst();
+        if (confirmedOrder) {
+          throw new DomainError(
+            'DEAL_OWNER_LOCKED_BY_ORDER',
+            403,
+            'Chỉ chủ sở hữu hoặc quản trị viên mới được đổi người phụ trách sau khi cơ hội đã có đơn hàng xác nhận',
+          );
+        }
+      }
+      await assertOwner(ctx, input.ownerUserId);
+    }
     const titleChanged = title !== before.title;
     await ctx.trx
       .updateTable('ludy_crm.deal')

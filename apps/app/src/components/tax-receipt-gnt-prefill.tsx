@@ -197,7 +197,7 @@ export function GntReceiptAutoPrefill({
           type="button"
           variant="outline"
           size="sm"
-          className="min-h-11 max-w-full shrink-0 whitespace-normal text-left"
+          className="h-auto min-h-11 max-w-full shrink-0 whitespace-normal py-2 text-left"
           disabled={parsing}
           loading={parsing}
           onClick={() => inputRef.current?.click()}
@@ -234,12 +234,12 @@ export function GntReceiptAutoPrefill({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-foreground">{t('gnt.summaryTitle')}</span>
-                <Badge variant="outline" className="max-w-full whitespace-normal text-left" data-testid={`${testIdPrefix}-source-badge`}>
+                <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid={`${testIdPrefix}-source-badge`}>
                   {parsed.sourceFormat === 'xml' ? t('gnt.sourceXml') : t('gnt.sourcePdf')}
                 </Badge>
                 <Badge
                   variant={parsed.confidence === 'high' ? 'success' : parsed.confidence === 'medium' ? 'secondary' : 'warning'}
-                  className="max-w-full whitespace-normal text-left"
+                  className="h-auto max-w-full whitespace-normal text-left leading-snug"
                   data-testid={`${testIdPrefix}-confidence-badge`}
                 >
                   {t('gnt.confidenceLabel', { level: t(`gnt.confidence.${parsed.confidence}`) })}
@@ -249,7 +249,7 @@ export function GntReceiptAutoPrefill({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="min-h-11"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                 onClick={onClear}
                 data-testid={`${testIdPrefix}-clear`}
               >

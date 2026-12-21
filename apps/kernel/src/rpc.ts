@@ -193,6 +193,11 @@ import {
   hrStaffExpenseAi,
   type HrStaffExpenseBriefPorts,
 } from './hr-staff-expense-ai.ts';
+import {
+  generateHrCommissionBrief,
+  hrCommissionAi,
+  type HrCommissionBriefPorts,
+} from './hr-commission-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -390,6 +395,7 @@ import type {
   HrSelfAiStatusContext,
   HrSelfPolicySearchContext,
   HrStaffExpenseBriefSourceData,
+  HrCommissionBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1652,6 +1658,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const commissionAi = hrCommissionAi(
+    conversationReader?.hrCommissionBrief
+      ? { hrCommissionBrief: conversationReader.hrCommissionBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2661,6 +2673,14 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.staff_expense.brief.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.staff_expense.brief.audit', input, { actor, orgId }),
+  });
+  const hrCommissionPorts = (orgId: string, actor: UserActor): HrCommissionBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrCommissionBriefSourceData>('hr.commission.brief.read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.commission.brief.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.commission.brief.audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4116,6 +4136,12 @@ export function createRpcHandler(
         },
         statement: {
           list: os.hr.commission.statement.list.handler(hrQuery('hr.commission.statement.list')),
+          preview: os.hr.commission.statement.preview.handler(
+            hrQuery('hr.commission.statement.preview'),
+          ),
+          generate: os.hr.commission.statement.generate.handler(
+            hrCommand('hr.commission.statement.generate'),
+          ),
           createManual: os.hr.commission.statement.createManual.handler(
             hrCommand('hr.commission.statement.create_manual'),
           ),
@@ -4129,6 +4155,28 @@ export function createRpcHandler(
             hrCommand('hr.commission.statement.cancel'),
           ),
         },
+        clawback: {
+          scan: os.hr.commission.clawback.scan.handler(hrQuery('hr.commission.clawback.scan')),
+          create: os.hr.commission.clawback.create.handler(
+            hrCommand('hr.commission.clawback.create'),
+          ),
+        },
+        syncPayroll: os.hr.commission.syncPayroll.handler(hrCommand('hr.commission.sync_payroll')),
+        exportXlsx: os.hr.commission.exportXlsx.handler(hrCommand('hr.commission.export_xlsx')),
+        brief: os.hr.commission.brief.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            generateHrCommissionBrief(
+              commissionAi,
+              hrCommissionPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
@@ -5814,6 +5862,7 @@ export function createRpcHandler(
         get: os.crm.deals.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.get', input, { actor, orgId }))),
         byParty: os.crm.deals.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.deals', input, { actor, orgId }))),
         analytics: os.crm.deals.analytics.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.analytics', input, { actor, orgId }))),
+        forecast: os.crm.deals.forecast.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.forecast', input, { actor, orgId }))),
         insights: os.crm.deals.insights.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             summarizePipelineInsightsWithDy(pipelineInsightsCoworker, orgId, actor.userId, input.days === undefined ? 90 : input.days, {
@@ -5829,6 +5878,7 @@ export function createRpcHandler(
         move: os.crm.deals.move.handler(crmCommand('crm.deal.move')),
         delete: os.crm.deals.delete.handler(crmCommand('crm.deal.delete')),
         importCsv: os.crm.deals.importCsv.handler(crmCommand('crm.deal.import_csv')),
+        bulkUpdate: os.crm.deals.bulkUpdate.handler(crmCommand('crm.deal.bulk_update')),
       },
       activities: {
         byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
@@ -6025,6 +6075,11 @@ export function createRpcHandler(
         get: os.crm.salesOrders.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.get', input, { actor, orgId }))),
         byDeal: os.crm.salesOrders.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.sales_orders', input, { actor, orgId }))),
         handoff: os.crm.salesOrders.handoff.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.handoff', input, { actor, orgId }))),
+        commissionFacts: os.crm.salesOrders.commissionFacts.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query('crm.sales_order.commission_facts', input, { actor, orgId }),
+          ),
+        ),
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
         deliver: os.crm.salesOrders.deliver.handler(crmCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),

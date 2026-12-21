@@ -203,11 +203,13 @@ export function FctPage() {
     setComputedSha256(null);
     setUploadedPrefill(null);
     setGntParsed(null);
+    setReceiptNumber('');
+    setSubmittedOn(today);
     setHashing(false);
     setFileError(null);
     setReceiptNotice(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [period, entity.legalEntityId]);
+  }, [period, entity.legalEntityId, today]);
 
   const canFile = canMarkFiled(orgQuery.data?.role);
 
@@ -1141,7 +1143,7 @@ export function FctPage() {
                               {t('table.viewJournal')}
                             </Link>
                           ) : (
-                            <span className="text-xs text-muted-foreground">—</span>
+                            <span className="text-xs text-muted-foreground">-</span>
                           )}
                         </TableCell>
                       </TableRow>

@@ -28,6 +28,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { CodeText, Empty, LoadError, MoneyText } from '../ui.tsx';
 import {
@@ -72,6 +73,23 @@ function formatMstStatusLabel(
     default:
       return t('mstStatus.unknown');
   }
+}
+
+export function computeSupplierRiskScanDigest(scan: SupplierRiskScanOut): string {
+  const s = scan.summary;
+  return [
+    scan.asOfDate,
+    s.totalFindings,
+    s.highCount,
+    s.mediumCount,
+    s.lowCount,
+    s.totalVatExposure,
+    s.totalCitExposure,
+    s.totalExposure,
+    s.affectedDocumentCount,
+    s.scannedDocumentCount,
+    s.truncated ? '1' : '0',
+  ].join('|');
 }
 
 export interface LegalCitationSelection {
@@ -136,10 +154,12 @@ export function SupplierRiskPanel({
     [month, legalEntityId],
   );
 
+  const live = useStreamLive();
   const standaloneEnabled = ready && externalScan === undefined && !scanPending;
   const standaloneScanQuery = useQuery<SupplierRiskScanOut>({
     ...orpc.financeMonthEnd.supplierRisk.queryOptions({ input: queryInput }),
     enabled: standaloneEnabled,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const scan = externalScan ?? standaloneScanQuery.data;
@@ -156,48 +176,22 @@ export function SupplierRiskPanel({
     (scanPending || (!ready && externalScan === undefined) || (standaloneEnabled && standaloneScanQuery.isPending));
   const isFetching = scanFetching || standaloneScanQuery.isFetching;
 
+  const scanDigest = useMemo(() => (scan ? computeSupplierRiskScanDigest(scan) : null), [scan]);
+
+  const summaryBase = orpc.financeMonthEnd.supplierRiskSummary.queryOptions({
+    input: {
+      ...queryInput,
+      lang: locale,
+    },
+  });
+
   const summaryQuery = useQuery<SupplierRiskSummaryOut>({
-    ...orpc.financeMonthEnd.supplierRiskSummary.queryOptions({
-      input: {
-        ...queryInput,
-        lang: locale,
-      },
-    }),
-    enabled: ready && Boolean(scan),
+    ...summaryBase,
+    queryKey: [...summaryBase.queryKey, scanDigest] as const,
+    enabled: ready && scanDigest !== null,
     staleTime: 5 * 60_000,
     retry: false,
   });
-
-  const scanDigest = useMemo(() => {
-    if (!scan) return null;
-    const s = scan.summary;
-    return [
-      scan.asOfDate,
-      s.totalFindings,
-      s.highCount,
-      s.mediumCount,
-      s.lowCount,
-      s.totalVatExposure,
-      s.totalCitExposure,
-      s.totalExposure,
-      s.affectedDocumentCount,
-      s.scannedDocumentCount,
-      s.truncated ? '1' : '0',
-    ].join('|');
-  }, [scan]);
-
-  const prevScanDigestRef = useRef<string | null>(null);
-  const refetchSummary = summaryQuery.refetch;
-  useEffect(() => {
-    if (scanDigest === null) {
-      prevScanDigestRef.current = null;
-      return;
-    }
-    if (prevScanDigestRef.current !== null && prevScanDigestRef.current !== scanDigest) {
-      void refetchSummary();
-    }
-    prevScanDigestRef.current = scanDigest;
-  }, [scanDigest, refetchSummary]);
 
   const findingsByCode = useMemo(() => {
     const grouped: Record<SupplierRiskCodeContract, SupplierRiskFindingContract[]> = {

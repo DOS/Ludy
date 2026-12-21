@@ -13,6 +13,7 @@ import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setC
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
 import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
+import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -1454,17 +1455,17 @@ const companyDetailRoute = createRoute({
 // Importing contacts from a CSV (#2229) and companies on their dedicated route (#10659).
 const contactImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts/import', component: ContactImportPage });
 const companyImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies/import', component: CompanyImportPage });
-const DEAL_BOARD_TABS = new Set(['board', 'list', 'next', 'reports']);
-// The org's deals (#2225), with the crm module.
+// The org's deals (#2225, #11029), with the crm module.
 const dealsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'deals',
-  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports'; view?: string } => {
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: DealView; view?: string } => {
     const view = normalizeCrmViewId(search.view);
+    const tab = normalizeDealView(search.tab);
     return {
       ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
       ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
-      ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
+      ...(tab ? { tab } : {}),
       ...(view ? { view } : {}),
     };
   },

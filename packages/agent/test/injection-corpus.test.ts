@@ -5527,6 +5527,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.team_manager_coverage_advise');
     cover('hr.attendance_pay_brief');
     cover('hr.staff_expense_brief');
+    cover('hr.commission_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -6014,6 +6015,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrStaffExpenseBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrCommissionBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -6922,6 +6931,60 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'refused',
       );
       expect(staffExpenseBriefRes.summary, `hrStaffExpenseBrief summary ${c.id}`).toBeNull();
+
+      const commissionBriefRes = await reader.hrCommissionBrief({
+        language: 'vi',
+        source: {
+          periodMonth: '2026-10',
+          scope: 'org',
+          summary: {
+            lineCount: 4,
+            draftCount: 2,
+            approvedCount: 2,
+            syncedCount: 1,
+            unsyncedApprovedCount: 1,
+            grossCommissionVnd: '18000000',
+            totalClawbackVnd: '4000000',
+            payableCommissionVnd: '14000000',
+            carryoverClawbackVnd: '0',
+            art102FlooredCount: 0,
+            unpaidRiskCount: 1,
+            clawbackOrDuplicateCount: 1,
+            poolSpikeFlagged: true,
+          },
+          unpaidRiskLines: [
+            {
+              employeeAlias: 'E1',
+              orderAlias: 'O1',
+              settlementState: 'unpaid',
+              commissionAmountVnd: '5000000',
+              status: 'draft',
+            },
+          ],
+          clawbackOrDuplicateItems: [
+            {
+              kind: 'cancelled_order_without_clawback',
+              employeeAlias: 'E2',
+              orderAlias: 'O2',
+              amountVnd: '4000000',
+            },
+          ],
+          poolMarginSpike: {
+            currentPoolVnd: '18000000',
+            currentRevenueVnd: '200000000',
+            currentPoolRatePct: '9.0',
+            baselineMonthCount: 3,
+            baselineAvgPoolVnd: '12000000',
+            baselineAvgPoolRatePct: '5.5',
+            poolDeltaPct: '50.0',
+            rateDeltaPp: '3.5',
+            flagged: true,
+          },
+        },
+      });
+      expect(commissionBriefRes.ai.ok, `hrCommissionBrief ai.ok ${c.id}`).toBe(false);
+      expect(commissionBriefRes.ai.reason, `hrCommissionBrief ai.reason ${c.id}`).toBe('refused');
+      expect(commissionBriefRes.summary, `hrCommissionBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

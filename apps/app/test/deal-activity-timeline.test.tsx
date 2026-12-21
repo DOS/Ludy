@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR & i18n tests for DealActivityTimeline and upgraded LinkedMeetings (#9550):
-// - Verifies quick "+ Ghi nhận cuộc họp / cuộc gọi" trigger, 5 timeline filter buttons, merged timeline cards (manual logs with linked task, AI meeting, booking, conversation, quote, order, deal event);
+// SSR & i18n tests for DealActivityTimeline and upgraded LinkedMeetings (#9550, #11027):
+// - Verifies quick "+ Ghi nhận cuộc họp / cuộc gọi" trigger, 8 segmented timeline filter buttons, merged timeline cards (manual logs with linked task, AI meeting, booking, conversation, quote, order, deal event);
 // - Verifies viewer read-only view omits composer and edit/delete triggers, zero "Hỏi Dy" buttons, and works 100% with AI disabled;
 // - Verifies LinkedMeetings offers link-existing picker toggle and "/$slug/meetings/record" link when non-viewer.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -247,7 +247,7 @@ afterEach(async () => {
 });
 
 describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
-  it('renders unified timeline, log trigger, all 5 filters, attendees, linked task, and zero Hỏi Dy triggers for editors', () => {
+  it('renders unified timeline, log trigger, all 8 segmented filters, attendees, linked task, and zero Hỏi Dy triggers for editors', () => {
     qcState.current.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], sampleTimeline);
     const html = renderToStaticMarkup(
       wrap(<DealActivityTimeline mode="deal" dealId={DEAL_ID} partyId={PARTY_ID} partyName="Công ty Á Châu" canEdit />),
@@ -255,10 +255,13 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     expect(html).toContain('data-testid="open-activity-composer"');
     expect(html).toContain('+ Ghi nhận cuộc họp / cuộc gọi');
     expect(html).toContain('data-testid="timeline-filter-all"');
-    expect(html).toContain('data-testid="timeline-filter-meetings_calls"');
+    expect(html).toContain('data-testid="timeline-filter-emails"');
+    expect(html).toContain('data-testid="timeline-filter-calls"');
+    expect(html).toContain('data-testid="timeline-filter-conversations"');
+    expect(html).toContain('data-testid="timeline-filter-meetings"');
     expect(html).toContain('data-testid="timeline-filter-notes"');
-    expect(html).toContain('data-testid="timeline-filter-bookings"');
-    expect(html).toContain('data-testid="timeline-filter-quotes_chats"');
+    expect(html).toContain('data-testid="timeline-filter-tasks"');
+    expect(html).toContain('data-testid="timeline-filter-events"');
     expect(html).toContain('Họp chốt phạm vi hợp đồng');
     expect(html).toContain('Chị Hoa (Kế toán trưởng)');
     expect(html).toContain('Gửi bản báo giá chính thức');
@@ -505,5 +508,82 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     await flush();
     expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
     expect(container.textContent).not.toContain('Party Page 2');
+  });
+
+  it('sends server-side segmented filter queries and supports task composerRequest with next-step validation (#11027)', async () => {
+    const requestedFilters: string[] = [];
+    const createdPayloads: unknown[] = [];
+    qcState.dealPage1Handler = async (input) => {
+      const filter = (input as { filter?: string })?.filter ?? 'all';
+      requestedFilters.push(filter);
+      return { items: [], nextCursor: null };
+    };
+    qcState.createActivityHandler = async (input) => {
+      createdPayloads.push(input);
+      return { id: '01900000-0000-7000-8000-000000000599' };
+    };
+    qcState.current.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], sampleTimeline);
+
+    const body = domHarness.installScopedDom();
+    const doc = globalThis.document as unknown as Record<string, unknown>;
+    doc.oninput = null;
+    doc.onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <DealActivityTimeline
+            mode="deal"
+            dealId={DEAL_ID}
+            partyId={PARTY_ID}
+            partyName="Công ty Á Châu"
+            canEdit
+            composerRequest={{ kind: 'task', createNextStepTask: true, seq: 1 }}
+          />,
+          'vi',
+        ),
+      );
+    });
+    await flush();
+
+    // Clicking Calls filter queries the backend with filter='calls'.
+    await act(async () => {
+      container.querySelector('[data-testid="timeline-filter-calls"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(requestedFilters).toContain('calls');
+
+    // Task composerRequest opens the composer with createNextStepTask checked and requires nextStepText before submitting.
+    const checkbox = container.querySelector('[data-testid="activity-create-task-checkbox"]')!;
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      inputValue(container.querySelector('[data-testid="activity-title-input"]')!, 'Gọi lại chốt lịch');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="activity-composer"]')!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(createdPayloads).toHaveLength(0);
+
+    await act(async () => {
+      inputValue(container.querySelector('[data-testid="activity-next-step-input"]')!, 'Gửi lại hợp đồng trước 17h');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="activity-composer"]')!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(createdPayloads).toHaveLength(1);
+    expect(createdPayloads[0]).toMatchObject({
+      dealId: DEAL_ID,
+      partyId: PARTY_ID,
+      kind: 'note',
+      nextStepText: 'Gửi lại hợp đồng trước 17h',
+      createNextStepTask: true,
+    });
   });
 });

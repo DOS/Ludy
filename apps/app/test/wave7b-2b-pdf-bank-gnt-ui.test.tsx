@@ -676,6 +676,64 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     // Zero internal UUIDs exposed in the summary text.
     expect(container.querySelector('[data-testid="gnt-prefill-summary"]')?.textContent).not.toContain(FILE_UUID);
     expect(container.querySelector('[data-testid="gnt-prefill-summary"]')?.textContent).not.toContain(ENTITY_UUID);
+
+    // 360px wrapping badge/button classes present on GNT controls.
+    expect(gntButton?.getAttribute('class') ?? '').toContain('h-auto');
+    expect(gntButton?.getAttribute('class') ?? '').toContain('py-2');
+    expect(container.querySelector('[data-testid="gnt-prefill-source-badge"]')?.getAttribute('class') ?? '').toContain('h-auto');
+    expect(container.querySelector('[data-testid="gnt-prefill-source-badge"]')?.getAttribute('class') ?? '').toContain('leading-snug');
+
+    // Switching month MUST reset gntParsed, receiptNumber, submittedOn, and receiptPeriod (#11045).
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-11"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date(2026, 9, 22)}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-11');
+
+    // Prefill again, then switch legalEntityId -> MUST also reset all GNT fields (#11045).
+    const gntInput2 = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput2 as unknown as { files: File[] }).files = [gntFile];
+    await act(async () => {
+      gntInput2?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="gnt-prefill-summary"]') !== null,
+      'GNT prefill summary to re-render before entity switch',
+    );
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('GNT-CIT-2026-99');
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-11"
+              legalEntityId="0190a000-0000-7000-8000-0000000000e2"
+              slug="acme"
+              canFile={true}
+              today={new Date(2026, 9, 22)}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
   });
 
   it('enforces fail-closed RBAC by hiding GNT auto-prefill controls when canFile is false', () => {

@@ -379,6 +379,28 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
     const callsOnly = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'meetings_calls' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(callsOnly.items.map((i) => i.id)).toEqual([a1.id, '01900000-0000-7000-8000-000000000099']);
 
+    const segmentedCalls = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'calls' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedCalls.items.map((i) => i.id)).toEqual([a1.id]);
+
+    const segmentedMeetings = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'meetings' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedMeetings.items.some((i) => i.source === 'booking')).toBe(true);
+    expect(segmentedMeetings.items.some((i) => i.source === 'ai_meeting')).toBe(true);
+    expect(segmentedMeetings.items.some((i) => i.source === 'activity' && i.activity.kind === 'call')).toBe(false);
+
+    const segmentedTasks = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'tasks' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedTasks.items.some((i) => i.source === 'ai_meeting')).toBe(true);
+    expect(segmentedTasks.items.some((i) => i.id === a2.id)).toBe(false);
+
+    const segmentedEvents = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'events' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedEvents.items.some((i) => i.source === 'quote')).toBe(true);
+    expect(segmentedEvents.items.some((i) => i.source === 'deal_event')).toBe(true);
+    expect(segmentedEvents.items.some((i) => i.source === 'activity')).toBe(false);
+
+    const segmentedEmails = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'emails' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedEmails.items).toEqual([]);
+    const segmentedConversations = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'conversations' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(segmentedConversations.items).toEqual([]);
+
     const quotesChatsOnly = await meetingsRt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'quotes_chats' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(quotesChatsOnly.items.some((i) => i.source === 'quote')).toBe(true);
     expect(quotesChatsOnly.items.some((i) => i.source === 'deal_event')).toBe(false);

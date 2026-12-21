@@ -36,7 +36,9 @@ export function hrWatchStatus(
   if (
     item.category === 'pending_approvals' ||
     item.category === 'kiosk_offline_pending' ||
-    item.category === 'staff_expense_pending'
+    item.category === 'staff_expense_pending' ||
+    item.category === 'commission_pending_approval' ||
+    item.category === 'commission_clawback_review'
   ) {
     return 'needsInput';
   }
@@ -88,6 +90,12 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/my' && item.tabHint === 'staff_expenses') {
     return safeHrHref('/hr/my?tab=staff_expenses');
+  }
+  if (base === '/hr/employees' && item.tabHint === 'commissions') {
+    return safeHrHref('/hr/employees?tab=approvals&section=commissions');
+  }
+  if (base === '/hr/my' && item.tabHint === 'commissions') {
+    return safeHrHref('/hr/my?tab=commissions');
   }
   return base;
 }

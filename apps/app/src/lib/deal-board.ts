@@ -5,16 +5,25 @@ import { money } from '@ludy/l10n-vn';
 import type { DealColumnCalcMode } from './deal-display-prefs.ts';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
 
-// The four ways to look at deals (#3647, #10328). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=reports` holds weekly sales and KPI cards.
+// The four ways to look at deals (#3647, #10328, #11029). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=analytics` (legacy `?tab=reports`) opens the dedicated Deals Analytics & Forecast tab.
 // It is read and written on the address directly: `tab` is a param of other screens too, with other values, which the router's typed search cannot hold at once.
-export const DEAL_VIEWS = ['board', 'list', 'next', 'reports'] as const;
+export const DEAL_VIEWS = ['board', 'list', 'next', 'analytics'] as const;
 export type DealView = (typeof DEAL_VIEWS)[number];
+export type DealOverviewView = Exclude<DealView, 'analytics'>;
+export type DealTopTab = 'overview' | 'analytics';
 export const isDealView = (value: unknown): value is DealView => DEAL_VIEWS.some((v) => v === value);
+
+// Normalizes `?tab=` values, aliasing legacy `?tab=reports` to `analytics` (#11029).
+export function normalizeDealView(value: unknown): DealView | undefined {
+  if (value === 'reports') return 'analytics';
+  return isDealView(value) ? value : undefined;
+}
+
+export const dealTopTabOf = (view: DealView): DealTopTab => (view === 'analytics' ? 'analytics' : 'overview');
 
 // The view the address names, if it names one.
 export function readDealView(search: string): DealView | undefined {
-  const value = new URLSearchParams(search).get('tab');
-  return isDealView(value) ? value : undefined;
+  return normalizeDealView(new URLSearchParams(search).get('tab'));
 }
 
 // The address with the view set, everything else of it kept.

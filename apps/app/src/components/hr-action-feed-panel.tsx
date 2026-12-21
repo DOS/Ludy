@@ -184,6 +184,10 @@ export function HrActionFeedPanel({
         return t('brief.staffExpensePending', { count });
       case 'pettyCashCapWarning':
         return t('brief.pettyCashCapWarning', { count });
+      case 'commissionPendingApproval':
+        return t('brief.commissionPendingApproval', { count });
+      case 'commissionClawbackReview':
+        return t('brief.commissionClawbackReview', { count });
     }
   };
 
