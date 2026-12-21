@@ -186,11 +186,6 @@ function jsonObject(raw: string): unknown {
     throw new SummaryError('SUMMARY_UNPARSABLE');
   }
 }
-// (#11323 review) A segment the transcriber cut right after a negation ("Khách không" | "đồng ý mức 120 triệu."): it ends on a negation word, or on one and a small word of the modal kind ("không thể", "chưa từng", "does not"), and
-// no stop or other closing mark follows. A sentence does not end there, so the next segment of the same speaker goes on it and the negation check reads one clause. Any other segment is read as a clause of its own (the
-// transcripts have no stop at the end of many a segment, and joining those would let the negation of a neighbour cancel the one of the cited line).
-const ENDS_ON_NEGATION = /(?:^|[\s,])(?:(?:không|chưa|chẳng|chả|đừng|chớ|not|no|never|cannot|without|none|nothing|nobody|\p{L}+n't)(?:\s+(?:hề|thể|từng|có|phải|được|nên|cần|muốn|còn|bao|giờ|do|does|did|is|are|was|were|will|would|can|could|should|have|has|had))*)$/iu;
-const cutAfterNegation = (text: string): boolean => ENDS_ON_NEGATION.test(text.trim().normalize('NFC'));
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // "Nguyễn Văn Nam" and "nguyen van nam" are one name: no marks, lower case, single spaces (the same fold the module matches an attendee with).
@@ -623,7 +618,7 @@ export function checkEnhanced(
     return { covering, extra: scopeAt(second).lines.filter((line) => !held.has(line)) };
   };
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes, as on dev, and then
-  // against those and the other lines of the scope. The second reading may only ground (an amount of a neighbour): the pairing of a currency named away from its figure counts the bare figures of the source, so a figure of a
+  // against those and the other lines of the scope. The second reading can only add drops (the line is refused when either reading refuses it, so a neighbour never makes the check looser than on dev; the pairing of a currency named away from its figure counts the bare figures of the source, so a figure of a
   // neighbour must not switch it off, which the first reading (the lines of the moment alone) keeps; and a bar between the lines keeps a sum from reading its decimals across a line ("2 triệu" and a "5" of the next line).
   const swappedAmountAt = (seconds: number, text: string): boolean => {
     const { covering, extra } = linesAround(seconds);
@@ -633,25 +628,25 @@ export function checkEnhanced(
   };
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
-  // The text of the moment with the lines the cited line's scope takes in (#11291): a claim that only a neighbour holds is judged against the neighbour's negation too, or citing the start of a split turn would launder a flipped meaning.
-  // The lines of the moment in the order of the transcript, the covering ones joined as before (by a blank). A line of the scope that comes before or after one of them is joined to it by a blank too when it runs on from a
-  // line that ends in no stop or other closing mark (the transcriber split the sentence there: "Khách không" and "đồng ý mức 120 triệu."), so the negation check reads one clause and the flipped line "Khách đồng ý mức 120
-  // triệu." is still refused; after a line that ends a sentence, the neighbour goes on a line of its own: a new line ends a clause for the negation check, so a neighbour's clause never merges with the cited one.
-  // (#11323 review) Joining every neighbour on a new line made the two halves of a split sentence two clauses, and the half without the negation then supported the flipped line.
-  const textWithScope = (second: number): string => {
+  // The text of the moment as dev reads it: the covering lines, joined by a blank.
+  const textAt = (second: number): string => linesAround(second).covering.map((s) => s.text).join(' ');
+  // (#11291, #11323) The widened scope reads the negation of a neighbour too, or citing the start of a split turn would launder a flipped meaning, and it only ever ADDS drops: a line is refused when ANY of three readings refuses
+  // it (never looser than dev). (i) The text of the moment as dev reads it. (ii) That text, then each other line of the scope on a line of its own: a new line ends a clause for the negation check, so the clause of a neighbour
+  // never merges with the cited one (two negations of two clauses do not cancel). (iii) The scope in the order of the transcript, the covering lines kept together as in (i), all joined by a blank: a sentence the transcriber
+  // cut in two ("Khách không" | "đồng ý mức 120 triệu.", "Khách không đồng ý" | "mức 120 triệu.") is one clause. The price is a false drop where the readings disagree (an honest line next to a neighbour that
+  // negates something else, a question tag the transcriber wrote without a mark); a flipped line never gets through because a reading of the widened scope or of the moment alone found it supported.
+  const negationReadings = (second: number): string[] => {
     const { covering, extra } = linesAround(second);
-    const coveringSet = new Set<SummarySegment>(covering);
+    const dev = textAt(second);
+    if (extra.length === 0) return [dev];
     const place = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;
-    const ordered = [...covering, ...extra].sort((a, b) => place(a) - place(b));
-    let text = '';
-    for (const [at, line] of ordered.entries()) {
-      const before = ordered[at - 1];
-      if (before === undefined) text = line.text;
-      else if (coveringSet.has(before) && coveringSet.has(line)) text += ` ${line.text}`;
-      else text += before.speakerLabel === line.speakerLabel && place(line) - place(before) === 1 && cutAfterNegation(before.text) ? ` ${line.text}` : `\n${line.text}`;
-    }
-    return text;
+    const first = Math.min(...covering.map(place));
+    const ordered = [...extra].sort((a, b) => place(a) - place(b));
+    const before = ordered.filter((line) => place(line) < first).map((line) => line.text);
+    const after = ordered.filter((line) => place(line) >= first).map((line) => line.text);
+    return [dev, [dev, ...extra.map((line) => line.text)].join('\n'), [...before, dev, ...after].join(' ')];
   };
+  const negationFlips = (second: number, text: string): boolean => negationReadings(second).some((reading) => negationGuard(reading)(text));
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
   const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
@@ -744,7 +739,7 @@ export function checkEnhanced(
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textWithScope(seconds as number))(text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || echoesInstruction(seconds as number) || ungroundedInCited(seconds as number, text) || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationFlips(seconds as number, text) || addsName(text) || hasContact(text) || linksInvented(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

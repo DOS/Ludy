@@ -79,11 +79,18 @@ describe('enhanced notes: another speaker\'s neighbour, or one after a pause, do
     expect(added(talk, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
     expect(added(talk, 'Khách đồng ý mức 120 triệu.', 25)).toEqual([]);
   });
-  it('drops the flipped claim of a sentence the transcriber cut after its negation, whichever half is cited (the two halves are one clause)', () => {
-    const next = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
-    expect(added(next, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
-    expect(added(next, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
-    expect(added([seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')], 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
+  it('drops the flipped claim of a sentence the transcriber cut in two, wherever it is cut, whichever half is cited (the negation check fails closed over every reading)', () => {
+    const afterNegation = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    const afterModal = [seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    const afterWord = [seg(0, 10, 'Nam', 'Khách không đồng ý'), seg(10, 20, 'Nam', 'mức 120 triệu.')];
+    for (const segments of [afterNegation, afterModal, afterWord]) for (const second of [0, 10]) expect(added(segments, 'Khách đồng ý mức 120 triệu.', second), `${second}`).toEqual([]);
+  });
+  it('drops the claim that adds a negation next to a question tag written without a mark, cited at 0 and at 15', () => {
+    const tag = [seg(0, 10, 'Nam', 'Anh có đồng ý không'), seg(10, 20, 'Nam', 'Khách đồng ý mức 120 triệu')];
+    for (const second of [0, 15]) expect(added(tag, 'Khách không đồng ý mức 120 triệu', second), `${second}`).toEqual([]);
+  });
+  it('drops the flipped claim when another speaker\'s segment sits between the covering lines and the neighbour, as dev does', () => {
+    expect(added([seg(0, 100, 'Lan', 'Khách không'), seg(40, 49, 'Nam', 'Vâng'), seg(50, 60, 'Nam', 'đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 50)).toEqual([]);
   });
   it('drops the reversed claim of a lone segment and of a segment next to another negation, as dev does (the cited line is read once, its neighbour on a line of its own)', () => {
     expect(added([seg(0, 20, 'Nam', 'Khách không đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 5)).toEqual([]);

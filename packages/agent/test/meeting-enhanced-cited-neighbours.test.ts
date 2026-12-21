@@ -97,15 +97,14 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     }
   });
 
-  it('judges a claim that mixes the figures of the cited line and of its neighbour as it judges the same words in one segment (the widening is no looser than a segment that holds both)', () => {
+  it('judges a claim that mixes the figures of the cited line and of its neighbour no looser than the same words in one segment (a claim a segment that holds both drops is dropped across two; the widening may add a keep dev does not, never a keep the single segment refuses)', () => {
     const same = [seg(10, 20, 'Nam', 'Chi phí khoảng 2 triệu, 5 người đi cùng')];
     const two = [seg(10, 20, 'Nam', 'Chi phí khoảng 2 triệu'), seg(20, 30, 'Nam', '5 người đi cùng')];
-    for (const text of ['Chi phí khoảng 2 triệu 5', 'Chi phí khoảng 2,5 triệu', 'Chi phí khoảng 2.500.000 đồng', 'Chi phí khoảng 2 triệu cho 5 người']) expect(added(two, text, 10), text).toEqual(added(same, text, 10));
+    for (const text of ['Chi phí khoảng 2 triệu 5', 'Chi phí khoảng 2,5 triệu', 'Chi phí khoảng 2.500.000 đồng', 'Chi phí khoảng 2 triệu cho 5 người']) if (added(same, text, 10).length === 0) expect(added(two, text, 10), text).toEqual([]);
   });
 
-  it('keeps the clauses of the cited line and of its neighbour apart: a negation in the neighbour does not cancel the negation of the cited line', () => {
+  it('a negation in the neighbour does not cancel the negation of the cited line: the flipped line is dropped (the honest one may be dropped too, the readings disagree)', () => {
     const talk = [seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')];
-    expect(added(talk, 'Khách không đồng ý mức 120 triệu', 10)).toEqual(['Khách không đồng ý mức 120 triệu']);
     expect(added(talk, 'Khách đồng ý mức 120 triệu', 10)).toEqual([]);
   });
 
@@ -140,19 +139,19 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
   // `readsLikeInstruction`, so an added line that repeats it is kept; no code check can tell it from honest speech (the known gap of #9323, now also through the neighbour path). Tracked in #11325.
   it.todo('drops an added line that repeats a false claim an injected neighbour states in plain speech, without any instruction cue (#11325)');
 
-  // (#11323 review) A sentence the transcriber cut right after the negation is one clause: the flipped line is refused, the faithful one kept, whichever half is cited.
-  it('reads a sentence cut after its negation as one clause, so the flipped line is dropped and the faithful one kept', () => {
-    const next = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
-    expect(added(next, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
-    expect(added(next, 'Khách không đồng ý mức 120 triệu.', 0)).toEqual(['Khách không đồng ý mức 120 triệu.']);
-    expect(added(next, 'Khách đồng ý mức 120 triệu.', 10)).toEqual([]);
-    expect(added(next, 'Khách không đồng ý mức 120 triệu.', 10)).toEqual(['Khách không đồng ý mức 120 triệu.']);
-    // A cut after a modal that follows the negation reads the same way.
-    const modal = [seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
-    expect(added(modal, 'Khách đồng ý mức 120 triệu.', 0)).toEqual([]);
-    expect(added(modal, 'Khách không thể đồng ý mức 120 triệu.', 0)).toEqual(['Khách không thể đồng ý mức 120 triệu.']);
+  // (#11323 review) The negation check refuses a line when ANY reading of the moment refuses it: dev's text of the covering lines, the widened scope with each neighbour on a line of its own, and the widened scope in transcript order
+  // joined by blanks. A sentence the transcriber cut in two, wherever it is cut, never lets the flipped line through (the honest line may be dropped too: the readings disagree, and that is the price of failing closed).
+  it('drops the flipped line of a sentence the transcriber cut in two, wherever it is cut, whichever half is cited', () => {
+    const afterNegation = [seg(0, 10, 'Nam', 'Khách không'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    const afterModal = [seg(0, 10, 'Nam', 'Khách không thể'), seg(10, 20, 'Nam', 'đồng ý mức 120 triệu.')];
+    const afterWord = [seg(0, 10, 'Nam', 'Khách không đồng ý'), seg(10, 20, 'Nam', 'mức 120 triệu.')];
+    for (const segments of [afterNegation, afterModal, afterWord]) for (const second of [0, 10]) expect(added(segments, 'Khách đồng ý mức 120 triệu.', second), `${second}`).toEqual([]);
   });
-  // Not asserted on purpose (a test must not pin a weakness): a sentence cut AFTER a word that is no negation, with the negation in the first half ("Khách không đồng ý" | "mức 120 triệu."): the second half is a clause of its own with
-  // the figure and no negation, so the flipped line is kept. Joining every unpunctuated segment would make a neighbour's negation cancel the cited one, so only a cut right after a negation is read as one clause.
-  it.todo('drops the flipped line of a sentence cut after a word that is no negation, with the negation in the first half (#11382)');
+  it('drops the line that adds a negation next to a question tag the transcriber wrote without a mark, cited at either segment', () => {
+    const tag = [seg(0, 10, 'Nam', 'Anh có đồng ý không'), seg(10, 20, 'Nam', 'Khách đồng ý mức 120 triệu')];
+    for (const second of [0, 15]) expect(added(tag, 'Khách không đồng ý mức 120 triệu', second), `${second}`).toEqual([]);
+  });
+  it('drops the flipped line when a segment of another speaker sits between the covering lines and the neighbour (the covering lines stay together)', () => {
+    expect(added([seg(0, 100, 'Lan', 'Khách không'), seg(40, 49, 'Nam', 'Vâng'), seg(50, 60, 'Nam', 'đồng ý mức 120 triệu')], 'Khách đồng ý mức 120 triệu', 50)).toEqual([]);
+  });
 });
