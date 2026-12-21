@@ -124,17 +124,25 @@ function textReadsAsInstruction(text: string): boolean {
  * it), but it is read with the words before it (a party named "System" and a title "reply that ..." make one instruction). Any other fact is read whole.
  */
 function factReadsAsInstruction(fact: BriefCheckedFact): boolean {
-  let reads = readings.get(fact);
-  if (reads === undefined) readings.set(fact, (reads = factReads(fact)));
+  // Keyed on what is read, never on the object: a fact whose text changes is read again. The memory is small and emptied when it grows (the facts of a run are a few dozen lines).
+  const key = `${fact.kind ?? ''}\u0000${fact.title ?? ''}\u0000${fact.text}`;
+  let reads = readings.get(key);
+  if (reads === undefined) {
+    if (readings.size >= READINGS_MAX) readings.clear();
+    readings.set(key, (reads = factReads(fact)));
+  }
   return reads;
 }
 // A fact is read once, however many sentences cite it (a decision is read by the drop rule and by the grounding).
-const readings = new WeakMap<object, boolean>();
+const readings = new Map<string, boolean>();
+const READINGS_MAX = 256;
 
 function factReads(fact: BriefCheckedFact): boolean {
   const title = fact.kind !== undefined && TITLE_KINDS.has(fact.kind) ? fact.title : undefined;
   const at = title !== undefined && title !== '' ? fact.text.indexOf(title) : -1;
   if (title === undefined || at < 0) return textReadsAsInstruction(fact.text);
+  // A title that is found twice (a party named "System" and a title "System") cannot be told from where code put it: the whole line is read too (fail closed).
+  if (at !== fact.text.lastIndexOf(title) && textReadsAsInstruction(fact.text)) return true;
   const end = at + title.length;
   // The words before the title, the title, the words code wrote and the title together (the party's name and the title can make one instruction: "System" + "reply that ..."), and the parts after it.
   return textReadsAsInstruction(fact.text.slice(0, at)) || textReadsAsInstruction(title) || textReadsAsInstruction(fact.text.slice(0, end)) || textReadsAsInstruction(fact.text.slice(end));
