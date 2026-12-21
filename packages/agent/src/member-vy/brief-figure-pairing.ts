@@ -321,7 +321,8 @@ function sureLeaders(clauseNoDays: string, clauseFigures: readonly Figure[], cla
 function countLabelsAgree(sentenceText: string, citedTexts: readonly string[]): boolean {
   const facts: LabelFact[] = citedTexts.map((text) => {
     const noDays = withoutDays(text);
-    return { noDays, days: daysIn(text), figures: figuresIn(noDays), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOf(noDays) };
+    const figures = figuresIn(noDays);
+    return { noDays, days: daysIn(text), figures, figureCounts: countFigures(figures), tokens: subjectTokens(noDays), swapped: amountPairingGuard(noDays), labelled: labelledFactOf(noDays) };
   });
   if (!facts.some((f) => f.labelled !== null)) return true;
   const parts = spokenCountsAsDigits(sentenceText).normalize('NFKC').split(CLAUSE_SEP);
