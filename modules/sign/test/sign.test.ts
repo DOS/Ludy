@@ -402,6 +402,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'signing_token',
       'template',
       'template_approver',
+      'template_catalog_source',
       'template_direct_link',
       'template_document',
       'template_field',

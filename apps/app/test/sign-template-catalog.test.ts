@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canManageTemplateCatalog,
   validateCatalogSourceForm,
-} from '../src/components/sign/sign-template-catalog-settings-card.tsx';
+} from '../src/lib/sign-template-catalog.ts';
 
 describe('SignTemplateCatalogSettingsCard helpers (#11284)', () => {
   it('allows only owner and admin roles to manage external catalog sources', () => {

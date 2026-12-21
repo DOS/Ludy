@@ -130,7 +130,7 @@ export function SignExternalCatalogImportDialog({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" closeLabel={t('closeButton')}>
           <div data-testid="sign-external-catalog-dialog" className="space-y-4">
           <DialogHeader>
             <DialogTitle>{t('dialogTitle')}</DialogTitle>

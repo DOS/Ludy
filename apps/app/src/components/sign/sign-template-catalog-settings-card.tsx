@@ -18,46 +18,16 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  canManageTemplateCatalog,
+  validateCatalogSourceForm,
+} from '../../lib/sign-template-catalog.ts';
 import { toast } from '../../lib/toast.ts';
 import { ErrorText, ListSkeleton } from '../ui.tsx';
 
 export interface SignTemplateCatalogSettingsCardProps {
   slug?: string | null | undefined;
   role: string | null | undefined;
-}
-
-export function canManageTemplateCatalog(role: string | null | undefined): boolean {
-  return role === 'owner' || role === 'admin';
-}
-
-export function validateCatalogSourceForm(input: {
-  name: string;
-  baseUrl: string;
-}): string | null {
-  const name = input.name.trim();
-  if (!name || name.length > 120) {
-    return 'Tên nguồn mẫu phải từ 1 đến 120 ký tự.';
-  }
-  const rawUrl = input.baseUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return 'URL nguồn mẫu phải là địa chỉ HTTPS hợp lệ (ví dụ: https://luat.app/api/ludy-catalog).';
-  }
-  if (parsed.protocol !== 'https:') {
-    return 'URL nguồn mẫu bắt buộc dùng giao thức HTTPS.';
-  }
-  if (parsed.username || parsed.password) {
-    return 'URL nguồn mẫu không được chứa user:pass@.';
-  }
-  if (parsed.port && parsed.port !== '443') {
-    return 'URL nguồn mẫu chỉ hỗ trợ cổng HTTPS mặc định (443).';
-  }
-  if (parsed.search || parsed.hash) {
-    return 'URL nguồn mẫu không được chứa query string (?) hoặc fragment (#).';
-  }
-  return null;
 }
 
 export function SignTemplateCatalogSettingsCard({ slug, role }: SignTemplateCatalogSettingsCardProps) {

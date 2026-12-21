@@ -441,6 +441,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_subcontractor_work_orders.sql',
       // #11180 (Projects Wave 36B Slice 1): org_purge restates the full table list adding ludy_projects.portal_notification, portal_zns_consent, and portal_messaging_settings ahead of ludy_projects.portal_link, preserving the meetings translation policy intact.
       'ludy_projects_portal_notifications.sql',
+      // #11284 (eSign Wave 37A-2 Slice 103 Part 2): org_purge restates the full table list adding ludy_sign.template_catalog_source ahead of ludy_sign.template_direct_link, preserving the meetings translation policy intact.
+      'ludy_sign_template_catalog_source.sql',
     ]);
   });
 });

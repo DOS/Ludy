@@ -110,7 +110,14 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
   }
 
   async function tokenFor(who: Account): Promise<string> {
-    return new SignJWT({ email: who.email, session_id: who.session, aal: 'aal2' })
+    return new SignJWT({
+      role: 'authenticated',
+      email: who.email,
+      session_id: who.session,
+      aal: 'aal2',
+      is_anonymous: false,
+      amr: [{ method: 'totp', timestamp: Math.floor(Date.now() / 1000) }],
+    })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuer(ISSUER)
       .setSubject(who.subject)

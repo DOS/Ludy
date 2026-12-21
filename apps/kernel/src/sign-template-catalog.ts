@@ -115,14 +115,14 @@ function mapEgressError(error: unknown): never {
       );
     }
     if (error.code === 'timeout') {
-      throw new DomainError('SIGN_CATALOG_TIMEOUT', 504, 'Nguồn mẫu hợp đồng ngoài phản hồi quá thời gian cho phép');
+      throw new DomainError('SIGN_CATALOG_TIMEOUT', 503, 'Nguồn mẫu hợp đồng ngoài phản hồi quá thời gian cho phép');
     }
     if (error.code === 'too_large') {
-      throw new DomainError('SIGN_CATALOG_RESPONSE_TOO_LARGE', 502, 'Phản hồi từ nguồn mẫu vượt quá giới hạn 512 KB');
+      throw new DomainError('SIGN_CATALOG_RESPONSE_TOO_LARGE', 503, 'Phản hồi từ nguồn mẫu vượt quá giới hạn 512 KB');
     }
-    throw new DomainError('SIGN_CATALOG_FETCH_FAILED', 502, 'Không thể kết nối tới nguồn mẫu hợp đồng ngoài');
+    throw new DomainError('SIGN_CATALOG_FETCH_FAILED', 503, 'Không thể kết nối tới nguồn mẫu hợp đồng ngoài');
   }
-  throw new DomainError('SIGN_CATALOG_FETCH_FAILED', 502, 'Không thể kết nối tới nguồn mẫu hợp đồng ngoài');
+  throw new DomainError('SIGN_CATALOG_FETCH_FAILED', 503, 'Không thể kết nối tới nguồn mẫu hợp đồng ngoài');
 }
 
 function buildCatalogEgress(egress?: Partial<EgressOptions>) {
@@ -190,24 +190,24 @@ export async function fetchExternalCatalogList(params: {
     );
   }
   if (res.status === 401 || res.status === 403) {
-    throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 502, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
+    throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 503, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
   }
   if (res.status < 200 || res.status >= 300) {
-    throw new DomainError('SIGN_CATALOG_UPSTREAM_ERROR', 502, `Nguồn mẫu trả về lỗi HTTP ${res.status}`);
+    throw new DomainError('SIGN_CATALOG_UPSTREAM_ERROR', 503, `Nguồn mẫu trả về lỗi HTTP ${res.status}`);
   }
 
   let rawJson: unknown;
   try {
     rawJson = await res.json();
   } catch {
-    throw new DomainError('SIGN_CATALOG_INVALID_JSON', 502, 'Nguồn mẫu không trả về JSON hợp lệ');
+    throw new DomainError('SIGN_CATALOG_INVALID_JSON', 503, 'Nguồn mẫu không trả về JSON hợp lệ');
   }
 
   const parsed = zRemoteCatalogListResponse.safeParse(rawJson);
   if (!parsed.success) {
     throw new DomainError(
       'SIGN_CATALOG_INVALID_SCHEMA',
-      502,
+      503,
       'Dữ liệu danh sách mẫu từ nguồn ngoài không đúng chuẩn Open API',
     );
   }
@@ -248,31 +248,31 @@ export async function fetchExternalCatalogItem(params: {
     throw new DomainError('SIGN_CATALOG_ITEM_NOT_FOUND', 404, 'Không tìm thấy mẫu hợp đồng này trên nguồn ngoài');
   }
   if (res.status === 401 || res.status === 403) {
-    throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 502, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
+    throw new DomainError('SIGN_CATALOG_UNAUTHORIZED', 503, 'Nguồn mẫu từ chối xác thực API key (HTTP 401/403)');
   }
   if (res.status < 200 || res.status >= 300) {
-    throw new DomainError('SIGN_CATALOG_UPSTREAM_ERROR', 502, `Nguồn mẫu trả về lỗi HTTP ${res.status}`);
+    throw new DomainError('SIGN_CATALOG_UPSTREAM_ERROR', 503, `Nguồn mẫu trả về lỗi HTTP ${res.status}`);
   }
 
   let rawJson: unknown;
   try {
     rawJson = await res.json();
   } catch {
-    throw new DomainError('SIGN_CATALOG_INVALID_JSON', 502, 'Nguồn mẫu không trả về JSON hợp lệ');
+    throw new DomainError('SIGN_CATALOG_INVALID_JSON', 503, 'Nguồn mẫu không trả về JSON hợp lệ');
   }
 
   const parsed = zSignTemplateCatalogRemoteItemDetail.safeParse(rawJson);
   if (!parsed.success) {
     throw new DomainError(
       'SIGN_CATALOG_INVALID_SCHEMA',
-      502,
+      503,
       'Chi tiết mẫu từ nguồn ngoài không đúng chuẩn Open API',
     );
   }
   if (parsed.data.id !== params.itemId) {
     throw new DomainError(
       'SIGN_CATALOG_ITEM_ID_MISMATCH',
-      502,
+      503,
       'Mã mẫu do nguồn ngoài trả về không khớp với mẫu đã chọn',
     );
   }
