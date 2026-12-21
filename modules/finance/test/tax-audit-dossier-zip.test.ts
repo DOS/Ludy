@@ -15,13 +15,14 @@ import {
   buildDeterministicZip,
   buildNeutralizedCsvBytes,
   buildTaxAuditDossierArchive,
+  canonicalJsonStringify,
   isSafeTaxDossierZipPath,
   neutralizeCsvCell,
   parseDeterministicZip,
   sanitizeTaxDossierZipPath,
   verifyTaxAuditDossierManifest,
   type TaxAuditDossierBuildInput,
-} from '../src/domain/tax-audit-dossier-zip.ts';
+} from '../src/tax-audit-dossier-zip.ts';
 
 const ENTITY_ID = '00000000-0000-4000-8000-0000000000a1';
 
@@ -322,5 +323,24 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     const badZip3 = buildDeterministicZip(tamperedStatus);
     const res3 = verifyTaxAuditDossierManifest(badZip3.bytes);
     expect(res3.ok).toBe(false);
+  });
+
+  it('preserves custom .toJSON() values in canonicalJsonStringify and rejects out-of-bounds central directory entries', () => {
+    const serialized = canonicalJsonStringify({
+      b: new Date('2026-07-31T00:00:00.000Z'),
+      a: { toJSON: () => 'custom-json-value' },
+    });
+    expect(JSON.parse(serialized)).toEqual({
+      a: 'custom-json-value',
+      b: '2026-07-31T00:00:00.000Z',
+    });
+
+    // Craft a ZIP whose central directory header claims nameLen extending past cdOffset + cdSize
+    const valid = buildDeterministicZip([{ path: 'a.txt', data: Buffer.from('ok', 'utf8') }]);
+    const malformed = Buffer.from(valid.bytes);
+    const eocdOffset = malformed.length - 22;
+    const cdOffset = malformed.readUInt32LE(eocdOffset + 16);
+    malformed.writeUInt16LE(0xffff, cdOffset + 28); // nameLen > remaining central directory
+    expect(() => parseDeterministicZip(malformed)).toThrow(/Central directory entry out of bounds/);
   });
 });

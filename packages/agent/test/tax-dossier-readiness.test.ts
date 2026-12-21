@@ -13,7 +13,7 @@ import {
   type TaxDossierReadinessFacts,
 } from '../src/tax-dossier-readiness.ts';
 
-const STUB_CONFIG = { baseUrl: 'https://ai.example.invalid/v1', apiKey: 'test', model: 'test' };
+const STUB_CONFIG = { baseURL: 'https://ai.example.invalid/v1', apiKey: 'test', model: 'test' };
 
 const SAMPLE_FACTS_VI: TaxDossierReadinessFacts = {
   scope: 'month',

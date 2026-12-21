@@ -177,6 +177,22 @@ describe('tb-supporting-rollforward domain (#11096)', () => {
       expect(res.guidanceVi).not.toContain('\u2014');
       expect(res.guidanceEn).not.toContain('\u2014');
     }
+
+    // Regression: when balance is unchanged in month 3 (2026-07), but ledger movement occurred
+    // in month 2 (2026-06) after the latest carried evidence (2026-05), status must remain
+    // needs_new_evidence rather than silently becoming carried_forward.
+    const carriedGap = resolveFolderStatusAndGuidance({
+      accountCode: '341',
+      month: '2026-07',
+      currentClosingNet: '150000000',
+      balanceChange: 'unchanged',
+      currentPeriodEvidenceCount: 0,
+      carriedEvidenceCount: 1,
+      originPeriodYm: '2026-05',
+      carriedFromPeriodYm: '2026-05',
+      lastMovementPeriodYm: '2026-06',
+    });
+    expect(carriedGap.folderStatus).toBe('needs_new_evidence');
   });
 
   it('evaluates full 7-account roll-forward with virtual carry-forward, dedupe, and future-period filtering', () => {

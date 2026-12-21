@@ -672,7 +672,7 @@ export {
   type CitEvidencePeriodInput,
 };
 export * from './domain/tb-supporting-rollforward.ts';
-export * from './domain/tax-audit-dossier-zip.ts';
+export * from './tax-audit-dossier-zip.ts';
 export {
   TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_CONTENT_TYPES,
   TAX_AUDIT_DOSSIER_ALLOWED_ORIGINAL_FILE_SOURCES,

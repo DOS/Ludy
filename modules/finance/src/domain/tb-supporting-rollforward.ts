@@ -158,6 +158,7 @@ export interface FolderStatusGuidanceInput {
   readonly carriedEvidenceCount: number;
   readonly originPeriodYm: string | null;
   readonly carriedFromPeriodYm: string | null;
+  readonly lastMovementPeriodYm?: string | null;
 }
 
 export interface FolderStatusGuidanceResult {
@@ -202,6 +203,17 @@ export function resolveFolderStatusAndGuidance(
       };
     }
     if (input.carriedEvidenceCount > 0) {
+      if (
+        input.lastMovementPeriodYm &&
+        input.carriedFromPeriodYm &&
+        input.lastMovementPeriodYm > input.carriedFromPeriodYm
+      ) {
+        return {
+          folderStatus: 'needs_new_evidence',
+          guidanceVi: `Số dư TK ${code} giữ nguyên trong kỳ ${input.month} nhưng có biến động ở kỳ ${input.lastMovementPeriodYm} sau chứng từ gần nhất (${carriedLabel}); cần bổ sung chứng từ cho phần phát sinh chưa đối chiếu (${meta.expectedDocsVi}).`,
+          guidanceEn: `Account ${code} balance is unchanged in ${input.month}, but ledger movement occurred in ${input.lastMovementPeriodYm} after the latest evidence (${carriedLabelEn}); add supporting records for the undocumented movement (${meta.expectedDocsEn}).`,
+        };
+      }
       return {
         folderStatus: 'carried_forward',
         guidanceVi: `Số dư TK ${code} không đổi so với kỳ trước; tiếp tục kế thừa ảo ${input.carriedEvidenceCount} chứng từ gốc từ kỳ ${carriedLabel}, không cần tải lại.`,
@@ -282,6 +294,7 @@ export interface TbSupportingAccountInput {
   readonly currentCumulativeCredit: string;
   readonly evidence: readonly Omit<TbSupportingEvidenceItemContract, 'carriedForward'>[];
   readonly evidenceTruncated?: boolean;
+  readonly lastMovementPeriodYm?: string | null;
 }
 
 function compareEvidenceDeterministic(
@@ -379,6 +392,7 @@ export function evaluateTbSupportingRollForward(params: {
       carriedEvidenceCount,
       originPeriodYm,
       carriedFromPeriodYm,
+      lastMovementPeriodYm: raw?.lastMovementPeriodYm ?? null,
     });
 
     if (folderStatus === 'complete') completeCount += 1;

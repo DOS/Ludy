@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure deterministic 5-Folder Tax-Audit Dossier ZIP builder & SHA-256 manifest verifier
+// Pure domain builders & integrity helpers for the 5-Folder Tax-Audit Dossier ZIP
 // (Wave 8B-1, issue #11096).
-// - Zero external dependencies: uses Node built-in node:zlib (crc32, deflateRawSync, inflateRawSync)
-//   and node:crypto (createHash).
-// - Fixed DOS timestamp (2026-01-01 00:00:00), UTF-8 flag 0x0800, code-point sorted entry order.
-// - Zip-Slip traversal guard & Windows reserved filename guard (CON/PRN/AUX/NUL/COM1-9/LPT1-9).
-// - RFC 4180 CSV builder with UTF-8 BOM and formula-injection neutralization (preserving ISO dates
-//   and signed numbers).
-// - Hard caps: maxEntries = 2000, maxRawBytes = 20 MiB, maxOriginalFileBytes = 2 MiB.
-// - Explicit DECLARATION_NOT_SENT non-filing status and pure verifyTaxAuditDossierManifest().
+// Strictly domain-pure (dependency-cruiser): imports only node:crypto, @ludy/kernel-contract,
+// @ludy/l10n-vn, and sibling domain/ files. Binary node:zlib packing and DomainError enforcement
+// live in ../tax-audit-dossier-zip.ts.
 import { createHash } from 'node:crypto';
-import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   INVISIBLE_PATTERN,
   TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
   TAX_AUDIT_DOSSIER_SCHEMA_VERSION,
   TAX_AUDIT_DOSSIER_STATUS,
   TB_SUPPORTING_ACCOUNT_CODES,
-  zTaxAuditDossierManifest,
   type BankAccountBalanceCheck,
   type TaxAuditDossierFolderCountsContract,
   type TaxAuditDossierManifestContract,
@@ -27,7 +20,6 @@ import {
   type TaxAuditDossierScopeContract,
   type TbSupportingRollForwardOut,
 } from '@ludy/kernel-contract';
-import { DomainError } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import type { CitEvidenceChecklistResult } from './cit-expense-evidence.ts';
 
@@ -45,12 +37,8 @@ export const TAX_AUDIT_DOSSIER_INDEX_HEADER = [
   'SHA-256',
 ] as const;
 
-const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
-const DOS_TIME = 0;
-const UTF8_FLAG = 0x0800;
-const MAX_SEGMENT_CHARS = 80;
+export const TAX_DOSSIER_MAX_SEGMENT_CHARS = 80;
 const MAX_PATH_CHARS = 180;
-const STORE_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.zip']);
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
 const UNSAFE_CHAR_RE = /[<>:"|?*]/g;
 const UNSAFE_CHAR_TEST_RE = /[<>:"|?*]/;
@@ -99,7 +87,7 @@ function truncatePreserveExt(segment: string, maxChars: number): string {
   return chars.slice(0, maxChars).join('').replace(/[. ]+$/g, '') || 'file';
 }
 
-function guardWindowsReservedSegment(segment: string): string {
+export function guardWindowsReservedSegment(segment: string): string {
   if (WINDOWS_RESERVED_RE.test(segment)) {
     return `_${segment}`;
   }
@@ -109,14 +97,16 @@ function guardWindowsReservedSegment(segment: string): string {
 export function sanitizeTaxDossierSegment(
   raw: string,
   fallback = 'item',
-  maxChars = MAX_SEGMENT_CHARS,
+  maxChars = TAX_DOSSIER_MAX_SEGMENT_CHARS,
 ): string {
   const cleaned = stripControlChars(raw.replace(INVISIBLE_RE, ''))
     .replace(/[\\/]+/g, '-')
     .replace(UNSAFE_CHAR_RE, '-')
+    .replace(/\.{2,}/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^\.+|[. ]+$/g, '')
+    .replace(/^-+|-+$/g, '')
     .trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     return fallback;
@@ -140,13 +130,14 @@ export function sanitizeTaxDossierZipPath(rawPath: string): string {
     const withoutDrive = cleanSegments.length === 0 ? trimmed.replace(/^[A-Za-z]:/, '') : trimmed;
     const cleaned = withoutDrive
       .replace(UNSAFE_CHAR_RE, '-')
+      .replace(/\.{2,}/g, '-')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/^\.+|[. ]+$/g, '')
       .trim();
     if (!cleaned || cleaned === '.' || cleaned === '..') continue;
     const guarded = guardWindowsReservedSegment(cleaned);
-    cleanSegments.push(truncatePreserveExt(guarded, MAX_SEGMENT_CHARS));
+    cleanSegments.push(truncatePreserveExt(guarded, TAX_DOSSIER_MAX_SEGMENT_CHARS));
   }
 
   if (cleanSegments.length === 0) return 'file';
@@ -227,10 +218,19 @@ export function buildNeutralizedCsvBytes(
 }
 
 /**
- * Canonical deterministic JSON serialization with recursively code-point sorted object keys.
+ * Canonical deterministic JSON serialization with recursively code-point sorted object keys,
+ * honoring custom .toJSON() methods (e.g. Date, Decimal) before sorting plain object keys.
  */
 export function canonicalJsonStringify(value: unknown): string {
   const sortValue = (v: unknown): unknown => {
+    if (
+      v !== null &&
+      typeof v === 'object' &&
+      'toJSON' in v &&
+      typeof (v as { toJSON?: unknown }).toJSON === 'function'
+    ) {
+      v = (v as { toJSON: () => unknown }).toJSON();
+    }
     if (Array.isArray(v)) return v.map(sortValue);
     if (v !== null && typeof v === 'object') {
       const obj = v as Record<string, unknown>;
@@ -254,274 +254,6 @@ export function computeTaxAuditDossierManifestSha256(
   return sha256Hex(Buffer.from(canonicalJsonStringify(manifestWithoutHash), 'utf8'));
 }
 
-export interface DeterministicZipEntryInput {
-  readonly path: string;
-  readonly data: Uint8Array;
-  readonly compression?: 'store' | 'deflate';
-}
-
-export interface DeterministicZipBuildResult {
-  readonly bytes: Uint8Array;
-  readonly entries: readonly {
-    readonly path: string;
-    readonly sizeBytes: number;
-    readonly sha256: string;
-    readonly crc32Hex: string;
-    readonly method: 'store' | 'deflate';
-  }[];
-  readonly totalRawBytes: number;
-}
-
-function dedupePath(sanitizedPath: string, usedLower: Set<string>, maxEntries: number): string {
-  if (!usedLower.has(sanitizedPath.toLowerCase())) {
-    usedLower.add(sanitizedPath.toLowerCase());
-    return sanitizedPath;
-  }
-  const slash = sanitizedPath.lastIndexOf('/');
-  const dir = slash >= 0 ? sanitizedPath.slice(0, slash + 1) : '';
-  const base = slash >= 0 ? sanitizedPath.slice(slash + 1) : sanitizedPath;
-  const dot = base.lastIndexOf('.');
-  const stem = dot > 0 && dot < base.length - 1 ? base.slice(0, dot) : base;
-  const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot) : '';
-
-  for (let n = 2; n <= maxEntries + 1; n += 1) {
-    const suffix = `-${n}${ext}`;
-    const maxStem = Math.max(1, MAX_SEGMENT_CHARS - suffix.length);
-    const clipped = Array.from(stem).slice(0, maxStem).join('');
-    const candidate = `${dir}${guardWindowsReservedSegment(`${clipped}${suffix}`)}`;
-    if (!usedLower.has(candidate.toLowerCase())) {
-      usedLower.add(candidate.toLowerCase());
-      return candidate;
-    }
-  }
-  throw new DomainError(
-    'TAX_DOSSIER_TOO_MANY_ENTRIES',
-    400,
-    'Quá nhiều tệp trùng tên trong hồ sơ kiểm tra thuế',
-  );
-}
-
-function resolveCompressionMethod(path: string, explicit?: 'store' | 'deflate'): 0 | 8 {
-  if (explicit === 'store') return 0;
-  if (explicit === 'deflate') return 8;
-  const dot = path.lastIndexOf('.');
-  if (dot >= 0 && STORE_EXTENSIONS.has(path.slice(dot).toLowerCase())) return 0;
-  return 8;
-}
-
-/**
- * Zero-dependency deterministic ZIP archive builder (fixed DOS timestamp 2026-01-01, UTF-8 0x0800,
- * code-point sorted entry order, strict entry & raw byte caps).
- */
-export function buildDeterministicZip(
-  rawEntries: readonly DeterministicZipEntryInput[],
-  caps: { maxEntries?: number; maxRawBytes?: number } = {},
-): DeterministicZipBuildResult {
-  const maxEntries = caps.maxEntries ?? TAX_AUDIT_DOSSIER_MAX_ENTRIES;
-  const maxRawBytes = caps.maxRawBytes ?? TAX_AUDIT_DOSSIER_MAX_RAW_BYTES;
-
-  if (rawEntries.length > maxEntries) {
-    throw new DomainError(
-      'TAX_DOSSIER_TOO_MANY_ENTRIES',
-      400,
-      `Số lượng tệp trong hồ sơ kiểm tra thuế vượt quá giới hạn ${maxEntries}`,
-    );
-  }
-
-  let totalRawBytes = 0;
-  for (const entry of rawEntries) {
-    totalRawBytes += entry.data.byteLength;
-    if (totalRawBytes > maxRawBytes) {
-      throw new DomainError(
-        'TAX_DOSSIER_TOO_LARGE',
-        413,
-        'Tổng dung lượng hồ sơ kiểm tra thuế vượt quá giới hạn 20 MiB; hãy tắt đính kèm bản gốc hoặc xuất theo từng tháng',
-      );
-    }
-  }
-
-  // Sanitize, sort deterministically by sanitized path before deduplication, then dedupe and final-sort.
-  const prepared = rawEntries
-    .map((entry, idx) => ({
-      sanitized: sanitizeTaxDossierZipPath(entry.path),
-      idx,
-      data: entry.data,
-      compression: entry.compression,
-    }))
-    .sort((a, b) => compareCodePoints(a.sanitized, b.sanitized) || a.idx - b.idx);
-
-  const usedLower = new Set<string>();
-  const resolved = prepared
-    .map((item) => ({
-      path: dedupePath(item.sanitized, usedLower, maxEntries),
-      data: item.data,
-      compression: item.compression,
-    }))
-    .sort((a, b) => compareCodePoints(a.path, b.path));
-
-  const parts: Buffer[] = [];
-  const central: Buffer[] = [];
-  const manifestEntries: Array<{
-    readonly path: string;
-    readonly sizeBytes: number;
-    readonly sha256: string;
-    readonly crc32Hex: string;
-    readonly method: 'store' | 'deflate';
-  }> = [];
-
-  let offset = 0;
-  for (const entry of resolved) {
-    const nameBuf = Buffer.from(entry.path, 'utf8');
-    if (nameBuf.length > 0xffff) {
-      throw new DomainError('TAX_DOSSIER_INVALID_ENTRY_NAME', 400, 'Đường dẫn tệp trong hồ sơ nén quá dài');
-    }
-    const rawBuf = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
-    const method = resolveCompressionMethod(entry.path, entry.compression);
-    const payload = method === 0 ? rawBuf : deflateRawSync(rawBuf);
-    const crc = crc32(rawBuf) >>> 0;
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(UTF8_FLAG, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(DOS_TIME, 10);
-    local.writeUInt16LE(DOS_DATE, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(payload.length, 18);
-    local.writeUInt32LE(rawBuf.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    parts.push(local, nameBuf, payload);
-
-    const head = Buffer.alloc(46);
-    head.writeUInt32LE(0x02014b50, 0);
-    head.writeUInt16LE(20, 4);
-    head.writeUInt16LE(20, 6);
-    head.writeUInt16LE(UTF8_FLAG, 8);
-    head.writeUInt16LE(method, 10);
-    head.writeUInt16LE(DOS_TIME, 12);
-    head.writeUInt16LE(DOS_DATE, 14);
-    head.writeUInt32LE(crc, 16);
-    head.writeUInt32LE(payload.length, 20);
-    head.writeUInt32LE(rawBuf.length, 24);
-    head.writeUInt16LE(nameBuf.length, 28);
-    head.writeUInt32LE(offset, 42);
-    central.push(head, nameBuf);
-
-    offset += local.length + nameBuf.length + payload.length;
-    manifestEntries.push({
-      path: entry.path,
-      sizeBytes: rawBuf.length,
-      sha256: sha256Hex(rawBuf),
-      crc32Hex: crc.toString(16).padStart(8, '0'),
-      method: method === 0 ? 'store' : 'deflate',
-    });
-  }
-
-  const directory = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(resolved.length, 8);
-  end.writeUInt16LE(resolved.length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-
-  return {
-    bytes: Buffer.concat([...parts, directory, end]),
-    entries: manifestEntries,
-    totalRawBytes,
-  };
-}
-
-export interface ParsedZipEntry {
-  readonly path: string;
-  readonly method: number;
-  readonly data: Buffer;
-  readonly crc32Hex: string;
-}
-
-/**
- * Minimal pure ZIP reader (supports STORE & DEFLATE) for deterministic verification tests and
- * verifyTaxAuditDossierManifest().
- */
-export function parseDeterministicZip(zipBytes: Uint8Array): ParsedZipEntry[] {
-  const buf = Buffer.from(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
-  if (buf.length < 22) {
-    throw new Error('ZIP archive truncated: smaller than EOCD header');
-  }
-  let eocdOffset = -1;
-  const searchStart = Math.max(0, buf.length - 65_557);
-  for (let i = buf.length - 22; i >= searchStart; i -= 1) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) {
-    throw new Error('ZIP EOCD signature not found');
-  }
-
-  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
-  const cdSize = buf.readUInt32LE(eocdOffset + 12);
-  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
-  if (cdOffset + cdSize > eocdOffset) {
-    throw new Error('ZIP central directory bounds invalid');
-  }
-
-  const entries: ParsedZipEntry[] = [];
-  let cursor = cdOffset;
-  for (let i = 0; i < totalEntries; i += 1) {
-    if (cursor + 46 > cdOffset + cdSize || buf.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error(`Invalid central directory header at index ${i}`);
-    }
-    const method = buf.readUInt16LE(cursor + 10);
-    const expectedCrc = buf.readUInt32LE(cursor + 16);
-    const compressedSize = buf.readUInt32LE(cursor + 20);
-    const uncompressedSize = buf.readUInt32LE(cursor + 24);
-    const nameLen = buf.readUInt16LE(cursor + 28);
-    const extraLen = buf.readUInt16LE(cursor + 30);
-    const commentLen = buf.readUInt16LE(cursor + 32);
-    const localOffset = buf.readUInt32LE(cursor + 42);
-    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
-    cursor += 46 + nameLen + extraLen + commentLen;
-
-    if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== 0x04034b50) {
-      throw new Error(`Invalid local file header for entry ${name}`);
-    }
-    const localNameLen = buf.readUInt16LE(localOffset + 26);
-    const localExtraLen = buf.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > cdOffset) {
-      throw new Error(`Compressed data out of bounds for entry ${name}`);
-    }
-    const compressed = buf.subarray(dataStart, dataEnd);
-    let data: Buffer;
-    if (method === 0) {
-      data = Buffer.from(compressed);
-    } else if (method === 8) {
-      data = inflateRawSync(compressed);
-    } else {
-      throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
-    }
-    if (data.length !== uncompressedSize) {
-      throw new Error(`Uncompressed size mismatch for ${name}`);
-    }
-    const actualCrc = crc32(data) >>> 0;
-    if (actualCrc !== expectedCrc) {
-      throw new Error(`CRC-32 mismatch for ${name}`);
-    }
-    entries.push({
-      path: name,
-      method,
-      data,
-      crc32Hex: actualCrc.toString(16).padStart(8, '0'),
-    });
-  }
-  return entries;
-}
-
 export interface DossierInvoiceRecord {
   readonly documentId: string;
   readonly periodYm: string;
@@ -536,6 +268,8 @@ export interface DossierInvoiceRecord {
   readonly subtotal: string;
   readonly vatAmount: string;
   readonly total: string;
+  readonly foreignTotal?: string | null;
+  readonly exchangeRate?: string | null;
   readonly paymentMethod: string | null;
   readonly taxAuthorityCode: string | null;
   readonly hasOriginalFile: boolean;
@@ -607,17 +341,7 @@ export interface TaxAuditDossierBuildInput {
   readonly caps?: { maxEntries?: number; maxRawBytes?: number };
 }
 
-export interface TaxAuditDossierBuildOutput {
-  readonly zipBytes: Uint8Array;
-  readonly zipSha256: string;
-  readonly manifestSha256: string;
-  readonly fileName: string;
-  readonly entryCount: number;
-  readonly folderCounts: TaxAuditDossierFolderCountsContract;
-  readonly manifest: TaxAuditDossierManifestContract;
-}
-
-interface PendingDossierEntry {
+export interface PreparedDossierEntry {
   readonly path: string;
   readonly folder: string;
   readonly group: string;
@@ -626,10 +350,39 @@ interface PendingDossierEntry {
   readonly compression?: 'store' | 'deflate';
 }
 
+export function dedupeTaxDossierPath(
+  sanitizedPath: string,
+  usedLower: Set<string>,
+  maxEntries: number,
+): string | null {
+  if (!usedLower.has(sanitizedPath.toLowerCase())) {
+    usedLower.add(sanitizedPath.toLowerCase());
+    return sanitizedPath;
+  }
+  const slash = sanitizedPath.lastIndexOf('/');
+  const dir = slash >= 0 ? sanitizedPath.slice(0, slash + 1) : '';
+  const base = slash >= 0 ? sanitizedPath.slice(slash + 1) : sanitizedPath;
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 && dot < base.length - 1 ? base.slice(0, dot) : base;
+  const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot) : '';
+
+  for (let n = 2; n <= maxEntries + 1; n += 1) {
+    const suffix = `-${n}${ext}`;
+    const maxStem = Math.max(1, TAX_DOSSIER_MAX_SEGMENT_CHARS - suffix.length);
+    const clipped = Array.from(stem).slice(0, maxStem).join('');
+    const candidate = `${dir}${guardWindowsReservedSegment(`${clipped}${suffix}`)}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      usedLower.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function buildFolder01Entries(
   input: TaxAuditDossierBuildInput,
-): { entries: PendingDossierEntry[]; originalIncluded: number } {
-  const entries: PendingDossierEntry[] = [];
+): { entries: PreparedDossierEntry[]; originalIncluded: number } {
+  const entries: PreparedDossierEntry[] = [];
   const sortedInvoices = [...input.invoices].sort(
     (a, b) =>
       compareCodePoints(a.periodYm, b.periodYm) ||
@@ -650,6 +403,8 @@ function buildFolder01Entries(
     inv.partyName,
     inv.partyTaxCode ?? '',
     inv.currency,
+    inv.foreignTotal ?? '',
+    inv.exchangeRate ?? '',
     inv.subtotal,
     inv.vatAmount,
     inv.total,
@@ -674,10 +429,12 @@ function buildFolder01Entries(
         'Số hóa đơn',
         'Đối tác',
         'MST đối tác',
-        'Tiền tệ',
-        'Tiền hàng',
-        'Tiền thuế GTGT',
-        'Tổng thanh toán',
+        'Nguyên tệ',
+        'Tổng nguyên tệ',
+        'Tỷ giá',
+        'Tiền hàng (VND)',
+        'Tiền thuế GTGT (VND)',
+        'Tổng thanh toán (VND)',
         'HTTT',
         'Mã CQT',
         'Có tệp gốc',
@@ -688,7 +445,6 @@ function buildFolder01Entries(
     compression: 'deflate',
   });
 
-  // Per-period summary using decimal.js
   const summaryRows: Array<Array<string | number>> = [];
   let grandPurchaseCount = 0;
   let grandSaleCount = 0;
@@ -764,13 +520,13 @@ function buildFolder01Entries(
       [
         'Kỳ kế toán',
         'SL HĐ mua vào',
-        'Tiền hàng mua vào',
-        'Thuế GTGT mua vào',
-        'Tổng mua vào',
+        'Tiền hàng mua vào (VND)',
+        'Thuế GTGT mua vào (VND)',
+        'Tổng mua vào (VND)',
         'SL HĐ bán ra',
-        'Tiền hàng bán ra',
-        'Thuế GTGT bán ra',
-        'Tổng bán ra',
+        'Tiền hàng bán ra (VND)',
+        'Thuế GTGT bán ra (VND)',
+        'Tổng bán ra (VND)',
       ],
       summaryRows,
     ),
@@ -786,8 +542,10 @@ function buildFolder01Entries(
   );
   for (const orig of sortedOriginals) {
     const safeDir = sanitizeTaxDossierSegment(orig.periodYm, 'period');
+    const safeLeaf =
+      sanitizeTaxDossierZipPath(orig.filename).split('/').pop() ?? 'invoice-original';
     const safeBase = sanitizeTaxDossierSegment(
-      `${orig.direction}_${orig.invoiceSeries}_${orig.invoiceNumber}_${orig.filename}`,
+      `${orig.direction}_${orig.invoiceSeries}_${orig.invoiceNumber}_${safeLeaf}`,
       'invoice-original',
     );
     entries.push({
@@ -803,7 +561,7 @@ function buildFolder01Entries(
   return { entries, originalIncluded: sortedOriginals.length };
 }
 
-function buildFolder02Entries(input: TaxAuditDossierBuildInput): PendingDossierEntry[] {
+function buildFolder02Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
   const sortedChecks = [...input.bankChecks].sort(
     (a, b) =>
       compareCodePoints(a.periodYm, b.periodYm) ||
@@ -878,7 +636,13 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PendingDossierE
       group: 'Tổng hợp đối chiếu ngân hàng theo kỳ',
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        ['Kỳ kế toán', 'Số TK 112 có sao kê', 'Số TK khớp', 'Số TK lệch', 'Tổng giá trị lệch tuyệt đối'],
+        [
+          'Kỳ kế toán',
+          'Số TK 112 có sao kê',
+          'Số TK khớp',
+          'Số TK lệch',
+          'Tổng giá trị lệch tuyệt đối',
+        ],
         summaryRows,
       ),
       compression: 'deflate',
@@ -886,8 +650,8 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PendingDossierE
   ];
 }
 
-function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierEntry[] {
-  const entries: PendingDossierEntry[] = [];
+function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+  const entries: PreparedDossierEntry[] = [];
   const sortedRfs = [...input.tbRollForwards].sort((a, b) => compareCodePoints(a.month, b.month));
 
   const indexRows: Array<Array<string | number>> = [];
@@ -908,6 +672,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
         acc.currentPeriodEvidenceCount,
         acc.carriedEvidenceCount,
         acc.totalEvidenceCount,
+        acc.evidenceTruncated ? 'yes' : 'no',
         acc.guidanceVi,
       ]);
     }
@@ -934,6 +699,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
         'Chứng từ kỳ này',
         'Chứng từ kế thừa',
         'Tổng chứng từ',
+        'Chạm giới hạn quét',
         'Hướng dẫn kiểm tra',
       ],
       indexRows,
@@ -969,6 +735,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
             currentPeriodEvidenceCount: a.currentPeriodEvidenceCount,
             carriedEvidenceCount: a.carriedEvidenceCount,
             totalEvidenceCount: a.totalEvidenceCount,
+            evidenceTruncated: a.evidenceTruncated,
           })),
         })),
       }),
@@ -977,7 +744,6 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
     compression: 'deflate',
   });
 
-  // Always emit dedicated sub-folders for all 7 tracked accounts: TK_131..TK_341
   for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
     const accountRows: Array<Array<string | number>> = [];
     const periodSnapshots: unknown[] = [];
@@ -996,6 +762,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
         carriedFromPeriodYm: acc.carriedFromPeriodYm,
         guidanceVi: acc.guidanceVi,
         evidenceCount: acc.totalEvidenceCount,
+        evidenceTruncated: acc.evidenceTruncated,
       });
       for (const ev of acc.evidence) {
         accountRows.push([
@@ -1059,7 +826,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PendingDossierE
   return entries;
 }
 
-function buildFolder04Entries(input: TaxAuditDossierBuildInput): PendingDossierEntry[] {
+function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
   const sortedChecklists = [...input.citChecklists].sort((a, b) =>
     compareCodePoints(a.month, b.month),
   );
@@ -1157,8 +924,8 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PendingDossierE
           'Số hóa đơn',
           'Nhà cung cấp',
           'MST NCC',
-          'Tổng thanh toán',
-          'Rủi ro thuế TNDN ước tính',
+          'Tổng thanh toán (VND)',
+          'Rủi ro thuế TNDN ước tính (VND)',
           'Nhóm chi phí đặc thù',
           'Trạng thái hồ sơ',
           'Số mục yêu cầu',
@@ -1198,8 +965,8 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PendingDossierE
   ];
 }
 
-function buildFolder05Entries(input: TaxAuditDossierBuildInput): PendingDossierEntry[] {
-  const entries: PendingDossierEntry[] = [];
+function buildFolder05Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+  const entries: PreparedDossierEntry[] = [];
   const sortedReceipts = [...input.taxFilingReceipts].sort(
     (a, b) =>
       compareCodePoints(a.period, b.period) ||
@@ -1281,13 +1048,24 @@ function buildFolder05Entries(input: TaxAuditDossierBuildInput): PendingDossierE
   return entries;
 }
 
+export interface PreparedTaxAuditDossierPlan {
+  readonly fileName: string;
+  readonly folderCounts: TaxAuditDossierFolderCountsContract;
+  readonly manifest: TaxAuditDossierManifestContract;
+  readonly manifestSha256: string;
+  readonly zipEntries: readonly {
+    readonly path: string;
+    readonly data: Uint8Array;
+    readonly compression?: 'store' | 'deflate';
+  }[];
+}
+
 /**
- * Builds the complete deterministic 5-Folder Tax-Audit Dossier ZIP archive with root INDEX.csv
- * and MANIFEST.sha256.json. Identical inputs always produce byte-for-byte identical ZIP bytes.
+ * Pure domain assembly of all 5 folder entries, root INDEX.csv, and canonical MANIFEST.sha256.json.
  */
-export function buildTaxAuditDossierArchive(
+export function prepareTaxAuditDossierPlan(
   input: TaxAuditDossierBuildInput,
-): TaxAuditDossierBuildOutput {
+): PreparedTaxAuditDossierPlan {
   const { entries: folder01, originalIncluded } = buildFolder01Entries(input);
   const folder02 = buildFolder02Entries(input);
   const folder03 = buildFolder03Entries(input);
@@ -1303,9 +1081,6 @@ export function buildTaxAuditDossierArchive(
   };
 
   const contentEntries = [...folder01, ...folder02, ...folder03, ...folder04, ...folder05];
-
-  // Sanitize & deduplicate content entry paths identically to buildDeterministicZip so INDEX.csv
-  // and MANIFEST.sha256.json match the final archive paths 1-to-1.
   const maxEntries = input.caps?.maxEntries ?? TAX_AUDIT_DOSSIER_MAX_ENTRIES;
   const prepared = contentEntries
     .map((entry, idx) => ({
@@ -1317,14 +1092,20 @@ export function buildTaxAuditDossierArchive(
 
   const usedLower = new Set<string>(['index.csv', 'manifest.sha256.json']);
   const finalContent = prepared
-    .map((item) => ({
-      path: dedupePath(item.sanitized, usedLower, maxEntries),
-      folder: item.folder,
-      group: item.group,
-      period: item.period,
-      data: item.data,
-      compression: item.compression,
-    }))
+    .map((item) => {
+      const deduped = dedupeTaxDossierPath(item.sanitized, usedLower, maxEntries);
+      if (!deduped) {
+        throw new Error(`Too many colliding entries in tax-audit dossier archive (limit ${maxEntries})`);
+      }
+      return {
+        path: deduped,
+        folder: item.folder,
+        group: item.group,
+        period: item.period,
+        data: item.data,
+        compression: item.compression,
+      };
+    })
     .sort((a, b) => compareCodePoints(a.path, b.path));
 
   const contentManifestEntries: TaxAuditDossierManifestEntryContract[] = finalContent.map((e) => ({
@@ -1389,150 +1170,22 @@ export function buildTaxAuditDossierArchive(
   };
   const manifestBytes = Buffer.from(canonicalJsonStringify(manifest), 'utf8');
 
-  const zipInputs: DeterministicZipEntryInput[] = [
-    ...finalContent.map((e) => ({
-      path: e.path,
-      data: e.data,
-      ...(e.compression !== undefined ? { compression: e.compression } : {}),
-    })),
-    { path: 'INDEX.csv', data: indexCsvBytes, compression: 'deflate' },
-    { path: 'MANIFEST.sha256.json', data: manifestBytes, compression: 'deflate' },
-  ];
-
-  const built = buildDeterministicZip(zipInputs, input.caps);
   const scopeTag = input.scope === 'fiscal_year' ? `FY${input.period}` : input.period;
   const safeScopeTag = sanitizeTaxDossierSegment(scopeTag, 'period');
 
   return {
-    zipBytes: built.bytes,
-    zipSha256: sha256Hex(built.bytes),
-    manifestSha256,
     fileName: `Ludy_TaxAuditDossier_${safeScopeTag}.zip`,
-    entryCount: built.entries.length,
     folderCounts,
     manifest,
+    manifestSha256,
+    zipEntries: [
+      ...finalContent.map((e) => ({
+        path: e.path,
+        data: e.data,
+        ...(e.compression !== undefined ? { compression: e.compression } : {}),
+      })),
+      { path: 'INDEX.csv', data: indexCsvBytes, compression: 'deflate' },
+      { path: 'MANIFEST.sha256.json', data: manifestBytes, compression: 'deflate' },
+    ],
   };
-}
-
-export type VerifyTaxAuditDossierManifestResult =
-  | {
-      readonly ok: true;
-      readonly manifest: TaxAuditDossierManifestContract;
-      readonly entryCount: number;
-    }
-  | {
-      readonly ok: false;
-      readonly errors: readonly string[];
-    };
-
-/**
- * Pure verifier for an exported 5-Folder Tax-Audit Dossier ZIP archive.
- * Checks ZIP structural & CRC-32 integrity, path safety (no Zip-Slip / reserved names),
- * code-point sorted order, MANIFEST.sha256.json schema & canonical digest, DECLARATION_NOT_SENT
- * non-filing invariants, and 1-to-1 SHA-256 + byte-size verification for every archive entry.
- */
-export function verifyTaxAuditDossierManifest(
-  zipBytes: Uint8Array,
-): VerifyTaxAuditDossierManifestResult {
-  const errors: string[] = [];
-  let entries: ParsedZipEntry[];
-  try {
-    entries = parseDeterministicZip(zipBytes);
-  } catch (err) {
-    return {
-      ok: false,
-      errors: [err instanceof Error ? err.message : 'Failed to parse ZIP archive'],
-    };
-  }
-
-  const seenPaths = new Set<string>();
-  const entryMap = new Map<string, ParsedZipEntry>();
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]!;
-    if (!isSafeTaxDossierZipPath(entry.path)) {
-      errors.push(`Unsafe ZIP entry path: ${entry.path}`);
-    }
-    const lower = entry.path.toLowerCase();
-    if (seenPaths.has(lower)) {
-      errors.push(`Duplicate ZIP entry path: ${entry.path}`);
-    }
-    seenPaths.add(lower);
-    if (i > 0 && compareCodePoints(entries[i - 1]!.path, entry.path) > 0) {
-      errors.push(`ZIP entries are not sorted in code-point order around: ${entry.path}`);
-    }
-    entryMap.set(entry.path, entry);
-  }
-
-  const manifestEntry = entryMap.get('MANIFEST.sha256.json');
-  if (!manifestEntry) {
-    return { ok: false, errors: [...errors, 'Missing root MANIFEST.sha256.json'] };
-  }
-  if (!entryMap.has('INDEX.csv')) {
-    errors.push('Missing root INDEX.csv');
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(manifestEntry.data.toString('utf8'));
-  } catch {
-    return { ok: false, errors: [...errors, 'MANIFEST.sha256.json is not valid JSON'] };
-  }
-
-  const parsedManifest = zTaxAuditDossierManifest.safeParse(parsedJson);
-  if (!parsedManifest.success) {
-    return {
-      ok: false,
-      errors: [...errors, `Invalid MANIFEST.sha256.json schema: ${parsedManifest.error.message}`],
-    };
-  }
-
-  const manifest = parsedManifest.data;
-  const { manifestSha256, ...withoutHash } = manifest;
-  const expectedManifestSha = computeTaxAuditDossierManifestSha256(withoutHash);
-  if (manifestSha256 !== expectedManifestSha) {
-    errors.push(
-      `manifestSha256 mismatch: expected ${expectedManifestSha}, got ${manifestSha256}`,
-    );
-  }
-
-  const manifestedPaths = new Set<string>();
-  for (const mEntry of manifest.entries) {
-    if (mEntry.path === 'MANIFEST.sha256.json') {
-      errors.push('MANIFEST.sha256.json must not list itself in entries');
-      continue;
-    }
-    if (manifestedPaths.has(mEntry.path)) {
-      errors.push(`Duplicate manifest entry: ${mEntry.path}`);
-      continue;
-    }
-    manifestedPaths.add(mEntry.path);
-    const actual = entryMap.get(mEntry.path);
-    if (!actual) {
-      errors.push(`Manifested entry missing from ZIP: ${mEntry.path}`);
-      continue;
-    }
-    if (actual.data.byteLength !== mEntry.sizeBytes) {
-      errors.push(
-        `Size mismatch for ${mEntry.path}: manifest=${mEntry.sizeBytes}, actual=${actual.data.byteLength}`,
-      );
-    }
-    const actualSha = sha256Hex(actual.data);
-    if (actualSha !== mEntry.sha256) {
-      errors.push(
-        `SHA-256 mismatch for ${mEntry.path}: manifest=${mEntry.sha256}, actual=${actualSha}`,
-      );
-    }
-  }
-
-  for (const zipPath of entryMap.keys()) {
-    if (zipPath === 'MANIFEST.sha256.json') continue;
-    if (!manifestedPaths.has(zipPath)) {
-      errors.push(`Unmanifested extra entry in ZIP: ${zipPath}`);
-    }
-  }
-
-  if (errors.length > 0) {
-    return { ok: false, errors };
-  }
-  return { ok: true, manifest, entryCount: entries.length };
 }

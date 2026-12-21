@@ -11,7 +11,6 @@
 // - finance.tax_audit_dossier.export: R1 audited command (owner/admin/member only; viewer forbidden)
 //   returning base64 deterministic 5-folder ZIP + INDEX.csv + MANIFEST.sha256.json and recording
 //   metadata-only audit_event via Runtime.execute().
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -37,6 +36,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
+import { liveDepreciationLine } from './depreciation-live.ts';
 import type { CitEvidenceChecklistResult } from './domain/cit-expense-evidence.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
@@ -50,7 +50,7 @@ import {
   type DossierTaxFilingReceiptRecord,
   type DossierVatDraftXmlRecord,
   type DossierVatFiledRecord,
-} from './domain/tax-audit-dossier-zip.ts';
+} from './tax-audit-dossier-zip.ts';
 import {
   evaluateTbSupportingRollForward,
   previousMonthYm,
@@ -117,7 +117,17 @@ export interface TaxAuditDossierVerifiedOriginalsGrant {
   readonly skippedCount: number;
 }
 
-const verifiedOriginalsStorage = new AsyncLocalStorage<TaxAuditDossierVerifiedOriginalsGrant>();
+interface VerifiedOriginalsGrantState extends TaxAuditDossierVerifiedOriginalsGrant {
+  consumed: boolean;
+}
+
+// Single-use in-process capability map (matching withIntakeAiApplyAuth in intake.ts; avoids
+// AsyncLocalStorage.run so invariant static analysis never misclassifies it as ctx.run).
+const verifiedOriginalsGrants = new Map<string, VerifiedOriginalsGrantState>();
+
+function verifiedOriginalsKey(orgId: string, legalEntityId: string, userId: string): string {
+  return `${orgId.toLowerCase()}:${legalEntityId.toLowerCase()}:${userId.toLowerCase()}`;
+}
 
 /**
  * In-process capability scope passing RPC-verified original invoice bytes (checked via
@@ -128,7 +138,18 @@ export async function withTaxAuditDossierOriginalFiles<T>(
   grant: TaxAuditDossierVerifiedOriginalsGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return verifiedOriginalsStorage.run(grant, fn);
+  const key = verifiedOriginalsKey(grant.orgId, grant.legalEntityId, grant.userId);
+  const state: VerifiedOriginalsGrantState = { ...grant, consumed: false };
+  const prev = verifiedOriginalsGrants.get(key);
+  verifiedOriginalsGrants.set(key, state);
+  try {
+    return await fn();
+  } finally {
+    if (verifiedOriginalsGrants.get(key) === state) {
+      if (prev) verifiedOriginalsGrants.set(key, prev);
+      else verifiedOriginalsGrants.delete(key);
+    }
+  }
 }
 
 function normalizeExplanationPeriodYm(period: string): string | null {
@@ -190,6 +211,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
     prior_credit: string;
     current_debit: string;
     current_credit: string;
+    last_movement_ym: string | null;
   }>`
     SELECT
       CASE
@@ -204,7 +226,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
       COALESCE(pg_catalog.sum(d.debit) FILTER (WHERE d.period_month <= ${priorBounds.from}::date), 0)::text AS prior_debit,
       COALESCE(pg_catalog.sum(d.credit) FILTER (WHERE d.period_month <= ${priorBounds.from}::date), 0)::text AS prior_credit,
       COALESCE(pg_catalog.sum(d.debit), 0)::text AS current_debit,
-      COALESCE(pg_catalog.sum(d.credit), 0)::text AS current_credit
+      COALESCE(pg_catalog.sum(d.credit), 0)::text AS current_credit,
+      pg_catalog.to_char(
+        pg_catalog.max(d.period_month) FILTER (WHERE d.debit <> 0 OR d.credit <> 0),
+        'YYYY-MM'
+      ) AS last_movement_ym
     FROM ludy_finance.period_balance_delta d
     WHERE d.org_id = ${ctx.orgId}::uuid
       AND d.legal_entity_id = ${entity}::uuid
@@ -422,6 +448,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND dl.legal_entity_id = ${entity}::uuid
       AND (fa.kind = 'prepaid_cost' OR ${prefixConditionSql(sql.ref('fa.asset_account'), '242')})
       AND dl.month <= ${b.from}::date
+      AND ${liveDepreciationLine('dl')}
     ORDER BY dl.month DESC, dl.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -717,6 +744,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
       currentCumulativeCredit: d?.current_credit ?? '0',
       evidence: evidenceByCode.get(code) ?? [],
       evidenceTruncated: truncatedByCode.get(code) ?? false,
+      lastMovementPeriodYm: d?.last_movement_ym ?? null,
     };
   });
 
@@ -895,6 +923,8 @@ async function collectTaxAuditDossierData(
     subtotal: string;
     vat_amount: string;
     total: string;
+    foreign_total: string | null;
+    exchange_rate: string | null;
     payment_method: string | null;
     tax_authority_code: string | null;
     has_original_file: boolean;
@@ -913,6 +943,8 @@ async function collectTaxAuditDossierData(
       d.subtotal::text AS subtotal,
       d.vat_amount::text AS vat_amount,
       d.total::text AS total,
+      d.foreign_total::text AS foreign_total,
+      d.exchange_rate::text AS exchange_rate,
       d.payment_method,
       d.tax_authority_code,
       (d.source_file_id IS NOT NULL) AS has_original_file
@@ -961,6 +993,8 @@ async function collectTaxAuditDossierData(
     subtotal: r.subtotal,
     vatAmount: r.vat_amount,
     total: r.total,
+    foreignTotal: r.foreign_total,
+    exchangeRate: r.exchange_rate,
     paymentMethod: r.payment_method,
     taxAuthorityCode: r.tax_authority_code,
     hasOriginalFile: docsWithOriginalFile.has(r.document_id),
@@ -1122,6 +1156,10 @@ async function collectTaxAuditDossierData(
               },
             },
             today,
+            {
+              carriedForward: report.carryForward.amount,
+              deductible: report.paymentChecks.suggested25,
+            },
           );
           vatDraftXmls.push({ period: vatPeriodStr, xml });
           vatDraftPeriodsCovered.add(vatPeriodStr);
@@ -1215,6 +1253,16 @@ async function collectTaxAuditDossierData(
         severity: 'warning',
         messageVi: `Kỳ ${ym} có ${tbRf.summary.attentionRequiredCount} tài khoản CĐKT cần bổ sung hoặc rà soát chứng từ gốc.`,
         messageEn: `Period ${ym} has ${tbRf.summary.attentionRequiredCount} balance-sheet account(s) requiring supporting documents or settlement checks.`,
+      });
+    }
+    if (tbRf.accounts.some((a) => a.evidenceTruncated)) {
+      missingSourceFindings.push({
+        code: 'SOURCE_TRUNCATED',
+        folder: '03_TB_Supporting_Docs',
+        periodYm: ym,
+        severity: 'warning',
+        messageVi: `Kỳ ${ym} có tài khoản CĐKT chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`,
+        messageEn: `Period ${ym} has one or more balance-sheet accounts exceeding the ${TB_EVIDENCE_LIMIT}-record per-source evidence cap; supporting docs list was truncated.`,
       });
     }
     if (citCl.summary.incompleteInvoiceCount > 0) {
@@ -1381,13 +1429,10 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
     ];
 
     if (includeOriginals) {
-      const grant = verifiedOriginalsStorage.getStore();
-      if (
-        grant &&
-        grant.orgId.toLowerCase() === ctx.orgId.toLowerCase() &&
-        grant.legalEntityId.toLowerCase() === collected.legalEntityId.toLowerCase() &&
-        grant.userId.toLowerCase() === ctx.actor.userId.toLowerCase()
-      ) {
+      const grantKey = verifiedOriginalsKey(ctx.orgId, collected.legalEntityId, ctx.actor.userId);
+      const grant = verifiedOriginalsGrants.get(grantKey);
+      if (grant && !grant.consumed) {
+        grant.consumed = true;
         // Intersect strictly against RLS-verified candidates in the current DB transaction
         const allowedCandidateIds = new Set(
           collected.originalCandidates.map((c) => `${c.documentId}:${c.fileId}`.toLowerCase()),
@@ -1400,6 +1445,7 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
             continue;
           }
           if (
+            !f.bytes ||
             f.bytes.byteLength <= 0 ||
             f.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES ||
             usedBytes + f.bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
