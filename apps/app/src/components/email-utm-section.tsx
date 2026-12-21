@@ -10,6 +10,7 @@ import {
   isValidUtmParam,
   resolveEmailUtmParams,
   slugifyUtmParam,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
@@ -17,8 +18,10 @@ import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Switch } from '@ludy/ui/components/switch';
 import { ErrorText, Field } from './ui.tsx';
+import { defaultEmailUtmSampleUrl } from '../lib/email-defaults.ts';
 
-export const DEFAULT_UTM_SAMPLE_URL = 'https://ludy.vn/promo';
+export const DEFAULT_UTM_SAMPLE_URL = defaultEmailUtmSampleUrl({ localizationPack: 'vn' });
+export { defaultEmailUtmSampleUrl };
 
 export interface EmailUtmDraftValues {
   readonly utmEnabled: boolean;
@@ -58,18 +61,19 @@ export function buildUtmSavePayload(values: EmailUtmDraftValues): {
   };
 }
 
-function resolveSampleBaseUrl(candidate?: string): string {
-  if (!candidate) return DEFAULT_UTM_SAMPLE_URL;
+function resolveSampleBaseUrl(candidate?: string, localizationPack?: LocalizationPack): string {
+  const fallback = defaultEmailUtmSampleUrl({ localizationPack });
+  if (!candidate) return fallback;
   const trimmed = candidate.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return DEFAULT_UTM_SAMPLE_URL;
+  if (!/^https?:\/\//i.test(trimmed)) return fallback;
   try {
     const parsed = new URL(trimmed);
     if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname && !parsed.pathname.startsWith('/-/u/')) {
       return parsed.toString();
     }
-    return DEFAULT_UTM_SAMPLE_URL;
+    return fallback;
   } catch {
-    return DEFAULT_UTM_SAMPLE_URL;
+    return fallback;
   }
 }
 
@@ -85,6 +89,7 @@ export interface EmailUtmSectionProps extends EmailUtmDraftValues {
   readonly defaultContentValue?: string | null | undefined;
   readonly contentPlaceholder?: string | undefined;
   readonly sampleUrl?: string | undefined;
+  readonly localizationPack?: LocalizationPack | undefined;
   readonly defaultOpen?: boolean | undefined;
 }
 
@@ -105,6 +110,7 @@ export function EmailUtmSection({
   defaultContentValue,
   contentPlaceholder,
   sampleUrl,
+  localizationPack,
   defaultOpen = false,
 }: EmailUtmSectionProps) {
   const t = useTranslations('email.utm');
@@ -123,7 +129,7 @@ export function EmailUtmSection({
       defaultContent: defaultContentValue ?? null,
     },
   );
-  const baseUrl = resolveSampleBaseUrl(sampleUrl);
+  const baseUrl = resolveSampleBaseUrl(sampleUrl, localizationPack);
   const previewUrl = appendUtmParams(baseUrl, resolved);
   const invalidParam = hasInvalidUtmInputs({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent });
 

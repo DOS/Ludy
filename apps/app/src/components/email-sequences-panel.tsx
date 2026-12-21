@@ -21,6 +21,7 @@ import {
   type EmailSequenceStepInput,
   type EmailTemplateLocale,
   type EmailTopic,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -48,6 +49,7 @@ import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUt
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { resolveEmailDefaultPack } from '../lib/email-defaults.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
@@ -108,6 +110,50 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
 ];
+
+const DEFAULT_STEPS_EN: StepDraft[] = [
+  {
+    id: 'default-step-1',
+    stepOrder: 1,
+    delayHours: 0,
+    locale: 'en',
+    subject: 'Welcome to {{org_name}}',
+    preheader: 'Thank you for subscribing',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Welcome {{recipient_name}}' },
+      { type: 'text', text: 'Thank you for subscribing to {{topic_name}} from {{org_name}}.' },
+    ],
+  },
+  {
+    id: 'default-step-2',
+    stepOrder: 2,
+    delayHours: 72,
+    locale: 'en',
+    subject: 'A quick guide to get started',
+    preheader: 'Three practical tips for day one',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Quick guide for {{recipient_name}}' },
+      { type: 'text', text: 'Here are a few tips to help you get started with {{org_name}}.' },
+    ],
+  },
+  {
+    id: 'default-step-3',
+    stepOrder: 3,
+    delayHours: 168,
+    locale: 'en',
+    subject: 'Next steps from {{org_name}}',
+    preheader: 'We are here whenever you need a hand',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Need help getting set up?' },
+      { type: 'text', text: 'Reply directly to this email if you need assistance from {{org_name}}.' },
+    ],
+  },
+];
+
+function defaultSequenceSteps(pack: LocalizationPack): StepDraft[] {
+  const source = pack === 'global' ? DEFAULT_STEPS_EN : DEFAULT_STEPS;
+  return source.map((s) => ({ ...s, id: nextStepId(), blocks: s.blocks.map((b) => ({ ...b })) }));
+}
 
 const STATUS_VARIANT: Record<EmailSequenceStatus, 'outline' | 'secondary' | 'default' | 'destructive'> = {
   draft: 'outline',
@@ -244,14 +290,17 @@ export function EmailSequencesPanel({
   topics,
   role,
   active = true,
+  localizationPack,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
   active?: boolean;
+  localizationPack?: LocalizationPack | undefined;
 }) {
   const t = useTranslations('email.sequences');
   const tUtm = useTranslations('email.utm');
   const f = useFormat();
+  const effectivePack = resolveEmailDefaultPack(localizationPack);
   const canApprove = role === 'owner' || role === 'admin';
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
 
@@ -279,13 +328,17 @@ export function EmailSequencesPanel({
   const [utmContent, setUtmContent] = useState('');
   const [utmError, setUtmError] = useState<string | null>(null);
   const [aiDrafted, setAiDrafted] = useState(false);
-  const [steps, setSteps] = useState<StepDraft[]>(DEFAULT_STEPS);
+  const [steps, setSteps] = useState<StepDraft[]>(() => defaultSequenceSteps(effectivePack));
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [aiGoal, setAiGoal] = useState('');
-  const [aiLang, setAiLang] = useState<EmailTemplateLocale>('vi');
+  const [aiLang, setAiLang] = useState<EmailTemplateLocale>(effectivePack === 'global' ? 'en' : 'vi');
   const [rejectReason, setRejectReason] = useState('');
 
   const listQuery = useQuery(orpc.email.sequences.queryOptions({ input: {} }));
+  const marketingStatusQuery = useQuery({
+    ...orpc.email.marketingStatus.queryOptions(),
+    enabled: active,
+  });
   const detailQuery = useQuery({
     ...orpc.email.sequence.queryOptions({ input: { id: selectedId ?? '' } }),
     enabled: Boolean(selectedId),
@@ -369,7 +422,7 @@ export function EmailSequencesPanel({
     setUtmError(null);
     setAiDrafted(false);
     setAiGoal('');
-    setSteps(DEFAULT_STEPS.map((s) => ({ ...s, id: nextStepId(), blocks: s.blocks.map((b) => ({ ...b })) })));
+    setSteps(defaultSequenceSteps(effectivePack));
     setActiveStepIdx(0);
     setSheetOpen(true);
   };
@@ -495,12 +548,13 @@ export function EmailSequencesPanel({
   };
 
   const activeStep = steps[activeStepIdx] ?? steps[0];
+  const qcLabelEnabled = marketingStatusQuery.data?.setting?.qcLabelEnabled ?? (effectivePack !== 'global');
   const activeStepLint = activeStep
     ? lintEmailCampaignContent({
         subject: activeStep.subject,
         preheader: activeStep.preheader,
         blocks: activeStep.blocks,
-        qcLabelEnabled: true,
+        qcLabelEnabled,
       })
     : [];
   const activeButton = activeStep ? readFirstButton(activeStep.blocks) : { label: '', url: '' };
@@ -917,6 +971,7 @@ export function EmailSequencesPanel({
                 fallbackCampaignSlug="sequence"
                 defaultContentValue={`step-${(activeStep?.stepOrder ?? 1)}`}
                 sampleUrl={activeButton.url}
+                localizationPack={effectivePack}
               />
               {utmError && <ErrorText>{utmError}</ErrorText>}
 

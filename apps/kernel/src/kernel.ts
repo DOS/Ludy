@@ -428,6 +428,7 @@ export function moduleDefinitions(
     defaultMonthlySendCap: config.EMAIL_DEFAULT_MONTHLY_SEND_CAP,
     requireVerifiedApiDomain: !isLocalUrl(config.PUBLIC_URL) || config.MAIL_PROVIDER !== 'smtp',
     mailProvider: config.MAIL_PROVIDER === 'smtp' && !config.SMTP_HOST ? 'log' : config.MAIL_PROVIDER,
+    publicUrl: appUrl(config),
   });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
