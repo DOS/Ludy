@@ -98,6 +98,8 @@ export function dayOffRange(timeZone: string, from: string, to: string): { start
   if (first === null) return { startsAt: '', endsAt: '' };
   const end = isoDay(to);
   const last = end === null || end < first ? first : end;
+  // The day after 9999-12-31 has no four-digit year to write.
+  if (last >= '9999-12-31') return { startsAt: '', endsAt: '' };
   const next = new Date(Date.parse(`${last}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const zone = knownZone(timeZone);
   return { startsAt: new Date(zonedInstant(zone, first, 0)).toISOString(), endsAt: new Date(zonedInstant(zone, next, 0)).toISOString() };
