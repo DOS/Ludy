@@ -418,6 +418,84 @@ export const zPipelineInsightsResult = z.strictObject({
 });
 export type PipelineInsightsResult = z.infer<typeof zPipelineInsightsResult>;
 
+// Dedicated Deals Analytics and weighted revenue forecast (#11029):
+// Computes open pipeline by stage, weighted monthly forecast (overdue, current + next 5 months, optional later, unscheduled),
+// and per-owner open/won/lost performance using SQL NUMERIC aggregates and decimal.js (never JS floats for money).
+export const DEAL_FORECAST_MONTHS = 6;
+export const DEAL_FORECAST_BUCKET_KINDS = ['overdue', 'month', 'later', 'unscheduled'] as const;
+export type DealForecastBucketKind = (typeof DEAL_FORECAST_BUCKET_KINDS)[number];
+
+export const zDealForecastQuery = z.strictObject({
+  days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional(),
+  ownerUserId: zId.nullable().optional(),
+});
+export type DealForecastQuery = z.infer<typeof zDealForecastQuery>;
+
+export const zDealForecastStage = z.strictObject({
+  stageId: zId,
+  name: z.string(),
+  position: z.number().int(),
+  winProbability: zWinProbability,
+  count: z.number().int().min(0),
+  rawValue: zDealAmount,
+  weightedValue: zDealAmount,
+});
+export type DealForecastStage = z.infer<typeof zDealForecastStage>;
+
+export const zDealForecastMonthBucket = z.strictObject({
+  key: z.string().min(1).max(32),
+  kind: z.enum(DEAL_FORECAST_BUCKET_KINDS),
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/)
+    .nullable(),
+  count: z.number().int().min(0),
+  rawValue: zDealAmount,
+  weightedValue: zDealAmount,
+});
+export type DealForecastMonthBucket = z.infer<typeof zDealForecastMonthBucket>;
+
+export const zDealForecastOwnerRow = z.strictObject({
+  ownerUserId: zId.nullable(),
+  ownerName: z.string().nullable(),
+  openCount: z.number().int().min(0),
+  openValue: zDealAmount,
+  weightedForecast: zDealAmount,
+  wonCount: z.number().int().min(0),
+  wonValue: zDealAmount,
+  lostCount: z.number().int().min(0),
+  lostValue: zDealAmount,
+  winRatePct: z.number().nullable(),
+});
+export type DealForecastOwnerRow = z.infer<typeof zDealForecastOwnerRow>;
+
+export const zDealForecastTotals = z.strictObject({
+  openCount: z.number().int().min(0),
+  openValue: zDealAmount,
+  weightedOpenValue: zDealAmount,
+  overdueCount: z.number().int().min(0),
+  overdueValue: zDealAmount,
+  wonCount: z.number().int().min(0),
+  wonValue: zDealAmount,
+  lostCount: z.number().int().min(0),
+  lostValue: zDealAmount,
+  winRatePct: z.number().nullable(),
+  avgOpenDealSize: zDealAmount,
+});
+export type DealForecastTotals = z.infer<typeof zDealForecastTotals>;
+
+export const zDealForecast = z.strictObject({
+  days: z.number().int().nullable(),
+  ownerUserId: zId.nullable(),
+  asOfDate: zLocalDate,
+  currency: z.literal('VND'),
+  pipelineByStage: z.array(zDealForecastStage),
+  forecastByMonth: z.array(zDealForecastMonthBucket),
+  ownerBreakdown: z.array(zDealForecastOwnerRow),
+  totals: zDealForecastTotals,
+});
+export type DealForecast = z.infer<typeof zDealForecast>;
+
 // Deals CSV import (#10560): batch import of up to 200 deals in one transaction with optional missing-party creation and
 // duplicate skipping. Per-row validation errors are returned in `rows` so valid rows still commit cleanly.
 export const DEAL_IMPORT_MAX_ROWS = 200;

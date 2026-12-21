@@ -8,12 +8,10 @@ import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
-import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
@@ -25,9 +23,9 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
-import { SalesWeekCard } from '../components/sales-week-card.tsx';
 import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
@@ -35,7 +33,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { normalizeCrmViewId, readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
 import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
-import { isDealOverdue, isEmptyBoard, readDealTarget, readDealView, showAllClosed, withDealView, type DealView } from '../lib/deal-board.ts';
+import { dealTopTabOf, isDealOverdue, isEmptyBoard, normalizeDealView, readDealTarget, readDealView, showAllClosed, withDealView, type DealOverviewView, type DealTopTab, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -189,7 +187,6 @@ const wideScreen = (): boolean => {
 
 export function DealsPage() {
   const t = useTranslations('deals');
-  const { locale } = useLocaleSetting();
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
@@ -223,24 +220,37 @@ export function DealsPage() {
   const openDealDetail = (dealId: string) => {
     void navigate({ to: '/$slug/deals/$dealId', params: { slug, dealId }, search: {} });
   };
+  const routeTab = normalizeDealView(routeSearch?.tab);
   const [view, setViewState] = useState<View>(() => {
-    if (routeSearch?.tab) return routeSearch.tab;
+    if (routeTab) return routeTab;
     try {
       return readDealView(window.location.search) ?? (wideScreen() ? 'board' : 'list');
     } catch {
       return 'board';
     }
   });
+  const [lastOverviewView, setLastOverviewView] = useState<DealOverviewView>(() => {
+    if (view !== 'analytics') return view;
+    return wideScreen() ? 'board' : 'list';
+  });
   useEffect(() => {
-    if (routeSearch?.tab) setViewState(routeSearch.tab);
-  }, [routeSearch?.tab]);
+    if (routeTab) {
+      setViewState(routeTab);
+      if (routeTab !== 'analytics') setLastOverviewView(routeTab);
+    }
+  }, [routeTab]);
   const setView = (next: View) => {
     setViewState(next);
+    if (next !== 'analytics') setLastOverviewView(next);
     try {
       window.history.replaceState(window.history.state, '', `${window.location.pathname}${withDealView(window.location.search, next)}${window.location.hash}`);
     } catch {
       // No address to write: the view is kept in this page only.
     }
+  };
+  const topTab: DealTopTab = dealTopTabOf(view);
+  const setTopTab = (next: DealTopTab) => {
+    setView(next === 'analytics' ? 'analytics' : lastOverviewView);
   };
   const nextCount = useNextStepCount();
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
@@ -372,7 +382,7 @@ export function DealsPage() {
   });
   const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: pipelineReady && (view === 'board' || view === 'reports' || stagesOpen) });
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: pipelineReady && (view === 'board' || stagesOpen) });
   const dealCountsByStage = useMemo(() => {
     if (!plainBoard.data) return undefined;
     const counts = new Map<string, number>();
@@ -386,64 +396,6 @@ export function DealsPage() {
     view === 'board'
       ? !filtered && !plainBoard.error && (!pipelineReady || isEmptyBoard(plainBoard.data))
       : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
-  // Snapshot unfiltered list rows for list-view KPIs so mobile/list view does not fire an extra crm.deals.board query.
-  const [unfilteredRows, setUnfilteredRows] = useState<Deal[] | null>(null);
-  useEffect(() => {
-    if (!filtered && applied.all.length === 0 && !deals.isPlaceholderData && deals.data) {
-      setUnfilteredRows(deals.data.pages.flatMap((p) => p.items));
-    }
-  }, [filtered, applied.all.length, deals.data, deals.isPlaceholderData]);
-  const kpi = useMemo(() => {
-    let openCount = 0;
-    let openTotal = new Decimal(0);
-    let overdueCount = 0;
-    let wonCount = 0;
-    let wonTotal = new Decimal(0);
-    let lostCount = 0;
-    let lostTotal = new Decimal(0);
-    if (plainBoard.data) {
-      for (const col of plainBoard.data.columns) {
-        if (col.stage.kind === 'open') {
-          openCount += col.count;
-          openTotal = openTotal.plus(col.total);
-          for (const card of col.cards) {
-            if (isDealOverdue(card)) overdueCount += 1;
-          }
-        } else if (col.stage.kind === 'won') {
-          wonCount += col.count;
-          wonTotal = wonTotal.plus(col.total);
-        } else if (col.stage.kind === 'lost') {
-          lostCount += col.count;
-          lostTotal = lostTotal.plus(col.total);
-        }
-      }
-    } else {
-      const source = unfilteredRows ?? rows;
-      for (const deal of source) {
-        if (deal.stageKind === 'open') {
-          openCount += 1;
-          openTotal = openTotal.plus(deal.amount);
-          if (isDealOverdue(deal)) overdueCount += 1;
-        } else if (deal.stageKind === 'won') {
-          wonCount += 1;
-          wonTotal = wonTotal.plus(deal.amount);
-        } else if (deal.stageKind === 'lost') {
-          lostCount += 1;
-          lostTotal = lostTotal.plus(deal.amount);
-        }
-      }
-    }
-    return {
-      ready: Boolean(plainBoard.data || unfilteredRows || rows.length > 0),
-      openCount,
-      openTotal: openTotal.toFixed(),
-      overdueCount,
-      wonCount,
-      wonTotal: wonTotal.toFixed(),
-      lostCount,
-      lostTotal: lostTotal.toFixed(),
-    };
-  }, [plainBoard.data, unfilteredRows, rows]);
   const openStatusKpi = (status: 'open' | 'won' | 'lost') => {
     setBar({ ...EMPTY_DEAL_FILTER, status });
     setSort(null);
@@ -476,18 +428,27 @@ export function DealsPage() {
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('title')}</h1>
           <DealsWorkspaceTabs active="deals" slug={slug} />
-          <Tabs className="max-w-full" value={view} onValueChange={(v) => setView(v as View)}>
-            <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
-              <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
-              <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
-              <TabsTrigger value="next" data-testid="next-steps-tab">
-                {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
+          <Tabs className="max-w-full" value={topTab} onValueChange={(v) => setTopTab(v as DealTopTab)} data-testid="deals-top-tabs">
+            <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.topLabel')}>
+              <TabsTrigger value="overview" data-testid="deals-overview-tab">
+                {t('view.overview')}
               </TabsTrigger>
-              <TabsTrigger value="reports" data-testid="deals-reports-tab">
-                {t('view.reports')}
+              <TabsTrigger value="analytics" data-testid="deals-analytics-tab">
+                {t('view.analytics')}
               </TabsTrigger>
             </TabsList>
           </Tabs>
+          {topTab === 'overview' && (
+            <Tabs className="max-w-full" value={view} onValueChange={(v) => setView(v as DealOverviewView)} data-testid="deals-overview-switcher">
+              <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
+                <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
+                <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
+                <TabsTrigger value="next" data-testid="next-steps-tab">
+                  {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {canManage && !noDeals && (view === 'board' || view === 'list') && (
@@ -522,49 +483,14 @@ export function DealsPage() {
       </header>
       {view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
-      ) : view === 'reports' ? (
-        <div className="space-y-4" data-testid="deals-reports-panel">
-          <SalesWeekCard onOpenDeal={(dealId) => openDealDetail(dealId)} />
-          {kpi.ready && (
-            <StatStrip columns={4} data-testid="deals-stat-strip">
-              <StatCard
-                density="compact"
-                data-testid="deals-stat-open"
-                label={t('stats.openPipeline')}
-                value={<MoneyText>{formatMoney(kpi.openTotal, locale, 'VND')}</MoneyText>}
-                hint={t('stats.dealCount', { count: kpi.openCount })}
-                active={bar.status === 'open' && bar.close === ''}
-                onClick={() => openStatusKpi('open')}
-              />
-              <StatCard
-                density="compact"
-                data-testid="deals-stat-overdue"
-                label={t('stats.overdue')}
-                value={kpi.overdueCount}
-                active={bar.close === 'overdue'}
-                onClick={openOverdueKpi}
-              />
-              <StatCard
-                density="compact"
-                data-testid="deals-stat-won"
-                label={t('stats.wonRecent')}
-                value={<MoneyText>{formatMoney(kpi.wonTotal, locale, 'VND')}</MoneyText>}
-                hint={t('stats.dealCount', { count: kpi.wonCount })}
-                active={bar.status === 'won' && bar.close === ''}
-                onClick={() => openStatusKpi('won')}
-              />
-              <StatCard
-                density="compact"
-                data-testid="deals-stat-lost"
-                label={t('stats.lostRecent')}
-                value={kpi.lostCount}
-                hint={formatMoney(kpi.lostTotal, locale, 'VND')}
-                active={bar.status === 'lost' && bar.close === ''}
-                onClick={() => openStatusKpi('lost')}
-              />
-            </StatStrip>
-          )}
-        </div>
+      ) : view === 'analytics' ? (
+        <DealsAnalyticsTab
+          members={members}
+          canUseInsights={canEdit}
+          onOpenDeal={(dealId) => openDealDetail(dealId)}
+          onOpenStatus={openStatusKpi}
+          onOpenOverdue={openOverdueKpi}
+        />
       ) : (
         <>
           {!noDeals && (

@@ -5814,6 +5814,7 @@ export function createRpcHandler(
         get: os.crm.deals.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.get', input, { actor, orgId }))),
         byParty: os.crm.deals.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.deals', input, { actor, orgId }))),
         analytics: os.crm.deals.analytics.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.analytics', input, { actor, orgId }))),
+        forecast: os.crm.deals.forecast.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.forecast', input, { actor, orgId }))),
         insights: os.crm.deals.insights.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             summarizePipelineInsightsWithDy(pipelineInsightsCoworker, orgId, actor.userId, input.days === undefined ? 90 : input.days, {
