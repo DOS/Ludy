@@ -670,7 +670,7 @@ describe('meetings hook hardening (#10966)', () => {
         whenParsed: '2026-12-25',
       }));
       const validItems = Array.from({ length: 105 }, (_, i) => ({
-        title: `Vie\u0323c #${i + 1}\u202e\u0000`,
+        title: `Vie\u0302\u0323c #${i + 1}\u202e\u0000`,
         whoDrafted: i === 0 ? '\u0000\u200b   ' : i === 1 ? '  La\u0300n\u202e  ' : null,
         whenParsed: i === 0 ? '2026-12-25' : null,
       }));
