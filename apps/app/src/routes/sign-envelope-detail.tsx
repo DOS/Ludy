@@ -3740,6 +3740,24 @@ export function SignEnvelopeDetailPage() {
               </AiActionButton>
             </div>
           </CardHeader>
+          {envelope.directIntakeValues && Object.keys(envelope.directIntakeValues).length > 0 ? (
+            <CardContent className="pb-3 pt-0 text-xs">
+              <div
+                className="rounded-md border border-border bg-muted/20 p-3"
+                data-testid="sign-envelope-direct-intake-values"
+              >
+                <p className="mb-2 font-medium text-foreground">{t('templates.directIntake.submittedValuesHeading')}</p>
+                <dl className="grid gap-1.5 sm:grid-cols-2">
+                  {Object.entries(envelope.directIntakeValues).map(([k, v]) => (
+                    <div key={k} className="rounded border border-border/60 bg-card px-2.5 py-1.5">
+                      <dt className="font-mono text-xs text-muted-foreground">{k}</dt>
+                      <dd className="break-words text-xs font-medium text-foreground">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </CardContent>
+          ) : null}
           {envelopeIntakeCheckState.envelopeId === envelope.id &&
           (envelopeIntakeCheckState.error || envelopeIntakeCheckState.result) ? (
             <CardContent className="space-y-2 pt-0 text-xs">
