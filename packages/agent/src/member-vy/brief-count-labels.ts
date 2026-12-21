@@ -188,9 +188,9 @@ function classAround(tokens: readonly Token[], i: number, afterFrom: number, qua
   let cutByFigure = false;
   for (let k = from; k < i; k += 1) {
     if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
-    cutByFigure = tokens[k]!.figure ? true : tokens[k]!.barrier ? false : cutByFigure;
+    cutByFigure = tokens[k]!.figure ? tokens[k]!.count : tokens[k]!.barrier ? false : cutByFigure;
   }
-  // The words between the figure before and this one belong to the figure before when this count has a qualifier of its own after it ("2 hóa đơn mở (1 quá hạn)": "mở" is the 2's, "quá hạn" the 1's).
+  // The words between the figure before and this one belong to the COUNT before when this count has a qualifier of its own after it (an amount, a date or a code never claims them) ("2 hóa đơn mở (1 quá hạn)": "mở" is the 2's, "quá hạn" the 1's).
   if (!near) orphanAfter(tokens, afterFrom, found);
   const ownAfter = found.some((hit) => !hit.noun);
   if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);

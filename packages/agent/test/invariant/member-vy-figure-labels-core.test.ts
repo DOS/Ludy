@@ -78,6 +78,10 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   ['Hợp đồng cung cấp bơ: 2 người ký rồi.', [SIGN]],
   ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
   ['Hợp đồng cung cấp bơ cần 2 người đã ký.', [SIGN]],
+  // round 6: an amount before the qualifier does not claim the words that follow it, whatever shape the amount has
+  ['Khách sạn Biển Xanh nợ 12.000.000 VND quá hạn 2 hóa đơn mở.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh nợ 8 triệu quá hạn 2 hóa đơn mở.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh nợ 8 triệu quá hạn 2 hóa đơn.', [RECEIVABLE]],
   // round 5: a bracketed qualifier is read like any other (brackets are transparent)
   ['Khách sạn Biển Xanh có 2 hóa đơn (quá hạn).', [RECEIVABLE]],
   ['Khách sạn Biển Xanh (quá hạn) 2 hóa đơn.', [RECEIVABLE]],
