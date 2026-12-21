@@ -5,7 +5,7 @@
 // so crove-extract detects signature boxes automatically with 100% AI-off parity.
 import { SIGN_MAX_TAG_ROLES } from '@ludy/kernel-contract';
 import { toPdfAsciiText } from './hr-contract-pdf.ts';
-import { vnMoment, type VnMoment } from './minutes.ts';
+import { parseVnMoment, type VnMoment } from './minutes.ts';
 
 export interface MeetingMinutesPdfSection {
   title?: string | null;
@@ -125,16 +125,7 @@ function clampWrappedLines(lines: string[], maxLines: number, maxChars: number):
 }
 
 function safeVnMoment(iso: string | null | undefined): VnMoment | null {
-  if (typeof iso !== 'string') return null;
-  const trimmed = iso.trim();
-  if (!trimmed) return null;
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  try {
-    return vnMoment(trimmed);
-  } catch {
-    return null;
-  }
+  return parseVnMoment(iso);
 }
 
 interface PdfTextDraw {
@@ -279,18 +270,27 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
 
   addLine('I. NOI DUNG CUOC HOP (MEETING SUMMARY)', { size: 11, bold: true, gapAfter: 2 });
   if (!contentTruncated) {
-    if (input.sections.length === 0) {
-      addLine('Chua co noi dung tom tat duoc chia se.');
-    } else {
-      for (let index = 0; index < input.sections.length; index += 1) {
-        if (contentTruncated) break;
-        const section = input.sections[index]!;
-        const safeSectionTitle = section.title ? neutralizePdfTags(section.title) : '';
-        if (safeSectionTitle) {
-          addLine(`${index + 1}. ${safeSectionTitle}`, { bold: true });
-        }
+    let renderedSectionCount = 0;
+    let renderedTitleCount = 0;
+    for (const section of input.sections) {
+      if (contentTruncated) break;
+      const safeSectionTitle = section.title ? neutralizePdfTags(section.title) : '';
+      const hasSectionText = /[\x21-\x7e₫Đđ]/.test(section.text) || neutralizePdfTags(section.text) !== '';
+      if (!safeSectionTitle && !hasSectionText) continue;
+      renderedSectionCount += 1;
+      if (safeSectionTitle) {
+        renderedTitleCount += 1;
+        addLine(`${renderedTitleCount}. ${safeSectionTitle}`, {
+          bold: true,
+          ...(hasSectionText ? {} : { gapAfter: 4 }),
+        });
+      }
+      if (hasSectionText) {
         addLine(section.text, { gapAfter: 4 });
       }
+    }
+    if (renderedSectionCount === 0 && !contentTruncated) {
+      addLine('Chua co noi dung tom tat duoc chia se.');
     }
   }
   if (!contentTruncated) y -= 4;
