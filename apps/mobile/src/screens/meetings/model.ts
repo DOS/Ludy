@@ -7405,7 +7405,15 @@ export async function invalidateMeetingQueriesAfterRedaction(
     queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
   });
   qc.removeQueries({
-    queryKey: ['meetings', 'catch-up', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    // Same normalized key CatchUpCard reads with (#11357).
+    queryKey: [
+      'meetings',
+      'catch-up',
+      scope.serverUrl,
+      scope.orgSlug,
+      userKey.trim().toLowerCase(),
+      scope.meetingId.trim().toLowerCase(),
+    ],
     exact: true,
   });
   qc.removeQueries({

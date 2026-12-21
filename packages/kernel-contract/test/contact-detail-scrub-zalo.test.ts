@@ -498,3 +498,28 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
     expect(scrubContactDetails('https://shop.vn mở cửa 7:30 - 21:00', 300)).not.toBe('');
   });
 });
+
+describe('scrubContactDetails: the overlap check is linear, and a list of times with a g or an h mark and a figure above 59 is still held (#11307, follow-up of #9382)', () => {
+  it('still holds a list of times written with a g or an h mark, whatever the figures', () => {
+    // A figure above 59 gives no way out: a number written in groups next to a link is held (#11307: a gram list written the same way is held with it, limit 14 of #9346, a false hold that fails closed).
+    for (const text of ['zalo.me 9 g 08 g 15 g 55 g 76', 'zalo.me 9 g 08 g 15 g 55 g 78', 'zalo.me 9 h 08 h 15 h 55 h 76', 'https://shop.vn 05 ph 20 g 77 phút 50 g 48', 'zalo.me 9 giờ 12 phút 34 giờ 56 phút 78', 'zalo.me 0 giờ 9 phút 12 giờ 34 phút 56 giờ 78', 'zalo.me 81 g 9 g 08 g 15 g 55 g 16', 'zalo.me 99, 7h09, 2h37, 2h35', 'zalo.me 99 giờ, 7:09, 2:37, 2:35', 'zalo.me 9 h 08 h 15 h 55 h 16', '9 g 08 g 15 g 55 g 16 zalo.me', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51', 'zalo.me 7:09, 2:37, 2:35']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('leaves a list of quantities with a unit word that is no time mark alone (figures that start with a 2: no phone-shaped figure is pinned as kept)', () => {
+    expect(scrubContactDetails('zalo.me 21 kg 59 kg 30 kg 94 kg 5 kg bột', 300)).toContain('21 kg 59 kg');
+  });
+
+  // Not asserted, on purpose (a test must not turn a weakness into required behavior): a list of quantities whose figures join to an assigned mobile number ("zalo.me 81 kg 59 kg 30 kg 94 kg 5 kg bột") is returned
+  // as it is, as it was before #9346: no check can tell it from a number written in groups with words between them. Tracked as a limit of #9346.
+  it.todo('holds a list of quantities with a unit word whose figures join to an assigned mobile number next to a link (#9346)');
+
+  it('stays fast when many links each find a range to compare with the numbers already read', () => {
+    // A time bound on 2,000 blocks of a number and a schedule, with a full-width digit so that the wordy view is built (0.3 s here): a guard against a slow overlap check, not a proof of a speed-up (the scan it replaces was never the main cost, the review of #11307 measured it).
+    const text = `số \uff13 ${'zalo.me 0912 x 345 x 678 kg zalo.me 8h15, 9h30, 9h45 '.repeat(2000)}`;
+    const started = Date.now();
+    scrubContactDetails(text, 400_000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 30_000);
+});
