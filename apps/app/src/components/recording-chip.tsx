@@ -87,7 +87,7 @@ export function RecordingChip() {
       >
         <Link to="/$slug/meetings/record" params={{ slug: localOrgSlug }} className="flex items-center gap-2 max-md:min-h-11">
           <span className={`inline-block size-2 rounded-full ${local.paused ? 'bg-muted-foreground' : 'animate-pulse bg-destructive'}`} aria-hidden="true" />
-          <span>{t(local.paused ? 'chip.paused' : 'chip.recording', { time: formatClock(safeLocalElapsedMs(local.elapsedMs)) })}</span>
+          <span>{t(local.paused ? 'chip.paused' : 'chip.recording', { time: formatClock(safeLocalElapsedMs(() => local.elapsedMs())) })}</span>
         </Link>
         {local.stop && (
           <Button type="button" size="sm" variant="destructive" className="h-6 rounded-full px-3 text-xs max-md:min-h-11" data-testid="recording-chip-stop" onClick={() => local.stop?.()}>

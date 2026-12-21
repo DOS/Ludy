@@ -35,12 +35,12 @@ export function RecordingNotice({ meetingLanguage }: { meetingLanguage: string }
 
   const copy = async () => {
     const seq = ++copySeqRef.current;
-    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!clipboard || typeof clipboard.writeText !== 'function') {
-      if (mountedRef.current && copySeqRef.current === seq) setNote('failed');
-      return;
-    }
     try {
+      const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+      if (!clipboard || typeof clipboard.writeText !== 'function') {
+        if (mountedRef.current && copySeqRef.current === seq) setNote('failed');
+        return;
+      }
       await clipboard.writeText(noticeToCopy(language).text);
       if (mountedRef.current && copySeqRef.current === seq) setNote('copied');
     } catch {

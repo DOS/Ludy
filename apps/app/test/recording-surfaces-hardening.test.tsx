@@ -391,7 +391,9 @@ describe('RecordingChip hardening (#11221)', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(extHtml).toMatch(/<a[^>]*data-source="extension"[^>]*max-md:min-h-11/);
+    expect(extHtml).toMatch(
+      /<a[^>]*max-md:min-h-11[^>]*data-source="extension"|<a[^>]*data-source="extension"[^>]*max-md:min-h-11/,
+    );
   });
 });
 
@@ -449,7 +451,9 @@ describe('RecordingHost hardening (#11221)', () => {
     firstStop.resolve();
     await flushMicrotasks();
 
-    mocks.setSnapshot({ ...IDLE_RECORDER, phase: 'recording', slug: 'org-c', meetingId: 'm-2' });
+    await act(async () => {
+      mocks.setSnapshot({ ...IDLE_RECORDER, phase: 'recording', slug: 'org-c', meetingId: 'm-2' });
+    });
     await view.render(<RecordingHost />);
     expect(mocks.stopAndSaveCalls).toBe(1);
 
@@ -539,6 +543,24 @@ describe('RecordingNotice hardening (#11221)', () => {
     await flushMicrotasks();
     expect(view.container.querySelector('[data-testid="recording-notice-status"]')?.textContent).toBe('');
 
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="recording-notice-copy"]'));
+    });
+    await flushMicrotasks();
+    expect(view.container.querySelector('[data-testid="recording-notice-status"]')?.textContent).toBe(en.meetings.form.noticeCopyFailed);
+
+    // Also when accessing navigator.clipboard itself throws (e.g. sandboxed iframe SecurityError).
+    const throwingNavigator = {};
+    Object.defineProperty(throwingNavigator, 'clipboard', {
+      get() {
+        throw new Error('SecurityError: clipboard unavailable');
+      },
+    });
+    setNavigatorValue(throwingNavigator);
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="recording-notice-switch"]'));
+    });
+    await flushMicrotasks();
     await act(async () => {
       clickNode(view.container.querySelector('[data-testid="recording-notice-copy"]'));
     });

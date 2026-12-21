@@ -14,6 +14,8 @@ export function RecordingHost() {
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const recorder = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot, getRecorderSnapshot);
   const stoppingRef = useRef(false);
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
 
   useEffect(() => {
     setRecorderTranslator((key, params) => t(key as never, params as never));
@@ -21,12 +23,16 @@ export function RecordingHost() {
 
   useEffect(() => {
     setRecorderNavigator((orgSlug, id) => {
-      void Promise.resolve(navigate({ to: '/$slug/meetings/$id', params: { slug: orgSlug, id } })).catch(() => undefined);
+      try {
+        void Promise.resolve(navigateRef.current({ to: '/$slug/meetings/$id', params: { slug: orgSlug, id } })).catch(() => undefined);
+      } catch {
+        // Ignore synchronous router errors after unmount or route teardown.
+      }
     });
     return () => {
       setRecorderNavigator(null);
     };
-  }, [navigate]);
+  }, []);
 
   // The recording belongs to the org it was made in (its device copy is scoped to it, and so is the upload): another org open means it ends.
   useEffect(() => {
