@@ -48,17 +48,19 @@ const BRIEFING_SUBJECT = { vi: 'Lịch họp trong ngày', en: 'Daily meeting br
 const DEFAULT_ZONE = 'Asia/Ho_Chi_Minh';
 const ORG_NAME_MAX = 200;
 
-// Explicit query and JSONB scan bounds scaled cleanly to MORNING_BRIEFING_CAPS (#11150).
+// Explicit per-meeting query and JSONB scan bounds scaled cleanly to MORNING_BRIEFING_CAPS (#11150).
 export const MORNING_BRIEFING_READ_LIMITS = {
   meetingLinksPerMeeting: 20,
   meetingLinksMax: MORNING_BRIEFING_CAPS.meetingsMax * 2 * 20,
   readersPerMeeting: MORNING_BRIEFING_CAPS.orgNamesMax * 8,
+  readersCountCap: MORNING_BRIEFING_CAPS.orgNamesMax * 8 + MORNING_COUNT_MAX,
   readersMax: MORNING_BRIEFING_CAPS.meetingsMax * MORNING_BRIEFING_CAPS.orgNamesMax * 8,
-  resultsPerMeeting: 4,
-  resultsMax: MORNING_BRIEFING_CAPS.meetingsMax * 4,
+  resultsPerMeeting: 1,
+  resultsMax: MORNING_BRIEFING_CAPS.meetingsMax,
   decisionsJsonbMax: MORNING_BRIEFING_CAPS.decisionsPerMeetingMax * 20,
   actionItemsPerMeeting: MORNING_BRIEFING_CAPS.actionItemsPerMeetingMax * 15,
   actionItemsMax: MORNING_BRIEFING_CAPS.meetingsMax * MORNING_BRIEFING_CAPS.actionItemsPerMeetingMax * 15,
+  vyRowsPerMeeting: 1,
   vyRowsMax: MORNING_BRIEFING_CAPS.meetingsMax * 2,
   vyLinesJsonbMax: MORNING_BRIEFING_CAPS.vyLinesPerMeetingMax * 10,
 } as const;
@@ -350,20 +352,21 @@ async function loadBriefingDeals(
   const more = new Set<string>();
   const boundedMeetingIds = allMeetingIds.slice(0, MORNING_BRIEFING_CAPS.meetingsMax * 2);
   if (boundedMeetingIds.length === 0) return { deals: out, more };
-  const linksLimit = Math.min(
-    boundedMeetingIds.length * MORNING_BRIEFING_READ_LIMITS.meetingLinksPerMeeting,
-    MORNING_BRIEFING_READ_LIMITS.meetingLinksMax,
-  );
-  const linkRows = await ctx.trx
-    .selectFrom('ludy_meetings.meeting_link')
-    .select(['meeting_id', 'party_id', 'deal_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('meeting_id', 'in', boundedMeetingIds)
-    .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null)]))
-    .orderBy('created_at')
-    .orderBy('id')
-    .limit(linksLimit)
-    .execute();
+  const linkRows = (
+    await sql<{ meeting_id: string; party_id: string | null; deal_id: string | null }>`
+      SELECT m_ids.meeting_id, l.party_id, l.deal_id
+      FROM pg_catalog.unnest(${sql.val(boundedMeetingIds)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+      CROSS JOIN LATERAL (
+        SELECT ml.party_id, ml.deal_id, ml.created_at, ml.id
+        FROM ludy_meetings.meeting_link ml
+        WHERE ml.org_id = ${ctx.orgId}::uuid
+          AND ml.meeting_id = m_ids.meeting_id
+          AND (ml.party_id IS NOT NULL OR ml.deal_id IS NOT NULL)
+        ORDER BY ml.created_at, ml.id
+        LIMIT ${MORNING_BRIEFING_READ_LIMITS.meetingLinksPerMeeting}
+      ) AS l
+      ORDER BY m_ids.ord, l.created_at, l.id`.execute(ctx.trx)
+  ).rows;
   const linksByMeeting = new Map<string, Array<{ party_id: string | null; deal_id: string | null }>>();
   for (const row of linkRows) {
     const list = linksByMeeting.get(row.meeting_id) ?? [];
@@ -576,7 +579,8 @@ export const morningMailContent = defineQuery({
             ])
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', linkedMeetingIds)
-            .limit(Math.min(linkedMeetingIds.length, MORNING_BRIEFING_CAPS.meetingsMax))
+            .orderBy('id')
+            .limit(linkedMeetingIds.length)
             .execute();
     const readableMeetingsById = new Map<string, { id: string; recorderUserId: string; seriesId: string | null; at: Date }>();
     for (const m of readableMeetingRows) {
@@ -629,28 +633,46 @@ export const morningMailContent = defineQuery({
     const previousByAgendaId = new Map(previousRows.map((r) => [r.agenda_id, r.previous_meeting_id]));
 
     const readableMeetingIds = [...readableMeetingsById.keys()];
-    const readersLimit = Math.min(
-      readableMeetingIds.length * MORNING_BRIEFING_READ_LIMITS.readersPerMeeting,
-      MORNING_BRIEFING_READ_LIMITS.readersMax,
-    );
     const readerRows =
       readableMeetingIds.length === 0
         ? []
-        : await ctx.trx
-            .selectFrom('ludy_meetings.meeting_reader')
-            .select(['meeting_id', 'user_id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('meeting_id', 'in', readableMeetingIds)
-            .orderBy('meeting_id')
-            .orderBy('user_id')
-            .limit(readersLimit)
-            .execute();
+        : (
+            await sql<{ meeting_id: string; user_id: string; total_readers: number | string }>`
+              SELECT m_ids.meeting_id, r.user_id, c.total_readers
+              FROM pg_catalog.unnest(${sql.val(readableMeetingIds)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+              CROSS JOIN LATERAL (
+                SELECT pg_catalog.count(*)::integer AS total_readers
+                FROM (
+                  SELECT 1
+                  FROM ludy_meetings.meeting_reader mr_count
+                  WHERE mr_count.org_id = ${ctx.orgId}::uuid
+                    AND mr_count.meeting_id = m_ids.meeting_id
+                  LIMIT ${MORNING_BRIEFING_READ_LIMITS.readersCountCap}
+                ) AS capped
+              ) AS c
+              CROSS JOIN LATERAL (
+                SELECT mr.user_id
+                FROM ludy_meetings.meeting_reader mr
+                WHERE mr.org_id = ${ctx.orgId}::uuid
+                  AND mr.meeting_id = m_ids.meeting_id
+                ORDER BY mr.user_id
+                LIMIT ${MORNING_BRIEFING_READ_LIMITS.readersPerMeeting}
+              ) AS r
+              ORDER BY m_ids.ord, r.user_id`.execute(ctx.trx)
+          ).rows;
     const userIdsByMeeting = new Map<string, Set<string>>();
+    const fetchedReadersByMeeting = new Map<string, number>();
+    const totalReadersByMeeting = new Map<string, number>();
     for (const [id, m] of readableMeetingsById) {
       userIdsByMeeting.set(id, new Set([m.recorderUserId]));
     }
     for (const r of readerRows) {
       userIdsByMeeting.get(r.meeting_id)?.add(r.user_id);
+      fetchedReadersByMeeting.set(r.meeting_id, (fetchedReadersByMeeting.get(r.meeting_id) ?? 0) + 1);
+      if (!totalReadersByMeeting.has(r.meeting_id)) {
+        const parsedTotal = typeof r.total_readers === 'number' ? r.total_readers : Number.parseInt(String(r.total_readers), 10);
+        if (Number.isFinite(parsedTotal) && parsedTotal >= 0) totalReadersByMeeting.set(r.meeting_id, parsedTotal);
+      }
     }
     const allReaderUserIds = [...new Set([...userIdsByMeeting.values()].flatMap((set) => [...set]))];
     const dirRows =
@@ -670,10 +692,8 @@ export const morningMailContent = defineQuery({
     }
 
     const previousMeetingIds = [...new Set(previousByAgendaId.values())];
-    const resultsLimit = Math.min(
-      previousMeetingIds.length * MORNING_BRIEFING_READ_LIMITS.resultsPerMeeting,
-      MORNING_BRIEFING_READ_LIMITS.resultsMax,
-    );
+    // meeting_result_stage_uq UNIQUE (org_id, meeting_id, stage) guarantees at most one published row per meeting.
+    const resultsLimit = Math.min(previousMeetingIds.length, MORNING_BRIEFING_READ_LIMITS.resultsMax);
     const resultRows =
       previousMeetingIds.length === 0
         ? []
@@ -683,7 +703,7 @@ export const morningMailContent = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('meeting_id', 'in', previousMeetingIds)
             .where('stage', '=', 'published')
-            .orderBy('created_at')
+            .orderBy('meeting_id')
             .orderBy('id')
             .limit(resultsLimit)
             .execute();
@@ -705,25 +725,25 @@ export const morningMailContent = defineQuery({
       decisionsByMeeting.set(r.meeting_id, list);
     }
 
-    const actionItemsLimit = Math.min(
-      previousMeetingIds.length * MORNING_BRIEFING_READ_LIMITS.actionItemsPerMeeting,
-      MORNING_BRIEFING_READ_LIMITS.actionItemsMax,
-    );
     const actionItemRows =
       previousMeetingIds.length === 0
         ? []
-        : await ctx.trx
-            .selectFrom('ludy_meetings.action_item')
-            .select(['id', 'meeting_id', 'title'])
-            .where('org_id', '=', ctx.orgId)
-            .where('meeting_id', 'in', previousMeetingIds)
-            .where('stage', '=', 'published')
-            .where('status', '<>', 'dismissed')
-            .orderBy('transcript_seconds')
-            .orderBy('created_at')
-            .orderBy('id')
-            .limit(actionItemsLimit)
-            .execute();
+        : (
+            await sql<{ id: string; meeting_id: string; title: string }>`
+              SELECT a.id, m_ids.meeting_id, a.title
+              FROM pg_catalog.unnest(${sql.val(previousMeetingIds)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+              CROSS JOIN LATERAL (
+                SELECT ai.id, ai.title, ai.transcript_seconds, ai.created_at
+                FROM ludy_meetings.action_item ai
+                WHERE ai.org_id = ${ctx.orgId}::uuid
+                  AND ai.meeting_id = m_ids.meeting_id
+                  AND ai.stage = 'published'
+                  AND ai.status <> 'dismissed'
+                ORDER BY ai.transcript_seconds, ai.created_at, ai.id
+                LIMIT ${MORNING_BRIEFING_READ_LIMITS.actionItemsPerMeeting}
+              ) AS a
+              ORDER BY m_ids.ord, a.transcript_seconds, a.created_at, a.id`.execute(ctx.trx)
+          ).rows;
     const flagRows =
       previousMeetingIds.length === 0 || actionItemRows.length === 0
         ? []
@@ -771,18 +791,24 @@ export const morningMailContent = defineQuery({
 
     const vyLinesByMeeting = new Map<string, string[]>();
     if (window.vy_lines && allMeetingIds.length > 0) {
-      const vyLimit = Math.min(allMeetingIds.length, MORNING_BRIEFING_READ_LIMITS.vyRowsMax);
-      const vyRows = await ctx.trx
-        .selectFrom('ludy_meetings.morning_brief_lines')
-        .select(['meeting_id', 'lines'])
-        .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', memberUserId)
-        .where('meeting_id', 'in', allMeetingIds)
-        .where('expires_at', '>', now)
-        .orderBy('expires_at', 'desc')
-        .orderBy('id')
-        .limit(vyLimit)
-        .execute();
+      const boundedVyMeetingIds = allMeetingIds.slice(0, MORNING_BRIEFING_READ_LIMITS.vyRowsMax);
+      // Bounded per meeting (LIMIT 1 latest non-expired row per meeting, matching morning_brief_lines_user_meeting_uq).
+      const vyRows = (
+        await sql<{ meeting_id: string; lines: unknown }>`
+          SELECT m_ids.meeting_id, b.lines
+          FROM pg_catalog.unnest(${sql.val(boundedVyMeetingIds)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+          CROSS JOIN LATERAL (
+            SELECT bl.lines, bl.expires_at, bl.id
+            FROM ludy_meetings.morning_brief_lines bl
+            WHERE bl.org_id = ${ctx.orgId}::uuid
+              AND bl.user_id = ${memberUserId}::uuid
+              AND bl.meeting_id = m_ids.meeting_id
+              AND bl.expires_at > ${now}::timestamptz
+            ORDER BY bl.expires_at DESC, bl.id
+            LIMIT ${MORNING_BRIEFING_READ_LIMITS.vyRowsPerMeeting}
+          ) AS b
+          ORDER BY m_ids.ord, b.expires_at DESC, b.id`.execute(ctx.trx)
+      ).rows;
       for (const vyRow of vyRows) {
         const raw = Array.isArray(vyRow.lines) ? (vyRow.lines as unknown[]) : [];
         const cleaned: string[] = [];
@@ -812,8 +838,14 @@ export const morningMailContent = defineQuery({
               .filter((name) => name !== ''),
           ),
         ].sort((a, b) => a.localeCompare(b, 'vi') || (a < b ? -1 : a > b ? 1 : 0));
+        const fetchedReaders = fetchedReadersByMeeting.get(readableMeetingId) ?? 0;
+        const totalReaders = totalReadersByMeeting.get(readableMeetingId) ?? fetchedReaders;
+        const unfetchedReaders = Math.max(0, totalReaders - fetchedReaders);
         readerNames = names.slice(0, MORNING_BRIEFING_CAPS.orgNamesMax);
-        extraReadersCount = Math.min(Math.max(0, names.length - MORNING_BRIEFING_CAPS.orgNamesMax), MORNING_COUNT_MAX);
+        extraReadersCount = Math.min(
+          Math.max(0, names.length - MORNING_BRIEFING_CAPS.orgNamesMax) + unfetchedReaders,
+          MORNING_COUNT_MAX,
+        );
       }
 
       let vyLines: string[] | undefined;

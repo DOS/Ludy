@@ -141,11 +141,25 @@ interface MockDbState {
 
 type CrmQueryMock = (name: string, input: unknown) => Promise<Lookup<unknown>>;
 
+function extractLimits(compiled: CompiledQuery): number[] {
+  const limits: number[] = [];
+  for (const match of compiled.sql.matchAll(/\blimit\s+\$(\d+)/gi)) {
+    const idx = Number(match[1]) - 1;
+    const value = compiled.parameters[idx];
+    if (typeof value === 'number') limits.push(value);
+  }
+  return limits;
+}
+
 function extractLimit(compiled: CompiledQuery): number | null {
-  const match = /\blimit\s+\$(\d+)/i.exec(compiled.sql);
-  if (!match?.[1]) return null;
-  const value = compiled.parameters[Number(match[1]) - 1];
-  return typeof value === 'number' ? value : null;
+  return extractLimits(compiled)[0] ?? null;
+}
+
+function extractUuidArrayParam(compiled: CompiledQuery): string[] | null {
+  const param = compiled.parameters.find(
+    (p): p is string[] => Array.isArray(p) && p.every((item) => typeof item === 'string'),
+  );
+  return param ?? null;
 }
 
 function createHarness(
@@ -241,18 +255,24 @@ function createHarness(
           const rows = state.agendaRows ?? [];
           return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
         }
-        if (lower.includes('pg_catalog.unnest')) {
-          return { rows: (state.previousRows ?? []) as R[] };
-        }
-        if (lower.includes('from "ludy_meetings"."meeting"')) {
-          const lim = extractLimit(compiled);
-          const rows = state.meetingRows ?? [];
-          return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
-        }
-        if (lower.includes('from "ludy_meetings"."meeting_reader"')) {
-          const lim = extractLimit(compiled);
-          const rows = state.readerRows ?? [];
-          return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
+        if (lower.includes('from ludy_meetings.meeting_reader') || lower.includes('from "ludy_meetings"."meeting_reader"')) {
+          const limits = extractLimits(compiled);
+          const countCap = limits.length >= 2 ? (limits[0] as number) : MORNING_BRIEFING_READ_LIMITS.readersCountCap;
+          const perMeetingLimit = limits.length >= 2 ? (limits[1] as number) : (limits[0] ?? MORNING_BRIEFING_READ_LIMITS.readersPerMeeting);
+          const requestedIds = extractUuidArrayParam(compiled);
+          const allRows = state.readerRows ?? [];
+          const meetingIds = requestedIds ?? [...new Set(allRows.map((r) => r.meeting_id))];
+          const outRows: Array<{ meeting_id: string; user_id: string; total_readers: number }> = [];
+          for (const mid of meetingIds) {
+            const matching = allRows
+              .filter((r) => r.meeting_id === mid)
+              .sort((a, b) => (a.user_id < b.user_id ? -1 : a.user_id > b.user_id ? 1 : 0));
+            const cappedTotal = Math.min(matching.length, countCap);
+            for (const row of matching.slice(0, perMeetingLimit)) {
+              outRows.push({ meeting_id: row.meeting_id, user_id: row.user_id, total_readers: cappedTotal });
+            }
+          }
+          return { rows: outRows as R[] };
         }
         if (lower.includes('ludy_kernel.member_briefing_directory')) {
           return { rows: (state.dirRows ?? []) as R[] };
@@ -262,27 +282,56 @@ function createHarness(
           const rows = state.resultRows ?? [];
           return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
         }
-        if (lower.includes('from "ludy_meetings"."action_item"')) {
-          const lim = extractLimit(compiled);
-          const rows = state.actionItemRows ?? [];
-          return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
+        if (lower.includes('from ludy_meetings.action_item') || lower.includes('from "ludy_meetings"."action_item"')) {
+          const perMeetingLimit = extractLimit(compiled);
+          const requestedIds = extractUuidArrayParam(compiled);
+          const allRows = state.actionItemRows ?? [];
+          const meetingIds = requestedIds ?? [...new Set(allRows.map((r) => r.meeting_id))];
+          const outRows: MockActionItemRow[] = [];
+          for (const mid of meetingIds) {
+            const matching = allRows.filter((r) => r.meeting_id === mid);
+            outRows.push(...(perMeetingLimit !== null ? matching.slice(0, perMeetingLimit) : matching));
+          }
+          return { rows: outRows as R[] };
         }
         if (lower.includes('ludy_meetings.morning_briefing_task_flags')) {
           return { rows: (state.flagRows ?? []) as R[] };
         }
-        if (lower.includes('from "ludy_meetings"."meeting_link"')) {
-          const lim = extractLimit(compiled);
-          const rows = (state.linkRows ?? []).filter((r) => r.party_id !== null || r.deal_id !== null);
-          return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
+        if (lower.includes('from ludy_meetings.meeting_link') || lower.includes('from "ludy_meetings"."meeting_link"')) {
+          const perMeetingLimit = extractLimit(compiled);
+          const requestedIds = extractUuidArrayParam(compiled);
+          const allRows = (state.linkRows ?? []).filter((r) => r.party_id !== null || r.deal_id !== null);
+          const meetingIds = requestedIds ?? [...new Set(allRows.map((r) => r.meeting_id))];
+          const outRows: MockLinkRow[] = [];
+          for (const mid of meetingIds) {
+            const matching = allRows.filter((r) => r.meeting_id === mid);
+            outRows.push(...(perMeetingLimit !== null ? matching.slice(0, perMeetingLimit) : matching));
+          }
+          return { rows: outRows as R[] };
         }
-        if (lower.includes('from "ludy_meetings"."morning_brief_lines"')) {
-          const lim = extractLimit(compiled);
-          const gtMatch = /"expires_at"\s*>\s*\$(\d+)/i.exec(compiled.sql);
+        if (lower.includes('from ludy_meetings.morning_brief_lines') || lower.includes('from "ludy_meetings"."morning_brief_lines"')) {
+          const perMeetingLimit = extractLimit(compiled);
+          const requestedIds = extractUuidArrayParam(compiled);
+          const gtMatch = /expires_at\s*>\s*\$(\d+)/i.exec(compiled.sql);
           const threshold = gtMatch?.[1] ? compiled.parameters[Number(gtMatch[1]) - 1] : undefined;
           let rows = state.vyRows ?? [];
           if (threshold instanceof Date) {
             rows = rows.filter((r) => r.expires_at === undefined || r.expires_at.getTime() > threshold.getTime());
           }
+          const meetingIds = requestedIds ?? [...new Set(rows.map((r) => r.meeting_id))];
+          const outRows: MockVyRow[] = [];
+          for (const mid of meetingIds) {
+            const matching = rows.filter((r) => r.meeting_id === mid);
+            outRows.push(...(perMeetingLimit !== null ? matching.slice(0, perMeetingLimit) : matching));
+          }
+          return { rows: outRows as R[] };
+        }
+        if (lower.includes('from ludy_meetings.meeting m') && lower.includes('pg_catalog.unnest')) {
+          return { rows: (state.previousRows ?? []) as R[] };
+        }
+        if (lower.includes('from "ludy_meetings"."meeting"')) {
+          const lim = extractLimit(compiled);
+          const rows = state.meetingRows ?? [];
           return { rows: (lim !== null ? rows.slice(0, lim) : rows) as R[] };
         }
 
@@ -593,10 +642,10 @@ describe('meetings morning hardening (#11150)', () => {
       expect(resExpired.meetings[0]?.path).toBe('/acme/meetings/record');
       expect(resExpired.meetings[0]?.vyLines).toBeUndefined();
 
-      const prevQuery = hExpired.queries.find((q) => q.sql.toLowerCase().includes('pg_catalog.unnest'));
+      const prevQuery = hExpired.queries.find((q) => q.sql.toLowerCase().includes('from ludy_meetings.meeting m'));
       expect(prevQuery?.parameters).toContain('2026-12-21');
 
-      const vyQuery = hExpired.queries.find((q) => q.sql.toLowerCase().includes('from "ludy_meetings"."morning_brief_lines"'));
+      const vyQuery = hExpired.queries.find((q) => q.sql.toLowerCase().includes('from ludy_meetings.morning_brief_lines'));
       expect(vyQuery).toBeDefined();
       expect(vyQuery?.sql.toLowerCase()).not.toContain('pg_catalog.now()');
       expect(vyQuery?.parameters).toContainEqual(vnAfterMidnight);
@@ -644,24 +693,42 @@ describe('meetings morning hardening (#11150)', () => {
   });
 
   describe('3. bounded DB reads, sequential ctx.trx, and bounded JSONB iteration', () => {
-    it('adds explicit LIMIT clauses to all 5 fan-out queries and keeps ctx.trx strictly sequential with zero FOR SHARE on meeting', async () => {
+    it('adds explicit per-meeting LATERAL LIMITs or bounded LIMITs to all fan-out queries and keeps ctx.trx strictly sequential with zero FOR SHARE on meeting', async () => {
       const h = createHarness();
       await morningMailContent.handler(h.queryCtx, { day: '2026-12-21', orgPrefix: '/acme' });
 
       expect(h.getMaxInFlight()).toBe(1);
 
-      const expectedTables = [
-        { table: '"ludy_meetings"."meeting_link"', maxLimit: MORNING_BRIEFING_READ_LIMITS.meetingLinksMax },
-        { table: '"ludy_meetings"."meeting_reader"', maxLimit: MORNING_BRIEFING_READ_LIMITS.readersMax },
-        { table: '"ludy_meetings"."meeting_result"', maxLimit: MORNING_BRIEFING_READ_LIMITS.resultsMax },
-        { table: '"ludy_meetings"."action_item"', maxLimit: MORNING_BRIEFING_READ_LIMITS.actionItemsMax },
-        { table: '"ludy_meetings"."morning_brief_lines"', maxLimit: MORNING_BRIEFING_READ_LIMITS.vyRowsMax },
-        { table: '"ludy_meetings"."meeting"', maxLimit: MORNING_BRIEFING_CAPS.meetingsMax },
+      const lateralTables = [
+        { table: 'ludy_meetings.meeting_link', maxLimit: MORNING_BRIEFING_READ_LIMITS.meetingLinksPerMeeting },
+        { table: 'ludy_meetings.meeting_reader', maxLimit: MORNING_BRIEFING_READ_LIMITS.readersCountCap },
+        { table: 'ludy_meetings.action_item', maxLimit: MORNING_BRIEFING_READ_LIMITS.actionItemsPerMeeting },
+        { table: 'ludy_meetings.morning_brief_lines', maxLimit: MORNING_BRIEFING_READ_LIMITS.vyRowsPerMeeting },
       ];
 
-      for (const { table, maxLimit } of expectedTables) {
+      for (const { table, maxLimit } of lateralTables) {
         const q = h.queries.find((item) => item.sql.toLowerCase().includes(`from ${table}`));
         expect(q, `missing query for ${table}`).toBeDefined();
+        expect(q?.sql.toLowerCase(), `expected CROSS JOIN LATERAL on ${table}`).toContain('cross join lateral');
+        const limits = extractLimits(q as CompiledQuery);
+        expect(limits.length, `missing LIMIT on ${table}`).toBeGreaterThan(0);
+        for (const lim of limits) {
+          expect(lim).toBeGreaterThan(0);
+          expect(lim).toBeLessThanOrEqual(maxLimit);
+        }
+        expect(q?.sql.toLowerCase()).not.toContain('for share');
+        expect(q?.sql.toLowerCase()).not.toContain('for update');
+      }
+
+      const directTables = [
+        { table: '"ludy_meetings"."meeting"', maxLimit: MORNING_BRIEFING_CAPS.meetingsMax },
+        { table: '"ludy_meetings"."meeting_result"', maxLimit: MORNING_BRIEFING_READ_LIMITS.resultsMax },
+      ];
+
+      for (const { table, maxLimit } of directTables) {
+        const q = h.queries.find((item) => item.sql.toLowerCase().includes(`from ${table}`));
+        expect(q, `missing query for ${table}`).toBeDefined();
+        expect(q?.sql.toLowerCase(), `missing ORDER BY on ${table}`).toContain('order by');
         const lim = extractLimit(q as CompiledQuery);
         expect(lim, `missing LIMIT on ${table}`).not.toBeNull();
         expect(lim as number).toBeGreaterThan(0);
@@ -670,9 +737,71 @@ describe('meetings morning hardening (#11150)', () => {
         expect(q?.sql.toLowerCase()).not.toContain('for update');
       }
 
-      const linkQuery = h.queries.find((item) => item.sql.toLowerCase().includes('from "ludy_meetings"."meeting_link"'));
+      const linkQuery = h.queries.find((item) => item.sql.toLowerCase().includes('from ludy_meetings.meeting_link'));
       expect(linkQuery?.sql.toLowerCase()).toContain('party_id');
       expect(linkQuery?.sql.toLowerCase()).toContain('deal_id');
+    });
+
+    it('bounds readers per meeting without starving sibling meetings and preserves accurate extraReadersCount', async () => {
+      const meeting1Readers: MockReaderRow[] = [];
+      const dirRows: MockDirRow[] = [{ user_id: RECORDER_ID, display_name: 'Người ghi chép' }];
+      for (let i = 1; i <= 80; i += 1) {
+        const uid = `00000000-0000-7000-8000-${String(i).padStart(12, '0')}`;
+        meeting1Readers.push({ meeting_id: MEETING_1, user_id: uid });
+        dirRows.push({ user_id: uid, display_name: `Thành viên ${String(i).padStart(3, '0')}` });
+      }
+      const meeting2ReaderId = '00000000-0000-7000-8000-000000009999';
+      dirRows.push({ user_id: meeting2ReaderId, display_name: 'Khách mời cuộc họp 2' });
+
+      const h = createHarness({
+        agendaRows: [
+          {
+            id: AGENDA_1,
+            external_id: 'ext-1',
+            title: 'Họp toàn công ty',
+            starts_at: new Date('2026-12-21T02:00:00.000Z'),
+            ends_at: new Date('2026-12-21T02:30:00.000Z'),
+            time_zone: 'Asia/Ho_Chi_Minh',
+            invitee_count: 81,
+            meeting_id: MEETING_1,
+            series_id: null,
+          },
+          {
+            id: AGENDA_2,
+            external_id: 'ext-2',
+            title: 'Họp nhóm nhỏ',
+            starts_at: new Date('2026-12-21T03:00:00.000Z'),
+            ends_at: new Date('2026-12-21T03:30:00.000Z'),
+            time_zone: 'Asia/Ho_Chi_Minh',
+            invitee_count: 2,
+            meeting_id: MEETING_2,
+            series_id: null,
+          },
+        ],
+        meetingRows: [
+          { id: MEETING_1, recorder_user_id: RECORDER_ID, series_id: null, text_day: '2026-12-31', at: new Date('2026-12-21T02:00:00.000Z') },
+          { id: MEETING_2, recorder_user_id: RECORDER_ID, series_id: null, text_day: '2026-12-31', at: new Date('2026-12-21T03:00:00.000Z') },
+        ],
+        previousRows: [],
+        readerRows: [...meeting1Readers, { meeting_id: MEETING_2, user_id: meeting2ReaderId }],
+        dirRows,
+        vyRows: [
+          { meeting_id: MEETING_1, lines: ['Gợi ý 1A'], expires_at: new Date('2026-12-22T00:00:00.000Z') },
+          { meeting_id: MEETING_1, lines: ['Gợi ý 1B cũ'], expires_at: new Date('2026-12-21T12:00:00.000Z') },
+          { meeting_id: MEETING_2, lines: ['Gợi ý họp 2'], expires_at: new Date('2026-12-22T00:00:00.000Z') },
+        ],
+      });
+
+      const content = await morningMailContent.handler(h.queryCtx, { day: '2026-12-21', orgPrefix: '/acme' });
+      expect(content.meetings).toHaveLength(2);
+      // Meeting 1: 1 recorder + 80 readers = 81 total people, 8 shown => 73 extra (includes 16 unfetched past readersPerMeeting=64).
+      expect(content.meetings[0]?.readerNames).toHaveLength(MORNING_BRIEFING_CAPS.orgNamesMax);
+      expect(content.meetings[0]?.extraReadersCount).toBe(81 - MORNING_BRIEFING_CAPS.orgNamesMax);
+      // Meeting 2 is NOT starved by Meeting 1's 80 readers or duplicate Vy rows.
+      expect(content.meetings[1]?.readerNames).toEqual(['Khách mời cuộc họp 2', 'Người ghi chép']);
+      expect(content.meetings[1]?.extraReadersCount).toBe(0);
+      expect(content.meetings[0]?.vyLines).toEqual(['Gợi ý 1A']);
+      expect(content.meetings[1]?.vyLines).toEqual(['Gợi ý họp 2']);
     });
 
     it('bounds huge JSONB decisions and morning_brief_lines arrays defensively', async () => {
