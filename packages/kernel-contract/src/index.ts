@@ -46,6 +46,7 @@ export * from './finance-month-close.ts';
 export * from './finance-month-end.ts';
 export * from './finance-costing.ts';
 export * from './finance-working-capital.ts';
+export * from './finance-inventory-health.ts';
 export * from './finance-periodic-ops.ts';
 export * from './finance-risk-control.ts';
 export * from './finance-year-end.ts';

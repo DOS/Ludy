@@ -30448,6 +30448,7 @@ export const vi = {
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
+      finance_inventory_health_commentary: 'Nhận định sức khỏe vốn tồn kho, hàng chậm luân chuyển, giá vốn TK 632 và gợi ý dự phòng TK 2294',
       finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
       finance_advance_settle: 'Gợi ý chứng từ quyết toán tạm ứng',
@@ -45587,6 +45588,9 @@ export const vi = {
       },
       working_capital: {
         workbench: 'Xem vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả, độ tập trung đối tác và danh sách cảnh báo tín dụng',
+      },
+      inventory_health: {
+        workbench: 'Xem sức khỏe vốn tồn kho: tuổi tồn 60/90/180+ ngày, hàng âm kho/chưa có giá vốn TK 632, đối chiếu TK 152-156 và gợi ý dự phòng TK 2294',
       },
       risk_control: {
         summary: 'Xem tổng hợp kiểm soát rủi ro kế toán trong kỳ: hóa đơn trùng, mua hàng vượt ngưỡng thiếu MST và đề xuất treo quá hạn',

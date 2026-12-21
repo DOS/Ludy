@@ -23,6 +23,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -257,6 +258,7 @@ export interface CoworkerEvalRuntime {
   ownerTaxBrief: OwnerTaxBriefCoworker;
   supplierRiskSummary: SupplierRiskSummaryCoworker;
   workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
+  inventoryHealthCommentary: InventoryHealthCommentaryCoworker;
   statementVarianceCommentary: StatementVarianceCommentaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
@@ -461,6 +463,8 @@ export function createCoworkerEvalRuntime(
     supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
     workingCapitalCommentary:
       overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
+    inventoryHealthCommentary:
+      overrides.inventoryHealthCommentary ?? new InventoryHealthCommentaryCoworker(config),
     statementVarianceCommentary:
       overrides.statementVarianceCommentary ?? new StatementVarianceCommentaryCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
@@ -1054,6 +1058,50 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'working_capital_commentary',
+      ),
+    ),
+    cleanCase('finance.inventory_health_commentary.clean', 'finance.inventory_health_commentary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inventoryHealthCommentary.draft({
+              period: '2026-07',
+              asOf: '2026-07-31',
+              periodDays: 31,
+              glInventoryGrossVnd: '180000000',
+              glInventoryNetVnd: '165000000',
+              gl156Vnd: '140000000',
+              subledger156Vnd: '132000000',
+              reconciliationGap156Vnd: '8000000',
+              glSubledgerMismatch: true,
+              existingProvision2294Vnd: '15000000',
+              negative2294Anomaly: false,
+              waitingShortage1381Vnd: '2000000',
+              periodCogsVnd: '90000000',
+              dioDays: '62.0',
+              active0To59ValueVnd: '70000000',
+              slow60To89ValueVnd: '17000000',
+              stagnant90To179ValueVnd: '25000000',
+              dead180PlusValueVnd: '20000000',
+              stagnantAndDeadValueVnd: '45000000',
+              stagnant90To179SharePct: '18.94',
+              dead180PlusSharePct: '15.15',
+              slowDeadSkuCount: 4,
+              neverSoldSkuCount: 2,
+              negativeStockSkuCount: 2,
+              estimatedUnderstatedCogsVnd: '6000000',
+              unpricedSkuCount: 1,
+              unclosedMonthCount: 1,
+              unpostedProvisionalCogsVnd: '12000000',
+              cogsHealthStatus: 'critical',
+              provisionReadyForProposal: false,
+              hasPendingProvisionProposal: false,
+              itemsTruncated: false,
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'inventory_health_commentary',
       ),
     ),
     cleanCase('finance.statement_variance_commentary.clean', 'finance.statement_variance_commentary', 'vi', (rt) =>

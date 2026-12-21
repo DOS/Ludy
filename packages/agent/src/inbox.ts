@@ -125,6 +125,11 @@ import {
   type WorkingCapitalCommentaryResult,
 } from './working-capital-commentary.ts';
 import {
+  InventoryHealthCommentaryCoworker,
+  type InventoryHealthCommentaryFacts,
+  type InventoryHealthCommentaryResult,
+} from './inventory-health-commentary.ts';
+import {
   StatementVarianceCommentaryCoworker,
   type StatementVarianceCommentaryFacts,
   type StatementVarianceCommentaryResult,
@@ -1498,6 +1503,7 @@ export class InboxReader {
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
+  private readonly inventoryHealthCommentaryCoworker: InventoryHealthCommentaryCoworker;
   private readonly statementVarianceCommentaryCoworker: StatementVarianceCommentaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
@@ -1519,6 +1525,7 @@ export class InboxReader {
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
+    this.inventoryHealthCommentaryCoworker = new InventoryHealthCommentaryCoworker(config);
     this.statementVarianceCommentaryCoworker = new StatementVarianceCommentaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
@@ -3080,6 +3087,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<WorkingCapitalCommentaryResult> {
     return this.workingCapitalCommentaryCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered PII-free Inventory Capital Health commentary (Wave 8C-1, #11094). */
+  inventoryHealthCommentary(
+    facts: InventoryHealthCommentaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<InventoryHealthCommentaryResult> {
+    return this.inventoryHealthCommentaryCoworker.draft(facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Comparative Financial Statement Variance commentary (Wave 7C-1A, #10958). */

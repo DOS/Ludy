@@ -30425,6 +30425,7 @@ export const en = {
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
+      finance_inventory_health_commentary: 'Inventory capital health, slow/dead stock aging, COGS TK 632 & TK 2294 provision commentary',
       finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
       finance_advance_settle: 'Propose purchase documents to settle staff advances',
@@ -45563,6 +45564,9 @@ export const en = {
       },
       working_capital: {
         workbench: 'Read working capital (DSO/DPO), live AR/AP aging, party concentration, and credit-risk watchlist',
+      },
+      inventory_health: {
+        workbench: 'Read inventory capital health: 60/90/180d+ aging, negative-stock & unclosed COGS TK 632, GL 152-156 tie-out, and TT48 TK 2294 provision hint',
       },
       risk_control: {
         summary: 'Read the accounting risk control summary for a period: duplicate supplier invoices, high-value purchases missing tax code, and stale pending proposals',

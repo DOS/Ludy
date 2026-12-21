@@ -96,6 +96,7 @@ import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
 import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
+import { financeInventoryHealthWorkbenchQuery } from './inventory-health.ts';
 import {
   financeManagerialPnlQuery,
   financeSupplierRiskScanQuery,
@@ -647,6 +648,13 @@ export {
   type FinanceWorkingCapitalInput,
 } from './working-capital.ts';
 export * from './domain/working-capital.ts';
+export {
+  financeInventoryHealthWorkbench,
+  financeInventoryHealthWorkbenchQuery,
+  zFinanceInventoryHealthInput,
+  type FinanceInventoryHealthInput,
+} from './inventory-health.ts';
+export * from './domain/inventory-health.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -878,6 +886,7 @@ export const financeQueries: FinanceQueryList = [
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeWorkingCapitalWorkbenchQuery,
+  financeInventoryHealthWorkbenchQuery,
   financeTaxCalendarHubQuery,
   financeFixedAssetCapitalizationGuardQuery,
   printPayload,
