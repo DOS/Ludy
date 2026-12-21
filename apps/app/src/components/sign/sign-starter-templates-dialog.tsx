@@ -544,7 +544,10 @@ export function SignStarterTemplatesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] w-[calc(100vw-1rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:p-6">
+      <DialogContent
+        closeLabel={t('closeButton')}
+        className="flex max-h-[90vh] w-[calc(100vw-1rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:p-6"
+      >
         <div
           className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
           data-testid="sign-sme-starter-library-dialog"
