@@ -639,6 +639,8 @@ suite('saved views on PostgreSQL (CRM K3, #2227)', () => {
         'crm.deal:search:contains', 'crm.deal:stage:in', 'crm.deal:status:is', 'crm.deal:owner:is', 'crm.deal:owner:is_me', 'crm.deal:owner:is_empty',
         'crm.deal:party:is', 'crm.deal:amount:gte', 'crm.deal:amount:lte', 'crm.deal:expected_close:before', 'crm.deal:expected_close:after',
         'crm.deal:expected_close:overdue', 'crm.deal:expected_close:within_next_days', 'crm.deal:expected_close:is_empty', 'crm.deal:created:within_last_days',
+        // CRM-specific deal toolbar filters (#11028) compile in modules/crm/src/deal-filter.ts and run against real deals/next steps in deal-views.db.test.ts.
+        'crm.deal:expected_close:this_month', 'crm.deal:needs_followup:is',
         'crm.party:search:contains', 'crm.party:kind:is', 'crm.party:has_email:is', 'crm.party:has_phone:is', 'crm.party:has_tax_code:is',
         'crm.party:has_open_deal:is', 'crm.party:created:within_last_days',
         // The company of a person (#2438) filters through the party's company link, which this fixture has no column for: contacts.db.test.ts runs both.

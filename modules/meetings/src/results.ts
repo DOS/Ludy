@@ -44,7 +44,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockDyBundleMeeting } from './followup-erase.ts';
-import { enqueueMinutesHook } from './hook.ts';
+import { enqueueMinutesHook, lockMeetingHookOrgIfEnabled } from './hook.ts';
 import { vnDayStart } from './retention.ts';
 import { suggestAssignee, type Person, type Suggested } from './assignee-match.ts';
 import { attendeeNames, cleanName } from './speaker.ts';
@@ -342,6 +342,9 @@ export const resultPublish = defineCommand({
     let results = 0;
     let published: { summary: string; decisions: unknown; updated_at: Date } | null = null;
     if (draft) {
+      // Lock DAG: acquire meetings.hook.org:<orgId> before UPDATE meeting_result fires meeting_result_hook_drop_on_publish (hook_drop_queued),
+      // matching the meetings.hook.org -> hook_delivery lock order of meetings.hooks.switch.set / meetings.hook.set / meetings.hook.clear.
+      await lockMeetingHookOrgIfEnabled(ctx.trx, ctx.orgId);
       await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').execute();
       published =
         (await ctx.trx

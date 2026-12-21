@@ -50,11 +50,14 @@ describe('saved view registry', () => {
           { field: 'expected_close', op: 'after', value: '2026-01-01' },
           { field: 'expected_close', op: 'overdue' },
           { field: 'expected_close', op: 'within_next_days', value: 7 },
+          { field: 'expected_close', op: 'this_month' },
           { field: 'expected_close', op: 'is_empty' },
+          { field: 'needs_followup', op: 'is', value: true },
           { field: 'created', op: 'within_last_days', value: 30 },
         ),
       ),
     ).toEqual([]);
+    expect(filterIssues('crm.deal', ast({ field: 'needs_followup', op: 'is', value: false }))).toEqual([]);
     expect(
       filterIssues(
         'crm.party',
@@ -114,6 +117,15 @@ describe('saved view registry', () => {
     expect(bad({ field: 'expected_close', op: 'before', value: '2026-02-30' })).toEqual(['bad_value']);
     expect(bad({ field: 'expected_close', op: 'within_next_days', value: 0 })).toEqual(['bad_value']);
     expect(bad({ field: 'expected_close', op: 'within_next_days', value: 1.5 })).toEqual(['bad_value']);
+    expect(bad({ field: 'expected_close', op: 'this_month', value: '2026-12' })).toEqual(['unexpected_value']);
+    expect(bad({ field: 'needs_followup', op: 'is', value: 'yes' })).toEqual(['bad_value']);
+    expect(bad({ field: 'needs_followup', op: 'is' })).toEqual(['bad_value']);
+    expect(filterIssues('crm.party', ast({ field: 'needs_followup', op: 'is', value: true }))).toEqual([
+      { path: 'filters.all.0.field', code: 'unknown_field' },
+    ]);
+    expect(filterIssues('kernel.task', ast({ field: 'needs_followup', op: 'is', value: true }))).toEqual([
+      { path: 'filters.all.0.field', code: 'unknown_field' },
+    ]);
     expect(bad({ field: 'search', op: 'contains', value: '   ' })).toEqual(['bad_value']);
     expect(bad({ field: 'search', op: 'contains', value: 'x'.repeat(101) })).toEqual(['bad_value']);
     // A party field is not a deal field and the other way round.

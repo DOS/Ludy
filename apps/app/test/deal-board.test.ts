@@ -4,7 +4,20 @@ import { describe, expect, it } from 'vitest';
 import type { Board, Deal, PipelineStage } from '@ludy/kernel-contract';
 import { dealFilterToAst } from '../src/lib/deal-filter.ts';
 import { vietnamToday } from '@ludy/kernel-contract';
-import { boardForecast, columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, readDealView, showAllClosed, withDealView } from '../src/lib/deal-board.ts';
+import {
+  boardForecast,
+  columnAverage,
+  columnCalcValue,
+  columnForecast,
+  dealCloseDeltaDays,
+  isDealOverdue,
+  isEmptyBoard,
+  moveCard,
+  readDealView,
+  showAllClosed,
+  sortBoardCards,
+  withDealView,
+} from '../src/lib/deal-board.ts';
 
 const stage = (id: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name: id, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const deal = (id: string, stageId: string, stageKind: Deal['stageKind'] = 'open'): Deal => ({
@@ -80,7 +93,7 @@ describe('"Xem tất cả" in a closed column (docs/plan/crm.md section 6)', () 
   it('shows the deals of that status of every date and nothing else narrows them', () => {
     const won = showAllClosed('won');
     expect(won.status).toBe('won');
-    expect(won).toMatchObject({ search: '', stage: '', owner: '', close: '', amountMin: '', amountMax: '', rest: [] });
+    expect(won).toMatchObject({ search: '', stage: '', owner: '', close: '', needsFollowUp: '', amountMin: '', amountMax: '', rest: [] });
     expect(dealFilterToAst(won).all).toEqual([{ field: 'status', op: 'is', value: 'won' }]);
     expect(dealFilterToAst(showAllClosed('lost')).all).toEqual([{ field: 'status', op: 'is', value: 'lost' }]);
   });
@@ -170,5 +183,90 @@ describe('weighted forecast (#9551)', () => {
     };
     expect(boardForecast(b)).toBe('3200000');
     expect(boardForecast({ columns: [] })).toBe('0');
+  });
+});
+
+describe('column Calculate modes via decimal.js (#11028)', () => {
+  const openStage = (winProbability: number): PipelineStage => ({
+    id: `open-${winProbability}`,
+    name: 'Open',
+    kind: 'open',
+    position: 1,
+    winProbability,
+  });
+
+  it('computes columnAverage with decimal.js and safely returns 0 for empty columns (no division by zero)', () => {
+    expect(columnAverage({ count: 0, total: '0' })).toBe('0');
+    expect(columnAverage({ count: 0, total: '5000000' })).toBe('0');
+    expect(columnAverage({ count: 3, total: '10000000.00' })).toBe('3333333');
+    expect(columnAverage({ count: 2, total: '9007199254740994.00' })).toBe('4503599627370497');
+  });
+
+  it('computes total, weighted, count, and average via columnCalcValue', () => {
+    const col = { stage: openStage(25), count: 4, total: '10000000.00' };
+    expect(columnCalcValue(col, 'total')).toBe('10000000');
+    expect(columnCalcValue(col, 'weighted')).toBe('2500000');
+    expect(columnCalcValue(col, 'count')).toBe('4');
+    expect(columnCalcValue(col, 'average')).toBe('2500000');
+
+    const emptyCol = { stage: openStage(50), count: 0, total: '0' };
+    expect(columnCalcValue(emptyCol, 'total')).toBe('0');
+    expect(columnCalcValue(emptyCol, 'weighted')).toBe('0');
+    expect(columnCalcValue(emptyCol, 'count')).toBe('0');
+    expect(columnCalcValue(emptyCol, 'average')).toBe('0');
+  });
+});
+
+describe('sortBoardCards (#11028)', () => {
+  const make = (over: Partial<Deal> & { id: string }): Deal => ({
+    ...deal(over.id, 'new'),
+    ...over,
+  });
+
+  it('returns the original list untouched when sort is null', () => {
+    const list = [make({ id: 'b', amount: '500' }), make({ id: 'a', amount: '100' })];
+    expect(sortBoardCards(list, null)).toBe(list);
+  });
+
+  it('sorts by amount using Decimal comparison (never JS floats) with deterministic id tie-breaker', () => {
+    const list = [
+      make({ id: 'b', amount: '9007199254740992.00' }),
+      make({ id: 'a', amount: '9007199254740993.00' }),
+      make({ id: 'd', amount: '1000.50' }),
+      make({ id: 'c', amount: '1000.50' }),
+    ];
+    expect(sortBoardCards(list, { field: 'amount', dir: 'desc' }).map((d) => d.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(sortBoardCards(list, { field: 'amount', dir: 'asc' }).map((d) => d.id)).toEqual(['c', 'd', 'b', 'a']);
+  });
+
+  it('sorts expected_close with NULLS LAST for both asc and desc', () => {
+    const list = [
+      make({ id: 'none-b', expectedClose: null }),
+      make({ id: 'late', expectedClose: '2026-12-30' }),
+      make({ id: 'early', expectedClose: '2026-12-05' }),
+      make({ id: 'none-a', expectedClose: null }),
+    ];
+    expect(sortBoardCards(list, { field: 'expected_close', dir: 'asc' }).map((d) => d.id)).toEqual([
+      'early',
+      'late',
+      'none-a',
+      'none-b',
+    ]);
+    expect(sortBoardCards(list, { field: 'expected_close', dir: 'desc' }).map((d) => d.id)).toEqual([
+      'late',
+      'early',
+      'none-a',
+      'none-b',
+    ]);
+  });
+
+  it('sorts by created, updated, and name', () => {
+    const list = [
+      make({ id: '1', title: 'B', createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-05T10:00:00.000Z' }),
+      make({ id: '2', title: 'A', createdAt: '2026-11-03T10:00:00.000Z', updatedAt: '2026-11-02T10:00:00.000Z' }),
+    ];
+    expect(sortBoardCards(list, { field: 'created', dir: 'desc' }).map((d) => d.id)).toEqual(['2', '1']);
+    expect(sortBoardCards(list, { field: 'updated', dir: 'asc' }).map((d) => d.id)).toEqual(['2', '1']);
+    expect(sortBoardCards(list, { field: 'name', dir: 'asc' }).map((d) => d.id)).toEqual(['2', '1']);
   });
 });

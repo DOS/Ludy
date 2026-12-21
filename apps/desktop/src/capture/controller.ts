@@ -176,6 +176,8 @@ export function pillWindowHeight(
   );
 }
 
+const MAX_INT32_BOUND = 0x7fffffff;
+
 /** Top-right workArea position for the pill window with 16 px margin, clamped inside workArea bounds. */
 export function pillWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
@@ -184,12 +186,41 @@ export function pillWindowBounds(
     'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus' | 'audioHealth'
   >,
 ): { x: number; y: number; width: number; height: number } {
-  const width = PILL_WINDOW_WIDTH;
-  const height = pillWindowHeight(state);
-  const maxX = workArea.x + Math.max(0, workArea.width - width);
-  const maxY = workArea.y + Math.max(0, workArea.height - height);
-  const x = Math.min(maxX, Math.max(workArea.x, workArea.x + workArea.width - width - PILL_SCREEN_MARGIN));
-  const y = Math.min(maxY, Math.max(workArea.y, workArea.y + PILL_SCREEN_MARGIN));
+  const desiredWidth = PILL_WINDOW_WIDTH;
+  const desiredHeight = pillWindowHeight(state);
+  const rawX = workArea?.x;
+  const rawY = workArea?.y;
+  const rawWidth = workArea?.width;
+  const rawHeight = workArea?.height;
+
+  const hasValidX = Number.isFinite(rawX) && Math.abs(rawX) <= MAX_INT32_BOUND;
+  const hasValidY = Number.isFinite(rawY) && Math.abs(rawY) <= MAX_INT32_BOUND;
+  const areaX = hasValidX ? Math.ceil(rawX) || 0 : 0;
+  const areaY = hasValidY ? Math.ceil(rawY) || 0 : 0;
+
+  const hasValidWidth = Number.isFinite(rawWidth) && rawWidth >= 1 && rawWidth <= MAX_INT32_BOUND;
+  const hasValidHeight = Number.isFinite(rawHeight) && rawHeight >= 1 && rawHeight <= MAX_INT32_BOUND;
+  const availWidth = hasValidWidth
+    ? Math.max(
+        1,
+        hasValidX && Number.isFinite(rawX + rawWidth) ? Math.floor(rawX + rawWidth) - areaX : Math.floor(rawWidth),
+      )
+    : desiredWidth;
+  const availHeight = hasValidHeight
+    ? Math.max(
+        1,
+        hasValidY && Number.isFinite(rawY + rawHeight) ? Math.floor(rawY + rawHeight) - areaY : Math.floor(rawHeight),
+      )
+    : desiredHeight;
+
+  const width = Math.min(desiredWidth, availWidth);
+  const height = Math.min(desiredHeight, availHeight);
+  const spanX = Math.max(0, availWidth - width);
+  const spanY = Math.max(0, availHeight - height);
+  const maxX = Math.min(MAX_INT32_BOUND, areaX + spanX);
+  const maxY = Math.min(MAX_INT32_BOUND, areaY + spanY);
+  const x = Math.min(maxX, Math.max(areaX, maxX - PILL_SCREEN_MARGIN)) || 0;
+  const y = Math.min(maxY, Math.max(areaY, areaY + PILL_SCREEN_MARGIN)) || 0;
   return { x, y, width, height };
 }
 
@@ -233,8 +264,46 @@ export const EVENT_NOT_NEAR_MESSAGE = 'Sự kiện lịch này không còn gần
 export const LINK_TARGET_NOT_FOUND_MESSAGE = 'Dự án hoặc khách hàng đã chọn không còn khả dụng. Hãy chọn lại hoặc bỏ chọn.';
 export const STRICT_CONSENT_POLICY_MESSAGE =
   'Tổ chức này chỉ nhận thông báo bằng văn bản: hãy chọn dán thông báo vào khung chat, ghi trong thư mời hoặc thông báo bằng văn bản.';
-const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const optionalUuid = (raw: unknown): string | undefined => (typeof raw === 'string' && LINK_TARGET_UUID_RE.test(raw) ? raw : undefined);
+const PADDED_LINK_TARGET_UUID_RE =
+  /^(?:[\s\u0085\p{Cf}]|\u034f)*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[\s\u0085\p{Cf}]|\u034f)*$/iu;
+export function optionalUuid(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const match = PADDED_LINK_TARGET_UUID_RE.exec(raw);
+  return match?.[1] ? match[1].toLowerCase() : undefined;
+}
+const MAX_TIMER_TIMEOUT_MS = 2_147_483_647;
+const INLINE_BREAK_WS_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/g;
+const UNSAFE_NOTE_CHAR_RE = /(?:[\p{Cc}\p{Cf}\p{Cs}\u{e0000}-\u{e007f}]|\u034f)+/gu;
+
+function normalizeTimeoutMs(value: unknown, fallbackMs: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return fallbackMs;
+  }
+  return Math.min(MAX_TIMER_TIMEOUT_MS, Math.floor(value));
+}
+
+function truncateUtf16Safe(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  let end = maxLength;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+export function sanitizeQuickNoteText(rawText: string): string {
+  const cleaned = rawText
+    .replace(INLINE_BREAK_WS_RE, ' ')
+    .replace(UNSAFE_NOTE_CHAR_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned === '') return '';
+  return truncateUtf16Safe(cleaned, NOTE_TEXT_MAX).trimEnd();
+}
 const DEFAULT_EVENT_TITLE = 'Sự kiện lịch';
 const META_WRITE_TRIES = 3;
 const META_WRITE_RETRY_MS = 100;
@@ -254,8 +323,8 @@ function isCaptureSource(value: unknown): value is CaptureSource {
   return typeof value === 'string' && CAPTURE_SOURCES.has(value);
 }
 
-async function waitBounded(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
-  const boundMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
+async function waitBounded(promise: Promise<unknown>, timeoutMs: number, fallbackMs = 0): Promise<void> {
+  const boundMs = normalizeTimeoutMs(timeoutMs, fallbackMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, boundMs);
@@ -267,8 +336,8 @@ async function waitBounded(promise: Promise<unknown>, timeoutMs: number): Promis
   }
 }
 
-function formatNoteClock(elapsedSeconds: number): string {
-  const total = Math.max(0, Math.floor(elapsedSeconds));
+export function formatNoteClock(elapsedSeconds: number): string {
+  const total = Number.isFinite(elapsedSeconds) ? Math.max(0, Math.floor(elapsedSeconds)) : 0;
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -387,9 +456,58 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
-  const quitCleanupTimeoutMs = deps.quitCleanupTimeoutMs ?? QUIT_START_CLEANUP_TIMEOUT_MS;
-  const endHeartbeatTimeoutMs = deps.endHeartbeatTimeoutMs ?? END_HEARTBEAT_TIMEOUT_MS;
+  const quitCleanupTimeoutMs = normalizeTimeoutMs(deps.quitCleanupTimeoutMs, QUIT_START_CLEANUP_TIMEOUT_MS);
+  const endHeartbeatTimeoutMs = normalizeTimeoutMs(deps.endHeartbeatTimeoutMs, END_HEARTBEAT_TIMEOUT_MS);
   const log = deps.log ?? (() => undefined);
+
+  const notifyTrayState = (patch: Partial<CaptureTrayState>): void => {
+    try {
+      deps.onTrayState(patch);
+    } catch (error) {
+      const label = patch.phase ? `onTrayState(${patch.phase})` : 'onTrayState';
+      log(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const safeUpdateConsentState = (view: ConsentWindowViewState): void => {
+    try {
+      deps.ui.updateConsentState(view);
+    } catch (error) {
+      log(`updateConsentState failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const safeShowPill = (view: PillViewState): void => {
+    try {
+      deps.ui.showPill(view);
+    } catch (error) {
+      log(`showPill failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const safeUpdatePill = (view: PillViewState): void => {
+    try {
+      deps.ui.updatePill(view);
+    } catch (error) {
+      log(`updatePill failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const safeHidePill = (): void => {
+    try {
+      deps.ui.hidePill();
+    } catch (error) {
+      log(`hidePill failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const safeCloseConsent = (): void => {
+    try {
+      deps.ui.closeConsent();
+    } catch (error) {
+      log(`closeConsent failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   let phase: CaptureTrayState['phase'] = 'idle';
   let shuttingDown = false;
@@ -465,13 +583,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   async function waitForStartCleanups(timeoutMs: number): Promise<void> {
     if (pendingStartCleanups.size === 0) return;
+    const boundMs = normalizeTimeoutMs(timeoutMs, QUIT_START_CLEANUP_TIMEOUT_MS);
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
         timedOut = true;
         resolve();
-      }, Math.max(0, timeoutMs));
+      }, boundMs);
     });
     try {
       while (!timedOut && pendingStartCleanups.size > 0) {
@@ -520,7 +639,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (shuttingDown || seq !== windowsRefreshSeq) return windows;
     windows = nextWindows;
     const primary = windows[0] ?? null;
-    deps.onTrayState({ detectedApp: primary?.appName ?? null });
+    notifyTrayState({ detectedApp: primary?.appName ?? null });
     return windows;
   }
 
@@ -576,6 +695,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       latestLinkTargetsRefresh = null;
       return linkTargets;
     }
+    if (key !== linkTargetsSessionKey) {
+      linkTargets = { projects: [], parties: [] };
+      linkTargetsSessionKey = null;
+    }
     const promise: Promise<DesktopLinkTargets> = (async () => {
       const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
       if (sessionKeyOf(deps.getSession()) !== key) {
@@ -599,8 +722,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     return await promise;
   }
 
-  const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number =>
-    run.bankedMs + (run.activeSince !== null ? Math.max(0, atMs - run.activeSince) : 0);
+  const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number => {
+    const banked = Number.isFinite(run.bankedMs) ? Math.max(0, run.bankedMs) : 0;
+    if (run.activeSince === null || !Number.isFinite(run.activeSince) || !Number.isFinite(atMs)) {
+      return banked;
+    }
+    const delta = atMs - run.activeSince;
+    if (!Number.isFinite(delta) || delta <= 0) return banked;
+    const total = banked + delta;
+    return Number.isFinite(total) ? total : banked;
+  };
 
   const computeActiveWarning = (run: {
     silentLoopback: boolean;
@@ -637,10 +768,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     run.warning = next.warning;
     run.macAudioSettingsAvailable = next.macAudioSettingsAvailable;
     if (warningChanged) {
-      deps.onTrayState({ warning: next.warning });
+      notifyTrayState({ warning: next.warning });
     }
     if (warningChanged || settingsChanged || healthChanged) {
-      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+      safeUpdatePill(pillView(run, elapsedMsOf(run)));
     }
   };
 
@@ -706,7 +837,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         ? requestedId
         : null;
     const view = currentView({ preselectedEventId, summaryTemplate: rememberedSummaryTemplate });
-    deps.ui.updateConsentState(view);
+    safeUpdateConsentState(view);
     return view;
   }
 
@@ -755,7 +886,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     await saveMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }));
     // The tray says how many recordings wait on this computer.
     const waiting = await deps.recordingStore.list().catch(() => []);
-    deps.onTrayState({ pendingRecordings: waiting.length });
+    notifyTrayState({ pendingRecordings: waiting.length });
   }
 
   async function startCapture(draft: CaptureDraft): Promise<CaptureStartOutcome> {
@@ -764,23 +895,23 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
     if (phase === 'recording' || phase === 'paused' || phase === 'preparing' || phase === 'uploading') {
       const error = 'Đang có một cuộc họp khác đang ghi hoặc đang tải lên.';
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     }
     if (typeof draft !== 'object' || draft === null || Array.isArray(draft) || typeof draft.title !== 'string') {
       const error = BLOCKER_MESSAGES.title;
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     }
     if (!isCaptureSource(draft.source)) {
       const error = 'Nguồn âm thanh không hợp lệ.';
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     }
     const session = deps.getSession();
     if (!session || !session.meetingsEnabled) {
       const error = 'Tài khoản hoặc máy chủ chưa bật ghi âm từ Ludy Desktop.';
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     }
     const startSessionKey = sessionKeyOf(session);
@@ -796,7 +927,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         blocker === 'consentMethod' && strictPolicy && draft.consentMethod === 'told_at_start'
           ? STRICT_CONSENT_POLICY_MESSAGE
           : BLOCKER_MESSAGES[blocker];
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     }
 
@@ -806,8 +937,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const startToken = ++startSeq;
     const startAttempt = { controller: new AbortController(), cancelled: false };
     pendingStart = startAttempt;
-    deps.onTrayState({ phase: 'preparing', warning: null });
-    deps.ui.updateConsentState(currentView({ busy: true }));
+    notifyTrayState({ phase: 'preparing', warning: null });
+    safeUpdateConsentState(currentView({ busy: true }));
 
     const prevCleanup = activeStartCleanup;
     let releaseStartDone!: () => void;
@@ -868,16 +999,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const abortForSessionChange = (): CaptureStartOutcome => {
       clearStaleSessionCache();
       phase = 'idle';
-      try {
-        deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
-      } catch (trayError) {
-        log(`onTrayState(idle) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-      }
-      try {
-        deps.ui.closeConsent();
-      } catch (uiError) {
-        log(`closeConsent failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-      }
+      notifyTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
+      safeCloseConsent();
       return { ok: false, error: 'Phiên đăng nhập đã thay đổi. Đã hủy ghi cuộc họp.' };
     };
     let captureStopPromise: Promise<void> | null = null;
@@ -1062,7 +1185,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             };
             if (nextHealth.app === active.audioHealth.app && nextHealth.mic === active.audioHealth.mic) return;
             active.audioHealth = nextHealth;
-            deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
+            safeUpdatePill(pillView(active, elapsedMsOf(active)));
           },
           onMicMissing() {
             if (source === 'system-audio') return;
@@ -1118,7 +1241,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       await raceStartAbort(captureStartPromise, startAttempt.controller.signal);
       checkStartValid();
 
-      const startedAt = now();
+      const rawStartedAt = now();
+      const startedAt = Number.isFinite(rawStartedAt) ? rawStartedAt : Date.now();
       const title = draft.title.trim();
 
       // Beside the pieces: what a later sweep needs to send them to the same meeting as the same account, or to delete them (#5860).
@@ -1157,18 +1281,25 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       const elapsedTimer = setTimer(() => {
         if (!active || active.startToken !== startToken) return;
         const currentNow = now();
+        if (!active.paused && active.activeSince === null && Number.isFinite(currentNow)) {
+          active.activeSince = currentNow;
+        }
         const hadNoteStatus = active.noteStatus !== null;
-        if (active.noteStatus !== null && active.noteStatusUntil !== null && currentNow >= active.noteStatusUntil) {
-          active.noteStatus = null;
-          active.noteStatusError = false;
-          active.noteStatusUntil = null;
+        if (active.noteStatus !== null && Number.isFinite(currentNow)) {
+          if (active.noteStatusUntil === null) {
+            active.noteStatusUntil = currentNow + NOTE_STATUS_TTL_MS;
+          } else if (currentNow >= active.noteStatusUntil) {
+            active.noteStatus = null;
+            active.noteStatusError = false;
+            active.noteStatusUntil = null;
+          }
         }
         const elapsedMs = elapsedMsOf(active, currentNow);
         if (!active.paused) {
-          deps.onTrayState({ elapsedMs });
-          deps.ui.updatePill(pillView(active, elapsedMs));
+          notifyTrayState({ elapsedMs });
+          safeUpdatePill(pillView(active, elapsedMs));
         } else if (hadNoteStatus && active.noteStatus === null) {
-          deps.ui.updatePill(pillView(active, elapsedMs));
+          safeUpdatePill(pillView(active, elapsedMs));
         }
       }, 1000);
 
@@ -1191,12 +1322,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         onSaved: (entry) => {
           if (!active || active.meetingId !== created.meetingId) return;
           active.notesCount += 1;
+          if (active.stopPromise !== null) return;
           active.noteStatus = entry.isBookmark
             ? `Đã đánh dấu ${formatNoteClock(entry.elapsedSeconds)}`
             : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
           active.noteStatusError = false;
-          active.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-          deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
+          const savedAt = now();
+          active.noteStatusUntil = Number.isFinite(savedAt) ? savedAt + NOTE_STATUS_TTL_MS : null;
+          safeUpdatePill(pillView(active, elapsedMsOf(active)));
         },
         onError: (code, status) => {
           // Never log note text; log only error code and HTTP status.
@@ -1258,11 +1391,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         await stopCapture(stopReason).catch(() => undefined);
         if (shuttingDown || consentSessionEpoch !== startConsentEpoch || activeStartCleanup !== startDone) {
           if (shuttingDown) {
-            try {
-              deps.ui.closeConsent();
-            } catch (uiError) {
-              log(`closeConsent failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-            }
+            safeCloseConsent();
           }
           return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
         }
@@ -1270,16 +1399,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           return abortForSessionChange();
         }
         phase = 'consent';
-        try {
-          deps.onTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
-        } catch (trayError) {
-          log(`onTrayState(consent) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-        }
-        try {
-          deps.ui.updateConsentState(currentView({ busy: false, error: earlyError }));
-        } catch (uiError) {
-          log(`updateConsentState failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-        }
+        notifyTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
+        safeUpdateConsentState(currentView({ busy: false, error: earlyError }));
         return { ok: false, error: earlyError };
       }
       rememberedSummaryTemplate = summaryTemplate;
@@ -1290,21 +1411,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       } catch (templateError) {
         log(`onSummaryTemplateUsed failed: ${templateError instanceof Error ? templateError.message : String(templateError)}`);
       }
-      try {
-        deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: active.warning });
-      } catch (trayError) {
-        log(`onTrayState(recording) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-      }
-      try {
-        deps.ui.closeConsent();
-      } catch (uiError) {
-        log(`closeConsent failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-      }
-      try {
-        deps.ui.showPill(pillView(active, 0));
-      } catch (uiError) {
-        log(`showPill failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-      }
+      notifyTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: active.warning });
+      safeCloseConsent();
+      safeShowPill(pillView(active, 0));
       return { ok: true, meetingId: created.meetingId };
     } catch (error) {
       let failedRun: NonNullable<typeof active> | null = null;
@@ -1328,7 +1437,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         await stopOwnedCapture();
       }
       if (failedRun?.pumpPromise) {
-        await waitBounded(failedRun.pumpPromise, quitCleanupTimeoutMs);
+        await waitBounded(failedRun.pumpPromise, quitCleanupTimeoutMs, QUIT_START_CLEANUP_TIMEOUT_MS);
       }
       await deps.recordingStore.remove(recordingId).catch(() => undefined);
       if (createdMeetingId !== null) {
@@ -1345,17 +1454,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       if ((error as { code?: unknown })?.code === CAPTURE_CANCELLED) {
         if (phase === 'preparing') {
           phase = 'idle';
-          try {
-            deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
-          } catch (trayError) {
-            log(`onTrayState(idle) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-          }
+          notifyTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
         }
         return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
       }
       log(`startCapture failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
       phase = 'consent';
-      deps.onTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
+      notifyTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
 
       if ((error as { code?: unknown })?.code === AUDIO_CAPTURE_PERMISSION_DENIED) {
         const custom = error instanceof AudioCapturePermissionDeniedError ? error.messages : undefined;
@@ -1364,7 +1469,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           : 'Chưa được cấp quyền ghi âm thanh hệ thống trên macOS. Mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Chỉ ghi âm thanh hệ thống (System Audio Recording Only), bật Ludy Desktop rồi thử lại.';
         const canOpenSettings =
           platform === 'darwin' && (error instanceof AudioCapturePermissionDeniedError ? error.canOpenSettings : true);
-        deps.ui.updateConsentState(
+        safeUpdateConsentState(
           currentView({ busy: false, error: msg, systemFallbackRequired: false, macAudioSettingsAvailable: canOpenSettings }),
         );
         return { ok: false, error: msg, macAudioSettingsAvailable: canOpenSettings };
@@ -1376,7 +1481,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         const msg = custom
           ? custom.vi
           : 'Phiên bản Windows này chưa hỗ trợ tách âm thanh riêng từng ứng dụng (cần Windows 10 build 20348+ hoặc Windows 11). Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh máy.';
-        deps.ui.updateConsentState(currentView({ busy: false, error: msg, systemFallbackRequired: canFallback }));
+        safeUpdateConsentState(currentView({ busy: false, error: msg, systemFallbackRequired: canFallback }));
         return { ok: false, error: msg, systemFallbackRequired: canFallback };
       }
 
@@ -1389,7 +1494,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         if (sessionKeyOf(deps.getSession()) !== startSessionKey) {
           return abortForSessionChange();
         }
-        deps.ui.updateConsentState(currentView({ busy: false, error: EVENT_NOT_NEAR_MESSAGE, clearEventSelection: true }));
+        safeUpdateConsentState(currentView({ busy: false, error: EVENT_NOT_NEAR_MESSAGE, clearEventSelection: true }));
         return { ok: false, error: EVENT_NOT_NEAR_MESSAGE };
       }
 
@@ -1402,24 +1507,24 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         if (sessionKeyOf(deps.getSession()) !== startSessionKey) {
           return abortForSessionChange();
         }
-        deps.ui.updateConsentState(currentView({ busy: false, error: LINK_TARGET_NOT_FOUND_MESSAGE, clearLinkSelection: true }));
+        safeUpdateConsentState(currentView({ busy: false, error: LINK_TARGET_NOT_FOUND_MESSAGE, clearLinkSelection: true }));
         return { ok: false, error: LINK_TARGET_NOT_FOUND_MESSAGE };
       }
 
       if (error instanceof DesktopApiError && error.code === 'CONSENT_METHOD_NOT_ALLOWED') {
         strictConsentKey = sessionKeyOf(session);
-        deps.ui.updateConsentState(currentView({ busy: false, error: STRICT_CONSENT_POLICY_MESSAGE, strictConsentPolicy: true }));
+        safeUpdateConsentState(currentView({ busy: false, error: STRICT_CONSENT_POLICY_MESSAGE, strictConsentPolicy: true }));
         return { ok: false, error: STRICT_CONSENT_POLICY_MESSAGE };
       }
 
       if (error instanceof DesktopApiError && error.code === 'CAPTURE_ALREADY_RUNNING') {
         const msg = formatCaptureAlreadyRunning(parseCaptureHeld(error.details), 'vi');
-        deps.ui.updateConsentState(currentView({ busy: false, error: msg }));
+        safeUpdateConsentState(currentView({ busy: false, error: msg }));
         return { ok: false, error: msg };
       }
 
       const msg = mapCaptureStartErrorVi(error);
-      deps.ui.updateConsentState(currentView({ busy: false, error: msg }));
+      safeUpdateConsentState(currentView({ busy: false, error: msg }));
       return { ok: false, error: msg };
     } finally {
       if (pendingStart === startAttempt) pendingStart = null;
@@ -1462,11 +1567,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         return { ok: Boolean(active === run && !run.stopPromise && phase === 'paused' && run.paused) };
       }
       const atMs = now();
-      const prevBankedMs = run.bankedMs;
+      const prevBankedMs = Number.isFinite(run.bankedMs) ? Math.max(0, run.bankedMs) : 0;
       const prevActiveSince = run.activeSince;
       if (run.activeSince !== null) {
-        run.bankedMs += Math.max(0, atMs - run.activeSince);
+        run.bankedMs = elapsedMsOf(run, atMs);
         run.activeSince = null;
+      } else {
+        run.bankedMs = prevBankedMs;
       }
       run.paused = true;
       phase = 'paused';
@@ -1477,7 +1584,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         if (active === run && !run.stopPromise) {
           run.paused = false;
           run.bankedMs = prevBankedMs;
-          run.activeSince = prevActiveSince ?? now();
+          const rollbackNow = now();
+          run.activeSince =
+            prevActiveSince !== null && Number.isFinite(prevActiveSince)
+              ? prevActiveSince
+              : Number.isFinite(rollbackNow)
+                ? rollbackNow
+                : null;
           phase = 'recording';
         }
         return { ok: false };
@@ -1496,12 +1609,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       run.warning = nextWarning.warning;
       run.macAudioSettingsAvailable = nextWarning.macAudioSettingsAvailable;
       const elapsedMs = elapsedMsOf(run, atMs);
-      deps.onTrayState({
+      notifyTrayState({
         phase: 'paused',
         elapsedMs,
         ...(run.warning !== prevWarning ? { warning: run.warning } : {}),
       });
-      deps.ui.updatePill(pillView(run, elapsedMs));
+      safeUpdatePill(pillView(run, elapsedMs));
       return { ok: true };
     });
   }
@@ -1524,27 +1637,30 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       if (active !== run || run.stopPromise || !run.paused || phase !== 'paused') {
         return { ok: false };
       }
+      const resumeAt = now();
       run.paused = false;
-      run.activeSince = now();
+      run.activeSince = Number.isFinite(resumeAt) ? resumeAt : null;
       phase = 'recording';
-      const elapsedMs = elapsedMsOf(run, run.activeSince);
-      deps.onTrayState({ phase: 'recording', elapsedMs });
-      deps.ui.updatePill(pillView(run, elapsedMs));
+      const elapsedMs = elapsedMsOf(run, resumeAt);
+      notifyTrayState({ phase: 'recording', elapsedMs });
+      safeUpdatePill(pillView(run, elapsedMs));
       return { ok: true };
     });
   }
 
   async function detachEvent(): Promise<{ ok: boolean }> {
     const run = active;
-    if (!run || run.eventTitle === null || (phase !== 'recording' && phase !== 'paused')) return { ok: false };
+    if (!run || run.stopPromise !== null || run.eventTitle === null || (phase !== 'recording' && phase !== 'paused')) {
+      return { ok: false };
+    }
     if (run.eventDetached) return { ok: true };
     if (run.detachPromise) return run.detachPromise;
     const inflight: Promise<{ ok: boolean }> = (async (): Promise<{ ok: boolean }> => {
       const detached = await detachCaptureEvent(deps.fetch, apiUrlOf(run.session), run.session.token, { meetingId: run.meetingId }).catch(() => false);
       if (!detached) return { ok: false };
       run.eventDetached = true;
-      if (active === run && (phase === 'recording' || phase === 'paused')) {
-        deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+      if (active === run && run.stopPromise === null && (phase === 'recording' || phase === 'paused')) {
+        safeUpdatePill(pillView(run, elapsedMsOf(run)));
       }
       return { ok: true };
     })().finally(() => {
@@ -1558,15 +1674,19 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   function setPillNotesExpanded(expanded: boolean): { ok: boolean; expanded: boolean } {
     const run = active;
-    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, expanded: false };
+    if (!run || run.stopPromise !== null || (phase !== 'recording' && phase !== 'paused')) {
+      return { ok: false, expanded: false };
+    }
     run.notesExpanded = expanded;
-    deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+    safeUpdatePill(pillView(run, elapsedMsOf(run)));
     return { ok: true, expanded: run.notesExpanded };
   }
 
   async function appendBookmark(): Promise<PillNoteResult> {
     const run = active;
-    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, code: 'NOT_RECORDING' };
+    if (!run || run.stopPromise !== null || (phase !== 'recording' && phase !== 'paused')) {
+      return { ok: false, code: 'NOT_RECORDING' };
+    }
     const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedMsOf(run) / 1000)));
     const outcome = await run.noteQueue.enqueue({ elapsedSeconds, isBookmark: true });
     if (outcome.ok) {
@@ -1578,11 +1698,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       };
     }
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
-    if (active === run) {
+    if (active === run && run.stopPromise === null) {
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;
-      run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+      const statusAt = now();
+      run.noteStatusUntil = Number.isFinite(statusAt) ? statusAt + NOTE_STATUS_TTL_MS : null;
+      safeUpdatePill(pillView(run, elapsedMsOf(run)));
     }
     return {
       ok: false,
@@ -1596,14 +1717,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   async function appendQuickNote(rawText: string, capturedElapsedSeconds?: number): Promise<PillNoteResult> {
     const run = active;
-    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, code: 'NOT_RECORDING' };
+    if (!run || run.stopPromise !== null || (phase !== 'recording' && phase !== 'paused')) {
+      return { ok: false, code: 'NOT_RECORDING' };
+    }
     if (typeof rawText !== 'string') return { ok: false, code: 'EMPTY_NOTE' };
-    const text = rawText
-      .replace(/[\s\u0085]+/g, ' ')
-      .replace(/\p{Cc}/gu, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, NOTE_TEXT_MAX);
+    const text = sanitizeQuickNoteText(rawText);
     if (text === '') return { ok: false, code: 'EMPTY_NOTE' };
     const currentElapsed = Math.min(86_400, Math.max(0, Math.floor(elapsedMsOf(run) / 1000)));
     const elapsedSeconds =
@@ -1620,11 +1738,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       };
     }
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
-    if (active === run) {
+    if (active === run && run.stopPromise === null) {
       run.noteStatus = statusText;
       run.noteStatusError = !outcome.transient;
-      run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+      const statusAt = now();
+      run.noteStatusUntil = Number.isFinite(statusAt) ? statusAt + NOTE_STATUS_TTL_MS : null;
+      safeUpdatePill(pillView(run, elapsedMsOf(run)));
     }
     return {
       ok: false,
@@ -1677,23 +1796,17 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       try {
         const stopAt = now();
         if (run.activeSince !== null) {
-          run.bankedMs += Math.max(0, stopAt - run.activeSince);
+          run.bankedMs = elapsedMsOf(run, stopAt);
           run.activeSince = null;
+        } else if (!Number.isFinite(run.bankedMs) || run.bankedMs < 0) {
+          run.bankedMs = 0;
         }
         run.paused = false;
         clearTimer(run.heartbeatTimer);
         clearTimer(run.elapsedTimer);
         phase = 'uploading';
-        try {
-          deps.onTrayState({ phase: 'uploading', warning: null });
-        } catch (trayError) {
-          log(`onTrayState(uploading) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-        }
-        try {
-          deps.ui.hidePill();
-        } catch (uiError) {
-          log(`hidePill failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
-        }
+        notifyTrayState({ phase: 'uploading', warning: null });
+        safeHidePill();
 
         // Free the call capture lock at once; bounded-awaited before stopCapture settles so quit never strands a 90s lock.
         endHeartbeatPromise = sendCaptureHeartbeat(deps.fetch, apiUrl, run.session.token, { meetingId: run.meetingId, end: true })
@@ -1715,7 +1828,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
         // Re-read stopReason after capture.stop() and pumpPromise finish so storage_full during final flush is preserved.
         const finalStopReason = run.stopReason ?? 'user';
-        const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round(run.bankedMs / 1000)));
+        const safeBankedMs = Number.isFinite(run.bankedMs) ? Math.max(0, run.bankedMs) : 0;
+        const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round(safeBankedMs / 1000)));
         // A copy that cannot be read (a piece that does not open, a key store that no longer unwraps the key) is not an empty one: it is kept, never deleted as if nothing had been recorded (#5861).
         let unreadable = false;
         assembled = await deps.recordingStore.assemble(run.recordingId).catch(() => {
@@ -1804,7 +1918,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           assembled.fill(0);
         }
         if (endHeartbeatPromise && !endHeartbeatSettled) {
-          await waitBounded(endHeartbeatPromise, endHeartbeatTimeoutMs);
+          await waitBounded(endHeartbeatPromise, endHeartbeatTimeoutMs, END_HEARTBEAT_TIMEOUT_MS);
         }
         if (captureOwnerToken === run.startToken) {
           captureOwnerToken = null;
@@ -1813,11 +1927,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           active = null;
         }
         phase = 'idle';
-        try {
-          deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
-        } catch (trayError) {
-          log(`onTrayState(idle) failed: ${trayError instanceof Error ? trayError.message : String(trayError)}`);
-        }
+        notifyTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
       }
     })();
     return run.stopPromise;
@@ -1833,9 +1943,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
     if (phase === 'consent' || phase === 'preparing') {
       phase = 'idle';
-      deps.onTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
+      notifyTrayState({ phase: 'idle', meetingTitle: null, elapsedMs: 0, warning: null });
     }
-    deps.ui.closeConsent();
+    safeCloseConsent();
   }
 
   return {
@@ -1854,7 +1964,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     appendQuickNote,
     setPillNotesExpanded,
     reportConsentError(error: string): CaptureStartOutcome {
-      deps.ui.updateConsentState(currentView({ busy: false, error }));
+      safeUpdateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
     },
     cancelConsent,
