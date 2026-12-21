@@ -29,7 +29,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   zProjectPortalCashCsatVyDraftResult,
-  type ProjectPortalLinkCreateResult,
+  type ProjectPortalLinkMutateResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -222,11 +222,13 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
     );
 
     // Create portal link with payment strip + CSAT enabled
-    const createdPortalLink = await rt.execute<ProjectPortalLinkCreateResult>(
+    const rawPortalToken = 'w35a-s3-secret-raw-portal-token';
+    const createdPortalLink = await rt.execute<ProjectPortalLinkMutateResult>(
       'projects.portal.link.create',
       {
         projectId,
         label: 'Portal Khách Minh Anh',
+        tokenHash: tokenSha256(rawPortalToken),
         showPaymentStrip: true,
         paymentBankAccountId: vcbBankId,
         allowHandoverCsat: true,
@@ -234,7 +236,6 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
       { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
     const portalLink = createdPortalLink.link;
-    const rawPortalToken = createdPortalLink.token;
 
     // Create invoiced (partially collected) milestone & collected milestone
     const openMsId = (
