@@ -40969,6 +40969,7 @@ export const en = {
       HR_COMMISSION_DUPLICATE_LINE: 'An active commission or clawback line already exists for this source record',
       HR_COMMISSION_DEPARTMENT_FORBIDDEN: 'Department managers can only view and review commission statements for departments they manage',
       HR_COMMISSION_AMOUNT_INVALID: 'The commission or clawback amount is invalid for this line kind',
+      HR_COMMISSION_DRAFT_BLOCKS_UNLINK: 'Cannot unlink or reassign this member while draft sales commission statement lines exist for this employee',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',
