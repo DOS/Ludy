@@ -35,10 +35,12 @@ const KNOWN_EXECUTABLES = new Map<string, { client: MeetingClientKind; appName: 
 const KNOWN_CLIENTS: ReadonlySet<MeetingClientKind> = new Set(['zoom', 'teams', 'zalo', 'slack']);
 const IGNORED_TITLES = new Set(['msctfime ui', 'default ime', 'program manager']);
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
-const DISALLOWED_HWND_CHARS_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u2028\u2029\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/u;
-const URL_FORBIDDEN_CHARS_RE = /[\p{Cc}\p{Cs}\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/u;
-const PATH_FORBIDDEN_CONTROL_RE = /[\p{Cc}\p{Cs}\u2028\u2029]/u;
+const DISALLOWED_INVISIBLE_OR_CONTROL_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/u;
+const TITLE_FORBIDDEN_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]+/gu;
+const WIN32_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+const WIN32_UNC_RE = /^(?:\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)(?:[\\/]|$)/;
 const MAX_WINDOW_TITLE_CODE_POINTS = 120;
 const MAX_HWND_LENGTH = 64;
 const MAX_WIN32_PID = 0xffffffff;
@@ -52,39 +54,79 @@ function isValidPid(pid: unknown): pid is number {
 
 function sanitizeHwnd(rawHwnd: unknown): string | null {
   if (typeof rawHwnd !== 'string') return null;
-  if (!rawHwnd.isWellFormed() || DISALLOWED_HWND_CHARS_RE.test(rawHwnd)) return null;
+  if (!rawHwnd.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(rawHwnd)) return null;
   const trimmed = rawHwnd.trim();
   if (!trimmed || trimmed.length > MAX_HWND_LENGTH) return null;
   return trimmed;
 }
 
-function isValidResourcesPath(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && value.isWellFormed() && !PATH_FORBIDDEN_CONTROL_RE.test(value);
+function isAbsoluteForPlatform(value: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') {
+    if (WIN32_DRIVE_ABS_RE.test(value)) return true;
+    const uncMatch = WIN32_UNC_RE.exec(value);
+    if (!uncMatch) return false;
+    const server = uncMatch[1]!;
+    const share = uncMatch[2]!;
+    if (/\s/.test(server) || server === '.' || server === '..' || server === '?') return false;
+    const trimmedShare = share.trim();
+    return trimmedShare.length > 0 && trimmedShare !== '.' && trimmedShare !== '..';
+  }
+  return value.startsWith('/') && !value.startsWith('//');
+}
+
+function isValidHelperPath(value: unknown, platform: NodeJS.Platform): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) return false;
+  if (!value.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(value)) return false;
+  if (!isAbsoluteForPlatform(value, platform)) return false;
+  const segments = value.split(/[\\/]/);
+  return !segments.includes('..');
+}
+
+function safeExists(checkExists: (path: string) => boolean, candidatePath: string): boolean {
+  try {
+    return Boolean(checkExists(candidatePath));
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeWindowTitle(rawTitle: string): string {
   const collapsed = rawTitle
     .replace(CONTROL_WHITESPACE_RE, ' ')
-    .replace(CONTROL_AND_BIDI_RE, '')
-    .replace(/\s+/g, ' ')
+    .replace(TITLE_FORBIDDEN_RE, '')
+    .toWellFormed()
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
     .trim();
   if (!collapsed) return '';
-  return Array.from(collapsed.toWellFormed()).slice(0, MAX_WINDOW_TITLE_CODE_POINTS).join('').trim();
+  return Array.from(collapsed).slice(0, MAX_WINDOW_TITLE_CODE_POINTS).join('').trim();
 }
 
 export function classifyMeetingWindow(win: NativeWindowInfo): OfferedWindow | null {
-  if (!win || typeof win !== 'object') return null;
-  if (typeof win.exe !== 'string' || typeof win.title !== 'string') return null;
-  const exeKey = win.exe.trim().toLowerCase();
+  if (!win || typeof win !== 'object' || Array.isArray(win)) return null;
+  let rawExe: unknown;
+  let rawTitle: unknown;
+  let rawPid: unknown;
+  let rawHwnd: unknown;
+  try {
+    rawExe = win.exe;
+    rawTitle = win.title;
+    rawPid = win.pid;
+    rawHwnd = win.hwnd;
+  } catch {
+    return null;
+  }
+  if (typeof rawExe !== 'string' || typeof rawTitle !== 'string') return null;
+  const exeKey = rawExe.trim().toLowerCase();
   const match = KNOWN_EXECUTABLES.get(exeKey);
-  if (!match || !isValidPid(win.pid)) return null;
-  const cleanHwnd = sanitizeHwnd(win.hwnd);
+  if (!match || !isValidPid(rawPid)) return null;
+  const cleanHwnd = sanitizeHwnd(rawHwnd);
   if (!cleanHwnd) return null;
-  const cleanTitle = sanitizeWindowTitle(win.title);
+  const cleanTitle = sanitizeWindowTitle(rawTitle);
   if (!cleanTitle || IGNORED_TITLES.has(cleanTitle.toLowerCase())) return null;
   return {
     hwnd: cleanHwnd,
-    pid: win.pid,
+    pid: rawPid,
     client: match.client,
     appName: match.appName,
     title: cleanTitle,
@@ -98,7 +140,13 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
   const rawLimit = Math.min(windows.length, MAX_RAW_WINDOWS);
   for (let i = 0; i < rawLimit; i += 1) {
     if (out.length >= MAX_OFFERED_WINDOWS) break;
-    const offered = classifyMeetingWindow(windows[i]!);
+    let rawWin: NativeWindowInfo;
+    try {
+      rawWin = windows[i]!;
+    } catch {
+      continue;
+    }
+    const offered = classifyMeetingWindow(rawWin);
     if (!offered || seenPids.has(offered.pid)) continue;
     seenPids.add(offered.pid);
     out.push(offered);
@@ -109,24 +157,38 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
 function sanitizeOfferedWindow(raw: unknown): OfferedWindow | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
+  let rawClient: unknown;
+  let rawPid: unknown;
+  let rawAppName: unknown;
+  let rawTitle: unknown;
+  let rawHwnd: unknown;
+  try {
+    rawClient = rec.client;
+    rawPid = rec.pid;
+    rawAppName = rec.appName;
+    rawTitle = rec.title;
+    rawHwnd = rec.hwnd;
+  } catch {
+    return null;
+  }
   if (
-    typeof rec.client !== 'string' ||
-    !KNOWN_CLIENTS.has(rec.client as MeetingClientKind) ||
-    !isValidPid(rec.pid) ||
-    typeof rec.appName !== 'string' ||
-    typeof rec.title !== 'string'
+    typeof rawClient !== 'string' ||
+    !KNOWN_CLIENTS.has(rawClient as MeetingClientKind) ||
+    !isValidPid(rawPid) ||
+    typeof rawAppName !== 'string' ||
+    typeof rawTitle !== 'string'
   ) {
     return null;
   }
-  const cleanHwnd = sanitizeHwnd(rec.hwnd);
+  const cleanHwnd = sanitizeHwnd(rawHwnd);
   if (!cleanHwnd) return null;
-  const cleanAppName = sanitizeWindowTitle(rec.appName);
-  const cleanTitle = sanitizeWindowTitle(rec.title);
+  const cleanAppName = sanitizeWindowTitle(rawAppName);
+  const cleanTitle = sanitizeWindowTitle(rawTitle);
   if (!cleanAppName || !cleanTitle || IGNORED_TITLES.has(cleanTitle.toLowerCase())) return null;
   return {
     hwnd: cleanHwnd,
-    pid: rec.pid,
-    client: rec.client as MeetingClientKind,
+    pid: rawPid,
+    client: rawClient as MeetingClientKind,
     appName: cleanAppName,
     title: cleanTitle,
   };
@@ -137,7 +199,7 @@ const BARE_KNOWN_MEETING_HOST = /^(?:(?:[a-z0-9-]+\.)*zoom\.us|meet\.google\.com
 
 export function sanitizePastedJoinUrl(raw: string | undefined | null): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  if (!raw.isWellFormed() || URL_FORBIDDEN_CHARS_RE.test(raw)) return undefined;
+  if (!raw.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(raw)) return undefined;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_JOIN_URL_LENGTH) return undefined;
   let candidate = trimmed;
@@ -166,10 +228,13 @@ export function resolveHelperExePath(
     exists?: (path: string) => boolean;
   } = {},
 ): string | null {
-  if ((options.platform ?? process.platform) !== 'win32') return null;
+  if (!options || typeof options !== 'object') return null;
+  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  if (platform !== 'win32') return null;
+  if (options.exists !== undefined && typeof options.exists !== 'function') return null;
   const exists = options.exists ?? existsSync;
   if (options.isPackaged === true) {
-    if (!isValidResourcesPath(options.resourcesPath)) return null;
+    if (!isValidHelperPath(options.resourcesPath, 'win32')) return null;
     const unpacked = join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
     try {
       return exists(unpacked) ? unpacked : null;
@@ -183,11 +248,7 @@ export function resolveHelperExePath(
     fileURLToPath(new URL('../../out/native/ludy-wasapi-loopback.exe', import.meta.url)),
   ];
   for (const path of candidates) {
-    try {
-      if (exists(path)) return path;
-    } catch {
-      return null;
-    }
+    if (safeExists(exists, path)) return path;
   }
   return null;
 }
@@ -203,12 +264,43 @@ const MAX_EXEC_HELPER_TIMEOUT_MS = 2_147_483_647;
 const IGNORE_ERROR = (): void => {};
 
 function unrefTimer(timer: unknown): void {
-  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
-    const candidate = (timer as { unref?: unknown }).unref;
-    if (typeof candidate === 'function') {
-      candidate.call(timer);
+  try {
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      const candidate = (timer as { unref?: unknown }).unref;
+      if (typeof candidate === 'function') {
+        candidate.call(timer);
+      }
     }
+  } catch {
+    // ignore timer unref error
   }
+}
+
+function isValidExecExePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    value.isWellFormed() &&
+    !DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(value)
+  );
+}
+
+function sanitizeExecArgs(args: unknown): string[] | null {
+  if (!Array.isArray(args)) return null;
+  const safeArgs: string[] = [];
+  try {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg: unknown = args[i];
+      if (typeof arg !== 'string' || !arg.isWellFormed() || DISALLOWED_INVISIBLE_OR_CONTROL_RE.test(arg)) {
+        return null;
+      }
+      safeArgs.push(arg);
+    }
+  } catch {
+    return null;
+  }
+  return safeArgs;
 }
 
 function normalizePositiveBound(value: number | undefined, fallback: number, max?: number): number {
@@ -226,33 +318,57 @@ export function createExecHelper(
     maxStderrBytes?: number;
   } = {},
 ): ExecHelper {
-  const spawnImpl = options.spawnImpl ?? spawn;
+  const opts = options !== null && typeof options === 'object' ? options : {};
+  const invalidSpawnImpl = opts.spawnImpl !== undefined && typeof opts.spawnImpl !== 'function';
+  const spawnImpl = typeof opts.spawnImpl === 'function' ? opts.spawnImpl : spawn;
   const timeoutMs = normalizePositiveBound(
-    options.timeoutMs,
+    opts.timeoutMs,
     DEFAULT_EXEC_HELPER_TIMEOUT_MS,
     MAX_EXEC_HELPER_TIMEOUT_MS,
   );
   const maxStdoutBytes = normalizePositiveBound(
-    options.maxStdoutBytes,
+    opts.maxStdoutBytes,
     DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES,
     MAX_EXEC_HELPER_STDOUT_BYTES,
   );
   const maxStderrBytes = normalizePositiveBound(
-    options.maxStderrBytes,
+    opts.maxStderrBytes,
     DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES,
     MAX_EXEC_HELPER_STDERR_BYTES,
   );
 
   return (exePath, args) =>
     new Promise((resolve) => {
+      if (invalidSpawnImpl || !isValidExecExePath(exePath)) {
+        resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
+        return;
+      }
+      const safeArgs = sanitizeExecArgs(args);
+      if (!safeArgs) {
+        resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
+        return;
+      }
       let child: ChildProcess;
       try {
-        child = spawnImpl(exePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = spawnImpl(exePath, safeArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch {
         resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
         return;
       }
-      if (!child || typeof child.once !== 'function') {
+      let hasOnce = false;
+      try {
+        hasOnce = Boolean(child) && typeof child === 'object' && typeof child.once === 'function';
+      } catch {
+        hasOnce = false;
+      }
+      if (!hasOnce) {
+        try {
+          if (child && typeof child === 'object' && typeof child.kill === 'function') {
+            child.kill();
+          }
+        } catch {
+          // ignore kill error
+        }
         resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
         return;
       }
@@ -262,6 +378,14 @@ export function createExecHelper(
       let outBytes = 0;
       let errBytes = 0;
       let settled = false;
+
+      const getStream = (key: 'stdout' | 'stderr'): ChildProcess['stdout'] => {
+        try {
+          return child[key];
+        } catch {
+          return null;
+        }
+      };
 
       const detachListeners = (keepErrorGuard: boolean) => {
         try {
@@ -276,29 +400,40 @@ export function createExecHelper(
         }
         if (keepErrorGuard) {
           try {
+            child.removeListener('error', IGNORE_ERROR);
             child.on('error', IGNORE_ERROR);
           } catch {
             // ignore listener setup error
           }
         }
         try {
-          child.stdout?.removeListener('data', onStdoutData);
+          getStream('stdout')?.removeListener('data', onStdoutData);
         } catch {
           // ignore listener cleanup error
         }
         try {
-          child.stderr?.removeListener('data', onStderrData);
+          getStream('stderr')?.removeListener('data', onStderrData);
         } catch {
           // ignore listener cleanup error
         }
-        if (!keepErrorGuard) {
+        if (keepErrorGuard) {
+          for (const key of ['stdout', 'stderr'] as const) {
+            try {
+              const stream = getStream(key);
+              stream?.removeListener('error', IGNORE_ERROR);
+              stream?.on('error', IGNORE_ERROR);
+            } catch {
+              // ignore listener setup error
+            }
+          }
+        } else {
           try {
-            child.stdout?.removeListener('error', IGNORE_ERROR);
+            getStream('stdout')?.removeListener('error', IGNORE_ERROR);
           } catch {
             // ignore listener cleanup error
           }
           try {
-            child.stderr?.removeListener('error', IGNORE_ERROR);
+            getStream('stderr')?.removeListener('error', IGNORE_ERROR);
           } catch {
             // ignore listener cleanup error
           }
@@ -336,8 +471,8 @@ export function createExecHelper(
         } catch {
           // ignore kill error
         }
-        destroyStream(child.stdout);
-        destroyStream(child.stderr);
+        destroyStream(getStream('stdout'));
+        destroyStream(getStream('stderr'));
         resolve(res);
       };
 
@@ -371,8 +506,8 @@ export function createExecHelper(
         outBytes = 0;
         errBytes = 0;
         detachListeners(true);
-        destroyStream(child.stdout);
-        destroyStream(child.stderr);
+        destroyStream(getStream('stdout'));
+        destroyStream(getStream('stderr'));
         resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
       };
 
@@ -390,13 +525,19 @@ export function createExecHelper(
       }, timeoutMs);
       unrefTimer(timer);
 
-      child.stdout?.on('error', IGNORE_ERROR);
-      child.stderr?.on('error', IGNORE_ERROR);
-      child.once('error', onChildError);
-      child.once('close', onChildClose);
-      child.stdout?.on('data', onStdoutData);
-      if (!settled) {
-        child.stderr?.on('data', onStderrData);
+      try {
+        child.stdout?.on('error', IGNORE_ERROR);
+        child.stderr?.on('error', IGNORE_ERROR);
+        child.once('error', onChildError);
+        child.once('close', onChildClose);
+        if (!settled) {
+          child.stdout?.on('data', onStdoutData);
+        }
+        if (!settled) {
+          child.stderr?.on('data', onStderrData);
+        }
+      } catch {
+        abortChild({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
       }
     });
 }
@@ -411,7 +552,10 @@ export async function listMeetingWindows(
     listMacApps?: () => Promise<OfferedWindow[]>;
   } = {},
 ): Promise<OfferedWindow[]> {
-  if ((options.platform ?? process.platform) === 'darwin') {
+  if (!options || typeof options !== 'object') return [];
+  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  if (platform === 'darwin') {
+    if (options.listMacApps !== undefined && typeof options.listMacApps !== 'function') return [];
     try {
       const apps = await (options.listMacApps ?? listMacMeetingApps)();
       if (!Array.isArray(apps)) return [];
@@ -420,7 +564,13 @@ export async function listMeetingWindows(
       const rawLimit = Math.min(apps.length, MAX_RAW_WINDOWS);
       for (let i = 0; i < rawLimit; i += 1) {
         if (out.length >= MAX_OFFERED_WINDOWS) break;
-        const clean = sanitizeOfferedWindow(apps[i]);
+        let rawApp: unknown;
+        try {
+          rawApp = apps[i];
+        } catch {
+          continue;
+        }
+        const clean = sanitizeOfferedWindow(rawApp);
         if (!clean || seenPids.has(clean.pid)) continue;
         seenPids.add(clean.pid);
         out.push(clean);
@@ -430,11 +580,12 @@ export async function listMeetingWindows(
       return [];
     }
   }
+  if (options.exec !== undefined && typeof options.exec !== 'function') return [];
   const exePath =
     options.exePath === undefined
       ? resolveHelperExePath(options.platform !== undefined ? { platform: options.platform } : undefined)
       : options.exePath;
-  if (!isValidResourcesPath(exePath)) return [];
+  if (!isValidHelperPath(exePath, platform)) return [];
   let res: Awaited<ReturnType<ExecHelper>>;
   try {
     res = await (options.exec ?? defaultExecHelper)(exePath, ['--list-windows']);
@@ -449,7 +600,7 @@ export async function listMeetingWindows(
     const rawLimit = Math.min(parsed.length, MAX_RAW_WINDOWS);
     for (let i = 0; i < rawLimit; i += 1) {
       const item = parsed[i];
-      if (item && typeof item === 'object') {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
         const rec = item as Record<string, unknown>;
         if (typeof rec.hwnd === 'string' && typeof rec.pid === 'number' && typeof rec.exe === 'string' && typeof rec.title === 'string') {
           normalized.push({ hwnd: rec.hwnd, pid: rec.pid, exe: rec.exe, title: rec.title });
