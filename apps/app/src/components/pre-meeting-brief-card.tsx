@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Wake-driven Dy pre-meeting brief draft card (#9751, docs/plan/crm.md §10.4):
+// Wake-driven Dy pre-meeting brief draft card (#9751, #11365, docs/plan/crm.md §10.4):
 // Renders pre-staged pre-meeting briefs using ProposalSurface + CoworkerAttribution (coworker="sales"),
 // highlighting deal history, open next steps, recent activity, and configurable quiet-customer risk alerts,
-// with 1-click acknowledge/dismiss and deterministic AI-off fallback labeling. Strictly zero coworker chat buttons.
+// with 1-click acknowledge/dismiss, scope-fenced mutations, query error recovery, and deterministic AI-off
+// fallback labeling. Strictly zero coworker chat buttons.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { PreMeetingBriefItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -14,6 +15,196 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+
+const MAX_JS_DATE_MS = 8.64e15;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_OR_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|[+-](\d{2}):?(\d{2}))?)?$/;
+const DECIMAL_MONEY_RE = /^-?\d{1,16}(?:\.\d{1,8})?$/;
+const SAFE_ROUTE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+function isValidGregorianDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(0, 0, 0, 0);
+  return (
+    Number.isFinite(probe.getTime()) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+/**
+ * Sanitizes untrusted display strings in PreMeetingBriefCard:
+ * strips C0/C1 controls, lone UTF-16 surrogates, BiDi overrides/isolates, and invisible format/filler chars,
+ * normalizes Vietnamese diacritics to NFC, and collapses whitespace.
+ */
+export function sanitizePreMeetingBriefText(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === '\r' || ch === '\n' || ch === '\t' || code === 0x0085 || code === 0x2028 || code === 0x2029) {
+      out += ' ';
+      continue;
+    }
+    const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    const isLoneSurrogate = code >= 0xd800 && code <= 0xdfff;
+    const isBidi =
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069);
+    const isZeroWidthOrFiller =
+      code === 0x00ad ||
+      code === 0x034f ||
+      code === 0x115f ||
+      code === 0x1160 ||
+      code === 0x17b4 ||
+      code === 0x17b5 ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200d) ||
+      (code >= 0x2060 && code <= 0x2064) ||
+      (code >= 0x206a && code <= 0x206f) ||
+      code === 0x3164 ||
+      code === 0xfeff ||
+      code === 0xffa0 ||
+      (code >= 0xfff9 && code <= 0xfffb) ||
+      (code >= 0xe0000 && code <= 0xe007f);
+    if (!isControl && !isLoneSurrogate && !isBidi && !isZeroWidthOrFiller) {
+      out += ch;
+    }
+  }
+  return out
+    .replace(/\p{Cf}+/gu, '')
+    .normalize('NFC')
+    .replace(/\p{White_Space}+/gu, ' ')
+    .trim();
+}
+
+function isValidIsoDateOrTimestamp(trimmed: string): boolean {
+  const match = ISO_DATE_OR_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidGregorianDate(year, month, day)) return false;
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return false;
+  }
+  if (match[8] !== undefined) {
+    const tzHour = Number(match[8]);
+    const tzMinute = Number(match[9]);
+    if (tzHour > 23 || tzMinute > 59) return false;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_JS_DATE_MS;
+}
+
+/** Validates a strict Gregorian date or ISO timestamp before calling a date formatter. */
+export function formatSafePreMeetingDate(
+  value: unknown,
+  formatter: (iso: string) => string,
+): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  const dateOnlyMatch = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    if (!isValidGregorianDate(year, month, day)) return null;
+  } else if (!isValidIsoDateOrTimestamp(trimmed)) {
+    return null;
+  }
+  try {
+    const formatted = sanitizePreMeetingBriefText(formatter(trimmed));
+    if (formatted === '' || /invalid\s+date/i.test(formatted) || /\bNaN\b/i.test(formatted)) {
+      return null;
+    }
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+/** Validates a strict Gregorian ISO timestamp before calling a date-time formatter. */
+export function formatSafePreMeetingDateTime(
+  value: unknown,
+  formatter: (iso: string) => string,
+): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '' || !isValidIsoDateOrTimestamp(trimmed)) return null;
+  try {
+    const formatted = sanitizePreMeetingBriefText(formatter(trimmed));
+    if (formatted === '' || /invalid\s+date/i.test(formatted) || /\bNaN\b/i.test(formatted)) {
+      return null;
+    }
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+/** Validates a decimal string (never JS numbers) before calling a money formatter. */
+export function formatSafePreMeetingMoney(
+  value: unknown,
+  formatter: (decimal: string) => string,
+): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '' || !DECIMAL_MONEY_RE.test(trimmed)) return null;
+  try {
+    const formatted = sanitizePreMeetingBriefText(formatter(trimmed));
+    if (formatted === '' || /\b(?:NaN|Infinity)\b/i.test(formatted)) return null;
+    return formatted;
+  } catch {
+    return null;
+  }
+}
+
+/** Clamps a numeric count or threshold to a safe non-negative finite integer. */
+export function clampSafeBriefInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+}
+
+function clampNullableSafeBriefInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value <= 0) return 0;
+  return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+}
+
+function sanitizeRouteSegment(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (
+    trimmed === '' ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    !SAFE_ROUTE_SEGMENT_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function trimNonEmpty(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
 
 export interface PreMeetingBriefCardProps {
   brief: PreMeetingBriefItem;
@@ -37,12 +228,48 @@ export function PreMeetingBriefCard({
   onDismiss,
 }: PreMeetingBriefCardProps) {
   const t = useTranslations('deals.preMeetingBrief');
+  const tCommon = useTranslations('common');
   const f = useFormat();
+  const rawInstanceId = useId();
+  const safeInstanceId = rawInstanceId.replace(/[^A-Za-z0-9_-]/g, '') || 'card';
+  const headingContextId = `pre-meeting-brief-context-${safeInstanceId}`;
+  const cardErrorId = `pre-meeting-brief-error-${safeInstanceId}`;
 
-  const badgeLabel = brief.origin === 'ai' ? t('badgeAi') : t('badgeFallback');
+  const normalizedOrigin = brief.origin === 'ai' ? 'ai' : 'fallback';
+  const badgeLabel = normalizedOrigin === 'ai' ? t('badgeAi') : t('badgeFallback');
   const targetLabel = brief.targetKind === 'booking' ? t('targetBooking') : t('targetMeeting');
-  const startsFormatted = f.dateTime(brief.targetStartsAt);
-  const { facts } = brief;
+  const safePartyName = sanitizePreMeetingBriefText(brief.partyName);
+  const safeSummary = sanitizePreMeetingBriefText(brief.summary);
+  const visiblePoints = Array.isArray(brief.points)
+    ? brief.points.map((point) => sanitizePreMeetingBriefText(point)).filter((point) => point.length > 0)
+    : [];
+  const startsFormatted = formatSafePreMeetingDateTime(brief.targetStartsAt, f.dateTime);
+  const targetSource = startsFormatted ? t('targetMeta', { kind: targetLabel, when: startsFormatted }) : targetLabel;
+
+  const safeFacts = brief.facts && typeof brief.facts === 'object' ? brief.facts : null;
+  const openDealsCount = clampSafeBriefInt(safeFacts?.openDealsCount);
+  const openNextStepsCount = clampSafeBriefInt(safeFacts?.openNextStepsCount);
+  const safeRecentActivity =
+    safeFacts?.recentActivity && typeof safeFacts.recentActivity === 'object' ? safeFacts.recentActivity : null;
+  const recentActivityCount = clampSafeBriefInt(safeRecentActivity?.count);
+  const recentActivityDate = formatSafePreMeetingDate(safeRecentActivity?.lastOn, f.date);
+
+  const rawQuote = safeFacts?.latestQuote && typeof safeFacts.latestQuote === 'object' ? safeFacts.latestQuote : null;
+  const quoteLabel = rawQuote ? sanitizePreMeetingBriefText(rawQuote.label) : '';
+  const quoteTotal = rawQuote ? formatSafePreMeetingMoney(rawQuote.total, f.money) : null;
+  const quoteDisplay =
+    quoteLabel && quoteTotal ? `${quoteLabel} · ${quoteTotal}` : quoteLabel || quoteTotal || null;
+
+  const safeQuietDays = clampNullableSafeBriefInt(brief.quietDays);
+  const safeQuietThresholdDays = clampSafeBriefInt(brief.quietThresholdDays);
+
+  const safeSlug = sanitizeRouteSegment(slug);
+  const safeDealId = sanitizeRouteSegment(brief.dealId);
+  const safeTargetId = sanitizeRouteSegment(brief.targetId);
+
+  const cardTitle = t('cardTitle', { party: safePartyName }).trim();
+  const resolvedErrorText = error ? sanitizePreMeetingBriefText(errorMessage(error)) || tCommon('error') : null;
+  const actionDescribedBy = resolvedErrorText ? `${headingContextId} ${cardErrorId}` : headingContextId;
 
   return (
     <ProposalSurface
@@ -50,99 +277,106 @@ export function PreMeetingBriefCard({
       proposed={brief.status === 'pending'}
       data-testid="pre-meeting-brief-card"
       data-brief-id={brief.id}
-      data-origin={brief.origin}
+      data-origin={normalizedOrigin}
       className={compact ? 'space-y-2.5 p-3' : 'space-y-3 p-4'}
     >
-      <CoworkerAttribution
-        coworker="sales"
-        title={t('cardTitle', { party: brief.partyName })}
-        titleAs="h3"
-        badgeLabel={badgeLabel}
-        badgeVariant={brief.origin === 'ai' ? 'proposal' : 'secondary'}
-        badgeTestId="pre-meeting-brief-origin-badge"
-        source={t('targetMeta', { kind: targetLabel, when: startsFormatted })}
-        sourceTestId="pre-meeting-brief-meta"
-        aside={
-          brief.quietDays !== null ? (
-            <Badge variant="warning" data-testid="pre-meeting-brief-quiet-alert">
-              {t('quietAlertBadge', { days: String(brief.quietDays), threshold: String(brief.quietThresholdDays) })}
-            </Badge>
-          ) : undefined
-        }
-      />
-
-      <p className="text-sm text-foreground" data-testid="pre-meeting-brief-summary">
-        {brief.summary}
-      </p>
-
-      <div className="space-y-1">
-        <p className="text-xs font-medium text-muted-foreground">{t('pointsTitle')}</p>
-        <ul className="list-disc space-y-1 pl-4 text-sm text-foreground" data-testid="pre-meeting-brief-points">
-          {brief.points.map((point, index) => (
-            <li key={`${brief.id}-p-${index}`}>{point}</li>
-          ))}
-        </ul>
+      <div id={headingContextId}>
+        <CoworkerAttribution
+          coworker="sales"
+          title={cardTitle}
+          titleAs="h3"
+          badgeLabel={badgeLabel}
+          badgeVariant={normalizedOrigin === 'ai' ? 'proposal' : 'secondary'}
+          badgeTestId="pre-meeting-brief-origin-badge"
+          source={targetSource}
+          sourceTestId="pre-meeting-brief-meta"
+          aside={
+            safeQuietDays !== null ? (
+              <Badge variant="warning" data-testid="pre-meeting-brief-quiet-alert">
+                {t('quietAlertBadge', {
+                  days: String(safeQuietDays),
+                  threshold: String(safeQuietThresholdDays),
+                })}
+              </Badge>
+            ) : undefined
+          }
+        />
       </div>
+
+      {safeSummary.length > 0 && (
+        <p className="text-sm text-foreground" data-testid="pre-meeting-brief-summary">
+          {safeSummary}
+        </p>
+      )}
+
+      {visiblePoints.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-muted-foreground">{t('pointsTitle')}</p>
+          <ul className="list-disc space-y-1 pl-4 text-sm text-foreground" data-testid="pre-meeting-brief-points">
+            {visiblePoints.map((point, index) => (
+              <li key={`${brief.id}-p-${index}`}>{point}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" data-testid="pre-meeting-brief-facts">
         <div className="flex items-center gap-1">
           <dt className="font-medium text-foreground">{t('factDeals')}:</dt>
-          <dd className="tabular-nums">{facts.openDealsCount}</dd>
+          <dd className="tabular-nums">{openDealsCount}</dd>
         </div>
         <div className="flex items-center gap-1">
           <dt className="font-medium text-foreground">{t('factNextSteps')}:</dt>
-          <dd className="tabular-nums">{facts.openNextStepsCount}</dd>
+          <dd className="tabular-nums">{openNextStepsCount}</dd>
         </div>
         <div className="flex items-center gap-1">
           <dt className="font-medium text-foreground">{t('factActivity')}:</dt>
           <dd className="tabular-nums">
-            {facts.recentActivity.lastOn
+            {recentActivityDate
               ? t('factActivityWithDate', {
-                  count: String(facts.recentActivity.count),
-                  date: f.date(facts.recentActivity.lastOn),
+                  count: String(recentActivityCount),
+                  date: recentActivityDate,
                 })
-              : String(facts.recentActivity.count)}
+              : String(recentActivityCount)}
           </dd>
         </div>
-        {facts.latestQuote && (
+        {quoteDisplay && (
           <div className="flex items-center gap-1">
             <dt className="font-medium text-foreground">{t('factQuote')}:</dt>
-            <dd className="tabular-nums">
-              {facts.latestQuote.label} · {f.money(facts.latestQuote.total)}
-            </dd>
+            <dd className="tabular-nums">{quoteDisplay}</dd>
           </div>
         )}
       </dl>
 
-      {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
+      {resolvedErrorText ? <ErrorText id={cardErrorId}>{resolvedErrorText}</ErrorText> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex flex-wrap items-center gap-2">
-          {slug && brief.dealId && (
+          {safeSlug && safeDealId && (
             <Link
               to="/$slug/deals"
-              params={{ slug }}
-              search={{ deal: brief.dealId }}
+              params={{ slug: safeSlug }}
+              search={{ deal: safeDealId }}
               className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
               data-testid="pre-meeting-brief-open-deal"
             >
               {t('openDeal')}
             </Link>
           )}
-          {slug && brief.targetKind === 'meeting' && (
+          {safeSlug && brief.targetKind === 'meeting' && safeTargetId && (
             <Link
               to="/$slug/meetings/$id"
-              params={{ slug, id: brief.targetId }}
+              params={{ slug: safeSlug, id: safeTargetId }}
               className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
               data-testid="pre-meeting-brief-open-meeting"
             >
               {t('openMeeting')}
             </Link>
           )}
-          {slug && brief.targetKind === 'booking' && (
+          {safeSlug && brief.targetKind === 'booking' && (
             <Link
               to="/$slug/bookings"
-              params={{ slug }}
+              params={{ slug: safeSlug }}
               className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
               data-testid="pre-meeting-brief-open-booking"
             >
@@ -157,9 +391,13 @@ export function PreMeetingBriefCard({
               size="sm"
               variant="default"
               disabled={busy}
+              aria-busy={busy || undefined}
+              aria-describedby={actionDescribedBy}
               className="max-md:min-h-11 max-md:min-w-11"
               data-testid="pre-meeting-brief-acknowledge"
-              onClick={() => onAcknowledge(brief.id)}
+              onClick={() => {
+                if (!busy) onAcknowledge(brief.id);
+              }}
             >
               {t('acknowledge')}
             </Button>
@@ -168,9 +406,13 @@ export function PreMeetingBriefCard({
               size="sm"
               variant="outline"
               disabled={busy}
+              aria-busy={busy || undefined}
+              aria-describedby={actionDescribedBy}
               className="max-md:min-h-11 max-md:min-w-11"
               data-testid="pre-meeting-brief-dismiss"
-              onClick={() => onDismiss(brief.id)}
+              onClick={() => {
+                if (!busy) onDismiss(brief.id);
+              }}
             >
               {t('dismiss')}
             </Button>
@@ -191,83 +433,242 @@ export interface PreMeetingBriefSectionProps {
   compact?: boolean | undefined;
 }
 
+type BriefNoticeKind = 'acknowledged' | 'dismissed' | null;
+
+interface BriefActionVariables {
+  briefId: string;
+  scopeKey: string;
+  scopeEpoch: number;
+  cacheEpoch: number;
+}
+
 function PreMeetingBriefList({
   items,
   notice,
   setNotice,
+  scopeKey,
   slug,
   canEdit,
   compact,
 }: {
   items: readonly PreMeetingBriefItem[];
-  notice: string | null;
-  setNotice: (next: string | null) => void;
+  notice: BriefNoticeKind;
+  setNotice: (next: BriefNoticeKind) => void;
+  scopeKey: string;
   slug?: string | undefined;
   canEdit: boolean;
   compact: boolean;
 }) {
   const t = useTranslations('deals.preMeetingBrief');
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [errorsById, setErrorsById] = useState<ReadonlyMap<string, unknown>>(() => new Map());
+
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey);
+    if (pendingIds.size > 0) setPendingIds(new Set());
+    if (errorsById.size > 0) setErrorsById(new Map());
+  }
+
+  const mountedRef = useRef(true);
+  const activeScopeKeyRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const busyIdsRef = useRef<Set<string>>(new Set());
+
+  const isSameActiveScope = (vars: BriefActionVariables): boolean =>
+    mountedRef.current &&
+    vars.scopeEpoch === scopeEpochRef.current &&
+    vars.scopeKey === activeScopeKeyRef.current &&
+    vars.cacheEpoch === getCacheEpoch(queryClient);
+
+  const releaseCardLock = (vars: BriefActionVariables): void => {
+    if (vars.scopeEpoch !== scopeEpochRef.current || vars.scopeKey !== activeScopeKeyRef.current) {
+      return;
+    }
+    busyIdsRef.current.delete(vars.briefId);
+    if (mountedRef.current) {
+      setPendingIds((prev) => {
+        if (!prev.has(vars.briefId)) return prev;
+        const next = new Set(prev);
+        next.delete(vars.briefId);
+        return next;
+      });
+    }
+  };
+
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.preMeetingBriefs.list.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
   };
 
-  const acknowledge = useMutation(
-    orpc.crm.preMeetingBriefs.acknowledge.mutationOptions({
-      onSuccess: () => {
-        setNotice(t('acknowledgedNotice'));
-        invalidate();
-      },
-    }),
-  );
+  const baseAcknowledge = orpc.crm.preMeetingBriefs.acknowledge.mutationOptions();
+  const baseDismiss = orpc.crm.preMeetingBriefs.dismiss.mutationOptions();
 
-  const dismiss = useMutation(
-    orpc.crm.preMeetingBriefs.dismiss.mutationOptions({
-      onSuccess: () => {
-        setNotice(t('dismissedNotice'));
-        invalidate();
-      },
-    }),
-  );
+  const acknowledge = useMutation({
+    ...(baseAcknowledge.mutationKey ? { mutationKey: baseAcknowledge.mutationKey } : {}),
+    mutationFn: async ({ briefId }: BriefActionVariables, context) => {
+      if (!baseAcknowledge.mutationFn) {
+        throw new Error('Missing acknowledge mutation handler');
+      }
+      return baseAcknowledge.mutationFn({ briefId }, context);
+    },
+    onSuccess: (_data, vars) => {
+      if (!isSameActiveScope(vars)) return;
+      setErrorsById((prev) => {
+        if (!prev.has(vars.briefId)) return prev;
+        const next = new Map(prev);
+        next.delete(vars.briefId);
+        return next;
+      });
+      setNotice('acknowledged');
+      invalidate();
+    },
+    onError: (err, vars) => {
+      if (!isSameActiveScope(vars)) return;
+      setErrorsById((prev) => {
+        const next = new Map(prev);
+        next.set(vars.briefId, err);
+        return next;
+      });
+    },
+    onSettled: (_data, _err, vars) => {
+      releaseCardLock(vars);
+    },
+  });
+
+  const dismiss = useMutation({
+    ...(baseDismiss.mutationKey ? { mutationKey: baseDismiss.mutationKey } : {}),
+    mutationFn: async ({ briefId }: BriefActionVariables, context) => {
+      if (!baseDismiss.mutationFn) {
+        throw new Error('Missing dismiss mutation handler');
+      }
+      return baseDismiss.mutationFn({ briefId }, context);
+    },
+    onSuccess: (_data, vars) => {
+      if (!isSameActiveScope(vars)) return;
+      setErrorsById((prev) => {
+        if (!prev.has(vars.briefId)) return prev;
+        const next = new Map(prev);
+        next.delete(vars.briefId);
+        return next;
+      });
+      setNotice('dismissed');
+      invalidate();
+    },
+    onError: (err, vars) => {
+      if (!isSameActiveScope(vars)) return;
+      setErrorsById((prev) => {
+        const next = new Map(prev);
+        next.set(vars.briefId, err);
+        return next;
+      });
+    },
+    onSettled: (_data, _err, vars) => {
+      releaseCardLock(vars);
+    },
+  });
+
+  const acknowledgeResetRef = useRef(acknowledge.reset);
+  useEffect(() => {
+    acknowledgeResetRef.current = acknowledge.reset;
+  }, [acknowledge.reset]);
+
+  const dismissResetRef = useRef(dismiss.reset);
+  useEffect(() => {
+    dismissResetRef.current = dismiss.reset;
+  }, [dismiss.reset]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyIdsRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeScopeKeyRef.current === scopeKey) return;
+    activeScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    busyIdsRef.current.clear();
+    acknowledgeResetRef.current();
+    dismissResetRef.current();
+  }, [scopeKey]);
+
+  const runCardAction = (kind: 'acknowledge' | 'dismiss', briefId: string) => {
+    if (!canEdit) return;
+    if (typeof briefId !== 'string' || briefId.trim() === '') return;
+    if (busyIdsRef.current.has(briefId)) return;
+
+    busyIdsRef.current.add(briefId);
+    const vars: BriefActionVariables = {
+      briefId,
+      scopeKey: activeScopeKeyRef.current,
+      scopeEpoch: scopeEpochRef.current,
+      cacheEpoch: getCacheEpoch(queryClient),
+    };
+
+    setNotice(null);
+    setPendingIds((prev) => {
+      if (prev.has(briefId)) return prev;
+      const next = new Set(prev);
+      next.add(briefId);
+      return next;
+    });
+    setErrorsById((prev) => {
+      if (!prev.has(briefId)) return prev;
+      const next = new Map(prev);
+      next.delete(briefId);
+      return next;
+    });
+
+    try {
+      if (kind === 'acknowledge') {
+        acknowledge.mutate(vars);
+      } else {
+        dismiss.mutate(vars);
+      }
+    } catch (err) {
+      releaseCardLock(vars);
+      if (isSameActiveScope(vars)) {
+        setErrorsById((prev) => {
+          const next = new Map(prev);
+          next.set(briefId, err);
+          return next;
+        });
+      }
+    }
+  };
+
+  const noticeText =
+    notice === 'acknowledged'
+      ? t('acknowledgedNotice')
+      : notice === 'dismissed'
+        ? t('dismissedNotice')
+        : null;
 
   return (
-    <section className="space-y-2.5" aria-label={t('sectionLabel')} data-testid="pre-meeting-brief-section">
-      {notice && (
+    <>
+      {noticeText && (
         <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="pre-meeting-brief-status">
-          {notice}
+          {noticeText}
         </p>
       )}
-      {items.map((brief) => {
-        const isPendingThis =
-          (acknowledge.isPending && acknowledge.variables?.briefId === brief.id) ||
-          (dismiss.isPending && dismiss.variables?.briefId === brief.id);
-        const cardError =
-          acknowledge.variables?.briefId === brief.id
-            ? acknowledge.error
-            : dismiss.variables?.briefId === brief.id
-              ? dismiss.error
-              : undefined;
-        return (
-          <PreMeetingBriefCard
-            key={brief.id}
-            brief={brief}
-            slug={slug}
-            canEdit={canEdit}
-            compact={compact}
-            busy={isPendingThis}
-            error={cardError}
-            onAcknowledge={(briefId) => {
-              setNotice(null);
-              acknowledge.mutate({ briefId });
-            }}
-            onDismiss={(briefId) => {
-              setNotice(null);
-              dismiss.mutate({ briefId });
-            }}
-          />
-        );
-      })}
-    </section>
+      {items.map((brief) => (
+        <PreMeetingBriefCard
+          key={brief.id}
+          brief={brief}
+          slug={slug}
+          canEdit={canEdit}
+          compact={compact}
+          busy={pendingIds.has(brief.id)}
+          error={errorsById.get(brief.id)}
+          onAcknowledge={(briefId) => runCardAction('acknowledge', briefId)}
+          onDismiss={(briefId) => runCardAction('dismiss', briefId)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -280,34 +681,144 @@ export function PreMeetingBriefSection({
   canEdit,
   compact = false,
 }: PreMeetingBriefSectionProps) {
-  const [notice, setNotice] = useState<string | null>(null);
+  const t = useTranslations('deals.preMeetingBrief');
+  const tCommon = useTranslations('common');
+
+  const normalizedSlug = sanitizeRouteSegment(slug);
+  const trimmedDealId = trimNonEmpty(dealId);
+  const trimmedPartyId = trimNonEmpty(partyId);
+  const trimmedMeetingId = trimNonEmpty(meetingId);
+  const trimmedBookingId = trimNonEmpty(bookingId);
+
+  const scopeKey = JSON.stringify([
+    slug ?? '',
+    dealId ?? '',
+    partyId ?? '',
+    meetingId ?? '',
+    bookingId ?? '',
+    canEdit ? '1' : '0',
+  ]);
+
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  const [notice, setNotice] = useState<BriefNoticeKind>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey);
+    if (notice !== null) setNotice(null);
+    if (retrying) setRetrying(false);
+  }
+
+  const mountedRef = useRef(true);
+  const activeScopeKeyRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const retryLockRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      retryLockRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeScopeKeyRef.current === scopeKey) return;
+    activeScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    retryLockRef.current = false;
+  }, [scopeKey]);
+
   const input = {
-    ...(dealId ? { dealId } : {}),
-    ...(partyId ? { partyId } : {}),
-    ...(meetingId ? { meetingId } : {}),
-    ...(bookingId ? { bookingId } : {}),
+    ...(trimmedDealId ? { dealId: trimmedDealId } : {}),
+    ...(trimmedPartyId ? { partyId: trimmedPartyId } : {}),
+    ...(trimmedMeetingId ? { meetingId: trimmedMeetingId } : {}),
+    ...(trimmedBookingId ? { bookingId: trimmedBookingId } : {}),
     status: 'pending' as const,
     limit: compact ? 5 : 10,
   };
 
+  const listQueryOptions = orpc.crm.preMeetingBriefs.list.queryOptions({ input });
   const query = useQuery({
-    ...orpc.crm.preMeetingBriefs.list.queryOptions({ input }),
+    ...listQueryOptions,
+    queryKey:
+      slug !== undefined
+        ? [...listQueryOptions.queryKey, { org: normalizedSlug ?? '' }]
+        : listQueryOptions.queryKey,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
 
-  const items = query.data?.items ?? [];
-  if (items.length === 0 && !notice) return null;
+  const rawItems = Array.isArray(query.data?.items) ? query.data.items : [];
+  const items = rawItems.filter(
+    (item): item is PreMeetingBriefItem =>
+      Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim() !== ''),
+  );
+
+  if (items.length === 0 && !notice && !query.isError) return null;
+
+  const isRetryBusy = retrying || query.isFetching;
+  const queryErrorText = query.isError
+    ? sanitizePreMeetingBriefText(errorMessage(query.error)) || tCommon('error')
+    : null;
+
+  const handleRetry = () => {
+    if (retryLockRef.current || query.isFetching) return;
+    retryLockRef.current = true;
+    const originEpoch = scopeEpochRef.current;
+    const originScopeKey = activeScopeKeyRef.current;
+    setRetrying(true);
+
+    const release = () => {
+      if (scopeEpochRef.current === originEpoch && activeScopeKeyRef.current === originScopeKey) {
+        retryLockRef.current = false;
+        if (mountedRef.current) {
+          setRetrying(false);
+        }
+      }
+    };
+
+    try {
+      void Promise.resolve(query.refetch())
+        .catch(() => undefined)
+        .finally(release);
+    } catch {
+      release();
+    }
+  };
 
   return (
-    <PreMeetingBriefList
-      items={items}
-      notice={notice}
-      setNotice={setNotice}
-      slug={slug}
-      canEdit={canEdit}
-      compact={compact}
-    />
+    <section className="space-y-2.5" aria-label={t('sectionLabel')} data-testid="pre-meeting-brief-section">
+      {queryErrorText && (
+        <div className="space-y-2" data-testid="pre-meeting-brief-error">
+          <ErrorText>{queryErrorText}</ErrorText>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isRetryBusy}
+            aria-busy={isRetryBusy || undefined}
+            className="max-md:min-h-11 max-md:min-w-11"
+            data-testid="pre-meeting-brief-retry"
+            onClick={handleRetry}
+          >
+            {tCommon('retry')}
+          </Button>
+        </div>
+      )}
+      {(items.length > 0 || notice) && (
+        <PreMeetingBriefList
+          items={items}
+          notice={notice}
+          setNotice={setNotice}
+          scopeKey={scopeKey}
+          slug={slug}
+          canEdit={canEdit}
+          compact={compact}
+        />
+      )}
+    </section>
   );
 }
