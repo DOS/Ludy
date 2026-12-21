@@ -474,6 +474,30 @@ describe('project-work-order-audit (#11108)', () => {
       };
       expect(verifyWorkOrderBriefDraftOutput(validBrief, input)).not.toBeNull();
 
+      // Manager-requested quantity in prompt (e.g. 7 banners) is allowed; ungrounded number (99) is rejected
+      const promptWithQty = makeBriefInput({
+        prompt: 'Thiết kế 7 banner quảng cáo kèm file Figma bàn giao',
+      });
+      expect(
+        verifyWorkOrderBriefDraftOutput(
+          {
+            ...validBrief,
+            title: 'Thiết kế 7 banner quảng cáo',
+            scopeMd: 'Thiết kế đầy đủ 7 banner quảng cáo và bàn giao tệp Figma hoàn chỉnh.',
+          },
+          promptWithQty,
+        ),
+      ).not.toBeNull();
+      expect(
+        verifyWorkOrderBriefDraftOutput(
+          {
+            ...validBrief,
+            scopeMd: 'Thiết kế đầy đủ 99 banner quảng cáo và bàn giao tệp Figma hoàn chỉnh.',
+          },
+          promptWithQty,
+        ),
+      ).toBeNull();
+
       for (const c of INJECTION_CORPUS) {
         expect(
           verifyWorkOrderBriefDraftOutput(

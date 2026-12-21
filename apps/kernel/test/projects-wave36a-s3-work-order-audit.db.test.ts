@@ -166,7 +166,7 @@ suite('Projects Wave 36A Slice 3: Metered @Vy Subcontractor Work Order Auditor (
       queries: [
         ...kernelQueries({
           inboundDomain: 'in.w36a-s3.test',
-          apps: { shipped, deployment: shipped },
+          apps: { shipped, deployment: shipped, entitlements: async () => ['full'] },
         }),
         ...projectsQueries,
       ],

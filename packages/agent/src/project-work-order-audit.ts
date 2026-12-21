@@ -1061,6 +1061,11 @@ export function verifyWorkOrderBriefDraftOutput(
       trustedTexts.push(safe);
     }
   }
+  const safePrompt = safeDeterministicText(input.prompt, '', 500);
+  if (safePrompt) {
+    channels.push(safePrompt);
+    trustedTexts.push(safePrompt);
+  }
 
   const summaryInput: Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'> = {
     language: input.locale,
