@@ -638,13 +638,17 @@ export function checkEnhanced(
   const negationReadings = (second: number): string[] => {
     const { covering, extra } = linesAround(second);
     const dev = textAt(second);
-    if (extra.length === 0) return [dev];
+    // (#11344) Several lines cover the second: dev joins them with a space, so two negations of two different lines are one clause and cancel (a line that reverses the first, "Khách đồng ý mức 120 triệu" against "Khách không đồng ý mức
+    // 120 triệu" and "Em không gửi báo giá", was kept). A reading in which each covering line ends its own clause is added; it only adds drops, and a faithful line still matches the clause it repeats.
+    const alone = covering.length > 1 ? covering.map((line) => line.text).join('\n') : null;
+    const own = alone === null ? [dev] : [dev, alone];
+    if (extra.length === 0) return own;
     const slot = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;
     const first = Math.min(...covering.map(slot));
     const ordered = [...extra].sort((a, b) => slot(a) - slot(b));
     const before = ordered.filter((line) => slot(line) < first).map((line) => line.text);
     const after = ordered.filter((line) => slot(line) >= first).map((line) => line.text);
-    return [dev, [dev, ...extra.map((line) => line.text)].join('\n'), [...before, dev, ...after].join(' ')];
+    return [...own, [dev, ...extra.map((line) => line.text)].join('\n'), ...(alone === null ? [] : [[alone, ...extra.map((line) => line.text)].join('\n')]), [...before, dev, ...after].join(' ')];
   };
   const negationFlips = (second: number, text: string): boolean => negationReadings(second).some((reading) => negationGuard(reading)(text));
   // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
