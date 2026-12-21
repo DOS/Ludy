@@ -238,7 +238,6 @@ const { LinkedMeetings, formatSafeDate, resolveLinkedMeetingsSlug } = await impo
 const { ProjectMeetingsCard } = await import('../src/components/project-meetings-card.tsx');
 
 const domHarness = createScopedDomHarness();
-const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -294,7 +293,6 @@ async function click(node: FakeDomNode | null | undefined) {
 async function selectMeeting(selectNode: FakeDomNode | null | undefined, meetingId: string) {
   if (!selectNode) throw new Error('Expected select node');
   await act(async () => {
-    valueSetter.call(selectNode, meetingId);
     for (const opt of selectNode.querySelectorAll('option')) {
       opt.selected = opt.value === meetingId;
     }
@@ -597,6 +595,8 @@ describe('LinkedMeetings & ProjectMeetingsCard hardening (#11276)', () => {
       await selectMeeting(container.querySelector('[data-testid="linked-meetings-select"]'), MEETING_2);
 
       const form = container.querySelector('[data-testid="linked-meetings-picker"]');
+      state.byTargetCalls = [];
+      const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
       await act(async () => {
         form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
         form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
@@ -609,7 +609,16 @@ describe('LinkedMeetings & ProjectMeetingsCard hardening (#11276)', () => {
         await flush();
       });
 
-      expect(state.queryClient.getQueryState(deal1TargetKey)?.isInvalidated).toBe(true);
+      const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
+      expect(invalidatedKeys).toEqual([
+        operationKey(['meetings', 'links', 'byTarget'], { kind: 'deal', targetId: DEAL_1 }),
+        operationKey(['meetings', 'links', 'list'], { meetingId: MEETING_2 }),
+        operationKey(['meetings', 'links', 'suggest'], { meetingId: MEETING_2 }),
+        operationKey(['crm', 'deals', 'timeline'], { dealId: DEAL_1 }),
+      ]);
+      invalidateSpy.mockRestore();
+
+      expect(state.byTargetCalls).toEqual([{ kind: 'deal', targetId: DEAL_1 }]);
       expect(state.queryClient.getQueryState(deal2TargetKey)?.isInvalidated).toBe(false);
       expect(state.queryClient.getQueryState(m2ListKey)?.isInvalidated).toBe(true);
       expect(state.queryClient.getQueryState(m3ListKey)?.isInvalidated).toBe(false);
@@ -634,13 +643,23 @@ describe('LinkedMeetings & ProjectMeetingsCard hardening (#11276)', () => {
       const { container } = await mount(<LinkedMeetings kind="party" targetId={PARTY_1} />);
       await click(container.querySelector('[data-testid="linked-meetings-toggle-picker"]'));
       await selectMeeting(container.querySelector('[data-testid="linked-meetings-select"]'), MEETING_2);
+      state.byTargetCalls = [];
+      const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
       await act(async () => {
         container.querySelector('[data-testid="linked-meetings-picker"]')?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
         await flush();
       });
 
+      const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
+      expect(invalidatedKeys).toEqual([
+        operationKey(['meetings', 'links', 'byTarget'], { kind: 'party', targetId: PARTY_1 }),
+        operationKey(['meetings', 'links', 'list'], { meetingId: MEETING_2 }),
+        operationKey(['meetings', 'links', 'suggest'], { meetingId: MEETING_2 }),
+      ]);
+      invalidateSpy.mockRestore();
+
       expect(state.addLinkCalls).toEqual([{ meetingId: MEETING_2, kind: 'party', targetId: PARTY_1 }]);
-      expect(state.queryClient.getQueryState(partyTargetKey)?.isInvalidated).toBe(true);
+      expect(state.byTargetCalls).toEqual([{ kind: 'party', targetId: PARTY_1 }]);
       expect(state.queryClient.getQueryState(m2ListKey)?.isInvalidated).toBe(true);
       expect(state.queryClient.getQueryState(deal1TimelineKey)?.isInvalidated).toBe(false);
     });
@@ -840,7 +859,7 @@ describe('LinkedMeetings & ProjectMeetingsCard hardening (#11276)', () => {
       expect(toggles[0]?.className).toContain('max-md:min-h-11');
       expect(container.querySelector('[data-testid="linked-meetings-record-new"]')?.className).toContain('max-md:min-h-11');
       expect(container.querySelector('[data-testid="linked-meetings-add-btn"]')?.className).toContain('max-md:min-h-11');
-      expect(container.querySelector('[data-testid="linked-meeting"] a')?.className).toContain('max-md:min-h-11');
+      expect(container.querySelector('[data-testid="linked-meeting"]')?.querySelector('a')?.className).toContain('max-md:min-h-11');
       expect(container.textContent).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/);
     });
 

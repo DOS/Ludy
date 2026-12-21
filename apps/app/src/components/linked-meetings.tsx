@@ -12,45 +12,14 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
 import { ErrorText } from './ui.tsx';
 
+export { formatSafeDate, resolveLinkedMeetingsSlug };
 export const meetingsInstalled = (): boolean => installedModules().includes('meetings');
-
-/** Resolves a route org slug to a non-empty safe path segment, or null to fail closed without rendering broken links. */
-export function resolveLinkedMeetingsSlug(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (
-    trimmed === '' ||
-    trimmed === '.' ||
-    trimmed === '..' ||
-    trimmed === 'undefined' ||
-    trimmed === 'null' ||
-    /[/?#\\\s\p{Cc}]/u.test(trimmed)
-  ) {
-    return null;
-  }
-  return trimmed;
-}
-
-/** Validates a timestamp before formatting and guards against unexpected RangeError so malformed dates degrade cleanly. */
-export function formatSafeDate(
-  value: string | null | undefined,
-  formatDate: (date: string) => string,
-): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed === '' || !Number.isFinite(Date.parse(trimmed))) return null;
-  try {
-    const formatted = formatDate(trimmed).trim();
-    return formatted === '' ? null : formatted;
-  } catch {
-    return null;
-  }
-}
 
 type LinkedMeetingTargetKind = Exclude<MeetingLinkKind, 'calendar_event'>;
 
@@ -152,7 +121,7 @@ export function LinkedMeetings({
       const orgChanged =
         getCurrentOrg() !== ctx.startedOrg ||
         activeSlugRef.current !== ctx.slug ||
-        (ctx.orgId !== '' && activeOrgIdRef.current !== '' && activeOrgIdRef.current !== ctx.orgId);
+        (ctx.orgId !== '' && activeOrgIdRef.current !== ctx.orgId);
       if (orgChanged) return;
 
       void queryClient.invalidateQueries({
@@ -185,7 +154,7 @@ export function LinkedMeetings({
       const orgChanged =
         getCurrentOrg() !== ctx.startedOrg ||
         activeSlugRef.current !== ctx.slug ||
-        (ctx.orgId !== '' && activeOrgIdRef.current !== '' && activeOrgIdRef.current !== ctx.orgId);
+        (ctx.orgId !== '' && activeOrgIdRef.current !== ctx.orgId);
       if (orgChanged || activeScopeRef.current !== ctx.scopeKey || submitEpochRef.current !== ctx.epoch) return;
       setLinkError(err ?? new Error('Failed to link meeting'));
     },
@@ -233,7 +202,7 @@ export function LinkedMeetings({
     );
   }, [meetings.data, me.data?.userId, listMeetings.data]);
 
-  const pickerLoading = listMeetings.isLoading || me.isLoading;
+  const pickerLoading = listMeetings.isLoading || me.isLoading || meetings.isLoading;
   const pickerError = listMeetings.error ?? me.error;
 
   useEffect(() => {
@@ -326,7 +295,11 @@ export function LinkedMeetings({
           className="space-y-2 rounded-md border border-border/70 p-3"
           data-testid="linked-meetings-picker"
         >
-          <Label htmlFor={selectId}>{t('links.linkSelectLabel')}</Label>
+          {!pickerLoading && !pickerError && availableToLink.length > 0 ? (
+            <Label htmlFor={selectId}>{t('links.linkSelectLabel')}</Label>
+          ) : (
+            <p className="text-sm font-medium leading-none">{t('links.linkSelectLabel')}</p>
+          )}
           <p className="text-xs text-muted-foreground">{t('links.linkRecorderHint')}</p>
           {pickerLoading ? (
             <p

@@ -10,7 +10,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/ca
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
-import { formatSafeDate, meetingsInstalled, resolveLinkedMeetingsSlug } from './linked-meetings.tsx';
+import { meetingsInstalled } from './linked-meetings.tsx';
+import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingProjectStatus } from './meeting-project-status.tsx';
 
