@@ -1773,6 +1773,7 @@ export function ProjectPortalPanelView({
                 key={`csat:${projectId}:${activeLink.id}`}
                 projectId={projectId}
                 portalLinkId={activeLink.id}
+                slug={slug}
                 canManageLink={canManageProject}
                 isArchived={projectStatus === 'archived'}
                 initialData={initialCsatData}

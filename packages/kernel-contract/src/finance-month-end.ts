@@ -110,6 +110,68 @@ export const zTaxFilingReceiptDownloadOut = z.object({
 });
 export type TaxFilingReceiptDownloadOut = z.infer<typeof zTaxFilingReceiptDownloadOut>;
 
+// Deterministic GNT (Giay nop tien vao NSNN) tax receipt auto-parse contract (Wave 7B-2A, #10904).
+// Read-only: returns prefilled fields, confidence, and warnings for human verification; never auto-saves.
+export const GNT_TAX_TYPE_VALUES = [
+  'vat',
+  'pit',
+  'cit',
+  'business_license',
+  'late_interest',
+  'other',
+] as const;
+export const zGntTaxType = z.enum(GNT_TAX_TYPE_VALUES);
+
+export const zGntParseConfidence = z.enum(['high', 'medium', 'low']);
+
+export const zGntSubcodeItem = z.object({
+  subcode: z.string().max(20),
+  taxType: zGntTaxType,
+  taxTypeLabel: z.string().max(200),
+  suggestedReturnKind: zTaxFilingReturnKind.nullable(),
+  chapterCode: z.string().max(10).nullable(),
+  taxPeriod: zTaxFilingPeriodContract.nullable(),
+  amount: z.string().max(50),
+  description: z.string().max(300).nullable(),
+});
+
+export const zGntReceiptParsed = z.object({
+  recognized: z.boolean(),
+  sourceFormat: z.enum(['xml', 'pdf_text']),
+  receiptNumber: z.string().max(120).nullable(),
+  paymentDate: zIsoDateContract.nullable(),
+  amount: z.string().max(50).nullable(),
+  currency: z.string().min(3).max(10),
+  taxpayerTaxCode: z.string().max(20).nullable(),
+  taxpayerName: z.string().max(200).nullable(),
+  treasuryName: z.string().max(200).nullable(),
+  bankName: z.string().max(200).nullable(),
+  subcode: z.string().max(20).nullable(),
+  taxType: zGntTaxType.nullable(),
+  taxTypeLabel: z.string().max(200).nullable(),
+  suggestedReturnKind: zTaxFilingReturnKind.nullable(),
+  taxPeriod: zTaxFilingPeriodContract.nullable(),
+  items: z.array(zGntSubcodeItem).max(100),
+  confidence: zGntParseConfidence,
+  warnings: z.array(z.string().max(500)).max(120),
+});
+
+export const zTaxFilingReceiptParseAsk = z.object({
+  fileId: zId,
+  legalEntityId: zId.optional(),
+});
+export type TaxFilingReceiptParseAsk = z.infer<typeof zTaxFilingReceiptParseAsk>;
+
+export const zTaxFilingReceiptParseOut = z.object({
+  legalEntityId: zId,
+  fileId: zId,
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fileName: z.string().min(1).max(255),
+  contentType: zTaxFilingReceiptContentType,
+  parsed: zGntReceiptParsed,
+});
+export type TaxFilingReceiptParseOut = z.infer<typeof zTaxFilingReceiptParseOut>;
+
 export const MONTH_END_ACTION_KEY_VALUES = [
   'invoices_vat',
   'vat_ledger',

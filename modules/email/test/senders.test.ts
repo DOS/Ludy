@@ -18,6 +18,7 @@ interface StoredDomainRow {
   spf_ok: boolean | null;
   dkim_ok: boolean | null;
   dmarc_present: boolean | null;
+  dmarc_policy: 'none' | 'quarantine' | 'reject' | null;
   verified_at: Date | null;
   failing_since: Date | null;
   unavailable_since: Date | null;
@@ -97,6 +98,7 @@ const verifiedRow: StoredDomainRow = {
   spf_ok: true,
   dkim_ok: true,
   dmarc_present: true,
+  dmarc_policy: 'none',
   verified_at: new Date('2026-12-01T00:00:00.000Z'),
   failing_since: null,
   unavailable_since: null,
@@ -109,6 +111,7 @@ const pendingRow: StoredDomainRow = {
   spf_ok: null,
   dkim_ok: null,
   dmarc_present: null,
+  dmarc_policy: null,
   verified_at: null,
   failing_since: null,
   unavailable_since: null,

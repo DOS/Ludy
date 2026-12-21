@@ -126,6 +126,8 @@ function makeDomain(overrides: Partial<EmailSenderDomain> = {}): EmailSenderDoma
     id: '01950000-0000-7000-8000-000000000401',
     domain: 'mail.acme.example',
     status: 'verified',
+    isDefault: false,
+    dmarcPolicy: 'none',
     records: [],
     checkError: null,
     heldElsewhere: false,

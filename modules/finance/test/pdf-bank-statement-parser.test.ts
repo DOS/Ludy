@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import { EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
+import { sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
+import {
+  PDF_BANK_STATEMENT_MAX_TEXT_CHARS,
+  detectPdfBankCode,
+  parseBankStatementText,
+  parseBankStatementTextAmount,
+  pdfStatementFileRows,
+  readStatementFile,
+  type StatementStageOutcome,
+} from '../src/index.ts';
+
+const VCB_STATEMENT_TEXT = [
+  'NGAN HANG TMCP NGOAI THUONG VIET NAM - VIETCOMBANK',
+  'SAO KE TAI KHOAN / ACCOUNT STATEMENT',
+  'So tai khoan: 0011000002',
+  'So du dau ky: 100.000.000 VND',
+  'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+  '01/09/2026 | 5201.12345 | 0 | 15.500.000 | 115.500.000 | KHACH HANG ALPHA THANH TOAN HD 001',
+  '02/09/2026 | 5201.12346 | 2.250.000,50 | 0 | 113.249.999,50 | THANH TOAN NCC BETA',
+  '03/09/2026 | 5201.12347 | 49.999,50 | 0 | 113.200.000,00 | PHI DICH VU NGAN HANG',
+  'So du cuoi ky: 113.200.000 VND',
+].join('\n');
+
+const TCB_STATEMENT_TEXT = [
+  'TECHCOMBANK - Ngan hang TMCP Ky Thuong Viet Nam',
+  'ACCOUNT STATEMENT / SAO KE TAI KHOAN',
+  'Account Number: 19011122233300',
+  'Opening Balance: 50,000,000.00',
+  'Transaction Date  Details  Ref No  Debit  Credit  Balance',
+  '05/09/2026 THANH TOAN HOP DONG DICH VU FT26248000001 0 12,500,000.00 62,500,000.00',
+  '06/09/2026 CHI TRA TIEN THUE VAN PHONG FT26249000002 8,750,000.00 0 53,750,000.00',
+  'Closing Balance: 53,750,000.00',
+].join('\n');
+
+const ACB_STATEMENT_TEXT = [
+  'NGAN HANG TMCP A CHAU (ACB)',
+  'SO PHU TAI KHOAN TIEN GUI',
+  'So tai khoan: 111222333',
+  'So du dau ky: 20.000.000',
+  'Ngay hieu luc  Ngay giao dich  Ma GD  Dien giai  Rut ra  Gui vao  So du',
+  '10/09/2026 10/09/2026 ACB262530001 THU TIEN BAN HANG Q3 0 5.000.000 25.000.000',
+  '11/09/2026 11/09/2026 ACB262540002 CHI MUA VAN PHONG PHAM 1.200.000 0 23.800.000',
+  'So du cuoi ky: 23.800.000',
+].join('\n');
+
+const MB_STATEMENT_TEXT = [
+  'MB BANK - NGAN HANG TMCP QUAN DOI',
+  'BANG KE GIAO DICH TAI KHOAN',
+  'STK: 00001112223334',
+  'So du dau ky: 10.000.000',
+  'STT Ngay GD So but toan Ghi no Ghi co So du Noi dung',
+  '1 15/09/2026 09:15:00 FT2625800001 - 4.500.000 14.500.000 NHAN CHUYEN KHOAN KHACH HANG',
+  'THANH TOAN DOT 1 THANG 09',
+  '2 16/09/2026 14:20:10 FT2625900002 500.000 - 14.000.000 PHI CHUYEN TIEN LIEN NGAN HANG',
+  'So du cuoi ky: 14.000.000',
+].join('\n');
+
+describe('pdf-bank-statement-parser', () => {
+  it('parses VCB PDF statement with Vietnamese separators and verifies running balance', () => {
+    const res = parseBankStatementText(VCB_STATEMENT_TEXT);
+    expect(res.recognized).toBe(true);
+    expect(res.tooMany).toBe(false);
+    expect(res.bankCode).toBe('VCB');
+    expect(res.accountNumber).toBe('0011000002');
+    expect(res.openingBalance).toBe('100000000');
+    expect(res.closingBalance).toBe('113200000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.balanceMismatchCount).toBe(0);
+    expect(res.balanceMismatches).toEqual([]);
+    expect(res.rows).toHaveLength(3);
+    expect(res.rows[0]).toMatchObject({
+      date: '2026-09-01',
+      reference: '5201.12345',
+      debit: '',
+      credit: '15500000',
+      balance: '115500000',
+    });
+    expect(res.rows[1]).toMatchObject({
+      date: '2026-09-02',
+      reference: '5201.12346',
+      debit: '2250000.5',
+      credit: '',
+      balance: '113249999.5',
+    });
+    expect(res.rows[2]).toMatchObject({
+      date: '2026-09-03',
+      debit: '49999.5',
+      credit: '',
+      balance: '113200000',
+    });
+  });
+
+  it('parses TCB PDF statement with international separators and FT references', () => {
+    const res = parseBankStatementText(TCB_STATEMENT_TEXT);
+    expect(res.recognized).toBe(true);
+    expect(res.bankCode).toBe('TCB');
+    expect(res.accountNumber).toBe('19011122233300');
+    expect(res.openingBalance).toBe('50000000');
+    expect(res.closingBalance).toBe('53750000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.balanceMismatchCount).toBe(0);
+    expect(res.rows).toHaveLength(2);
+    expect(res.rows[0]).toMatchObject({
+      date: '2026-09-05',
+      reference: 'FT26248000001',
+      credit: '12500000',
+      debit: '',
+      balance: '62500000',
+    });
+    expect(res.rows[1]).toMatchObject({
+      date: '2026-09-06',
+      reference: 'FT26249000002',
+      debit: '8750000',
+      credit: '',
+      balance: '53750000',
+    });
+  });
+
+  it('parses ACB PDF statement with dual effective/transaction dates', () => {
+    const res = parseBankStatementText(ACB_STATEMENT_TEXT);
+    expect(res.recognized).toBe(true);
+    expect(res.bankCode).toBe('ACB');
+    expect(res.accountNumber).toBe('111222333');
+    expect(res.openingBalance).toBe('20000000');
+    expect(res.closingBalance).toBe('23800000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.balanceMismatchCount).toBe(0);
+    expect(res.rows).toHaveLength(2);
+    expect(res.rows[0]).toMatchObject({
+      date: '2026-09-10',
+      reference: 'ACB262530001',
+      credit: '5000000',
+      balance: '25000000',
+    });
+    expect(res.rows[1]).toMatchObject({
+      date: '2026-09-11',
+      reference: 'ACB262540002',
+      debit: '1200000',
+      balance: '23800000',
+    });
+  });
+
+  it('parses MB Bank PDF statement with leading STT, timestamps, dash placeholders, and wrapped descriptions', () => {
+    const res = parseBankStatementText(MB_STATEMENT_TEXT);
+    expect(res.recognized).toBe(true);
+    expect(res.bankCode).toBe('MB');
+    expect(res.accountNumber).toBe('00001112223334');
+    expect(res.openingBalance).toBe('10000000');
+    expect(res.closingBalance).toBe('14000000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.balanceMismatchCount).toBe(0);
+    expect(res.rows).toHaveLength(2);
+    expect(res.rows[0]).toMatchObject({
+      date: '2026-09-15',
+      reference: 'FT2625800001',
+      credit: '4500000',
+      debit: '',
+      balance: '14500000',
+    });
+    expect(res.rows[0]?.description).toContain('THANH TOAN DOT 1 THANG 09');
+    expect(res.rows[1]).toMatchObject({
+      date: '2026-09-16',
+      reference: 'FT2625900002',
+      debit: '500000',
+      credit: '',
+      balance: '14000000',
+    });
+  });
+
+  it('falls back to GENERIC template for unknown banks and handles two-amount rows and newest-first order', () => {
+    const genericText = [
+      'SAO KE TAI KHOAN NGAN HANG ABC',
+      'So tai khoan: 7778889990',
+      'So du dau ky: 1.000.000',
+      'Ngay giao dich  Dien giai  So tien  So du',
+      '01/10/2026 Thu tien khach hang 500.000 1.500.000',
+      '02/10/2026 Chi phi van chuyen 200.000 1.300.000',
+      'So du cuoi ky: 1.300.000',
+    ].join('\n');
+
+    const res = parseBankStatementText(genericText);
+    expect(res.recognized).toBe(true);
+    expect(res.bankCode).toBe('GENERIC');
+    expect(res.accountNumber).toBe('7778889990');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.balanceMismatchCount).toBe(0);
+    expect(res.rows[0]).toMatchObject({ credit: '500000', debit: '', balance: '1500000' });
+    expect(res.rows[1]).toMatchObject({ debit: '200000', credit: '', balance: '1300000' });
+
+    const newestFirstText = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Date | Description | Debit | Credit | Balance',
+      '2026-10-03 | Payment B | 100,000 | 0 | 1,400,000',
+      '2026-10-02 | Deposit A | 0 | 500,000 | 1,500,000',
+    ].join('\n');
+    const rev = parseBankStatementText(newestFirstText);
+    expect(rev.recognized).toBe(true);
+    expect(rev.balanceVerified).toBe(true);
+    expect(rev.balanceMismatchCount).toBe(0);
+
+    // Newest-first 2-amount (Amount + Balance) statement with neutral descriptions (zero keyword hints):
+    // must resolve debit/credit against the older neighbor's balance in chronological order.
+    const newestFirstTwoAmounts = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky: 1.000.000',
+      'Ngay giao dich  Dien giai  So tien  So du',
+      '03/10/2026 GIAO DICH SO 3 300.000 1.200.000',
+      '02/10/2026 GIAO DICH SO 2 500.000 1.500.000',
+      'So du cuoi ky: 1.200.000',
+    ].join('\n');
+    const revTwo = parseBankStatementText(newestFirstTwoAmounts);
+    expect(revTwo.recognized).toBe(true);
+    expect(revTwo.balanceVerified).toBe(true);
+    expect(revTwo.balanceMismatchCount).toBe(0);
+    // Row 0 (03/10, 1.5M -> 1.2M) is debit 300k; Row 1 (02/10, 1.0M -> 1.5M) is credit 500k.
+    expect(revTwo.rows[0]).toMatchObject({ date: '2026-10-03', debit: '300000', credit: '', balance: '1200000' });
+    expect(revTwo.rows[1]).toMatchObject({ date: '2026-10-02', debit: '', credit: '500000', balance: '1500000' });
+  });
+
+  it('flags corrupted running balance and closing balance mismatches with exact decimal.js expected values', () => {
+    const corrupted = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien',
+      '02/09/2026 | 5201.00002 | 500.000 | 0 | 11.400.000 | Chi phi bi lech 100k',
+      '03/09/2026 | 5201.00003 | 0 | 600.000 | 12.000.000 | Thu them',
+      'So du cuoi ky: 12.500.000',
+    ].join('\n');
+
+    const res = parseBankStatementText(corrupted);
+    expect(res.recognized).toBe(true);
+    expect(res.balanceVerified).toBe(false);
+    expect(res.balanceMismatchCount).toBe(2);
+    expect(res.rows[1]?.balanceMismatch).toBe(true);
+    expect(res.balanceMismatches[0]).toMatchObject({
+      date: '2026-09-02',
+      expectedBalance: '11500000',
+      actualBalance: '11400000',
+    });
+    expect(res.balanceMismatches[1]).toMatchObject({
+      date: '2026-09-03',
+      expectedBalance: '12500000',
+      actualBalance: '12000000',
+    });
+  });
+
+  it('uses strict decimal.js arithmetic with zero float precision drift and rejects malformed amounts', () => {
+    expect(parseBankStatementTextAmount('1.234.567')?.toFixed()).toBe('1234567');
+    expect(parseBankStatementTextAmount('1.234.567,50')?.toFixed()).toBe('1234567.5');
+    expect(parseBankStatementTextAmount('1,234,567.50')?.toFixed()).toBe('1234567.5');
+    expect(parseBankStatementTextAmount('1,234,567.00 VND')?.toFixed()).toBe('1234567');
+    expect(parseBankStatementTextAmount('1e5')).toBeNull();
+    expect(parseBankStatementTextAmount('+-100')).toBeNull();
+    expect(parseBankStatementTextAmount('5201.12345')).toBeNull();
+    expect(parseBankStatementTextAmount('99999999999999999')).toBeNull();
+    expect(parseBankStatementTextAmount('-')).toBeNull();
+
+    // Classic IEEE-754 float drift case (0.1 + 0.2 !== 0.3 in JS Number) must pass cleanly via decimal.js.
+    const precisionStmt = [
+      'BANK STATEMENT',
+      'Account No: 0011000002',
+      'Opening Balance: 999,999,999,999.10',
+      'Date | Description | Debit | Credit | Balance',
+      '01/09/2026 | Precision check | 0 | 0.20 | 999,999,999,999.30',
+      'Closing Balance: 999,999,999,999.30',
+    ].join('\n');
+    const res = parseBankStatementText(precisionStmt);
+    expect(res.recognized).toBe(true);
+    expect(res.balanceVerified).toBe(true);
+    expect(res.rows[0]?.balance).toBe('999999999999.3');
+  });
+
+  it('rejects non-statement PDFs such as purchase VAT invoices and GNT tax receipts', () => {
+    const vatInvoice = [
+      'HOA DON GIA TRI GIA TANG',
+      'Mau so: 1/001  Ky hieu: C26TAA',
+      'Ngay 15/09/2026',
+      'Don vi ban hang: CONG TY TNHH ALPHA',
+      'So tai khoan: 0011000002 tai Vietcombank',
+      'Tong tien thanh toan: 11.000.000 VND',
+    ].join('\n');
+    expect(parseBankStatementText(vatInvoice).recognized).toBe(false);
+
+    const gntReceipt = [
+      'GIAY NOP TIEN VAO NGAN SACH NHA NUOC',
+      'Mau so: C1-02/NS',
+      'Ngan hang trich no: Techcombank',
+      'Ngay nop: 20/09/2026',
+      'Tieu muc 1701  15.000.000',
+    ].join('\n');
+    expect(parseBankStatementText(gntReceipt).recognized).toBe(false);
+    expect(detectPdfBankCode(VCB_STATEMENT_TEXT)).toBe('VCB');
+    expect(detectPdfBankCode(TCB_STATEMENT_TEXT)).toBe('TCB');
+    expect(detectPdfBankCode(ACB_STATEMENT_TEXT)).toBe('ACB');
+    expect(detectPdfBankCode(MB_STATEMENT_TEXT)).toBe('MB');
+  });
+
+  it('enforces bounded row and text limits without hanging on pathological inputs', () => {
+    const rows = Array.from({ length: 12 }, (_, idx) => {
+      const day = String((idx % 28) + 1).padStart(2, '0');
+      const bal = 1_000_000 + (idx + 1) * 100_000;
+      return `${day}/09/2026 | REF${String(idx + 1).padStart(6, '0')} | 0 | 100,000 | ${bal} | Row ${idx + 1}`;
+    });
+    const overLimit = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 1,000,000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      ...rows,
+    ].join('\n');
+
+    const capped = parseBankStatementText(overLimit, { maxRows: 5 });
+    expect(capped.recognized).toBe(true);
+    expect(capped.tooMany).toBe(true);
+    expect(capped.rows).toEqual([]);
+
+    const oversized = `${' '.repeat(PDF_BANK_STATEMENT_MAX_TEXT_CHARS + 5000)}SAO KE`;
+    const start = Date.now();
+    const res = parseBankStatementText(oversized);
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect(res.recognized).toBe(false);
+  });
+
+  it('ignores dates in statement titles, ignores counterparty STK in descriptions, parses multi-label balance lines, and skips malformed dated rows', () => {
+    const tricky = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN 01.09.2026 - 30.09.2026',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000 VND | So du cuoi ky: 12.000.000 VND Trang 1',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Chuyen tien den STK: 9998887776',
+      '02/09/2026 | 5201.00002 | 500.000 | 500.000 | 12.000.000 | Dong loi ca no va co',
+    ].join('\n');
+
+    const res = parseBankStatementText(tricky);
+    expect(res.recognized).toBe(true);
+    expect(res.accountNumber).toBe('0011000002');
+    expect(res.openingBalance).toBe('10000000');
+    expect(res.closingBalance).toBe('12000000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.rows).toHaveLength(1);
+    expect(res.skippedRowCount).toBe(1);
+    expect(res.rows[0]?.description).not.toContain('Dong loi ca no va co');
+
+    // Missing owner account above table must NOT capture counterparty STK from transaction description.
+    const noOwnerAccount = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Chuyen tien den STK: 9998887776',
+    ].join('\n');
+    expect(parseBankStatementText(noOwnerAccount).accountNumber).toBeNull();
+
+    // A dated transaction whose description mentions "so du cuoi ky" must NOT be dropped as a summary line.
+    const descMentionsBalance = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 1.000.000 | 0 | 9.000.000 | Chuyen so du cuoi ky sang tai khoan tiet kiem',
+      'So du cuoi ky: 9.000.000',
+    ].join('\n');
+    const balDescRes = parseBankStatementText(descMentionsBalance);
+    expect(balDescRes.rows).toHaveLength(1);
+    expect(balDescRes.balanceVerified).toBe(true);
+
+    // Space-separated 2-amount statement without opening balance, explicit +/- sign, or hints must NOT guess debit.
+    const ambiguousDir = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'Ngay giao dich  Dien giai  So tien  So du',
+      '01/09/2026 Transfer 100,000 1,500,000',
+      '02/09/2026 Transfer -200,000 1,300,000',
+    ].join('\n');
+    const ambRes = parseBankStatementText(ambiguousDir);
+    expect(ambRes.skippedRowCount).toBe(1);
+    expect(ambRes.warnings.some((w) => w.includes('Could not determine debit/credit direction'))).toBe(true);
+  });
+
+  it('converts parsed PDF rows to BankStatementRow format cleanly', () => {
+    const parsed = parseBankStatementText(VCB_STATEMENT_TEXT);
+    const converted = pdfStatementFileRows(parsed.rows);
+    expect(Array.isArray(converted)).toBe(true);
+    if (Array.isArray(converted)) {
+      expect(converted).toHaveLength(3);
+      expect(converted[0]).toMatchObject({
+        date: '2026-09-01',
+        moneyIn: '15500000',
+        moneyOut: '',
+        balance: '115500000',
+        reference: '5201.12345',
+      });
+    }
+  });
+});
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return `content:${sha256Hex(bytes)}`;
+  }
+  async get(key: string) {
+    const bytes = this.blobs.get(key);
+    if (!bytes) throw new Error('missing blob');
+    return bytes;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+describe('readStatementFile PDF staging integration', () => {
+  const ORG = '0190a000-0000-7000-8000-000000000001';
+  const FILE = '0190a000-0000-7000-8000-0000000000f9';
+  const PDF_BYTES = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n');
+
+  const stagedOutcome: StatementStageOutcome = {
+    outcome: 'staged',
+    summary: {
+      state: 'staged',
+      accountNumber: '0011000002',
+      accountMask: '******0002',
+      bankAccount: '1121',
+      legalEntityId: '0190a000-0000-7000-8000-0000000000e1',
+      filename: 'sao-ke-vcb.pdf',
+      lines: 3,
+      newLines: 3,
+      duplicateLines: 0,
+      conflictLines: 0,
+      conflictRows: [],
+      feed: null,
+      skippedRows: [],
+      skippedRowCount: 0,
+      from: '2026-09-01',
+      to: '2026-09-03',
+      totalIn: '15500000',
+      totalOut: '2300000',
+    },
+  };
+
+  function makeHarness(extractedText: string, outcome: StatementStageOutcome = stagedOutcome) {
+    const store = new MemoryStore();
+    const sha256 = sha256Hex(PDF_BYTES);
+    store.blobs.set('pdf-key', PDF_BYTES);
+    const executes: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const stages: Array<Record<string, unknown>> = [];
+    const runtime = {
+      query: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'finance.extraction.file') {
+          return {
+            id: FILE,
+            filename: 'sao-ke-vcb.pdf',
+            content_type: 'application/pdf',
+            storage_key: 'pdf-key',
+            generation: null,
+            sha256,
+            hasExtraction: false,
+            due: true,
+          };
+        }
+        if (name === 'finance.bank.statement_stage') {
+          stages.push(input);
+          return outcome;
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        executes.push({ name, input });
+        return {};
+      },
+    } as unknown as Runtime;
+    const extract: ExtractClient = {
+      extract: async (kind) => {
+        expect(kind).toBe('pdf_text');
+        return { ok: true, kind: 'pdf_text', text: extractedText, pages: 1 } as never;
+      },
+    };
+    return {
+      executes,
+      stages,
+      run: () => readStatementFile({ runtime, store, extract }, ORG, FILE),
+    };
+  }
+
+  it('stages a recognized VCB PDF bank statement for human review without auto-posting vouchers', async () => {
+    const h = makeHarness(VCB_STATEMENT_TEXT);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(h.stages).toHaveLength(1);
+    expect(h.stages[0]).toMatchObject({
+      fileId: FILE,
+      accountNumber: '0011000002',
+    });
+    expect(h.executes.map((e) => e.name)).toEqual(['kernel.extraction.record']);
+    expect(h.executes[0]?.input).toMatchObject({
+      fileId: FILE,
+      status: 'done',
+      proposal: null,
+      statement: true,
+    });
+    expect(String(h.executes[0]?.input['summary'])).toContain('Sao kê PDF (VCB)');
+    expect(String(h.executes[0]?.input['summary'])).not.toContain('lệch số dư');
+  });
+
+  it('surfaces a running-balance warning in the staged summary when PDF balance has mismatches', async () => {
+    const broken = VCB_STATEMENT_TEXT.replace('113.249.999,50', '113.000.000,00');
+    const h = makeHarness(broken);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(String(h.executes[0]?.input['summary'])).toContain('cảnh báo lệch số dư lũy kế');
+  });
+
+  it('refuses truncated PDF statements instead of staging an incomplete subset of rows', async () => {
+    const padded = `${VCB_STATEMENT_TEXT}\n${' '.repeat(EXTRACT_LIMITS.maxTextChars)}`;
+    const h = makeHarness(padded);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(h.stages).toEqual([]);
+    expect(h.executes[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(h.executes[0]?.input['error'])).toContain('bị cắt bớt');
+  });
+
+  it('returns handled: false for non-statement invoice PDFs so invoice extraction continues unchanged', async () => {
+    const h = makeHarness('HOA DON GIA TRI GIA TANG\nMau so: 1/001\nKy hieu: C26TAA\nTong cong: 5.500.000 VND');
+    expect(await h.run()).toEqual({ handled: false });
+    expect(h.stages).toEqual([]);
+    expect(h.executes).toEqual([]);
+  });
+});

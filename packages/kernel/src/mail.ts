@@ -703,6 +703,18 @@ export const beginQueuedMail = defineCommand({
       if (mail.attempts >= MAIL_MAX_ATTEMPTS) return { action: 'none', reason: 'ATTEMPTS' };
     }
     if (!mail.to_address) return stop(ctx, mail.id, again, 'NO_ADDRESS');
+    // Hold already-queued External API messages while the org's API deliverability guard is paused (#10875).
+    // Leave status unchanged so the worker picks them up automatically after an authorized human resume.
+    if (mail.source === 'email.api_v1') {
+      const apiGuard = await ctx.trx
+        .selectFrom('ludy_email.marketing_setting')
+        .select(['api_guard_paused_at'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      if (apiGuard?.api_guard_paused_at) {
+        return { action: 'none', reason: 'API_GUARD_PAUSED' };
+      }
+    }
     const rawPayload = mail.payload && typeof mail.payload === 'object' && !Array.isArray(mail.payload) ? (mail.payload as Record<string, unknown>) : {};
     const cpParse = zId.safeParse(rawPayload.contactPointId);
     const payloadCpId = cpParse.success ? cpParse.data : null;

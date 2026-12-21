@@ -3,7 +3,7 @@
 -- External Email API v1 (ludy_email.api_daily_usage, template.api_slug, and
 -- orgless SECURITY DEFINER procedures, issue #10368).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(54);
+SELECT plan(63);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -416,7 +416,117 @@ SELECT ok(
 );
 
 -- ---------------------------------------------------------------------------
--- 5. Zero-downtime API key rotation & request_count telemetry (#10876)
+-- 5. Multi-domain default, explicit fromDomain, and 7-day API guard (#10875)
+-- ---------------------------------------------------------------------------
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_v1_resolve_send_context(text, text, uuid, text)', 'EXECUTE'),
+  '4-arg api_v1_resolve_send_context is executable by ludy_app only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_guard_pause(timestamptz, text, numeric, numeric)', 'EXECUTE'),
+  'api_guard_pause is executable by ludy_worker only'
+);
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.api_guard_resume(timestamptz)', 'EXECUTE'),
+  'api_guard_resume is executable by ludy_app only'
+);
+
+SELECT ok(
+  NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_paused_at', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_pause_reason', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_resumed_at', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_complaint_rate', 'UPDATE')
+  AND NOT pg_catalog.has_column_privilege('ludy_tenant', 'ludy_email.marketing_setting', 'api_guard_bounce_rate', 'UPDATE'),
+  'ludy_tenant has zero UPDATE privilege on api_guard_* columns'
+);
+
+ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard;
+SELECT throws_ok($$
+  UPDATE ludy_email.sender_domain
+     SET is_default = true
+   WHERE org_id = current_setting('test.o_a')::uuid
+     AND id = '00000000-0000-7000-8000-000000000303'
+$$, '23514', NULL, 'sender_domain_default_verified_ck rejects is_default = true on pending domain');
+
+UPDATE ludy_email.sender_domain
+   SET is_default = true,
+       dmarc_policy = 'quarantine'
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000301';
+
+SELECT throws_ok($$
+  UPDATE ludy_email.sender_domain
+     SET is_default = true
+   WHERE org_id = current_setting('test.o_a')::uuid
+     AND id = '00000000-0000-7000-8000-000000000302'
+$$, '23505', NULL, 'sender_domain_org_default_uidx enforces at most one default domain per org');
+ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard;
+
+SELECT ok(
+  (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'domain') = 'older.acme-v12.test'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'isDefault')::boolean = true
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 0 ->> 'dmarcPolicy') = 'quarantine'
+  AND (ludy_email.api_v1_domains_list(repeat('1', 64)) -> 'domains' -> 1 ->> 'isDefault')::boolean = false
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL) -> 'senderDomain' ->> 'domain') = 'older.acme-v12.test',
+  'explicit is_default overrides newest verified domain in api_v1_domains_list and 3-arg resolve_send_context'
+);
+
+SELECT ok(
+  (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'NEWEST.acme-v12.test.') -> 'senderDomain' ->> 'domain') = 'newest.acme-v12.test'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'pending.acme-v12.test') ->> 'status') = 'sender_domain_not_verified'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('1', 64), NULL, NULL, 'unknown.acme-v12.test') ->> 'status') = 'sender_domain_not_verified'
+  AND (ludy_email.api_v1_resolve_send_context(repeat('5', 64), NULL, NULL, 'older.acme-v12.test') ->> 'status') = 'sender_domain_not_verified',
+  '4-arg api_v1_resolve_send_context picks verified fromDomain and rejects pending, unknown, or cross-org domains'
+);
+
+ALTER TABLE ludy_email.marketing_setting DISABLE TRIGGER b_marketing_setting_guard;
+UPDATE ludy_email.marketing_setting
+   SET api_daily_send_cap = 10,
+       api_guard_paused_at = now(),
+       api_guard_pause_reason = 'hard_bounce_rate',
+       api_guard_complaint_rate = 0,
+       api_guard_bounce_rate = 0.08
+ WHERE org_id = current_setting('test.o_a')::uuid;
+ALTER TABLE ludy_email.marketing_setting ENABLE ALWAYS TRIGGER b_marketing_setting_guard;
+
+SELECT ok(
+  (ludy_email.api_v1_send(
+    repeat('1', 64),
+    'idem-key-guard-blocked',
+    repeat('9', 64),
+    'buyer3@example.test',
+    'Blocked Order',
+    'older.acme-v12.test',
+    '{"subject":"Blocked Order","preheader":"","locale":"en","blocks":[{"type":"text","text":"Blocked"}],"fromName":"Org A","fromAddress":"noreply@older.acme-v12.test","orgName":"Org A"}'::jsonb,
+    'email.api_v1'
+  ) ->> 'status') = 'api_sending_paused_health_guard'
+  AND (SELECT sent_count FROM ludy_email.api_daily_usage WHERE org_id = current_setting('test.o_a')::uuid AND day = (now() AT TIME ZONE 'UTC')::date) = 1
+  AND (ludy_email.api_v1_send(
+    repeat('1', 64),
+    'idem-key-1',
+    repeat('c', 64),
+    'buyer@example.test',
+    'Order 1001',
+    'example.test',
+    '{"subject":"Order 1001","preheader":"","locale":"en","blocks":[{"type":"text","text":"Confirmed"}],"fromName":"Org A","fromAddress":"noreply@example.test","orgName":"Org A"}'::jsonb,
+    'email.api_v1'
+  ) ->> 'status') = 'ok',
+  'api_v1_send refuses new sends with api_sending_paused_health_guard without consuming daily cap while replaying prior idempotent sends'
+);
+
+-- ---------------------------------------------------------------------------
+-- 6. Zero-downtime API key rotation & request_count telemetry (#10876)
 -- ---------------------------------------------------------------------------
 SELECT has_column('ludy_kernel', 'api_key', 'request_count', 'ludy_kernel.api_key has request_count column');
 SELECT has_column('ludy_kernel', 'api_key', 'rotated_from_id', 'ludy_kernel.api_key has rotated_from_id column');
@@ -611,5 +721,4 @@ SELECT throws_ok($$
     NULL
   )
 $$, '42501', 'API_KEY_FORBIDDEN', 'api_key_rotate rejects agent callers');
-
 SELECT * FROM finish();

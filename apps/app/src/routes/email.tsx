@@ -38,6 +38,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailApiUsagePanel } from '../components/email-api-usage-panel.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
+import { EmailDeliverabilityHealthCard } from '../components/email-deliverability-health-card.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
@@ -56,7 +57,11 @@ export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin(
   return `${origin}/-/f/${slug}`;
 }
 
-const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
+const refreshDomains = () =>
+  Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.email.deliverabilityHealth.key() }),
+  ]);
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
 const refreshContacts = () => queryClient.invalidateQueries({ queryKey: orpc.email.contacts.key() });
 
@@ -252,6 +257,14 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
       },
     }),
   );
+  const setDefault = useMutation(
+    orpc.email.setDefaultDomain.mutationOptions({
+      onSuccess: async () => {
+        toast(t('defaultSetToast', { domain: domain.domain }));
+        await refreshDomains();
+      },
+    }),
+  );
   const remove = useMutation(
     orpc.email.removeDomain.mutationOptions({
       onSuccess: async () => {
@@ -266,12 +279,35 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-medium text-foreground">{domain.domain}</h2>
           <Badge variant={STATUS_VARIANT[domain.status]}>{t(`status.${domain.status}`)}</Badge>
+          {domain.isDefault && (
+            <Badge variant="default" data-testid="email-domain-default-badge">
+              {t('defaultDomainBadge')}
+            </Badge>
+          )}
           {domain.marketingReady && <Badge variant="outline">{t('marketingReady')}</Badge>}
+          {domain.dmarcPolicy && (
+            <Badge variant="outline" data-testid="email-domain-dmarc-badge">
+              {t(`dmarcPolicyBadge.${domain.dmarcPolicy}`)}
+            </Badge>
+          )}
           <InfoPopover label={t('statusHelpLabel')} title={t(`status.${domain.status}`)}>
             <p>{t(`explain.${domain.status}`)}</p>
           </InfoPopover>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {domain.status === 'verified' && !domain.isDefault && (
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              aria-label={t('setDefaultFor', { domain: domain.domain })}
+              data-testid="email-domain-set-default-btn"
+              disabled={setDefault.isPending}
+              onClick={() => setDefault.mutate({ id: domain.id, idempotencyKey: crypto.randomUUID() })}
+            >
+              {t('setDefault')}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -324,6 +360,7 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
         </TableBody>
       </Table>
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
+      {setDefault.error && <ErrorText>{errorMessage(setDefault.error)}</ErrorText>}
       {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
     </Card>
   );
@@ -1632,6 +1669,7 @@ export function EmailPage() {
         </p>
       ) : (
         <div className="space-y-6">
+          <EmailDeliverabilityHealthCard />
           <Card padding="md">
             <AddDomain />
           </Card>

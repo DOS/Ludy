@@ -562,6 +562,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mobile.daily_brief_status',
       'projects.okr.linked_projects',
       'projects.okr.risk_brief_inputs',
+      'projects.portal.cash_csat_vy_source',
       'projects.portal.csat.list',
       'projects.portal.doc_request.download_meta',
       'projects.portal.doc_request.list',

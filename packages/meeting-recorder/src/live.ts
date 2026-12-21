@@ -11,6 +11,18 @@ import { pickRecorderMime } from './index.ts';
 export const LIVE_MAX_SEQ = 999;
 export const LIVE_TIMESLICE_MS = 15_000;
 const MAX_LENGTH_SECONDS = 120;
+const DEFAULT_MAX_RETRIES = 3;
+const MAX_ALLOWED_RETRIES = 20;
+const DEFAULT_BASE_DELAY_MS = 1000;
+const MAX_BACKOFF_DELAY_MS = 300_000;
+const DEFAULT_MAX_QUEUE = 8;
+const MAX_ALLOWED_QUEUE = LIVE_MAX_SEQ + 1;
+const DEFAULT_FINISH_TIMEOUT_MS = 10_000;
+const MAX_FINISH_TIMEOUT_MS = 300_000;
+const MIN_TIMESLICE_MS = 1_000;
+const MAX_TIMESLICE_MS = MAX_LENGTH_SECONDS * 1000;
+const DEFAULT_STOP_GRACE_MS = 5_000;
+const MAX_STOP_GRACE_MS = 60_000;
 
 export interface LivePiece {
   seq: number;
@@ -24,14 +36,66 @@ export function liveLengthSeconds(durationMs: number): number {
   return Math.min(MAX_LENGTH_SECONDS, Math.max(1, seconds));
 }
 
-// The statuses the server answers when it will never take a piece of this recording (not enabled, closed, no consent,
-// retention passed, too large, malformed, session expired, invalid). A network failure, 429 and 5xx are retried; so is any error with no status.
-const PERMANENT_STATUSES: readonly number[] = [400, 401, 403, 404, 409, 413, 422];
-
-// `send` fails with an error that carries the HTTP status in `status` (LudyError and ApiError both do).
+// All HTTP 4xx statuses except 408 (Request Timeout) and 429 (Too Many Requests) are permanent failures
+// (matching apps/desktop/src/capture/live-sender.ts). A network failure, 408, 429, 5xx, or an error with
+// no valid integer status is retried.
 export function isPermanentLiveError(error: unknown): boolean {
-  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
-  return typeof status === 'number' && PERMANENT_STATUSES.includes(status);
+  if (typeof error !== 'object' || error === null) return false;
+  let status: unknown;
+  try {
+    status = (error as { status?: unknown }).status;
+  } catch {
+    return false;
+  }
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+function normalizeMaxRetries(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_MAX_RETRIES;
+  return Math.min(MAX_ALLOWED_RETRIES, Math.max(0, Math.floor(value)));
+}
+
+function normalizeBaseDelayMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_BASE_DELAY_MS;
+  return Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, value));
+}
+
+function normalizeMaxQueue(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_MAX_QUEUE;
+  return Math.min(MAX_ALLOWED_QUEUE, Math.max(1, Math.floor(value)));
+}
+
+function normalizeFinishTimeoutMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_FINISH_TIMEOUT_MS;
+  return Math.min(MAX_FINISH_TIMEOUT_MS, Math.max(0, value));
+}
+
+function normalizeTimesliceMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return LIVE_TIMESLICE_MS;
+  return Math.min(MAX_TIMESLICE_MS, Math.max(MIN_TIMESLICE_MS, Math.floor(value)));
+}
+
+function normalizeStopGraceMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_STOP_GRACE_MS;
+  return Math.min(MAX_STOP_GRACE_MS, Math.max(0, value));
+}
+
+function hasValidBlob(blob: unknown): blob is Blob {
+  if (!blob || typeof blob !== 'object') return false;
+  let size: unknown;
+  try {
+    size = (blob as { size?: unknown }).size;
+  } catch {
+    return false;
+  }
+  return typeof size === 'number' && Number.isFinite(size) && size > 0;
 }
 
 export interface LiveSenderStatus {
@@ -62,9 +126,9 @@ export interface LiveSender {
 }
 
 export function createLiveSender(options: LiveSenderOptions): LiveSender {
-  const maxRetries = options.maxRetries ?? 3;
-  const baseDelayMs = options.baseDelayMs ?? 1000;
-  const maxQueue = options.maxQueue ?? 8;
+  const maxRetries = normalizeMaxRetries(options.maxRetries);
+  const baseDelayMs = normalizeBaseDelayMs(options.baseDelayMs);
+  const maxQueue = normalizeMaxQueue(options.maxQueue);
   const abortController = new AbortController();
   const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
     new Promise<void>((resolve) => {
@@ -72,6 +136,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
         resolve();
         return;
       }
+      const delayMs = typeof ms === 'number' && Number.isFinite(ms) ? Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, ms)) : 0;
       const onAbort = () => {
         clearTimeout(timer);
         resolve();
@@ -79,17 +144,15 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
       const timer = setTimeout(() => {
         signal?.removeEventListener('abort', onAbort);
         resolve();
-      }, ms);
+      }, delayMs);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   const rawSleep = options.sleep ?? defaultSleep;
   // Settles at once on abort even when a custom sleep ignores the signal, and drops its abort listener when sleep wins.
-  const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
-    new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
+  const sleep = (ms: number, signal: AbortSignal): Promise<void> => {
+    if (signal.aborted) return Promise.resolve();
+    if (rawSleep === defaultSleep) return defaultSleep(ms, signal);
+    return new Promise<void>((resolve) => {
       const onAbort = () => resolve();
       signal.addEventListener('abort', onAbort, { once: true });
       let slept: Promise<void>;
@@ -105,7 +168,20 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
           resolve();
         });
     });
+  };
   const isPermanent = options.isPermanent ?? isPermanentLiveError;
+  const safeIsPermanent = (error: unknown): boolean => {
+    try {
+      return Boolean(isPermanent(error));
+    } catch {
+      return false;
+    }
+  };
+  const backoffDelayMs = (attempt: number): number => {
+    const raw = baseDelayMs * 2 ** attempt;
+    if (!Number.isFinite(raw)) return MAX_BACKOFF_DELAY_MS;
+    return Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, raw));
+  };
   const queue: LivePiece[] = [];
   let nextSeq = 0;
   let sent = 0;
@@ -120,6 +196,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
     for (const wake of idleWaiters.splice(0)) wake();
   };
   const stopForGood = () => {
+    finishing = true;
     stopped = true;
     dropped += queue.length;
     queue.length = 0;
@@ -138,7 +215,11 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
         sent += 1;
         return;
       } catch (error) {
-        if (isPermanent(error)) {
+        if (stopped) {
+          dropped += 1;
+          return;
+        }
+        if (safeIsPermanent(error)) {
           dropped += 1;
           stopForGood();
           return;
@@ -148,7 +229,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
           return;
         }
       }
-      await sleep(baseDelayMs * 2 ** attempt, abortController.signal);
+      await sleep(backoffDelayMs(attempt), abortController.signal);
       if (stopped) {
         dropped += 1;
         return;
@@ -176,7 +257,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   return {
     push(blob, durationMs) {
       try {
-        if (stopped || finishing || blob.size === 0) return;
+        if (stopped || finishing || !hasValidBlob(blob)) return;
         if (nextSeq > LIVE_MAX_SEQ) {
           dropped += 1;
           return;
@@ -195,13 +276,10 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
         dropped += 1;
       }
     },
-    async finish({ timeoutMs = 10_000 } = {}) {
+    async finish(finishOptions?: { timeoutMs?: number }) {
+      const timeoutMs = normalizeFinishTimeoutMs(finishOptions?.timeoutMs);
       finishing = true;
-      if (timeoutMs <= 0) {
-        stopForGood();
-        return;
-      }
-      if (!running && queue.length === 0) {
+      if (timeoutMs <= 0 || stopped || (!running && queue.length === 0)) {
         stopForGood();
         return;
       }
@@ -211,6 +289,15 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
         wake = resolve;
         idleWaiters.push(resolve);
       });
+      if (!stopped && !running && queue.length > 0) {
+        void run();
+      }
+      if (stopped || (!running && queue.length === 0)) {
+        const idx = idleWaiters.indexOf(wake);
+        if (idx >= 0) idleWaiters.splice(idx, 1);
+        stopForGood();
+        return;
+      }
       const timedOut = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, timeoutMs);
       });
@@ -273,35 +360,63 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   }
   if (!recorder) return null;
   const live = recorder;
+  const safeNow = (): number | null => {
+    try {
+      const value = options.now();
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  };
   const sender = createLiveSender({ ...options.sender, send: options.send });
   // The duration of a piece is the recorder's own running time, so a pause is not counted.
   let banked = 0;
-  let activeSince: number | null = options.now();
+  let paused = false;
+  let activeSince: number | null = null;
   const takeDuration = (): number => {
-    const now = options.now();
-    const total = banked + (activeSince === null ? 0 : Math.max(0, now - activeSince));
+    const now = safeNow();
+    let delta = 0;
+    if (activeSince !== null && now !== null) {
+      const diff = now - activeSince;
+      if (Number.isFinite(diff) && diff > 0) delta = diff;
+    }
+    const rawTotal = banked + delta;
+    const total = Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : banked;
     banked = 0;
-    if (activeSince !== null) activeSince = now;
+    activeSince = paused ? null : now;
     return total;
   };
   let abandoned = false;
+  let stoppedSeen = false;
+  let resolveStopped: () => void = () => undefined;
   let stoppedEvent: Promise<void> = Promise.resolve();
   try {
-    live.addEventListener('dataavailable', (event: { data?: Blob }) => {
+    // Read the initial timestamp inside the startup guard so a throwing clock stops sender cleanly and returns null.
+    const initialNow = options.now();
+    activeSince = typeof initialNow === 'number' && Number.isFinite(initialNow) ? initialNow : null;
+    live.addEventListener('dataavailable', (event: { data?: Blob } | null | undefined) => {
       try {
         if (abandoned) return;
-        // An empty chunk (pause, resume or codec flush) must not take the banked duration of the next real piece.
-        if (!event.data || event.data.size === 0) return;
+        // An empty or malformed chunk (pause, resume or codec flush) must not take the banked duration of the next real piece.
+        if (!event || !hasValidBlob(event.data)) return;
         const duration = takeDuration();
         sender.push(event.data, duration);
       } catch {
         // never into the recorder
       }
     });
-    stoppedEvent = new Promise<void>((resolve) => live.addEventListener('stop', () => resolve()));
-    live.start(options.timesliceMs ?? LIVE_TIMESLICE_MS);
+    stoppedEvent = new Promise<void>((resolve) => {
+      resolveStopped = resolve;
+      live.addEventListener('stop', () => {
+        stoppedSeen = true;
+        resolve();
+      });
+    });
+    live.start(normalizeTimesliceMs(options.timesliceMs));
   } catch {
     abandoned = true;
+    stoppedSeen = true;
+    resolveStopped();
     void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
     try {
       if (live.state !== 'inactive') live.stop();
@@ -311,18 +426,21 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     return null;
   }
   let halted: Promise<void> | null = null;
-  const stopGraceMs = options.stopGraceMs ?? 5000;
+  const stopGraceMs = normalizeStopGraceMs(options.stopGraceMs);
   const halt = (): Promise<void> => {
     halted ??= (async () => {
       try {
+        if (abandoned) return;
         if (live.state !== 'inactive') {
           live.stop();
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const grace = new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, stopGraceMs);
-          });
-          await Promise.race([stoppedEvent, grace]);
-          clearTimeout(timer);
+          if (!stoppedSeen && stopGraceMs > 0) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const grace = new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, stopGraceMs);
+            });
+            await Promise.race([stoppedEvent, grace]);
+            clearTimeout(timer);
+          }
         }
       } catch {
         // a recorder that will not stop is left; the final upload goes on
@@ -333,8 +451,9 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   return {
     pause() {
       try {
-        if (live.state !== 'recording') return;
+        if (abandoned || halted !== null || live.state !== 'recording') return;
         live.pause();
+        paused = true;
         banked = takeDuration();
         activeSince = null;
       } catch {
@@ -343,9 +462,10 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     },
     resume() {
       try {
-        if (live.state !== 'paused') return;
+        if (abandoned || halted !== null || live.state !== 'paused') return;
         live.resume();
-        activeSince = options.now();
+        paused = false;
+        activeSince = safeNow();
       } catch {
         // keep recording
       }
@@ -357,6 +477,8 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     },
     abandon() {
       abandoned = true;
+      stoppedSeen = true;
+      resolveStopped();
       void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
       try {
         if (live.state !== 'inactive') live.stop();
@@ -376,10 +498,25 @@ export async function uploadAfterLive<T>(live: LiveCapture | null, upload: () =>
 }
 
 // An audio-only recorder over the audio tracks of the capture stream, in the browser. The type is the package's audio
-// pick; a stream with no audio track gives null. It is separate from the main recorder, which keeps its own slices.
+// pick; a stream with no live audio track or an unavailable/throwing MediaRecorder gives null. It is separate from the
+// main recorder, which keeps its own slices.
 export function createBrowserLiveRecorder(stream: { getAudioTracks(): MediaStreamTrack[] }): LiveMediaRecorder | null {
-  const tracks = stream.getAudioTracks();
-  if (tracks.length === 0) return null;
-  const mimeType = pickRecorderMime((type) => MediaRecorder.isTypeSupported(type), 'audio');
-  return new MediaRecorder(new MediaStream(tracks), { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 64_000 });
+  if (typeof MediaRecorder === 'undefined' || typeof MediaStream === 'undefined') return null;
+  try {
+    const rawTracks = stream.getAudioTracks();
+    if (!Array.isArray(rawTracks)) return null;
+    const tracks = rawTracks.filter((track) => Boolean(track) && track.readyState !== 'ended');
+    if (tracks.length === 0) return null;
+    const isTypeSupported = (type: string): boolean => {
+      try {
+        return typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type);
+      } catch {
+        return false;
+      }
+    };
+    const mimeType = pickRecorderMime(isTypeSupported, 'audio');
+    return new MediaRecorder(new MediaStream(tracks), { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 64_000 });
+  } catch {
+    return null;
+  }
 }

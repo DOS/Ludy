@@ -361,7 +361,7 @@ export { MARKETPLACE_POSTING_MAPS, type MarketplacePostingMap } from './marketpl
 export type { MarketplaceProposalFacts } from './marketplace-proposal-facts.ts';
 export type { OriginalsFacts } from './original-difference.ts';
 export { readMarketplaceIncomeFile, recordMarketplaceIncomeReadFailure, type MarketplaceIncomeFileDeps } from './marketplace-income.ts';
-export { NOT_A_STATEMENT, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
+export { NOT_A_STATEMENT, pdfStatementFileRows, readStatementFile, recordStatementReadFailure, statementFileRows, unmappedMessage, type StatementFileDeps, type StatementStageOutcome } from './bank-statement-file.ts';
 export {
   checkPortalList,
   firstPerOutcome,
@@ -494,24 +494,33 @@ export * from './domain/cash-voucher.ts';
 export * from './domain/foreign-currency.ts';
 export * from './domain/fx-rate-hub.ts';
 export * from './domain/bank-statement.ts';
+export * from './domain/pdf-bank-statement-parser.ts';
+export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
 export {
+  parseUploadedTaxFilingReceipt,
   readVerifiedTaxFilingReceipt,
   taxFilingReceiptCommands,
   taxFilingReceiptList,
   taxFilingReceiptMeta,
+  taxFilingReceiptParseTarget,
   taxFilingReceiptQueries,
   taxFilingReceiptRecord,
   zTaxFilingReceiptListInput,
   zTaxFilingReceiptMetaInput,
+  zTaxFilingReceiptParseInput,
   zTaxFilingReceiptRecordInput,
+  type ParseUploadedTaxFilingReceiptDeps,
   type TaxFilingReceiptListInput,
   type TaxFilingReceiptListItem,
   type TaxFilingReceiptListResult,
   type TaxFilingReceiptMeta,
   type TaxFilingReceiptMetaInput,
+  type TaxFilingReceiptParseInput,
+  type TaxFilingReceiptParseResult,
+  type TaxFilingReceiptParseTarget,
   type TaxFilingReceiptRecordInput,
   type TaxFilingReceiptRecordResult,
 } from './tax-filing-receipt.ts';
