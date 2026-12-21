@@ -317,17 +317,23 @@ function each(node: N, fn: (n: N) => void): void {
 }
 
 // The sources read, by path from the repository root; `overrides` replaces a file's text (planted sources).
+// An optional `base` shares immutable parsed ASTs for non-overridden on-disk files so planted-source cases do not re-parse the repo.
 export class Sources {
   readonly #files = new Map<string, Source>();
+  readonly #base: Sources | undefined;
   readonly overrides: Readonly<Record<string, string>>;
-  constructor(overrides: Readonly<Record<string, string>> = {}) {
+  constructor(overrides: Readonly<Record<string, string>> = {}, base?: Sources) {
     this.overrides = overrides;
+    this.#base = base;
   }
 
   get(path: string): Source {
     let file = this.#files.get(path);
     if (!file) {
-      const text = this.overrides[path] ?? readFileSync(join(ROOT, path), 'utf8');
+      if (this.#base && !Object.hasOwn(this.overrides, path)) {
+        return this.#base.get(path);
+      }
+      const text = Object.hasOwn(this.overrides, path) ? (this.overrides[path] as string) : readFileSync(join(ROOT, path), 'utf8');
       const program = parseAst(text, { lang: 'ts' } as never) as unknown as N;
       file = { path, text, program };
       const link = (node: N) => {
@@ -358,6 +364,9 @@ export class Sources {
     for (const dir of dirs) {
       if (existsSync(join(ROOT, dir))) walk(dir);
       for (const path of Object.keys(this.overrides)) if (path.startsWith(`${dir}/`) && source(path)) out.add(path);
+      for (let cur = this.#base; cur; cur = cur.#base) {
+        for (const path of Object.keys(cur.overrides)) if (path.startsWith(`${dir}/`) && source(path)) out.add(path);
+      }
     }
     return [...out].sort();
   }

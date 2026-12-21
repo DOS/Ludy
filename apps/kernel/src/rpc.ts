@@ -4264,6 +4264,22 @@ export function createRpcHandler(
           ),
         ),
       },
+      budget: {
+        plan: {
+          list: os.hr.budget.plan.list.handler(hrQuery('hr.budget.plan.list')),
+          upsert: os.hr.budget.plan.upsert.handler(hrCommand('hr.budget.plan.upsert')),
+          archive: os.hr.budget.plan.archive.handler(hrCommand('hr.budget.plan.archive')),
+          seedBaseline: os.hr.budget.plan.seedBaseline.handler(
+            hrCommand('hr.budget.plan.seed_baseline'),
+          ),
+        },
+        headcount: {
+          list: os.hr.budget.headcount.list.handler(hrQuery('hr.budget.headcount.list')),
+          upsert: os.hr.budget.headcount.upsert.handler(hrCommand('hr.budget.headcount.upsert')),
+          archive: os.hr.budget.headcount.archive.handler(hrCommand('hr.budget.headcount.archive')),
+          slots: os.hr.budget.headcount.slots.handler(hrQuery('hr.budget.headcount.slots')),
+        },
+      },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
         draftSummary: os.hr.probation.draftSummary.handler(({ context, input }) =>

@@ -172,7 +172,7 @@ CREATE POLICY org_seal_config_delete ON ludy_sign.org_seal_config
 -- 2. Carry forward ludy_kernel.org_purge(integer) with ludy_sign.org_seal_config
 -- ---------------------------------------------------------------------------
 
--- migration-lint: cross-module #11286 org_purge restates the full cross-module table list from 20270604030000_ludy_sign_template_catalog_source.sql to delete ludy_sign.org_seal_config on org purge
+-- migration-lint: cross-module #11286 org_purge restates the full cross-module table list from 20270604060000_ludy_hr_stage39d_payroll_budget_planner.sql to delete ludy_sign.org_seal_config on org purge
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -398,6 +398,12 @@ BEGIN
   DELETE FROM ludy_hr.commission_plan cp WHERE cp.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.commission_plan', v_n);
+  DELETE FROM ludy_hr.headcount_budget_line hbl WHERE hbl.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.headcount_budget_line', v_n);
+  DELETE FROM ludy_hr.payroll_budget_plan pbp WHERE pbp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_budget_plan', v_n);
   DELETE FROM ludy_hr.staff_expense_claim sec WHERE sec.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.staff_expense_claim', v_n);
@@ -742,7 +748,7 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #11286 org_purge restates the full cross-module table list from 20270604030000_ludy_sign_template_catalog_source.sql to delete ludy_sign.org_seal_config on org purge
+-- migration-lint: cross-module #11286 org_purge restates the full cross-module table list from 20270604060000_ludy_hr_stage39d_payroll_budget_planner.sql to delete ludy_sign.org_seal_config on org purge
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 -- migration-lint: cross-module #11286 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$

@@ -1461,6 +1461,19 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
       });
     }
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    if (tenantLocale.base_currency !== 'VND') {
+      throw new DomainError(
+        'PROJECT_INVOICE_FINANCE_REQUIRES_VND',
+        422,
+        'Tạo nháp hóa đơn điện tử từ chấm công dự án hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
+      );
+    }
+
     const project = await loadNonTemplateProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, callerUserId);
     assertNotArchived(project);
