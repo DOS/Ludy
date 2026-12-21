@@ -1315,7 +1315,7 @@ async function queryB01OrB02Drilldown(
         WHERE b.part = 'current'
         GROUP BY b.account_code, b.party_id
       ),
-      scored_lines AS (${scoredLinesSql}),
+      scored_lines AS MATERIALIZED (${scoredLinesSql}),
       ranked_entries AS (${rankedEntriesSql}),
       top_vouchers AS (${topVouchersSql})
       SELECT

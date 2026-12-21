@@ -2,7 +2,7 @@
 // finance.working_capital.workbench (Wave 7C-2A, issue #10960):
 // Read-only composite Working Capital (DSO/DPO), Live AR/AP Aging, Top-3 Party Concentration
 // & Credit-Risk Watchlist query for ONE legal entity under caller RLS (org_id + ctx_le_scope()).
-// Reuses existing aging (loadCustomers, payableParties, purchaseDocuments, allocatePayable),
+// Reuses existing aging (loadCustomers, purchaseDocuments, allocatePayable),
 // party-ranking, and costing query patterns read-only without N+1 queries or unbounded scans.
 import { sql } from 'kysely';
 import { z } from 'zod';

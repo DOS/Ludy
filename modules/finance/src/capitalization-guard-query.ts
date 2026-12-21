@@ -394,15 +394,24 @@ export async function financeCapitalizationGuard(
   }
 
   // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) dated >= fromDate that credit
-  // one of the candidate (or cross-regime mapped) accounts with an exact or whole-VND-rounded candidate amount,
+  // one of the candidate (or cross-regime mapped prefix) accounts with an exact or whole-VND-rounded amount,
   // driven by journal_entry_entity_date_idx + journal_line_entity_acct_pat_idx.
-  const matchedAccountSet = new Set<string>();
+  const matchedAccounts = [...new Set(expenseRows.map((r) => r.account_code))];
+  const mappedPrefixSet = new Set<string>();
   for (const r of expenseRows) {
-    matchedAccountSet.add(r.account_code);
-    matchedAccountSet.add(resolveCrossRegimeCreditAccount(r.account_code, 'tt133', 'tt99'));
-    matchedAccountSet.add(resolveCrossRegimeCreditAccount(r.account_code, 'tt99', 'tt133'));
+    const tt99Mapped = resolveCrossRegimeCreditAccount(r.account_code, 'tt133', 'tt99');
+    const tt133Mapped = resolveCrossRegimeCreditAccount(r.account_code, 'tt99', 'tt133');
+    if (tt99Mapped !== r.account_code) mappedPrefixSet.add(tt99Mapped);
+    if (tt133Mapped !== r.account_code) mappedPrefixSet.add(tt133Mapped);
   }
-  const matchedAccounts = [...matchedAccountSet];
+  const mappedPrefixes = [...mappedPrefixSet];
+  const creditAccountPredicate =
+    mappedPrefixes.length > 0
+      ? sql<boolean>`(rc.account_code = ANY(${matchedAccounts}::text[]) OR ${sql.join(
+          mappedPrefixes.map((p) => prefixConditionSql(sql.ref('rc.account_code'), p)),
+          sql` OR `,
+        )})`
+      : sql<boolean>`rc.account_code = ANY(${matchedAccounts}::text[])`;
   const matchedAmounts = [
     ...new Set(
       expenseRows.flatMap((r) => {
@@ -463,7 +472,7 @@ export async function financeCapitalizationGuard(
             ON rc.org_id = re.org_id
             AND rc.legal_entity_id = ${legalEntityId}::uuid
             AND rc.entry_id = re.id
-            AND rc.account_code = ANY(${matchedAccounts}::text[])
+            AND ${creditAccountPredicate}
             AND rc.credit = ANY(${matchedAmounts}::numeric[])
           ORDER BY re.entry_date ASC, re.id, rc.line_no
           LIMIT ${RECLASS_SCAN_CAP}
@@ -502,7 +511,8 @@ export async function financeCapitalizationGuard(
   const scanCapped =
     tscdScanned >= TSCD_SCAN_CAP ||
     prepaidScanned >= PREPAID_SCAN_CAP ||
-    reclassRows.length >= RECLASS_SCAN_CAP;
+    reclassRows.length >= RECLASS_SCAN_CAP ||
+    pendingProposals.length >= PENDING_PROPOSAL_SCAN_CAP;
 
   // Register all batch-loaded party names and tax codes into one shared PiiShield per scan
   // so multi-party manual vouchers (where resolved party_id is null) never leak vendor PII.

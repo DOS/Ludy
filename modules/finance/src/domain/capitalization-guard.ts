@@ -350,6 +350,9 @@ export function isExcludedByPriorReclassification(
     netAmount: DecimalValue;
     ambiguousInvoiceNumber?: boolean | undefined;
     mappedCreditAccount?: string | undefined;
+    entryRegime?: 'tt133' | 'tt99' | undefined;
+    booksRows?: readonly CapitalizationBooksRow[] | undefined;
+    fallbackRegime?: 'tt133' | 'tt99' | undefined;
   },
   priorReclassifications: readonly PriorReclassificationCredit[],
 ): boolean {
@@ -364,9 +367,21 @@ export function isExcludedByPriorReclassification(
     if (prior.entryId.toLowerCase() === entryIdLower) continue;
     if (!prior.hasAssetDebit) continue;
     if (prior.entryDate < line.entryDate) continue;
+    const priorMapped =
+      line.entryRegime !== undefined && line.booksRows && line.booksRows.length > 0
+        ? resolveCrossRegimeCreditAccount(
+            line.accountCode,
+            line.entryRegime,
+            resolveBooksRegimeOnDate(line.booksRows, prior.entryDate, line.fallbackRegime ?? line.entryRegime),
+          )
+        : line.mappedCreditAccount;
     const creditMatches =
       prior.creditAccountCode === line.accountCode ||
+      (priorMapped !== undefined &&
+        priorMapped !== line.accountCode &&
+        (prior.creditAccountCode === priorMapped || prior.creditAccountCode.startsWith(priorMapped))) ||
       (line.mappedCreditAccount !== undefined &&
+        line.mappedCreditAccount !== line.accountCode &&
         (prior.creditAccountCode === line.mappedCreditAccount ||
           prior.creditAccountCode.startsWith(line.mappedCreditAccount)));
     if (!creditMatches) continue;
@@ -570,7 +585,7 @@ export function buildReclassificationProposal(
     requiresHumanApproval: true,
     reclassificationTag,
     suggestedAssetAccount,
-    originalExpenseAccount: params.originalExpenseAccount,
+    originalExpenseAccount: creditExpenseAccount,
     amount: wholeAmount,
     roundedToWholeVnd,
     input: {
@@ -591,15 +606,26 @@ export function detectCapitalizationCandidates(
     CAPITALIZATION_GUARD_LIMIT_MAX,
   );
 
-  // Detect duplicate bare invoice numbers across distinct entries/suppliers with the same account & amount
-  // so an untagged manual reclassification naming only the bare invoice number cannot exclude two suppliers' bills.
+  // Detect duplicate bare invoice numbers across distinct entries/suppliers with the same account
+  // (or cross-regime mapped account group) & amount so an untagged manual reclassification naming
+  // only the bare invoice number cannot exclude two suppliers' bills.
   const invoiceCollisionCounts = new Map<string, number>();
+  const lineCollisionKeys = (line: RawExpenseDebitLine, netWhole: string, ref: string): string[] => {
+    const keys = new Set<string>([`${line.accountCode}|${netWhole}|${ref}`]);
+    const tt99Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt133', 'tt99');
+    const tt133Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt99', 'tt133');
+    if (tt99Mapped !== line.accountCode) keys.add(`map:${tt99Mapped}|${netWhole}|${ref}`);
+    if (tt133Mapped !== line.accountCode) keys.add(`map:${tt133Mapped}|${netWhole}|${ref}`);
+    return [...keys];
+  };
   for (const line of input.lines) {
     const ref = normalizeInvoiceRef(line.invoiceNumber);
     if (!ref) continue;
     const net = money(line.debitAmount).minus(line.creditAmount ? money(line.creditAmount) : money(0));
-    const key = `${line.accountCode}|${net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)}|${ref}`;
-    invoiceCollisionCounts.set(key, (invoiceCollisionCounts.get(key) ?? 0) + 1);
+    const netWhole = net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+    for (const key of lineCollisionKeys(line, netWhole, ref)) {
+      invoiceCollisionCounts.set(key, (invoiceCollisionCounts.get(key) ?? 0) + 1);
+    }
   }
 
   const pendingByTag = new Map<string, string>();
@@ -652,10 +678,10 @@ export function detectCapitalizationCandidates(
     );
 
     const ref = normalizeInvoiceRef(line.invoiceNumber);
-    const collisionKey = ref
-      ? `${line.accountCode}|${netDecimal.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)}|${ref}`
-      : null;
-    const ambiguousInvoiceNumber = collisionKey !== null && (invoiceCollisionCounts.get(collisionKey) ?? 0) > 1;
+    const netWhole = netDecimal.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+    const ambiguousInvoiceNumber =
+      ref !== null &&
+      lineCollisionKeys(line, netWhole, ref).some((key) => (invoiceCollisionCounts.get(key) ?? 0) > 1);
 
     if (
       isExcludedByPriorReclassification(
@@ -670,6 +696,9 @@ export function detectCapitalizationCandidates(
           netAmount: netDecimal,
           ambiguousInvoiceNumber,
           mappedCreditAccount: mappedCreditAccount !== line.accountCode ? mappedCreditAccount : undefined,
+          entryRegime,
+          booksRows: input.booksRows,
+          fallbackRegime: input.regime,
         },
         input.priorReclassifications,
       )

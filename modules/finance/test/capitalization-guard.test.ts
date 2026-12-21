@@ -409,7 +409,7 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
           debitAmount: '38000000',
           description: 'Mua máy in công nghiệp quản lý',
         }),
-        // Already reclassified in 2026 TT99 using mapped credit account 641 -> must be excluded.
+        // Already reclassified in 2026 TT99 using mapped sub-account 6417 -> must be excluded.
         makeLine({
           entryId: ENTRY_C,
           lineNo: 1,
@@ -423,7 +423,7 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
         {
           entryId: ENTRY_RECLASS,
           entryDate: '2026-01-10',
-          creditAccountCode: '641',
+          creditAccountCode: '6417',
           creditAmount: '52000000',
           hasAssetDebit: true,
           description: `Kết chuyển TSCĐ ${buildReclassificationTag(ENTRY_C, 1)}`,
@@ -443,11 +443,15 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
 
     const candA = report.candidates.find((c) => c.entryId === ENTRY_A);
     const candB = report.candidates.find((c) => c.entryId === ENTRY_B);
+    expect(candA?.accountCode).toBe('6421');
     expect(candA?.reclassificationProposal.suggestedAssetAccount).toBe('211');
+    expect(candA?.reclassificationProposal.originalExpenseAccount).toBe('641');
     expect(candA?.reclassificationProposal.input.lines[1]?.account).toBe('641');
     expect(candA?.pendingProposalId).toBe(pendingId);
 
+    expect(candB?.accountCode).toBe('6422');
     expect(candB?.reclassificationProposal.suggestedAssetAccount).toBe('211');
+    expect(candB?.reclassificationProposal.originalExpenseAccount).toBe('642');
     expect(candB?.reclassificationProposal.input.lines[1]?.account).toBe('642');
     expect(candB?.pendingProposalId).toBeNull();
   });

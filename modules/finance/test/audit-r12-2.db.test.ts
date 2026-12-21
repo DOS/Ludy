@@ -161,6 +161,93 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     }
   }
 
+  async function seedPurchaseDoc(
+    org: OrgCtx,
+    entityId: string,
+    opts: {
+      partyId: string;
+      series: string;
+      number: string;
+      date: string;
+      subtotal: string;
+      vatAmount: string;
+      total: string;
+      debitAccount?: string;
+      lineDescription?: string;
+      entryDescription?: string;
+    },
+  ): Promise<{ docId: string; entryId: string }> {
+    if (!adminPool) throw new Error('adminPool not initialized');
+    const docId = randomUUID();
+    const entryId = randomUUID();
+    const debitAccount = opts.debitAccount ?? '6422';
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, 'VND', $7, $8, $9, 'purchase', $10::uuid)`,
+        [
+          org.orgId,
+          docId,
+          opts.partyId,
+          opts.series,
+          opts.number,
+          opts.date,
+          opts.subtotal,
+          opts.vatAmount,
+          opts.total,
+          entityId,
+        ],
+      );
+      if (opts.lineDescription) {
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line
+             (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, $3, 'goi', 1, $4, $4, $5, $6, $7::uuid)`,
+          [org.orgId, docId, opts.lineDescription, opts.subtotal, opts.vatAmount, debitAccount, entityId],
+        );
+      }
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, $4, 'finance.purchase_document', $5::uuid, $6::uuid)`,
+        [
+          org.orgId,
+          entryId,
+          opts.date,
+          opts.entryDescription ?? `Mua hang ${opts.number}`,
+          docId,
+          entityId,
+        ],
+      );
+      const lines: Array<{ account: string; debit: string; credit: string; partyId: string | null }> = [
+        { account: debitAccount, debit: opts.subtotal, credit: '0', partyId: null },
+      ];
+      if (opts.vatAmount !== '0') {
+        lines.push({ account: '1331', debit: opts.vatAmount, credit: '0', partyId: null });
+      }
+      lines.push({ account: '331', debit: '0', credit: opts.total, partyId: opts.partyId });
+      for (let i = 0; i < lines.length; i += 1) {
+        const l = lines[i]!;
+        await client.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::uuid, $8::uuid)`,
+          [org.orgId, entryId, i + 1, l.account, l.debit, l.credit, l.partyId, entityId],
+        );
+      }
+      await client.query('COMMIT');
+      return { docId, entryId };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   beforeAll(async () => {
     const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
@@ -384,20 +471,18 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     );
 
     // 1. Round-million 10M service purchase invoice with a stock_move that was REVERSED -> must still be flagged as round_service_undocumented
-    const serviceDocId = randomUUID();
+    const { docId: serviceDocId } = await seedPurchaseDoc(org, org.entity, {
+      partyId: supp,
+      series: '1C26TR1',
+      number: '0000101',
+      date: '2026-07-10',
+      subtotal: '10000000',
+      vatAmount: '0',
+      total: '10000000',
+      debitAccount: '6422',
+      lineDescription: 'Dich vu tu van tron trieu',
+    });
     const origMoveId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, '1C26TR1', '0000101', '2026-07-10'::date, 'VND', 10000000, 0, 10000000, 'purchase', $4::uuid)`,
-      [org.orgId, serviceDocId, supp, org.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_line
-         (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, 1, 'Dich vu tu van tron trieu', 'goi', 1, 10000000, 10000000, 0, '6422', $3::uuid)`,
-      [org.orgId, serviceDocId, org.entity],
-    );
     await adminQuery(
       `INSERT INTO ludy_finance.stock_move
          (org_id, id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
@@ -412,19 +497,24 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     );
 
     // 2. Two 4.5M invoices in 7 days for suppSplit; invoice B has a REVERSED bank_debit voucher (must NOT count as settled)
-    const splitDocA = randomUUID();
-    const splitDocB = randomUUID();
-    for (const [docId, no, date] of [
-      [splitDocA, '0000201', '2026-07-12'],
-      [splitDocB, '0000202', '2026-07-14'],
-    ] as const) {
-      await adminQuery(
-        `INSERT INTO ludy_finance.purchase_document
-           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, '1C26TR2', $4, $5::date, 'VND', 4090909, 409091, 4500000, 'purchase', $6::uuid)`,
-        [org.orgId, docId, suppSplit, no, date, org.entity],
-      );
-    }
+    await seedPurchaseDoc(org, org.entity, {
+      partyId: suppSplit,
+      series: '1C26TR2',
+      number: '0000201',
+      date: '2026-07-12',
+      subtotal: '4090909',
+      vatAmount: '409091',
+      total: '4500000',
+    });
+    const { docId: splitDocB } = await seedPurchaseDoc(org, org.entity, {
+      partyId: suppSplit,
+      series: '1C26TR2',
+      number: '0000202',
+      date: '2026-07-14',
+      subtotal: '4090909',
+      vatAmount: '409091',
+      total: '4500000',
+    });
 
     // Seed a bank_debit voucher matching splitDocB via proposal invoiceAllocations, then reverse its journal entry
     const revPropId = randomUUID();
@@ -471,15 +561,15 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     } finally {
       c.release();
     }
-    // Reverse the bank_debit entry
+    // Reverse the bank_debit entry preserving exact line_no order (require_entry_mirrors)
     await seedEntry(org, org.entity, {
       date: '2026-07-16',
       description: 'Dao UNC',
       sourceType: 'finance.reversal',
       reversesEntryId: voucherEntryId,
       lines: [
-        { account: '1121', debit: '4500000', credit: '0' },
         { account: '331', debit: '0', credit: '4500000', partyId: suppSplit },
+        { account: '1121', debit: '4500000', credit: '0' },
       ],
     });
 
@@ -508,12 +598,15 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
       ['0000301', '2027-07-10'],
       ['0000302', '2027-07-12'],
     ] as const) {
-      await adminQuery(
-        `INSERT INTO ludy_finance.purchase_document
-           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, '1C27TR2', $4, $5::date, 'VND', 4090909, 409091, 4500000, 'purchase', $6::uuid)`,
-        [org.orgId, randomUUID(), suppSplit, no, date, org.entity],
-      );
+      await seedPurchaseDoc(org, org.entity, {
+        partyId: suppSplit,
+        series: '1C27TR2',
+        number: no,
+        date,
+        subtotal: '4090909',
+        vatAmount: '409091',
+        total: '4500000',
+      });
     }
     const scanTt58Pct = await rt.query<SupplierRiskScanResult>(
       'finance.supplier_risk.scan',
@@ -532,35 +625,24 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     const partyB = await seedParty(org, 'Cong ty CP Minh Khang Beta', { taxCode: '0100000022' });
 
     // 1. Disposed fixed asset (ended_month IS NOT NULL) linked to a 45M purchase document -> MUST be excluded!
-    const disposedDocId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, '1C26TCG', '0000301', '2026-03-10'::date, 'VND', 45000000, 0, 45000000, 'purchase', $4::uuid)`,
-      [org.orgId, disposedDocId, partyA, org.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_line
-         (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, 1, 'May CNC da thanh ly', 'cai', 1, 45000000, 45000000, 0, '6422', $3::uuid)`,
-      [org.orgId, disposedDocId, org.entity],
-    );
-    const disposedEntryId = await seedEntry(org, org.entity, {
+    const { docId: disposedDocId, entryId: disposedEntryId } = await seedPurchaseDoc(org, org.entity, {
+      partyId: partyA,
+      series: '1C26TCG',
+      number: '0000301',
       date: '2026-03-10',
-      description: 'Mua may CNC da von hoa va thanh ly',
-      sourceType: 'finance.purchase_document',
-      sourceId: disposedDocId,
-      lines: [
-        { account: '6422', debit: '45000000', credit: '0' },
-        { account: '331', debit: '0', credit: '45000000', partyId: partyA },
-      ],
+      subtotal: '45000000',
+      vatAmount: '0',
+      total: '45000000',
+      debitAccount: '6422',
+      lineDescription: 'May CNC da thanh ly',
+      entryDescription: 'Mua may CNC da von hoa va thanh ly',
     });
     const disposedAssetId = randomUUID();
     await adminQuery(
       `INSERT INTO ludy_finance.fixed_asset
-         (org_id, id, legal_entity_id, kind, name, cost, asset_account, accumulated_account, expense_account, start_month, months, source_document_id, source_line_no, ended_month, end_reason)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'fixed_asset', 'May CNC da thanh ly', 45000000, '2111', '2141', '6422', '2026-03-01'::date, 36, $4::uuid, 1, '2026-06-01'::date, 'Thanh ly')`,
-      [org.orgId, disposedAssetId, org.entity, disposedDocId],
+         (org_id, id, legal_entity_id, kind, name, cost, asset_account, accumulated_account, expense_account, start_month, months, source_document_id, source_line_no, ended_month, end_reason, ended_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'fixed_asset', 'May CNC da thanh ly', 45000000, '2111', '2141', '6422', '2026-03-01'::date, 36, $4::uuid, 1, '2026-06-01'::date, 'Thanh ly', $5::uuid)`,
+      [org.orgId, disposedAssetId, org.entity, disposedDocId, org.owner],
     );
 
     // 2. Depreciation entry (source_type = 'finance.journal_voucher' + depreciation_line row) with mixed credit -> excluded by depreciation_line anti-join
@@ -649,7 +731,9 @@ suite('Audit R12-2 SQL & accounting accuracy integration (#11044)', () => {
     });
     await adminQuery(
       `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through)
-       VALUES ($1::uuid, $2::uuid, '2025-12-01'::date, '2025-12-31'::date)`,
+       VALUES ($1::uuid, $2::uuid, '2025-12-01'::date, '2025-12-31'::date)
+       ON CONFLICT (org_id, legal_entity_id)
+       DO UPDATE SET locked_from = EXCLUDED.locked_from, locked_through = EXCLUDED.locked_through`,
       [org.orgId, crossEntity],
     );
     await adminQuery(
