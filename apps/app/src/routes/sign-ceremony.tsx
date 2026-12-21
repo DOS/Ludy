@@ -1200,6 +1200,62 @@ export function SignCeremonyPage() {
     setViewerRenderError(status.error);
   }, []);
 
+  // Privacy-preserving per-page dwell tracking (#11285): fires only when the ceremony is unlocked & ready,
+  // flushes on page change, tab hide (visibilitychange/pagehide), periodic 30s heartbeat, and unmount.
+  useEffect(() => {
+    if (!token || inPersonMode || viewState?.state !== 'ready' || !pdfRendered || pageNumber < 1) {
+      return;
+    }
+    const activeToken = token;
+    const activePage = pageNumber;
+    let startedAt = Date.now();
+    let lastFlushAt = 0;
+
+    const flush = (useBeacon: boolean) => {
+      if (startedAt <= 0) return;
+      const now = Date.now();
+      const dwellMs = now - startedAt;
+      startedAt = document.visibilityState === 'hidden' ? 0 : now;
+      if (dwellMs < 100) return;
+      if (!useBeacon && now - lastFlushAt < 1000) return;
+      lastFlushAt = now;
+      publicSignApi.recordEngagement({
+        token: activeToken,
+        pageNumber: activePage,
+        dwellMs,
+        beacon: useBeacon,
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flush(true);
+      } else if (startedAt === 0) {
+        startedAt = Date.now();
+      }
+    };
+
+    const onPageHide = () => {
+      flush(true);
+    };
+
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        flush(false);
+      }
+    }, 30_000);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      flush(true);
+    };
+  }, [token, inPersonMode, viewState?.state, pdfRendered, pageNumber]);
+
   const readyFields = useMemo(() => (viewState?.state === 'ready' ? viewState.fields : []), [viewState]);
   const readyDependencyValues = viewState?.state === 'ready' ? viewState.dependencyValues : undefined;
   const readyLogicEval = useMemo(

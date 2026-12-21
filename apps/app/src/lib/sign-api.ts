@@ -3135,6 +3135,32 @@ export const publicSignApi = {
       body: input.body.trim().slice(0, SIGN_COMMENT_BODY_MAX),
     }),
 
+  recordEngagement: (input: {
+    token: string;
+    pageNumber: number;
+    dwellMs: number;
+    beacon?: boolean | undefined;
+  }): void => {
+    const pageNumber = Math.max(1, Math.min(500, Math.trunc(input.pageNumber)));
+    const dwellMs = Math.max(100, Math.min(600_000, Math.trunc(input.dwellMs)));
+    const url = apiUrl('/api/public/sign/engagement');
+    const payload = JSON.stringify({ token: input.token, pageNumber, dwellMs });
+    if (input.beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const sent = navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
+        if (sent) return;
+      } catch {
+        // Fall through to keepalive fetch if sendBeacon fails.
+      }
+    }
+    void fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  },
+
   decline: (input: { token: string; reason: string }) =>
     postPublicJson<{ signerId: string; signerStatus: 'declined'; envelopeStatus: 'declined'; declinedAt: string }>(
       '/api/sign/decline',

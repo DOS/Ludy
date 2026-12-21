@@ -15558,6 +15558,7 @@ export function createRpcHandler(
           }),
         ),
         events: os.sign.envelope.events.handler(signQuery('sign.envelope.events')),
+        engagement: os.sign.envelope.engagement.handler(signQuery('sign.envelope.engagement')),
         by_source: os.sign.envelope.by_source.handler(signQuery('sign.envelope.by_source')),
         lineage: os.sign.envelope.lineage.handler(signQuery('sign.envelope.lineage')),
         counterparty_lineage: os.sign.envelope.counterparty_lineage.handler(

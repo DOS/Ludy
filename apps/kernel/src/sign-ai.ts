@@ -3540,6 +3540,8 @@ export async function draftSignInviteMessage(params: {
     tone,
     language,
     isReminder: Boolean(input.isReminder),
+    ...(input.focusPageNumber !== undefined ? { focusPageNumber: input.focusPageNumber } : {}),
+    ...(input.focusPageDwellMs !== undefined ? { focusPageDwellMs: input.focusPageDwellMs } : {}),
   };
   const fallback = buildDeterministicSignInviteDraft(request);
 
