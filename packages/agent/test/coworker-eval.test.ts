@@ -19,6 +19,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  WorkingCapitalCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1809,6 +1810,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
+      },
+      usage: zeroUsage,
+    })),
+    workingCapitalCommentary: new WorkingCapitalCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
       },
       usage: zeroUsage,
     })),

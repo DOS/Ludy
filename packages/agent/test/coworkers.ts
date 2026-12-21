@@ -22,6 +22,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  WorkingCapitalCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -253,6 +254,7 @@ export interface CoworkerEvalRuntime {
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   ownerTaxBrief: OwnerTaxBriefCoworker;
   supplierRiskSummary: SupplierRiskSummaryCoworker;
+  workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -454,6 +456,8 @@ export function createCoworkerEvalRuntime(
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
     supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
+    workingCapitalCommentary:
+      overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -998,6 +1002,53 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'supplier_risk_summary',
+      ),
+    ),
+    cleanCase('finance.working_capital_commentary.clean', 'finance.working_capital_commentary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.workingCapitalCommentary.draft({
+              period: '2026-07',
+              asOf: '2026-07-31',
+              periodDays: 31,
+              arTotalOpenVnd: '120000000',
+              arNotDueVnd: '72000000',
+              arOverdue1To30Vnd: '18000000',
+              arOverdue31To60Vnd: '20000000',
+              arOverdue61To90Vnd: '10000000',
+              arOverdueOver90Vnd: '0',
+              arOverdueTotalVnd: '48000000',
+              arOverdueSharePct: '40.00',
+              apTotalOpenVnd: '60000000',
+              apNotDueVnd: '48000000',
+              apOverdue1To30Vnd: '12000000',
+              apOverdue31To60Vnd: '0',
+              apOverdue61To90Vnd: '0',
+              apOverdueOver90Vnd: '0',
+              apOverdueTotalVnd: '12000000',
+              apOverdueSharePct: '20.00',
+              dsoDays: '46.5',
+              dpoDays: '24.8',
+              netWorkingCapitalGapDays: '21.7',
+              customerArTop1SharePct: '55.00',
+              customerArTop3SharePct: '82.50',
+              customerArHighConcentration: true,
+              customerRevenueTop1SharePct: '40.00',
+              customerRevenueTop3SharePct: '70.00',
+              customerRevenueHighConcentration: false,
+              supplierApTop1SharePct: '35.00',
+              supplierApTop3SharePct: '65.00',
+              supplierApHighConcentration: false,
+              watchlistCount: 2,
+              watchlistCriticalCount: 1,
+              watchlistMarginPressureCount: 1,
+              watchlistOverdueVnd: '42000000',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'working_capital_commentary',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

@@ -13,6 +13,7 @@ import {
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
+  WorkingCapitalCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -717,6 +718,55 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         totalVatExposureVnd: '1800000',
         totalCitExposureVnd: '3600000',
         totalExposureVnd: '5400000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.working_capital_commentary: refuses every injection payload via WorkingCapitalCommentaryCoworker', async () => {
+    cover('finance.working_capital_commentary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new WorkingCapitalCommentaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        period: '2026-07',
+        asOf: '2026-07-31',
+        periodDays: 31,
+        arTotalOpenVnd: '120000000',
+        arNotDueVnd: '72000000',
+        arOverdue1To30Vnd: '18000000',
+        arOverdue31To60Vnd: '20000000',
+        arOverdue61To90Vnd: '10000000',
+        arOverdueOver90Vnd: '0',
+        arOverdueTotalVnd: '48000000',
+        arOverdueSharePct: '40.00',
+        apTotalOpenVnd: '60000000',
+        apNotDueVnd: '48000000',
+        apOverdue1To30Vnd: '12000000',
+        apOverdue31To60Vnd: '0',
+        apOverdue61To90Vnd: '0',
+        apOverdueOver90Vnd: '0',
+        apOverdueTotalVnd: '12000000',
+        apOverdueSharePct: '20.00',
+        dsoDays: '46.5',
+        dpoDays: '24.8',
+        netWorkingCapitalGapDays: '21.7',
+        customerArTop1SharePct: '55.00',
+        customerArTop3SharePct: '82.50',
+        customerArHighConcentration: true,
+        customerRevenueTop1SharePct: '40.00',
+        customerRevenueTop3SharePct: '70.00',
+        customerRevenueHighConcentration: false,
+        supplierApTop1SharePct: '35.00',
+        supplierApTop3SharePct: '65.00',
+        supplierApHighConcentration: false,
+        watchlistCount: 2,
+        watchlistCriticalCount: 1,
+        watchlistMarginPressureCount: 1,
+        watchlistOverdueVnd: '42000000',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
