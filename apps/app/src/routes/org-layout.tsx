@@ -665,7 +665,7 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, bookCurrency, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
@@ -809,7 +809,7 @@ export function OrgLayout() {
       ...commsEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,
