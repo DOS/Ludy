@@ -690,7 +690,7 @@ export function checkEnhanced(
       swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
       quotesHeld: (text: string): boolean => {
-        // The cited lines are squashed once per scope, and only when an added line quotes something; the notes are squashed once for all scopes.
+        // The cited lines are squashed once per scope, on its first use; the notes are squashed once for all scopes.
         squashedCited ??= citedTexts.map(squashSpaces);
         return quotesGroundedIn(text, [...squashedCited, ...squashedNotes]);
       },
