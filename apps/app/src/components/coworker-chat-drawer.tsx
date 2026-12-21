@@ -209,6 +209,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     onBackgroundStatusChangeRef.current?.({ running: false, label: null });
   }, [orgId]);
 
+  // Always query listCoworkers regardless of legacy aiMeter.aiOn so DOS Claw relayEnabled is discovered (#11002).
   const canQueryCoworkers = open && Boolean(orgId) && (!permissionsLoaded || canUseVy);
 
   const coworkersQuery = useQuery({
@@ -229,6 +230,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     permissionsLoaded,
     aiMeter,
     relayEnabled: coworkersQuery.data?.enabled,
+    relayLoading: coworkersQuery.isLoading,
+    relayError: coworkersQuery.isError,
     selectedEntitlement,
     errorCode: turnErrorCode ?? coworkersErrorCode,
   });

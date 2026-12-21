@@ -132,6 +132,7 @@ export function VyDrawerBody({
   const [draftText, setDraftText] = useState(prompt ?? '');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
+  const effectiveStatus = chatIsReady && status === 'aiOff' ? 'ready' : status;
 
   useEffect(() => {
     if (!prompt) {
@@ -142,13 +143,13 @@ export function VyDrawerBody({
       setDraftText(prompt);
       composerRef.current?.focus();
       // Auto-submit the initial prompt as soon as CoworkerChatPanel finishes loading coworkersQuery
-      if (status === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
+      if (effectiveStatus === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
         chatPanelRef.current.submitMessage(prompt);
         setSubmittedPrompt(prompt);
         setDraftText('');
       }
     }
-  }, [prompt, status, submittedPrompt, chatIsReady, chatIsStreaming]);
+  }, [prompt, effectiveStatus, submittedPrompt, chatIsReady, chatIsStreaming]);
   const effectivePrompt = selectedQuickPrompt ?? (draftText.trim() ? draftText : null);
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
@@ -157,7 +158,7 @@ export function VyDrawerBody({
       event.preventDefault();
       if (!draftText.trim()) return;
       
-      if (status === 'ready' && chatPanelRef.current) {
+      if (effectiveStatus === 'ready' && chatPanelRef.current) {
         if (chatIsReady && !chatIsStreaming) {
           // If the panel is ready but its internal submitMessage returns early (e.g. coworkersQuery not enabled),
           // it won't actually stream, but we still clear our draft because we've passed the input to it.
@@ -403,7 +404,7 @@ export function VyDrawerBody({
             )}
           </div>
         </div>
-        {status !== 'ready' && draftText.trim() && (
+        {effectiveStatus !== 'ready' && draftText.trim() && (
           <p className="text-xs text-muted-foreground mt-2">{t('offlineHint')}</p>
         )}
       </div>

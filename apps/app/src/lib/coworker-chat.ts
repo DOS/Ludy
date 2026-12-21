@@ -668,6 +668,8 @@ export function resolveCoworkerChatStatus(input: {
   permissionsLoaded: boolean;
   aiMeter: Pick<AiMeter, 'aiOn' | 'state'> | undefined;
   relayEnabled: boolean | undefined;
+  relayLoading?: boolean | undefined;
+  relayError?: boolean | undefined;
   selectedEntitlement: CoworkerEntitlementView | undefined;
   errorCode?: string | null | undefined;
 }): CoworkerChatStatus {
@@ -677,8 +679,9 @@ export function resolveCoworkerChatStatus(input: {
   if (input.errorCode === 'AI_BUDGET_EXHAUSTED') return 'budgetStop';
   if (input.errorCode === 'OAUTH_IDENTITY_REQUIRED') return 'oauthRequired';
   if (input.errorCode === 'EXTERNAL_AGENT_NOT_CONFIGURED' || input.relayEnabled === false) return 'unconfigured';
-  if (input.aiMeter && !input.aiMeter.aiOn) return 'aiOff';
   if (input.aiMeter?.state === 'stop') return 'budgetStop';
+  if (input.relayEnabled === undefined && (input.relayLoading || input.relayError)) return 'loading';
+  if (input.relayEnabled !== true && input.aiMeter && !input.aiMeter.aiOn) return 'aiOff';
   if (input.errorCode === 'COWORKER_NOT_ACTIVE') return 'coworkerInactive';
   if (input.relayEnabled === undefined) return 'loading';
   if (
