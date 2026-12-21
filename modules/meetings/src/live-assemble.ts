@@ -53,8 +53,9 @@ export interface AssembleFacts {
 }
 
 // The time a query or command decides by: ctx.now when the runtime gave a real instant (commands always do), else the wall clock (#11048).
-export function clockNow(ctx: { now?: unknown }): Date {
-  const now = 'now' in ctx ? ctx.now : undefined;
+// Typed as `object` because QueryContext declares no `now` (a weak `{ now?: unknown }` parameter would refuse it).
+export function clockNow(ctx: object): Date {
+  const now: unknown = 'now' in ctx ? (ctx as { now?: unknown }).now : undefined;
   return now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
 }
 
