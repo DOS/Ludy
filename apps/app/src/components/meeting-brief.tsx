@@ -165,23 +165,23 @@ function safeBriefLines(facts: BriefFacts): BriefLine[] {
       items: Array.isArray(facts.items)
         ? facts.items.map((item) => ({
             ...item,
-            due: item.due !== null ? safeBriefIsoInstant(item.due) : null,
+            due: item.due != null ? safeBriefIsoInstant(item.due) : null,
             whenDate:
-              item.whenDate !== null && isValidIsoDay(sanitizeBriefInlineText(item.whenDate))
+              item.whenDate != null && isValidIsoDay(sanitizeBriefInlineText(item.whenDate))
                 ? sanitizeBriefInlineText(item.whenDate)
                 : null,
           }))
         : [],
       sign:
-        facts.sign === null
+        !facts.sign
           ? null
           : {
               ...facts.sign,
               contracts: Array.isArray(facts.sign.contracts)
                 ? facts.sign.contracts.map((contract) => ({
                     ...contract,
-                    expiresAt: contract.expiresAt !== null ? safeBriefIsoInstant(contract.expiresAt) : null,
-                    completedAt: contract.completedAt !== null ? safeBriefIsoInstant(contract.completedAt) : null,
+                    expiresAt: contract.expiresAt != null ? safeBriefIsoInstant(contract.expiresAt) : null,
+                    completedAt: contract.completedAt != null ? safeBriefIsoInstant(contract.completedAt) : null,
                   }))
                 : [],
             },
@@ -750,13 +750,13 @@ function Facts({
   const deals = of('deal');
   const supplierPayable = of('supplier_payable');
   const supplierBills = of('supplier_bill');
-  const hasSupplier = facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0);
+  const hasSupplier = facts.supplier != null && (supplierPayable.length > 0 || supplierBills.length > 0);
   const customerReceivable = of('customer_receivable');
   const customerInvoices = of('customer_invoice');
-  const hasReceivable = facts.receivable !== null && (customerReceivable.length > 0 || customerInvoices.length > 0);
+  const hasReceivable = facts.receivable != null && (customerReceivable.length > 0 || customerInvoices.length > 0);
   const signContracts = of('sign_contract');
   const signObligations = of('sign_obligation');
-  const hasSign = facts.sign !== null && (signContracts.length > 0 || signObligations.length > 0);
+  const hasSign = facts.sign != null && (signContracts.length > 0 || signObligations.length > 0);
   const formatMoney = (amount: unknown, currency?: unknown): string => {
     const cleanAmount = sanitizeBriefInlineText(amount);
     if (cleanAmount === '') return '';

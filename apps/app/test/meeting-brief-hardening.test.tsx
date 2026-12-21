@@ -869,4 +869,23 @@ describe('meeting-brief mounted hardening behavior (#11069)', () => {
     expect(html).not.toContain('\u0007');
     expect(html).not.toContain('\u0000');
   });
+
+  it('survives safeBriefLines fallback when facts.sign is undefined on a malformed payload', () => {
+    const partial = makeBrief({
+      items: [makeItem({ due: 'invalid-due', whenDate: '2026-02-30' })],
+      sign: undefined as unknown as null,
+    });
+    state.client.setQueryData(['meetings', 'brief', 'facts', { meetingId: 'm-undef-sign', agendaId: null }], partial);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <MeetingBrief slug="acme" meetingId="m-undef-sign" />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="meeting-brief"');
+    expect(html).toContain('Gửi báo giá cập nhật');
+  });
 });
