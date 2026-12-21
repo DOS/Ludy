@@ -138,7 +138,7 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
       authorization: `Bearer ${jwt}`,
       'content-type': 'application/json',
     };
-    if (orgSlug) headers['x-org-slug'] = orgSlug;
+    if (orgSlug) headers['x-ludy-org'] = orgSlug;
     const res = await app.request(`/api/rpc/${path}`, {
       method: 'POST',
       headers,
@@ -266,9 +266,9 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
   });
 
   it('enforces owner/admin write RBAC, SSRF check, tenant isolation, encrypted credentials, and blank template import', async () => {
-    const ownerActor = { type: 'user' as const, userId: ownerA.userId, aal: 'aal2' as const };
-    const memberActor = { type: 'user' as const, userId: memberA.userId, aal: 'aal2' as const };
-    const ownerBActor = { type: 'user' as const, userId: ownerB.userId, aal: 'aal2' as const };
+    const ownerActor = { type: 'user' as const, userId: ownerA.userId, sessionId: ownerA.session, aal: 'aal2' as const };
+    const memberActor = { type: 'user' as const, userId: memberA.userId, sessionId: memberA.session, aal: 'aal2' as const };
+    const ownerBActor = { type: 'user' as const, userId: ownerB.userId, sessionId: ownerB.session, aal: 'aal2' as const };
 
     // Member cannot create a catalog source (403)
     const memberAttempt = await rpc(
@@ -448,7 +448,7 @@ suite('eSign Wave 37A-2 External Template Catalog on PostgreSQL 17 (#11284)', ()
   });
 
   it('purges ludy_sign.template_catalog_source during ludy_kernel.org_purge', async () => {
-    const ownerBActor = { type: 'user' as const, userId: ownerB.userId, aal: 'aal2' as const };
+    const ownerBActor = { type: 'user' as const, userId: ownerB.userId, sessionId: ownerB.session, aal: 'aal2' as const };
     await runtime.execute(
       'sign.template_catalog.upsert',
       {
