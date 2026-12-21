@@ -120,7 +120,7 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
       spfInclude: null,
       deploymentFrom: 'noreply@ludy-test.example',
       complaintsSupported: true,
-      publicUrl: 'http://localhost:8080',
+      publicUrl: null,
     });
     vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
 
@@ -373,6 +373,20 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
     expect(globalCloudRendered.html).toContain('https://app.ludy.so');
     expect(globalCloudRendered.html).not.toContain('ludy.vn');
 
+    // Explicit localhost URL on local docker compose stacks is preserved verbatim.
+    const localStackRendered = await worker.query<CampaignRenderContextResult>(
+      'email.campaign.render_context',
+      {
+        campaignId: globalCampaign.id,
+        contactPointId: globalContact.id,
+        topicId: globalTopic.id,
+        publicUrl: 'http://localhost:8080',
+      },
+      { actor: SYSTEM, orgId: globalOrg.orgId },
+    );
+    expect(localStackRendered.sendable).toBe(true);
+    expect(localStackRendered.html).toContain('http://localhost:8080');
+
     // VN campaign gets [QC] prefix and ludy.vn fallback when publicUrl is omitted.
     const vnTopic = await api.execute<EmailTopic>(
       'email.topic.create',
@@ -496,7 +510,7 @@ SUITE('Email Global Mode compliance defaults (#11195)', () => {
       );
       expect(JSON.stringify(selfHostStarters.starters[0]!.blocks)).toContain('https://mail.selfhost.example');
     } finally {
-      configureEmail({ publicUrl: 'http://localhost:8080' });
+      configureEmail({ publicUrl: null });
     }
   });
 });

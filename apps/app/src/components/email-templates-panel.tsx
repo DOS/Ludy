@@ -99,11 +99,13 @@ export function EmailTemplatesPanel({
   const [transactionalMode, setTransactionalMode] = useState<'slot' | 'api'>('slot');
   const [slot, setSlot] = useState<EmailTemplateSlot>('kernel.member.invite');
   const [apiSlug, setApiSlug] = useState('');
-  const [locale, setLocale] = useState<EmailTemplateLocale>('vi');
+  const initialTemplateLocale: EmailTemplateLocale = effectivePack === 'global' ? 'en' : appLocale;
+  const initialTemplateDefaults = defaultNewTemplateContent(initialTemplateLocale);
+  const [locale, setLocale] = useState<EmailTemplateLocale>(initialTemplateLocale);
   const [name, setName] = useState('');
-  const [subject, setSubject] = useState('Lời mời tham gia {{org_name}} trên {{brand_name}}');
+  const [subject, setSubject] = useState(initialTemplateDefaults.subject);
   const [preheader, setPreheader] = useState('');
-  const [blocks, setBlocks] = useState<EmailBlock[]>(DEFAULT_NEW_BLOCKS);
+  const [blocks, setBlocks] = useState<EmailBlock[]>(() => initialTemplateDefaults.blocks);
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [builtinSearch, setBuiltinSearch] = useState('');
 

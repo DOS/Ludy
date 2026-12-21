@@ -307,6 +307,12 @@ export function EmailCampaignsPanel({
   const [utmCampaign, setUtmCampaign] = useState('');
   const [utmContent, setUtmContent] = useState('');
   const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => defaultCampaignBlocks(defaultCampaignLocale, effectivePack));
+  useEffect(() => {
+    if (!composerOpen && editingId === null) {
+      setLocale(defaultCampaignLocale);
+      setComposerBlocks(defaultCampaignBlocks(defaultCampaignLocale, effectivePack));
+    }
+  }, [composerOpen, editingId, defaultCampaignLocale, effectivePack]);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [aiBrief, setAiBrief] = useState('');
   const [aiAudienceDesc, setAiAudienceDesc] = useState('');

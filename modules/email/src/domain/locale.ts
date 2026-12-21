@@ -117,7 +117,7 @@ export function resolveEmailDefaultPublicUrl(options?: {
   localizationPack?: LocalizationPack | null | undefined;
 }): string {
   const explicit = options?.explicitPublicUrl?.trim();
-  if (explicit && isValidHttpUrl(explicit) && !isLocalPublicUrl(explicit)) {
+  if (explicit && isValidHttpUrl(explicit)) {
     if (options?.localizationPack && isLudyBrandPublicUrl(explicit)) {
       return adaptLudyBrandUrlForPack(explicit, options.localizationPack);
     }

@@ -34,8 +34,8 @@ describe('Global Mode email compliance defaults (#11195)', () => {
     expect(resolveEmailDefaultPublicUrl({ localizationPack: 'global' })).toBe(DEFAULT_GLOBAL_PUBLIC_URL);
     expect(resolveEmailDefaultPublicUrl({ localizationPack: 'vn' })).toBe(DEFAULT_VN_PUBLIC_URL);
 
-    // Explicit custom URL takes precedence; explicit Ludy Cloud brand hosts adapt to org localization pack;
-    // explicit localhost yields to configured/pack defaults.
+    // Explicit URL takes precedence (including local docker compose stacks), while Ludy Cloud brand hosts
+    // adapt to org localization pack.
     expect(
       resolveEmailDefaultPublicUrl({
         explicitPublicUrl: 'https://mail.acme.example///',
@@ -43,6 +43,12 @@ describe('Global Mode email compliance defaults (#11195)', () => {
         localizationPack: 'global',
       }),
     ).toBe('https://mail.acme.example');
+    expect(
+      resolveEmailDefaultPublicUrl({
+        explicitPublicUrl: 'http://localhost:8080/',
+        localizationPack: 'global',
+      }),
+    ).toBe('http://localhost:8080');
     expect(
       resolveEmailDefaultPublicUrl({
         explicitPublicUrl: 'https://app.ludy.vn/',
@@ -67,12 +73,6 @@ describe('Global Mode email compliance defaults (#11195)', () => {
         localizationPack: 'vn',
       }),
     ).toBe('https://app.ludy.vn');
-    expect(
-      resolveEmailDefaultPublicUrl({
-        explicitPublicUrl: 'http://localhost:8080',
-        localizationPack: 'global',
-      }),
-    ).toBe('https://ludy.so');
 
     // Custom self-hosted PUBLIC_URL takes precedence over default Ludy brand hosts.
     expect(
