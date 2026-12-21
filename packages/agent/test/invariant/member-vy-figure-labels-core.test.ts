@@ -16,6 +16,7 @@ const PAYABLE = 'Supplier payable for Công ty Bột Sạch: 36.500.000 VND; 3 u
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; renewal notice: 2027-05-01; 1 pending obligation; Giao bơ trước tám giờ due 2026-12-01)';
 
 const RECEIVABLE_3_2 = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
+const PAYABLE_2 = 'Supplier payable for Công ty Bột Sạch: 24.000.000 VND; 2 unpaid bills; since 2026-10-02';
 const SIGN_MILK = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (in progress; signed: 2 of 2; expires: 2026-12-20)';
 const DECISION = 'Decision of the last meeting: họp với 2 người đã ký và 2 hóa đơn quá hạn';
 
@@ -65,6 +66,18 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
   ['Khách sạn Biển Xanh còn 2 hóa đơn mở cần nhắc để tránh quá hạn.', [RECEIVABLE_3_2]],
   ['Khách sạn Biển Xanh có 2 hóa đơn mở chứ không quá hạn.', [RECEIVABLE_3_2]],
   ['Khách sạn Biển Xanh có 2 hóa đơn mở, không quá hạn.', [RECEIVABLE_3_2]],
+  // fail closed: EVERY class that the qualifiers in reach give the count must agree with the fact; a negation keeps its qualifier a candidate, and the head noun labels a count only when no qualifier is in reach
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở đã quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh: Mở 2 hóa đơn quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn không quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn chưa quá hạn.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh có 2 hóa đơn mở chứ không quá hạn.', [RECEIVABLE]],
+  ['Công ty Bột Sạch có 2 hóa đơn chưa trả đã quá hạn.', [PAYABLE_2]],
+  // signed words and total words in reach are both candidates
+  ['Hợp đồng cung cấp bơ: 2 người ký rồi.', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người đã ký.', [SIGN]],
+  ['Hợp đồng cung cấp bơ cần 2 người đã ký.', [SIGN]],
   // "mười hai" is twelve, not the two in it
   ['Khách sạn Biển Xanh có mười hai hóa đơn quá hạn.', [RECEIVABLE]],
   // all of them signed needs a fact whose signed count is its total

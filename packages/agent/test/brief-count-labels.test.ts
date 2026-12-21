@@ -41,25 +41,25 @@ describe('labelledFactOf: the counts a brief fact labels', () => {
 
 describe('sentenceCountsOf: the label a sentence gives a count', () => {
   it('reads the wordings of the allow-list, after the figure or before it, and a fraction as signed over total', () => {
-    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', cls: 'overdue' }]);
-    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', cls: 'open_docs' }]);
+    expect(sentenceCountsOf('Có 2 hóa đơn quá hạn')).toEqual([{ value: '2', classes: ['overdue'] }]);
+    expect(sentenceCountsOf('Còn 2 hoá đơn mở')).toEqual([{ value: '2', classes: ['open_docs'] }]);
     expect(sentenceCountsOf('1 trên 2 người đã ký')).toEqual([
-      { value: '1', cls: 'signed' },
-      { value: '2', cls: 'signers' },
+      { value: '1', classes: ['signed'] },
+      { value: '2', classes: ['signers'] },
     ]);
     expect(sentenceCountsOf('Đã ký: 1 trên 2')).toEqual([
-      { value: '1', cls: 'signed' },
-      { value: '2', cls: 'signers' },
+      { value: '1', classes: ['signed'] },
+      { value: '2', classes: ['signers'] },
     ]);
     expect(sentenceCountsOf('Ký được 1 trên tổng số 2 người')).toEqual([
-      { value: '1', cls: 'signed' },
-      { value: '2', cls: 'signers' },
+      { value: '1', classes: ['signed'] },
+      { value: '2', classes: ['signers'] },
     ]);
-    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', cls: 'signers' }]);
+    expect(sentenceCountsOf('trên tổng 2 người')).toEqual([{ value: '2', classes: ['signers'] }]);
   });
 
   it('gives a wording that is not on the list no class, and leaves amounts, codes and dates alone', () => {
-    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', cls: 'unknown' }]);
+    expect(sentenceCountsOf('Có 2 bên cung cấp bơ')).toEqual([{ value: '2', classes: ['unknown'] }]);
     expect(sentenceCountsOf('Hóa đơn trị giá 12.500.000 VND, 120 triệu, 5%')).toEqual([]);
   });
 });
@@ -95,7 +95,6 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng 1 đã quá hạn.', RECEIVABLE],
     ['Khách sạn Biển Xanh có 2 hóa đơn đã quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Khách sạn Biển Xanh còn 3 hóa đơn mở cần nhắc để tránh quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
-    ['Khách sạn Biển Xanh có 3 hóa đơn mở chứ không quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm thanh toán.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Còn 2 việc chưa xong.', OBLIGATION],
     ['Nghĩa vụ đã xác nhận trị giá 120.000.000 VND, còn 2 việc chờ: giao bơ trước tám giờ.', OBLIGATION],
@@ -147,6 +146,12 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
   it('drops a count that has no wording of the list: a second count of the same fact without its own wording, a count "of signatures"', () => {
     expect(briefFiguresPaired('Mới 1 người ký, còn 1 người chưa ký.', [SIGN])).toBe(false);
     expect(briefFiguresPaired('Hợp đồng cần 2 chữ ký, mới có 1.', [SIGN])).toBe(false);
+  });
+
+  // Fail closed: a negated qualifier stays a candidate, so the count has to agree with it too. These are honest where the count is true of the noun alone, and dropped: a measured false drop, listed here.
+  it('drops an honest sentence whose negated qualifier the count does not match (fail closed)', () => {
+    const fact = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
+    expect(briefFiguresPaired('Khách sạn Biển Xanh có 3 hóa đơn mở chứ không quá hạn.', [fact])).toBe(false);
   });
 
   it('leaves the facts that are not labelled to the other rules', () => {

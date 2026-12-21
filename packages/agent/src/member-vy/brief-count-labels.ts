@@ -86,7 +86,7 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
 ];
 const PHRASES: ReadonlyArray<readonly [SentenceClass, readonly string[]]> = WORDINGS.flatMap(([cls, list]) => list.map((phrase) => [cls, phrase.split(' ')] as const));
 
-// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "và"; "trong đó", "nhưng", "còn", which open another count; "không", "chứ", "chưa", and the purpose words "để", "tránh", "nhằm", "nếu", which end what the wording says of the count).
+// How far from a figure its wording may stand: up to twelve words after it, up to six before it, never across another figure or the end of the clause ("," ";" "(" ")" "và"; "trong đó", "nhưng", "còn", which open another count; the purpose words "để", "tránh", "nhằm", "nếu", which end what the wording says of the count). A negation ("không", "chưa", "chứ không") does NOT end it: a negated qualifier stays a candidate.
 const AFTER = 12;
 const BEFORE = 6;
 // A digit word is an ordinary word unless its wording is close: up to four words after it, up to three before it.
@@ -103,13 +103,13 @@ interface Token {
   readonly figure: boolean;
   /** A count (see COUNT_FIGURE) rather than a number that is part of something else. */
   readonly count: boolean;
-  /** A mark or a word that ends a clause ("," ";" "." "và"): no wording and no connector is read across it. */
+  /** A mark or a word that ends a clause ("," ";" "." "(" ")" "và"): no wording and no connector is read across it. */
   readonly barrier: boolean;
   readonly start: number;
   readonly end: number;
 }
 
-const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?]/gu;
+const TOKEN = /\p{L}+|\p{N}+(?:[.,]\p{N}+)*|[,;.!?()]/gu;
 
 function tokensOf(clause: string): Token[] {
   const text = clause.normalize('NFKC');
@@ -119,18 +119,9 @@ function tokensOf(clause: string): Token[] {
   for (const match of text.matchAll(TOKEN)) {
     const figure = /^\p{N}/u.test(match[0]);
     const word = figure ? match[0] : fold(match[0]);
-    const barrier = /^[,;.!?]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'khong' || word === 'chu' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
+    const barrier = /^[,;.!?()]$/u.test(match[0]) || word === 'va' || word === 'and' || word === 'nhung' || word === 'con' || word === 'but' || word === 'de' || word === 'tranh' || word === 'nham' || word === 'neu';
     tokens.push({ text: word, raw: match[0].toLowerCase(), figure, count: figure && counts.has(match.index), barrier, start: match.index, end: match.index + match[0].length });
   }
-  // "chưa" (not yet) ends a window like "không", except where it is part of a wording ("chưa trả", "chưa thanh toán").
-  tokens.forEach((token, i) => {
-    if (token.text !== 'chua' || token.figure) return;
-    for (let start = Math.max(0, i - 2); start <= i; start += 1) {
-      const hit = phraseAt(tokens, start);
-      if (hit !== null && start + hit.length > i) return;
-    }
-    tokens[i] = { ...token, barrier: true };
-  });
   // "trong đó" ("of which") opens another count: it ends the window of the count before it.
   tokens.forEach((token, i) => {
     if (token.text === 'trong' && tokens[i + 1]?.text === 'do' && !token.figure) tokens[i] = { ...token, barrier: true };
@@ -166,32 +157,37 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
   }
 }
 
-// The wording of the figure at `i`: the NEAREST wording after it or before it that is not a head noun (a qualifier may come first: "quá hạn 2 hóa đơn"), the head noun only when there is none; as near, the class listed first in
-// WORDINGS. A window ends at another figure or at the end of the clause, and an unrelated wording behind "trong đó", "nhưng", "không", "để", "tránh" is out of reach ("2 hóa đơn mở cần nhắc để tránh quá hạn" is open).
-// "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them.
-function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass | null {
+// The wordings of the figure at `i`: EVERY class that the qualifiers in reach, after the figure and before it, give the count (a qualifier may come first: "quá hạn 2 hóa đơn"); the count has to agree with each of them, so a
+// window that holds two ("2 hóa đơn mở quá hạn", "2 hóa đơn chưa trả đã quá hạn") is dropped unless both are true of the count. A negated qualifier ("không quá hạn", "chưa quá hạn", "chứ không quá hạn") is still a
+// candidate: a negation does not end the window. The head noun alone gives a class only when no qualifier is in reach. A window ends at another figure or at the end of the clause, and the stop words "để", "tránh", "nhằm",
+// "nếu", "nhưng", "còn", "và" and "trong đó" put a qualifier of another phrase out of reach. "cả", "đủ", "tất cả" in front of a count of "signed" make it all of them; "cần" in front of a count next to a signing wording
+// is a total ("hợp đồng cần 2 người ký").
+function classAround(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false): SentenceClass[] {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
   for (let k = from; k < i; k += 1) if (tokens[k]!.figure || tokens[k]!.barrier) from = k + 1;
   if (from < i) foundIn(tokens, from, i - 1, i, found);
-  const order = (cls: SentenceClass): number => WORDINGS.findIndex(([candidate]) => candidate === cls);
-  let best: Found | null = null;
-  for (const hit of found) {
-    if (best === null || (best.noun && !hit.noun) || (best.noun === hit.noun && (hit.distance < best.distance || (hit.distance === best.distance && order(hit.cls) < order(best.cls))))) best = hit;
+  const qualifiers = found.filter((hit) => !hit.noun);
+  const classes = new Set<SentenceClass>((qualifiers.length > 0 ? qualifiers : found).map((hit) => hit.cls));
+  if (classes.size === 0) return [];
+  const signing = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'signing' || cls === 'all_signed';
+  if (quantifier && [...classes].some(signing) && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) {
+    classes.delete('signed');
+    classes.delete('signing');
+    classes.add('all_signed');
   }
-  if (best === null) return null;
-  const cls = best.cls;
-  if (quantifier && (cls === 'signed' || cls === 'signing') && ALL_BEFORE.some((words) => words.every((word, k) => tokens[i - words.length + k]?.text === word && !tokens[i - words.length + k]!.figure))) return 'all_signed';
-  return cls;
+  if (quantifier && [...classes].some(signing) && tokens[i - 1]?.text === 'can' && !tokens[i - 1]!.figure) classes.add('signers');
+  return [...classes];
 }
 
 export interface SentenceCount {
   readonly value: string;
-  readonly cls: SentenceClass;
+  /** Every class the wordings in reach give the count; ['unknown'] when none is on the list. */
+  readonly classes: readonly SentenceClass[];
 }
 
-/** The counts of one clause of a sentence (dates already taken out), each with the class its wording gives it, 'unknown' when the wording is not on the list. Linear in the clause. */
+/** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. Linear in the clause. */
 export function sentenceCountsOf(clause: string): SentenceCount[] {
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -202,15 +198,18 @@ export function sentenceCountsOf(clause: string): SentenceCount[] {
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const cls = classAround(tokens, i, next + 1, false);
-        const pair = cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
-        out.push({ value: noZeros(token.text), cls: pair ? 'signed' : 'unknown' });
-        out.push({ value: noZeros(tokens[next]!.text), cls: pair ? 'signers' : 'unknown' });
+        const classes = classAround(tokens, i, next + 1, false);
+        const family = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
+        const pair = classes.some(family);
+        const others = classes.filter((cls) => !family(cls));
+        out.push({ value: noZeros(token.text), classes: pair ? ['signed', ...others] : ['unknown'] });
+        out.push({ value: noZeros(tokens[next]!.text), classes: pair ? ['signers', ...others] : ['unknown'] });
         taken.add(next);
         return;
       }
     }
-    out.push({ value: noZeros(token.text), cls: classAround(tokens, i, i + 1) ?? 'unknown' });
+    const classes = classAround(tokens, i, i + 1);
+    out.push({ value: noZeros(token.text), classes: classes.length > 0 ? classes : ['unknown'] });
   });
   return out;
 }
@@ -247,16 +246,15 @@ export function spokenCountsAsDigits(text: string): string {
     const first = start === token.start ? before : tokens[i - 2];
     if ((first !== undefined && NOT_A_COUNT_AFTER.has(first.text) && first.raw !== 'mười') || (after !== undefined && NOT_A_COUNT_BEFORE.has(after.text))) return;
     // "hai trên 2 người đã ký": the wording that follows the total is the one of the first count too.
-    let wording: SentenceClass | null = null;
+    let wording = false;
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const cls = classAround(tokens, i, next + 1, false, true);
-        if (cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing') wording = cls;
+        if (classAround(tokens, i, next + 1, false, true).length > 0) wording = true;
       }
     }
-    wording ??= classAround(tokens, start === token.start ? i : i - 1, i + 1, true, true);
-    if (wording !== null) swaps.push({ start, end: token.end, digits });
+    if (!wording) wording = classAround(tokens, start === token.start ? i : i - 1, i + 1, true, true).length > 0;
+    if (wording) swaps.push({ start, end: token.end, digits });
   });
   if (swaps.length === 0) return text;
   // Built once, in order (a rebuild of the string for each swap would be quadratic).
@@ -283,16 +281,19 @@ const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
 };
 
 /**
- * Whether the counts of a clause agree with a labelled fact. A count with a wording of the allow-list needs, in the fact, a count of its value that the fact labels as the sentence does: a count of the same value that
+ * Whether the counts of a clause agree with a labelled fact. A count with a wording of the allow-list needs, in the fact, a count of its value that the fact labels as EVERY wording in reach does: a count of the same value that
  * the free text holds does not do (a title that says "2" does not make "2 người đã ký" true). A count with a wording that is not on the list is allowed only for a value that is not one of the fact's labelled counts, or
  * that the free text of the SAME fact also holds (a title that says "2 bên").
  */
 export function countsAgreeWith(counts: readonly SentenceCount[], fact: LabelledFact): boolean {
   return counts.every((count) => {
     const held = fact.byValue.get(count.value);
-    if (count.cls === 'unknown') return held === undefined || fact.free.has(count.value);
-    // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
-    if (count.cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers');
-    return held !== undefined && COMPATIBLE[count.cls].some((cls) => held.has(cls));
+    // Every class the wordings give the count has to be one the fact gives to a count of that value.
+    return count.classes.every((cls) => {
+      if (cls === 'unknown') return held === undefined || fact.free.has(count.value);
+      // "All of them signed" needs a fact whose signed count is its total, both written with this value ("signed: 2 of 2").
+      if (cls === 'all_signed') return held !== undefined && held.has('signed') && held.has('signers');
+      return held !== undefined && COMPATIBLE[cls].some((fc) => held.has(fc));
+    });
   });
 }
