@@ -329,14 +329,6 @@ const signSealConfigUpsert = defineCommand({
   handler: async (ctx, input): Promise<SignSealConfigView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
 
-    if (!hasFreshMfa(ctx.actor)) {
-      throw new DomainError(
-        'STEP_UP_REQUIRED',
-        403,
-        'Cần xác thực lại MFA để tắt hoặc xóa cấu hình chứng thư niêm phong PDF',
-      );
-    }
-
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended(${`ludy_sign.org_seal_config:${ctx.orgId}`}, 0)
@@ -366,6 +358,20 @@ const signSealConfigUpsert = defineCommand({
 
     if (nextCscBaseUrl !== null && !nextCscBaseUrl.startsWith('https://')) {
       throw new DomainError('SIGN_SEAL_CSC_HTTPS_REQUIRED', 422, 'URL dịch vụ CSC Cloud HSM bắt buộc dùng HTTPS');
+    }
+
+    if (
+      nextMode === 'csc' &&
+      existing?.credential_key_id &&
+      nextCscBaseUrl !== (existing.csc_base_url ?? null) &&
+      !hasNewSecret &&
+      !input.clearCredential
+    ) {
+      throw new DomainError(
+        'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE',
+        422,
+        'Khi thay đổi URL CSC Cloud HSM, bắt buộc nhập lại mã bí mật API mới hoặc xóa khóa hiện tại',
+      );
     }
 
     const modeChanged = existing ? existing.mode !== nextMode : nextMode !== 'self_signed';
@@ -542,14 +548,6 @@ const signSealConfigDisable = defineCommand({
   writes: [SIGN_SEAL_CONFIG_WRITE],
   handler: async (ctx, input): Promise<SignSealConfigView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
-
-    if (!hasFreshMfa(ctx.actor)) {
-      throw new DomainError(
-        'STEP_UP_REQUIRED',
-        403,
-        'Cần xác thực lại MFA để tắt hoặc xóa cấu hình chứng thư niêm phong PDF',
-      );
-    }
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(

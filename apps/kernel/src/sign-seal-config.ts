@@ -376,6 +376,13 @@ export async function signDigestWithCscCloudHsm(input: {
   });
 
   if (!response.ok) {
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      throw new DomainError(
+        'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
+        422,
+        `CSC Cloud HSM rejected credentials or request with HTTP ${response.status}`,
+      );
+    }
     throw new DomainError(
       'SIGN_SEAL_CSC_FAILED',
       502,

@@ -239,7 +239,42 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     expect(memberView.cscBaseUrl).toBeNull();
     expect(memberView.credentialHint).toBeNull();
 
-    // Disable reverts to $0 self_signed default.
+    // Changing cscBaseUrl (including clearing to null) without supplying a new secret or clearing credential is rejected.
+    await expect(
+      runtime.execute(
+        'sign.seal_config.upsert',
+        {
+          mode: 'csc',
+          enabled: false,
+          cscBaseUrl: null,
+        },
+        { actor: ownerFreshMfa, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE' });
+
+    await expect(
+      runtime.execute(
+        'sign.seal_config.upsert',
+        {
+          mode: 'csc',
+          enabled: true,
+          cscBaseUrl: 'https://other.example.test',
+        },
+        { actor: ownerFreshMfa, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_SEAL_CSC_SECRET_REQUIRED_ON_URL_CHANGE' });
+
+    // Disable without clearing preserves mode & stored credential while turning off BYO sealing.
+    const paused = await runtime.execute<SignSealConfigView>(
+      'sign.seal_config.disable',
+      { clearCredential: false },
+      { actor: ownerFreshMfa, orgId },
+    );
+    expect(paused.enabled).toBe(false);
+    expect(paused.mode).toBe('csc');
+    expect(paused.credentialConfigured).toBe(true);
+
+    // Disable with clearCredential reverts to $0 self_signed default and wipes ciphertext.
     const disabled = await runtime.execute<SignSealConfigView>(
       'sign.seal_config.disable',
       { clearCredential: true },

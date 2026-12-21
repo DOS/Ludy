@@ -16504,24 +16504,35 @@ export function createRpcHandler(
               input.challengeId ? { challengeId: input.challengeId } : {},
             );
             if (verified.state === 'works' && verified.updatedSecret) {
-              const resealed = broker.seal(verified.updatedSecret, {
-                orgId,
-                provider: 'sign_ca:misa_wesign',
-                externalAccountId: conn.id,
-              });
-              await runtime.execute<SignCaConnectionRecord>(
-                'sign.ca.connection.save',
-                {
-                  id: conn.id,
-                  provider: 'misa_wesign',
-                  label: conn.label,
-                  certRef: conn.certRef,
-                  status: conn.status,
-                  keyId: resealed.keyId,
-                  secretEnvelope: resealed.envelope.toString('base64'),
-                },
-                { actor, orgId },
+              // Optimistic concurrency guard: only persist sessionToken if the stored secret was not rotated mid-flight.
+              const latestSecret = await runtime.query<SealedCaConnectionSecret>(
+                'sign.ca.connection.secret',
+                { connectionId: conn.id },
+                { actor: { type: 'system', component: 'sign.ca.verify_misa_otp' }, orgId },
               );
+              if (
+                latestSecret.keyId === sealedSecret.keyId &&
+                latestSecret.secretEnvelope === sealedSecret.secretEnvelope
+              ) {
+                const resealed = broker.seal(verified.updatedSecret, {
+                  orgId,
+                  provider: 'sign_ca:misa_wesign',
+                  externalAccountId: conn.id,
+                });
+                await runtime.execute<SignCaConnectionRecord>(
+                  'sign.ca.connection.save',
+                  {
+                    id: conn.id,
+                    provider: 'misa_wesign',
+                    label: conn.label,
+                    certRef: conn.certRef,
+                    status: conn.status,
+                    keyId: resealed.keyId,
+                    secretEnvelope: resealed.envelope.toString('base64'),
+                  },
+                  { actor, orgId },
+                );
+              }
             }
             return runtime.execute<SignCaConnectionRecord>(
               'sign.ca.connection.record_test',

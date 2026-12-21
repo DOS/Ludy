@@ -776,17 +776,16 @@ export async function runSignPdfSealJob(
       }
       sealedBytes = byoSealedBytes;
     } catch (error) {
-      // Only permanent 4xx configuration/certificate/input errors fail the envelope;
-      // transient CSC 5xx, network/egress timeouts, or extract busy errors rethrow for pg-boss retry.
+      // On permanent 4xx BYO configuration/certificate/auth errors (e.g. expired cert or revoked CSC token),
+      // preserve the valid $0 self-signed sealedBytes so a lapsed org cert never fails a fully signed contract.
+      // Transient 5xx/429/network/extract errors rethrow so pg-boss retries the job.
       if (error instanceof DomainError && error.status >= 400 && error.status < 500) {
-        await deps.runtime.execute(
-          'sign.envelope.seal_complete',
-          { envelopeId: job.envelopeId, outcome: 'failed', error: error.message.slice(0, 500) },
-          options,
+        console.warn(
+          `[sign-seal] BYO seal skipped (${error.code}) for org ${job.orgId.slice(0, 8)}; preserving $0 self-signed seal`,
         );
-        return { status: 'failed' };
+      } else {
+        throw error;
       }
-      throw error;
     }
   }
 
