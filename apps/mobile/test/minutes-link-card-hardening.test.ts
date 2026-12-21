@@ -595,11 +595,11 @@ describe('MinutesLinkCard pure hardening helpers (#10968)', () => {
   it('cleans the native share title: controls, bidi, zero-width, tags, lone surrogates, NFC, length', () => {
     const nfd = 'Họp giao ban'.normalize('NFD');
     expect(cleanMinutesShareTitle(nfd)).toBe('Họp giao ban'.normalize('NFC'));
-    expect(cleanMinutesShareTitle('A‮B​C\u0000D')).toBe('ABCD');
+    expect(cleanMinutesShareTitle('A\u202eB\u200bC\u0000D')).toBe('ABCD');
     expect(cleanMinutesShareTitle('Line1\nLine2\r\n\tLine3')).toBe('Line1 Line2 Line3');
     expect(cleanMinutesShareTitle('X\ud800Y\udc00Z')).toBe('XYZ');
     expect(cleanMinutesShareTitle('Tag\u{e0041}\u{e0042}s')).toBe('Tags');
-    expect(cleanMinutesShareTitle('  ​‮ \n ')).toBeUndefined();
+    expect(cleanMinutesShareTitle('  \u200b\u202e \n ')).toBeUndefined();
     expect(cleanMinutesShareTitle(42)).toBeUndefined();
     const emoji = '😀'.repeat(MINUTES_SHARE_TITLE_MAX + 20);
     const capped = cleanMinutesShareTitle(emoji)!;
@@ -833,7 +833,7 @@ describe('MinutesLinkCard hardening (#10968)', () => {
     const sharePort = makeSharePort();
     const driver = createCardDriver();
     activeDriver = driver;
-    const rawTitle = `‮Họp\nquý 4​`.normalize('NFD');
+    const rawTitle = `\u202eHọp\nquý 4\u200b`.normalize('NFD');
     let tree = driver.render(makeProps({ sharePort, meetingTitle: rawTitle }));
     actionsMock.createMeetingMinutesLink.mockResolvedValue({
       ok: true,
@@ -859,7 +859,7 @@ describe('MinutesLinkCard hardening (#10968)', () => {
       message: SHARE_URL_1,
     });
 
-    tree = driver.render(makeProps({ sharePort, meetingTitle: '​‮' }));
+    tree = driver.render(makeProps({ sharePort, meetingTitle: '\u200b\u202e' }));
     (
       findButtonByLabel(tree, stubComponents.PrimaryButton, t('meetings.minutesLink.shareButton'))!
         .props['onPress'] as () => void

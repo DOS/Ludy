@@ -817,7 +817,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         </View>
       ) : linksQuery.isError ? (
         <View style={{ gap: 8 }}>
-          <View accessibilityRole="alert">
+          <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
             <Banner tone="danger">
               <Body tone="danger">
                 {loadRetryAfter !== null
@@ -865,7 +865,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
                   onPress={() => void handleCreateLink()}
                 />
                 {permissions.limitReached ? (
-                  <View accessibilityRole="alert">
+                  <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                     <Banner tone="warn">
                       <Body tone="warning">
                         {t('meetings.minutesLink.limitReached', { max: String(MINUTES_LINKS_MAX) })}
@@ -891,7 +891,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
               <Text style={[styles.cardTitle, { color: palette.text }]}>
                 {t('meetings.minutesLink.madeTitle')}
               </Text>
-              <View accessibilityRole="alert">
+              <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                 <Banner tone="warn">
                   <Body tone="warning">{t('meetings.minutesLink.madeWarn')}</Body>
                 </Banner>
@@ -927,7 +927,10 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
           ) : null}
 
           {feedback ? (
-            <View accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}>
+            <View
+              accessibilityRole={feedback.tone === 'danger' ? 'alert' : undefined}
+              accessibilityLiveRegion={feedback.tone === 'danger' ? 'assertive' : 'polite'}
+            >
               <Banner tone={feedback.tone}>
                 <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
               </Banner>
