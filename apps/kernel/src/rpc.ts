@@ -6268,6 +6268,7 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.party_profile.get', input, { actor, orgId })),
         ),
         setProfile: os.crm.contacts.setProfile.handler(crmCommand('crm.party_profile.set')),
+        bulkUpdate: os.crm.contacts.bulkUpdate.handler(crmCommand('crm.contact.bulk_update')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.

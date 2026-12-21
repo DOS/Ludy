@@ -25,7 +25,9 @@ interface MicElement {
   width?: number;
   height?: number;
   disabled?: boolean;
+  hidden?: boolean;
   focus?: () => void;
+  remove?: () => void;
   addEventListener: (type: string, listener: () => void) => void;
   setAttribute: (name: string, value: string) => void;
   append: (...items: MicElement[]) => void;
@@ -63,6 +65,10 @@ export interface ChromeTabsApi {
     | undefined;
 }
 
+function isValidTabId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 export function createChromeTabClosers(
   chromeApi: ChromeTabsApi | undefined,
 ): Pick<MicPageDeps, 'currentTabId' | 'removeTab'> {
@@ -70,9 +76,13 @@ export function createChromeTabClosers(
     currentTabId: async () => {
       const tabs = chromeApi?.tabs;
       if (typeof tabs?.getCurrent !== 'function') return undefined;
-      return (await tabs.getCurrent())?.id;
+      const id = (await tabs.getCurrent())?.id;
+      return isValidTabId(id) ? id : undefined;
     },
     removeTab: async (id) => {
+      if (!isValidTabId(id)) {
+        throw new Error('Invalid Chrome tab id');
+      }
       const tabs = chromeApi?.tabs;
       if (typeof tabs?.remove !== 'function') {
         throw new Error('chrome.tabs.remove unavailable');
@@ -118,7 +128,19 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
     return null;
   }
   if (!isTopWindow) return null;
-  const root = doc.getElementById('root');
+  let foundRoot: ReturnType<MicPageDeps['document']['getElementById']> = null;
+  try {
+    foundRoot = doc.getElementById('root');
+  } catch {
+    foundRoot = null;
+  }
+  if (!foundRoot) {
+    return {
+      request: () => undefined,
+      dispose: () => undefined,
+    };
+  }
+  const root = foundRoot;
   doc.title = T.micTitle;
 
   let inFlight = false;
@@ -128,10 +150,37 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
   let closeTimer: unknown = null;
   let closeTimerSeq = 0;
   let closeButton: MicElement | null = null;
+  let countdownEl: MicElement | null = null;
+
+  function clearCountdown(): void {
+    const el = countdownEl;
+    countdownEl = null;
+    if (!el) return;
+    try {
+      el.textContent = '';
+    } catch {
+      // Ignore DOM teardown errors on minimal or detached elements.
+    }
+    try {
+      el.hidden = true;
+    } catch {
+      // Ignore DOM teardown errors on minimal or detached elements.
+    }
+    try {
+      el.setAttribute('aria-hidden', 'true');
+    } catch {
+      // Ignore DOM teardown errors on minimal or detached elements.
+    }
+    try {
+      el.remove?.();
+    } catch {
+      // Ignore DOM teardown errors on minimal or detached elements.
+    }
+  }
 
   function clearCloseTimer(): void {
     closeTimerSeq += 1;
-    if (closeTimer === null) return;
+    if (closeTimer === null || closeTimer === undefined) return;
     const handle = closeTimer;
     closeTimer = null;
     try {
@@ -144,14 +193,21 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
   async function closeThisTab(): Promise<void> {
     if (disposed || closing) return;
     closing = true;
-    if (closeButton) closeButton.disabled = true;
+    if (closeButton) {
+      try {
+        closeButton.disabled = true;
+      } catch {
+        // Ignore button state errors so close attempt still runs.
+      }
+    }
     clearCloseTimer();
+    clearCountdown();
     let closed = false;
     try {
       try {
         const id = await deps.currentTabId();
         if (disposed) return;
-        if (id !== undefined) {
+        if (isValidTabId(id)) {
           await deps.removeTab(id);
           closed = true;
           return;
@@ -169,7 +225,14 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
     } finally {
       if (!closed && !disposed) {
         closing = false;
-        if (closeButton) closeButton.disabled = false;
+        clearCountdown();
+        if (closeButton) {
+          try {
+            closeButton.disabled = false;
+          } catch {
+            // Ignore button re-enable errors on detached elements.
+          }
+        }
       }
     }
   }
@@ -187,7 +250,7 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
 
   function renderCard(state: MicViewState): void {
     closeButton = null;
-    if (!root) return;
+    countdownEl = null;
     const card = doc.createElement('div');
     card.className = 'connected-card';
 
@@ -210,6 +273,8 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
     const status = doc.createElement('p');
     status.id = 'status';
     status.className = failed ? 'connected-body error' : 'connected-body';
+    status.setAttribute('role', failed ? 'alert' : 'status');
+    status.setAttribute('aria-live', failed ? 'assertive' : 'polite');
     status.textContent =
       state === 'granted'
         ? T.micDone
@@ -227,6 +292,7 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
       countdown.className = 'countdown';
       countdown.setAttribute('role', 'status');
       countdown.textContent = T.connectedCountdown.replace('{seconds}', '1');
+      countdownEl = countdown;
       closeButton = button(T.micClose, () => void closeThisTab(), 'mic-close');
       if (closing) closeButton.disabled = true;
       primaryButton = closeButton;
@@ -256,46 +322,105 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
   function request(): void {
     if (disposed || inFlight || closing) return;
     clearCloseTimer();
-    if (!deps.getUserMedia) {
+    if (typeof deps.getUserMedia !== 'function') {
       renderCard('unavailable');
       return;
     }
     inFlight = true;
     const seq = ++requestSeq;
     renderCard('waiting');
-    let pending: Promise<MicStream>;
+    let pending: unknown;
     try {
       pending = deps.getUserMedia();
     } catch (err) {
-      inFlight = false;
-      renderCard(classifyMediaError(err));
+      if (seq === requestSeq) inFlight = false;
+      if (!disposed && !closing) renderCard(classifyMediaError(err));
       return;
     }
-    pending.then(
-      (stream) => {
-        // Always release the microphone, even for a stale or disposed request.
-        try {
-          stopStreamTracks(stream);
-        } finally {
-          if (seq === requestSeq) inFlight = false;
-        }
-        if (seq !== requestSeq || disposed || closing) return;
-        renderCard('granted');
-        clearCloseTimer();
-        const timerSeq = closeTimerSeq;
-        closeTimer = deps.setTimeout(() => {
+    let thenFn: unknown;
+    try {
+      thenFn =
+        (typeof pending === 'object' || typeof pending === 'function') && pending !== null
+          ? (pending as { then?: unknown }).then
+          : undefined;
+    } catch (err) {
+      if (seq === requestSeq) inFlight = false;
+      if (!disposed && !closing) renderCard(classifyMediaError(err));
+      return;
+    }
+    if (typeof thenFn !== 'function') {
+      if (seq === requestSeq) inFlight = false;
+      if (!disposed && !closing) renderCard('denied');
+      return;
+    }
+
+    let settled = false;
+    const onFulfilled = (stream: MicStream): void => {
+      if (settled) {
+        stopStreamTracks(stream);
+        return;
+      }
+      settled = true;
+      // Always release the microphone, even for a stale or disposed request.
+      try {
+        stopStreamTracks(stream);
+      } finally {
+        if (seq === requestSeq) inFlight = false;
+      }
+      if (seq !== requestSeq || disposed || closing) return;
+      renderCard('granted');
+      clearCloseTimer();
+      const timerSeq = closeTimerSeq;
+      try {
+        const handle = deps.setTimeout(() => {
           if (timerSeq !== closeTimerSeq) return;
           closeTimer = null;
           void closeThisTab();
         }, CLOSE_DELAY_MS);
-      },
-      (err) => {
-        if (seq !== requestSeq) return;
-        inFlight = false;
-        if (disposed || closing) return;
+        if (timerSeq === closeTimerSeq && !disposed && !closing) {
+          closeTimer = handle;
+        } else {
+          try {
+            deps.clearTimeout(handle);
+          } catch {
+            // Ignore timer teardown failures.
+          }
+        }
+      } catch {
+        closeTimer = null;
+        clearCountdown();
+      }
+    };
+
+    const onRejected = (err: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (seq !== requestSeq) return;
+      inFlight = false;
+      if (disposed || closing) return;
+      renderCard(classifyMediaError(err));
+    };
+
+    try {
+      const chained = (thenFn as Promise<MicStream>['then']).call(pending, onFulfilled, onRejected);
+      try {
+        if (
+          (typeof chained === 'object' || typeof chained === 'function') &&
+          chained !== null &&
+          typeof (chained as { then?: unknown }).then === 'function'
+        ) {
+          (chained as Promise<unknown>).then(undefined, () => undefined);
+        }
+      } catch {
+        // Ignore chained thenable errors once handlers are attached.
+      }
+    } catch (err) {
+      if (seq === requestSeq) inFlight = false;
+      if (!settled && !disposed && !closing) {
+        settled = true;
         renderCard(classifyMediaError(err));
-      },
-    );
+      }
+    }
   }
 
   function dispose(): void {
@@ -315,8 +440,16 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
       // Ignore listener teardown failures during page unload.
     }
   }
-  win.addEventListener('pagehide', dispose);
-  win.addEventListener('beforeunload', dispose);
+  try {
+    win.addEventListener('pagehide', dispose);
+  } catch {
+    // Ignore listener setup failures in restricted environments.
+  }
+  try {
+    win.addEventListener('beforeunload', dispose);
+  } catch {
+    // Ignore listener setup failures in restricted environments.
+  }
 
   request();
   return { request, dispose };

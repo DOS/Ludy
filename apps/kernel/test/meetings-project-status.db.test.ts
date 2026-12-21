@@ -18,6 +18,7 @@ import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { projectStatusStatusOf, runMeetingProjectStatus, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { withoutFenceIds } from './meetings-prompt-text.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -220,7 +221,7 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Nhà cung cấp báo trễ vật liệu.', 'Soạn hợp đồng']);
     // The title of the meeting holds a phone number: no title is given, only the number of the meeting.
     for (const fact of facts) expect(fact.meeting).toBe(1);
-    const given = (lastPrompt as unknown as { user: string }).user;
+    const given = withoutFenceIds((lastPrompt as unknown as { user: string }).user);
     for (const secret of ['0901', '234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số', '0987']) expect(given, secret).not.toContain(secret);
     // The still-open block shows no item that holds a contact detail either, and counts it among the ones not shown.
     expect(out.open.map((r) => [r.texts, r.more])).toEqual([[['Soạn hợp đồng'], 1]]);
@@ -370,7 +371,7 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     // A bare address ("10.0.0.1") is no fact for the model either.
     // The shared rule is deliberately careful: the line right before a cut number is held with it ("Giá chưa chốt." next to "1234567" reads as a number after a sentence), and a line that is only an address is kept out.
     expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Giao hàng trễ.', 'Chốt gói A.', 'Soạn hợp đồng']);
-    const given = (lastPrompt as unknown as { user: string }).user;
+    const given = withoutFenceIds((lastPrompt as unknown as { user: string }).user);
     for (const secret of ['090', '1234567', 'lan@', 'example.com', '10.0.0.1', 'Soạn báo giá']) expect(given, secret).not.toContain(secret);
     // The flagged item is not in the open block either, and is counted among the ones not shown.
     expect(out.open.map((r) => [r.texts, r.more])).toEqual([[['Soạn hợp đồng'], 1]]);
