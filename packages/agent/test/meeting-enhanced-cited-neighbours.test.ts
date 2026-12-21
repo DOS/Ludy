@@ -70,6 +70,33 @@ describe('enhanced notes: the same speaker\'s contiguous neighbour of a cited li
     expect(added(lone, 'Khách đồng ý mức 120 triệu', 5)).toEqual([]);
   });
 
+  it('reads the cited line once with a final full stop or none, alone and next to a neighbour: the honest negated claim is kept and the reversed one dropped, as on dev', () => {
+    for (const stop of ['', '.']) {
+      const lone = [seg(0, 20, 'Nam', `Khách không đồng ý mức 120 triệu${stop}`)];
+      expect(added(lone, 'Khách không đồng ý mức 120 triệu', 5), `lone ${JSON.stringify(stop)}`).toEqual(['Khách không đồng ý mức 120 triệu']);
+      expect(added(lone, 'Khách đồng ý mức 120 triệu', 5), `lone ${JSON.stringify(stop)}`).toEqual([]);
+      const next = [seg(0, 10, 'Nam', `Khách không đồng ý mức 120 triệu${stop}`), seg(10, 20, 'Nam', `Em sẽ gửi báo giá${stop}`)];
+      expect(added(next, 'Khách không đồng ý mức 120 triệu', 0), `next ${JSON.stringify(stop)}`).toEqual(['Khách không đồng ý mức 120 triệu']);
+      expect(added(next, 'Khách đồng ý mức 120 triệu', 0), `next ${JSON.stringify(stop)}`).toEqual([]);
+      const before = [seg(0, 10, 'Nam', `Em sẽ gửi báo giá${stop}`), seg(10, 20, 'Nam', `Khách không đồng ý mức 120 triệu${stop}`)];
+      expect(added(before, 'Khách không đồng ý mức 120 triệu', 10), `before ${JSON.stringify(stop)}`).toEqual(['Khách không đồng ý mức 120 triệu']);
+      expect(added(before, 'Khách đồng ý mức 120 triệu', 10), `before ${JSON.stringify(stop)}`).toEqual([]);
+    }
+  });
+
+  it('reads the amounts of the cited line once: a currency named away from its figure pairs as on dev, alone and next to a neighbour, with a final full stop or none', () => {
+    // The pairing of a currency with a figure counts the figures of the source (exactly one bare figure): a line read twice would count two.
+    for (const stop of ['', '.']) {
+      const lone = [seg(0, 20, 'Nam', `Giá là 2 triệu, thanh toán bằng đô la${stop}`)];
+      const next = [seg(0, 10, 'Nam', `Giá là 2 triệu, thanh toán bằng đô la${stop}`), seg(10, 20, 'Nam', `Em sẽ gửi báo giá${stop}`)];
+      for (const talk of [lone, next]) {
+        expect(added(talk, 'Giá là 2 triệu, thanh toán bằng đô la', 0), JSON.stringify(stop)).toEqual(['Giá là 2 triệu, thanh toán bằng đô la']);
+        expect(added(talk, 'Giá là 2 triệu đô la', 0), JSON.stringify(stop)).toEqual([]);
+        expect(added(talk, 'Giá là 2 triệu đồng', 0), JSON.stringify(stop)).toEqual([]);
+      }
+    }
+  });
+
   it('keeps the clauses of the cited line and of its neighbour apart: a negation in the neighbour does not cancel the negation of the cited line', () => {
     const talk = [seg(10, 25, 'Nam', 'Khách không đồng ý mức 120 triệu'), seg(25, 40, 'Nam', 'Em không gửi báo giá')];
     expect(added(talk, 'Khách không đồng ý mức 120 triệu', 10)).toEqual(['Khách không đồng ý mức 120 triệu']);
