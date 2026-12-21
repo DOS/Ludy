@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type BankLine, type DocumentRequestCreateResult } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -30,26 +30,45 @@ export function DocumentRequestDrawer({
   open,
   onOpenChange,
   initialCreatedLink,
+  initialRecipientName,
+  initialNote,
+  onCreated,
 }: {
   bankLines: readonly BankLine[];
   legalEntityId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialCreatedLink?: CreatedUploadLink | null | undefined;
+  initialRecipientName?: string | undefined;
+  initialNote?: string | undefined;
+  onCreated?: ((result: DocumentRequestCreateResult) => void) | undefined;
 }) {
   const t = useTranslations('bank');
   const tCommon = useTranslations('common');
   const f = useFormat();
 
-  const [recipientName, setRecipientName] = useState('');
+  const [recipientName, setRecipientName] = useState(() => initialRecipientName ?? '');
   const [channel, setChannel] = useState<DocumentRequestDrawerChannel>('zalo_copy');
   const [includeUploadLink, setIncludeUploadLink] = useState(true);
   const [dueDate, setDueDate] = useState<string | undefined>();
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(() => initialNote ?? '');
 
   const [createdLink, setCreatedLink] = useState<CreatedUploadLink | null>(initialCreatedLink ?? null);
   const [copiedZalo, setCopiedZalo] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const prevOpenRef = useRef(open);
+
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      setRecipientName(initialRecipientName ?? '');
+      setNote(initialNote ?? '');
+      setDueDate(undefined);
+      setCreatedLink(initialCreatedLink ?? null);
+      setCopiedLink(false);
+      setCopiedZalo(false);
+    }
+    prevOpenRef.current = open;
+  }, [open, initialRecipientName, initialNote, initialCreatedLink]);
 
   const shouldGenerateLink = channel === 'link' || includeUploadLink;
 
@@ -70,6 +89,8 @@ export function DocumentRequestDrawer({
       void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeBooksHealth.summary.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.citEvidenceChecklist.key() });
+      onCreated?.(result);
       if (result.uploadToken) {
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
         setCreatedLink({
