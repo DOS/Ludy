@@ -2771,8 +2771,8 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
 
   it('guards fillTitle against starting === true, strips control/bidi chars, and clamps by Unicode code points without splitting surrogate pairs (#10291)', async () => {
     const startDeferred = createDeferred<unknown>();
-    const rawDirtyTitle = `\u0000\u202E${'a'.repeat(199)}\r\n😀\u2066TRAILING_OVERFLOW`;
-    const expectedCleanTitle = `${'a'.repeat(199)}😀`;
+    const rawDirtyTitle = `\u0000\u202E${'a'.repeat(198)}\r\n😀\u2066TRAILING_OVERFLOW`;
+    const expectedCleanTitle = `${'a'.repeat(198)} 😀`;
     const startsAt = new Date(Date.now() + 10 * 60_000).toISOString();
     const endsAt = new Date(Date.now() + 40 * 60_000).toISOString();
 
