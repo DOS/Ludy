@@ -188,13 +188,23 @@ function createHarness(
         }
 
         if (lower.includes('from "ludy_meetings"."transcript_segment"') && lower.includes('distinct')) {
-          events.push('draft_labels');
+          const hasCursor = lower.includes('"speaker_label" >');
+          events.push(hasCursor ? 'draft_labels_page' : 'draft_labels');
           const limitParam = compiled.parameters[compiled.parameters.length - 1];
           const limit = typeof limitParam === 'number' ? limitParam : segments.length;
+          const cursor = hasCursor ? String(compiled.parameters[3] ?? '') : null;
           const unique = Array.from(new Set(segments.filter((s) => s.stage === 'draft').map((s) => s.speaker_label)))
             .sort()
+            .filter((label) => (cursor === null ? true : label > cursor))
             .slice(0, limit);
           return { rows: unique.map((speaker_label) => ({ speaker_label })) as R[] };
+        }
+
+        if (lower.includes('from "ludy_meetings"."transcript_segment"') && !lower.includes('for update')) {
+          events.push('check_draft_label_exists');
+          const label = String(compiled.parameters[3] ?? '');
+          const hit = segments.find((s) => s.stage === 'draft' && s.speaker_label === label);
+          return { rows: (hit ? [{ id: hit.id }] : []) as R[] };
         }
 
         if (lower.includes('from "ludy_meetings"."transcript_segment"') && lower.includes('for update')) {
@@ -620,7 +630,7 @@ describe('speaker hardening (#11111)', () => {
 
       // 6. Non-recorder and system actors fail before acquiring any lock.
       const hNonRec = createHarness(
-        { preMeetingRow: defaultMeeting({ recorder_user_id: OTHER_USER_ID }) },
+        { preMeetingRow: defaultMeeting({ text_day: '2026-12-22', recorder_user_id: OTHER_USER_ID }) },
         { now },
       );
       expect(
@@ -802,13 +812,16 @@ describe('speaker hardening (#11111)', () => {
       expect(hMany.profileBatchSizes).toEqual([SPEAKER_MEMBER_PROFILES_BATCH, 1]);
       expect(hMany.getMaxConcurrentQueries()).toBe(1);
 
-      // Blank recorderId and no readers -> zero member_profiles queries.
-      const hEmpty = createHarness({ readers: [], profiles: [] });
+      // Blank or malformed non-string recorderId/reader user_id -> safely ignored with zero member_profiles queries.
+      const hEmpty = createHarness({
+        readers: [{ user_id: null as unknown as string }],
+        profiles: [],
+      });
       expect(await attendeeNames(hEmpty.queryCtx, MEETING_ID, '   ')).toEqual([]);
       expect(hEmpty.events).toEqual(['read_meeting_readers']);
     });
 
-    it('bounds draftLabels with deterministic ORDER BY speaker_label and explicit LIMIT', async () => {
+    it('bounds draftLabels with deterministic ORDER BY speaker_label and explicit LIMIT, and paginates speakerName checks past 500 distinct labels', async () => {
       const h = createHarness({
         segments: [
           defaultSegment(SEG_A, 'Người nói 2', 'draft'),
@@ -826,6 +839,44 @@ describe('speaker hardening (#11111)', () => {
       expect(labelQuery!.sql.toLowerCase()).toContain('order by "speaker_label"');
       expect(labelQuery!.sql.toLowerCase()).toContain('limit');
       expect(labelQuery!.parameters).toContain(SPEAKER_DRAFT_LABELS_MAX);
+
+      // 502 distinct draft labels: renaming label #501 succeeds (no false SPEAKER_LABEL_GONE),
+      // and colliding onto label #502 without confirmMerge is still rejected with 409 SPEAKER_NAME_TAKEN.
+      const manySegments: MockSegmentRow[] = Array.from({ length: SPEAKER_DRAFT_LABELS_MAX + 2 }, (_, idx) => {
+        const num = String(idx + 1).padStart(4, '0');
+        return defaultSegment(`00000000-0000-7000-8000-${String(idx + 2000).padStart(12, '0')}`, `Speaker ${num}`, 'draft');
+      });
+      const label501 = `Speaker ${String(SPEAKER_DRAFT_LABELS_MAX + 1).padStart(4, '0')}`;
+      const label502 = `Speaker ${String(SPEAKER_DRAFT_LABELS_MAX + 2).padStart(4, '0')}`;
+
+      const hRename501 = createHarness({ segments: manySegments });
+      const renamed501 = await speakerName.handler(hRename501.commandCtx, {
+        meetingId: MEETING_ID,
+        label: label501,
+        name: 'Khách Đặc Biệt',
+      });
+      expect(renamed501).toEqual({
+        meetingId: MEETING_ID,
+        label: label501,
+        name: 'Khách Đặc Biệt',
+        lines: 1,
+      });
+      expect(hRename501.events).toContain('check_draft_label_exists');
+      expect(hRename501.events).toContain('draft_labels_page');
+      expect(hRename501.getMaxConcurrentQueries()).toBe(1);
+
+      const hCollide502 = createHarness({ segments: manySegments });
+      expect(
+        await catchDomainError(() =>
+          speakerName.handler(hCollide502.commandCtx, {
+            meetingId: MEETING_ID,
+            label: 'Speaker 0001',
+            name: label502,
+          }),
+        ),
+      ).toMatchObject({ code: 'SPEAKER_NAME_TAKEN', status: 409 });
+      expect(hCollide502.events).toContain('draft_labels_page');
+      expect(hCollide502.events).not.toContain('update_segments');
     });
   });
 });

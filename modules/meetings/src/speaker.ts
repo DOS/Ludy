@@ -73,7 +73,8 @@ export async function attendeeNames(
     .execute();
   const seen = new Set<string>();
   const ids: string[] = [];
-  const push = (raw: string) => {
+  const push = (raw: string | null | undefined) => {
+    if (typeof raw !== 'string') return;
     const id = raw.trim();
     const key = id.toLowerCase();
     if (key === '' || seen.has(key)) return;
@@ -105,6 +106,9 @@ export function cleanName(raw: string | null | undefined): string {
   return cleanSpeakerName(stripUnsafeUnicode(raw)).normalize('NFC');
 }
 
+/** Maximum keyset pages scanned beyond the first draftLabels page when checking rename collisions. */
+const SPEAKER_DRAFT_LABELS_MAX_PAGES = 10;
+
 // The distinct speaker labels the recorder's DRAFT lines carry now (a published line is never renamed here).
 export async function draftLabels(ctx: Pick<QueryContext, 'trx' | 'orgId'>, meetingId: string): Promise<Set<string>> {
   const rows = await ctx.trx
@@ -118,6 +122,52 @@ export async function draftLabels(ctx: Pick<QueryContext, 'trx' | 'orgId'>, meet
     .limit(SPEAKER_DRAFT_LABELS_MAX)
     .execute();
   return new Set(rows.map((r) => r.speaker_label));
+}
+
+// Targeted O(1) existence check used only when draftLabels hits SPEAKER_DRAFT_LABELS_MAX.
+async function hasDraftLabel(ctx: Pick<QueryContext, 'trx' | 'orgId'>, meetingId: string, label: string): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'draft')
+    .where('speaker_label', '=', label)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+// Keyset-paginated collision check over remaining distinct draft labels (strictly bounded per page and total pages)
+// when draftLabels hits SPEAKER_DRAFT_LABELS_MAX and confirmMerge is not set.
+async function hasCollidingDraftLabelAfter(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  meetingId: string,
+  afterLabel: string,
+  excludeLabel: string,
+  targetPlain: string,
+): Promise<boolean> {
+  let cursor = afterLabel;
+  for (let page = 0; page < SPEAKER_DRAFT_LABELS_MAX_PAGES; page += 1) {
+    const rows = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select('speaker_label')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', meetingId)
+      .where('stage', '=', 'draft')
+      .where('speaker_label', '>', cursor)
+      .orderBy('speaker_label')
+      .limit(SPEAKER_DRAFT_LABELS_MAX)
+      .execute();
+    if (rows.length === 0) return false;
+    if (rows.some((r) => r.speaker_label !== excludeLabel && plainName(cleanName(r.speaker_label) || normalizeSpeakerLabel(r.speaker_label)) === targetPlain)) {
+      return true;
+    }
+    if (rows.length < SPEAKER_DRAFT_LABELS_MAX) return false;
+    cursor = rows[rows.length - 1]!.speaker_label;
+  }
+  return true;
 }
 
 // The recorder's click (#3502, #6565): every DRAFT line of the meeting that carries the label takes the cleaned display name (attendee, linked CRM contact, or guest) as its speaker, as a
@@ -142,16 +192,25 @@ export const speakerName = defineCommand({
     // before reading draft labels and locking segments in id order (#11111).
     await lockRecorderMeeting(ctx.trx, ctx.orgId, input.meetingId, userId, now);
     const labels = await draftLabels(ctx, input.meetingId);
-    if (!labels.has(input.label)) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
+    const truncated = labels.size >= SPEAKER_DRAFT_LABELS_MAX;
+    const labelExists = labels.has(input.label) || (truncated && (await hasDraftLabel(ctx, input.meetingId, input.label)));
+    if (!labelExists) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
     if (normalizeSpeakerLabel(input.label) === nextName) {
       throw new DomainError('SPEAKER_NAME_UNCHANGED', 409, 'This speaker already has this name');
     }
     // Another speaker already has this name: merging two speakers' lines requires explicit confirmMerge: true (#6565).
-    if (
-      [...labels].some((l) => l !== input.label && plainName(cleanName(l) || normalizeSpeakerLabel(l)) === plainName(nextName)) &&
-      input.confirmMerge !== true
-    ) {
-      throw new DomainError('SPEAKER_NAME_TAKEN', 409, 'Another speaker of this meeting already has this name');
+    if (input.confirmMerge !== true) {
+      const targetPlain = plainName(nextName);
+      const collidesInFirstPage = [...labels].some((l) => l !== input.label && plainName(cleanName(l) || normalizeSpeakerLabel(l)) === targetPlain);
+      const lastFirstPage = [...labels].at(-1);
+      const collidesLater =
+        !collidesInFirstPage &&
+        truncated &&
+        lastFirstPage !== undefined &&
+        (await hasCollidingDraftLabelAfter(ctx, input.meetingId, lastFirstPage, input.label, targetPlain));
+      if (collidesInFirstPage || collidesLater) {
+        throw new DomainError('SPEAKER_NAME_TAKEN', 409, 'Another speaker of this meeting already has this name');
+      }
     }
     const targets = await ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
