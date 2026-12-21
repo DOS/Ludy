@@ -7,7 +7,7 @@
 // cookies: the answer never sets Access-Control-Allow-Credentials, and the browser sends no cookie on these requests.
 // With the list empty (the default, and every same-origin deployment) the middleware does nothing.
 import type { MiddlewareHandler } from 'hono';
-import { ORG_HEADER, PORTAL_SESSION_HEADER, PORTAL_TOKEN_HEADER, ROADMAP_VOTER_HEADER } from '@ludy/kernel-contract';
+import { ORG_HEADER, PORTAL_SESSION_HEADER, PORTAL_TOKEN_HEADER, ROADMAP_VOTER_HEADER, WORK_ORDER_TOKEN_HEADER } from '@ludy/kernel-contract';
 import { INVITE_TOKEN_HEADER } from './auth-signup-policy.ts';
 import { DOCUMENT_REQUEST_TOKEN_HEADER } from './document-request-link.ts';
 import { BALANCE_CONFIRM_TOKEN_HEADER } from './balance-confirm-link.ts';
@@ -19,7 +19,7 @@ export const CORS_MAX_ORIGINS = 10;
 // portal upload token header (#10250), the Finance public document-request upload token header (#9824), the headers
 // Supabase's auth client adds (`apikey`, `x-client-info`, `x-supabase-api-version`) and the no-cache pair a browser
 // adds to a fetch with `cache: 'no-store'`.
-const ALLOWED_HEADERS = ['authorization', 'content-type', ORG_HEADER, INVITE_TOKEN_HEADER, ROADMAP_VOTER_HEADER, PORTAL_SESSION_HEADER, PORTAL_TOKEN_HEADER, DOCUMENT_REQUEST_TOKEN_HEADER, BALANCE_CONFIRM_TOKEN_HEADER, 'apikey', 'x-client-info', 'x-supabase-api-version', 'cache-control', 'pragma'];
+const ALLOWED_HEADERS = ['authorization', 'content-type', ORG_HEADER, INVITE_TOKEN_HEADER, ROADMAP_VOTER_HEADER, PORTAL_SESSION_HEADER, PORTAL_TOKEN_HEADER, WORK_ORDER_TOKEN_HEADER, DOCUMENT_REQUEST_TOKEN_HEADER, BALANCE_CONFIRM_TOKEN_HEADER, 'apikey', 'x-client-info', 'x-supabase-api-version', 'cache-control', 'pragma'];
 const ALLOWED_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
 // The response headers a page may read: the request id for a report, Retry-After for a busy answer and a download's
 // name and size.

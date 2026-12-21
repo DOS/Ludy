@@ -178,6 +178,32 @@ export {
   projectChangeOrderUpdate,
 };
 import {
+  projectWorkOrderAccept,
+  projectWorkOrderAttachmentDownloadMeta,
+  projectWorkOrderCancel,
+  projectWorkOrderCommands,
+  projectWorkOrderCreate,
+  projectWorkOrderGet,
+  projectWorkOrderList,
+  projectWorkOrderQueries,
+  projectWorkOrderRequestRevision,
+  projectWorkOrderRevokeLink,
+  projectWorkOrderRotateLink,
+  projectWorkOrderUpdate,
+} from './work-orders.ts';
+export {
+  projectWorkOrderAccept,
+  projectWorkOrderAttachmentDownloadMeta,
+  projectWorkOrderCancel,
+  projectWorkOrderCreate,
+  projectWorkOrderGet,
+  projectWorkOrderList,
+  projectWorkOrderRequestRevision,
+  projectWorkOrderRevokeLink,
+  projectWorkOrderRotateLink,
+  projectWorkOrderUpdate,
+};
+import {
   projectChangeOrderDraftQueries,
   projectChangeOrderDraftSource,
   type ProjectChangeOrderDraftSource,
@@ -1152,6 +1178,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCrmKickoffCommands,
   ...projectMessengerBridgeCommands,
   ...projectChangeOrderCommands,
+  ...projectWorkOrderCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1233,4 +1260,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectEsignHandoffDraftQueries,
   ...projectClientDeliveryBriefQueries,
   ...projectPortalCashCsatDraftQueries,
+  ...projectWorkOrderQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

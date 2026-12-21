@@ -89,16 +89,8 @@ interface PendingNoIdempotency {
 // #9888 (Wave 5B-1): finance.balance_confirmation.create and finance.balance_confirmation.link_rotate graduated to active list below.
 // #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): notes.notebook_share_link.create graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'projects.work_order.create': {
-    reason: 'returns a one-time 256-bit capability token when issuing a subcontractor work order magic link; never cached in ludy_kernel.idempotency_key (Wave 36A Step 0, Refs #10977)',
-    expires: '2027-07-31',
-  },
-  'projects.work_order.rotate_link': {
-    reason: 'returns a rotated one-time 256-bit capability token for a subcontractor work order magic link; never cached in ludy_kernel.idempotency_key (Wave 36A Step 0, Refs #10977)',
-    expires: '2027-07-31',
-  },
-};
+// #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -145,6 +137,8 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'projects.calendar_feed.rotate',
     'projects.calendar_feed.upsert',
     'projects.intake_form.create',
+    'projects.work_order.create',
+    'projects.work_order.rotate_link',
     'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',

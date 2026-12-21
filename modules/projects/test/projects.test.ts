@@ -68,6 +68,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_task_field_value',
       'project_task_label',
       'project_triage_item',
+      'project_work_order',
+      'project_work_order_attachment',
+      'project_work_order_submission',
       'roadmap_announcement',
       'roadmap_board',
       'roadmap_item',
@@ -210,6 +213,21 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.portal_csat_rating.recovery_status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.portal_csat_rating.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.scope_md).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.vendor_tax_code).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.token_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.delivery_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.deliverable_links).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.bank_info).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.ip_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_submission.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.uploader_ip_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -240,6 +258,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order_attachment', table: 'project_work_order_attachment', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_work_order_submission', table: 'project_work_order_submission', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_item', table: 'roadmap_item', legalEntityScoped: false, audit: 'command' },
@@ -251,7 +272,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 221 commands and 148 queries with consistent module prefix', () => {
+  it('exports all 228 commands and 151 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -476,6 +497,13 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.snooze',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
+      'projects.work_order.accept',
+      'projects.work_order.cancel',
+      'projects.work_order.create',
+      'projects.work_order.request_revision',
+      'projects.work_order.revoke_link',
+      'projects.work_order.rotate_link',
+      'projects.work_order.update',
       'projects.workload.rebalance',
       'projects.workload.rebalance_batch',
     ]);
@@ -635,6 +663,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
+      'projects.work_order.attachment.download_meta',
+      'projects.work_order.get',
+      'projects.work_order.list',
       'projects.workload.export_csv',
       'projects.workload.rebalance_assist_source',
       'projects.workload.summary',
@@ -709,7 +740,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.handover_pack.save_retro_to_wiki' ||
         command.name === 'projects.expense.propose_finance_voucher' ||
         command.name === 'projects.expense.create_passthrough_invoice_draft' ||
-        command.name === 'projects.time.create_finance_invoice_draft'
+        command.name === 'projects.time.create_finance_invoice_draft' ||
+        command.name === 'projects.work_order.accept'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

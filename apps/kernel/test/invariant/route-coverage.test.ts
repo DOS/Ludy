@@ -231,18 +231,18 @@ const PUBLIC: Record<string, string> = {
     'public read-only multi-page Wiki share link email OTP verify (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, 5-attempt lockout, and verifies OTP via ludy_notes.notebook_share_otp_verify before minting an HttpOnly HMAC session cookie',
   '/api/projects/portal/csat':
     'public Projects client portal handover/milestone CSAT submission (#10803, Wave 35A Slice 1, graduated from Step 0 #10807): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + pre-body per-token-hash (10/min) rate limits before portalBodyLimit(4096), and writes exclusively via ludy_projects.portal_csat_submit with tainted = true and advisory-locked 50-row cap',
+  '/api/projects/work-order/view':
+    'public Projects subcontractor work order magic-link view (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST JSON with 43-char 256-bit capability token in x-work-order-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and reads via ludy_projects.work_order_public_view',
+  '/api/projects/work-order/submit':
+    'public Projects subcontractor work order delivery submission (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST JSON with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits and body size cap, and writes exclusively via ludy_projects.work_order_public_submit with tainted = true',
+  '/api/projects/work-order/attachment':
+    'public Projects subcontractor work order deliverable attachment upload (#11031, Wave 36A Slice 1, graduated from Step 0 #10977): POST upload with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits, preflight quota check via ludy_projects.work_order_public_preflight_attachment, MIME/size validation, and tainted = true metadata recording via ludy_projects.work_order_public_record_attachment',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/projects/work-order/view':
-    'public Projects subcontractor work order magic-link view (#10977, Wave 36A Step 0): POST JSON with 43-char 256-bit capability token in x-work-order-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits, no-store/no-referrer headers, and reads via ludy_projects.work_order_public_view',
-  '/api/projects/work-order/submit':
-    'public Projects subcontractor work order delivery submission (#10977, Wave 36A Step 0): POST JSON with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits and body size cap, and writes exclusively via ludy_projects.work_order_public_submit with tainted = true',
-  '/api/projects/work-order/attachment':
-    'public Projects subcontractor work order deliverable attachment upload (#10977, Wave 36A Step 0): POST upload with 43-char 256-bit capability token (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP + pre-body per-token-hash rate limits, preflight quota check via ludy_projects.work_order_public_preflight_attachment, MIME/size validation, and tainted = true metadata recording via ludy_projects.work_order_public_record_attachment',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
