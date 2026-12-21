@@ -141,7 +141,7 @@ export function StatementImportPreview({
   const shownRows = [...data.rows.filter((r) => r.status === 'conflict'), ...data.rows.filter((r) => r.status !== 'conflict')].slice(0, Math.max(PREVIEW_ROWS, data.counts.conflict));
   const range = { from: data.from ? f.date(data.from) : '', to: data.to ? f.date(data.to) : '' };
   const verification = resolveStatementBalanceVerification({
-    hasBalances: data.rows.some((r) => r.balance !== null),
+    balanceRowCount: data.rows.filter((r) => r.balance !== null).length,
     breakCount: data.breaks.length,
     pdfBalanceVerified: pdfMeta?.balanceVerified,
     pdfBalanceMismatchCount: pdfMeta?.balanceMismatchCount,
@@ -466,7 +466,14 @@ export function StatementImport({
           }}
         />
         <p className="text-sm text-foreground">{t('dropHere')}</p>
-        <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal" onClick={() => inputRef.current?.click()} data-testid="bank-statement-pick-button">
+        <Button
+          type="button"
+          variant="outline"
+          loading={file.status === 'reading' || file.status === 'reading_pdf'}
+          className="min-h-11 max-w-full whitespace-normal"
+          onClick={() => inputRef.current?.click()}
+          data-testid="bank-statement-pick-button"
+        >
           {t('pickFile')}
         </Button>
         <p className="max-w-full break-words text-xs text-subtle-foreground" aria-live="polite" data-testid="bank-statement-file-hint">
@@ -475,10 +482,9 @@ export function StatementImport({
       </div>
       {file.status === 'reading' && <Spinner />}
       {file.status === 'reading_pdf' && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="bank-pdf-reading">
-          <Spinner />
-          <span>{t('pdfReading')}</span>
-        </div>
+        <p className="text-xs text-muted-foreground" role="status" data-testid="bank-pdf-reading">
+          {t('pdfReading')}
+        </p>
       )}
       {file.status === 'problem' && <ErrorText>{file.message || t(`problems.${file.problem}`)}</ErrorText>}
       {((file.status === 'read' && mapping) || file.status === 'read_pdf') && (

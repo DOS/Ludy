@@ -78,7 +78,7 @@ export interface StatementBalanceVerification {
 }
 
 export function resolveStatementBalanceVerification(options: {
-  hasBalances: boolean;
+  balanceRowCount: number;
   breakCount: number;
   pdfBalanceVerified?: boolean | undefined;
   pdfBalanceMismatchCount?: number | undefined;
@@ -94,13 +94,14 @@ export function resolveStatementBalanceVerification(options: {
     }
     return { status: 'unknown', mismatchCount: 0 };
   }
-  if (!options.hasBalances) {
+  if (safeBreaks > 0) {
+    return { status: 'mismatch', mismatchCount: safeBreaks };
+  }
+  // At least two balance rows are required for balanceBreaks() to verify a transition.
+  if (options.balanceRowCount < 2) {
     return { status: 'unknown', mismatchCount: 0 };
   }
-  if (safeBreaks === 0) {
-    return { status: 'verified', mismatchCount: 0 };
-  }
-  return { status: 'mismatch', mismatchCount: safeBreaks };
+  return { status: 'verified', mismatchCount: 0 };
 }
 
 // A picked file as rows: an .xlsx workbook's first sheet, else CSV (UTF-8, or UTF-16 with its byte order mark, as

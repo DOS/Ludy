@@ -408,7 +408,7 @@ export function FctPage() {
       contentType: result.contentType,
     });
     const patch = buildGntPrefillPatch(result);
-    if (patch.receiptNumber !== undefined) setReceiptNumber(patch.receiptNumber.slice(0, 80));
+    if (patch.receiptNumber !== undefined) setReceiptNumber(patch.receiptNumber.slice(0, 120));
     if (patch.submittedOn !== undefined) setSubmittedOn(patch.submittedOn);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -1250,6 +1250,7 @@ export function FctPage() {
                       canFile={canFile}
                       slug={slug}
                       legalEntityId={entity.legalEntityId}
+                      resetKey={period}
                       parsedResult={gntParsed}
                       onPrefilled={handleFctGntPrefilled}
                       onClear={handleClearFctGntPrefill}
@@ -1273,7 +1274,7 @@ export function FctPage() {
                         <span>{t('filing.receiptNumberLabel')}</span>
                         <Input
                           value={receiptNumber}
-                          maxLength={80}
+                          maxLength={120}
                           placeholder={t('filing.receiptNumberPlaceholder')}
                           onChange={(e) => setReceiptNumber(e.target.value)}
                           className="mt-1 min-h-11"

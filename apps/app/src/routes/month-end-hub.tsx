@@ -1385,6 +1385,8 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
 export function TaxFilingReceiptsPanel({
   receiptsData,
   month,
+  archivePeriod,
+  onArchivePeriodChange,
   legalEntityId,
   slug,
   canFile,
@@ -1392,6 +1394,8 @@ export function TaxFilingReceiptsPanel({
 }: {
   receiptsData: TaxFilingReceiptListOut;
   month: string;
+  archivePeriod?: string | undefined;
+  onArchivePeriodChange?: ((period: string) => void) | undefined;
   legalEntityId?: string | undefined;
   slug: string;
   canFile: boolean;
@@ -1537,7 +1541,7 @@ export function TaxFilingReceiptsPanel({
         submittedOn,
       });
     },
-    onSuccess: () => {
+    onSuccess: (recorded) => {
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
@@ -1546,6 +1550,9 @@ export function TaxFilingReceiptsPanel({
       setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
+      if (onArchivePeriodChange && recorded.period !== (archivePeriod ?? month)) {
+        onArchivePeriodChange(recorded.period);
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxFilingReceipts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
     },
@@ -1652,6 +1659,7 @@ export function TaxFilingReceiptsPanel({
               canFile={canFile}
               slug={slug}
               legalEntityId={legalEntityId}
+              resetKey={month}
               parsedResult={gntParsed}
               onPrefilled={handleGntPrefilled}
               onClear={handleClearGntPrefill}
@@ -1762,7 +1770,39 @@ export function TaxFilingReceiptsPanel({
       <Card className="p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-          <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {onArchivePeriodChange && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="whitespace-nowrap">{t('archivePeriodLabel')}</span>
+                <NativeSelect
+                  value={archivePeriod ?? month}
+                  onChange={(e) => onArchivePeriodChange(e.target.value)}
+                  className="w-36 [&_select]:min-h-11"
+                  data-testid="receipt-archive-period-filter"
+                >
+                  {(() => {
+                    const year = month.slice(0, 4);
+                    const monthNum = Number(month.slice(5, 7)) || 1;
+                    const quarter = `${year}-Q${Math.floor((monthNum - 1) / 3) + 1}`;
+                    const current = archivePeriod ?? month;
+                    const presets = [month, quarter, year];
+                    const options = current !== 'all' && !presets.includes(current) ? [current, ...presets] : presets;
+                    return (
+                      <>
+                        {options.map((opt) => (
+                          <NativeSelectOption key={opt} value={opt}>
+                            {opt}
+                          </NativeSelectOption>
+                        ))}
+                        <NativeSelectOption value="all">{t('archivePeriodAll')}</NativeSelectOption>
+                      </>
+                    );
+                  })()}
+                </NativeSelect>
+              </label>
+            )}
+            <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          </div>
         </div>
 
         {downloadErr && (
@@ -1789,6 +1829,7 @@ export function TaxFilingReceiptsPanel({
                     {row.supersededByReceiptId && <Badge variant="secondary">{t('supersededBadge')}</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-mono">{row.period}</span>
                     <span>{row.submittedOn}</span>
                     {row.receiptNumber && <span className="font-mono">{row.receiptNumber}</span>}
                     <span className="font-mono" data-testid={`receipt-sha256-${row.id}`}>
@@ -1835,6 +1876,10 @@ export function MonthEndHubView({
   const entity = useChosenEntity();
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
+  const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
+  useEffect(() => {
+    setReceiptArchivePeriod(month);
+  }, [month]);
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
     () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
@@ -1873,7 +1918,7 @@ export function MonthEndHubView({
   const receiptsQuery = useQuery({
     ...orpc.financeMonthEnd.taxFilingReceipts.list.queryOptions({
       input: {
-        period: month,
+        ...(receiptArchivePeriod !== 'all' ? { period: receiptArchivePeriod } : {}),
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
@@ -2376,9 +2421,10 @@ export function MonthEndHubView({
               {!receipts && !receiptsQuery.isError && <CardSkeleton />}
               {receipts && (
                 <TaxFilingReceiptsPanel
-                  key={entity.legalEntityId ?? 'default'}
                   receiptsData={receipts}
                   month={month}
+                  archivePeriod={receiptArchivePeriod}
+                  onArchivePeriodChange={setReceiptArchivePeriod}
                   legalEntityId={entity.legalEntityId}
                   slug={slug}
                   canFile={canFile}

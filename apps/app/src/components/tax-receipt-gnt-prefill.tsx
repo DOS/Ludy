@@ -13,7 +13,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, uploadFiles } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { resolveReceiptContentType } from '../lib/month-end-hub.ts';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 export const GNT_RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
 export const TAX_FILING_PERIOD_RE = /^(20[0-9]{2}|2100)(-(0[1-9]|1[0-2]|Q[1-4]))?$/;
@@ -74,6 +74,7 @@ export interface GntReceiptAutoPrefillProps {
   canFile: boolean;
   slug: string;
   legalEntityId?: string | undefined;
+  resetKey?: string | undefined;
   parsedResult: TaxFilingReceiptParseOut | null;
   onPrefilled: (result: TaxFilingReceiptParseOut, file: File) => void;
   onClear: () => void;
@@ -84,6 +85,7 @@ export function GntReceiptAutoPrefill({
   canFile,
   slug,
   legalEntityId,
+  resetKey,
   parsedResult,
   onPrefilled,
   onClear,
@@ -98,12 +100,12 @@ export function GntReceiptAutoPrefill({
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
-  // Cancel any in-flight parse when the active organization or legal entity changes.
+  // Cancel any in-flight parse when the active organization, legal entity, or period changes.
   useEffect(() => {
     pickSeqRef.current += 1;
     setParsing(false);
     setParseError(null);
-  }, [slug, legalEntityId]);
+  }, [slug, legalEntityId, resetKey]);
 
   // Fail-closed RBAC: never render upload/parse controls for unauthorized or loading roles.
   if (!canFile) return null;
@@ -207,14 +209,13 @@ export function GntReceiptAutoPrefill({
       </div>
 
       {parsing && (
-        <div
-          className="flex items-center gap-2 text-xs text-muted-foreground"
+        <p
+          className="text-xs text-muted-foreground"
           role="status"
           data-testid={`${testIdPrefix}-loading`}
         >
-          <Spinner />
-          <span>{t('gnt.parsing')}</span>
-        </div>
+          {t('gnt.parsing')}
+        </p>
       )}
 
       {parseError && (
@@ -259,9 +260,11 @@ export function GntReceiptAutoPrefill({
             <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
               {parsed.amount && (
                 <div>
-                  <dt className="text-muted-foreground">{t('gnt.amountLabel')}</dt>
+                  <dt className="text-muted-foreground">
+                    {t('gnt.amountLabel', { currency: parsed.currency || 'VND' })}
+                  </dt>
                   <dd className="mt-0.5 font-mono font-semibold text-foreground tabular-nums" data-testid={`${testIdPrefix}-amount`}>
-                    {formatMoney(parsed.amount, locale)}
+                    {formatMoney(parsed.amount, locale, parsed.currency)}
                   </dd>
                 </div>
               )}
@@ -331,7 +334,7 @@ export function GntReceiptAutoPrefill({
                         )}
                       </span>
                       <span className="font-mono font-medium text-foreground tabular-nums">
-                        {formatMoney(item.amount, locale)}
+                        {formatMoney(item.amount, locale, parsed.currency)}
                       </span>
                     </li>
                   ))}

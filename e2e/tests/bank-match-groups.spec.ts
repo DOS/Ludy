@@ -60,7 +60,7 @@ test('a clean bank match is asked for and approved in one action, then listed wi
     await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Ngân hàng' }).click();
     await expect(page.getByRole('heading', { name: 'Sao kê ngân hàng' })).toBeVisible();
     await page.getByLabel('Tháng').fill('2026-11');
-    await page.getByLabel('File sao kê (.xlsx, .csv)').setInputFiles(path);
+    await page.getByLabel('File sao kê (.xlsx, .csv, .pdf)').setInputFiles(path);
     await page.getByRole('button', { name: 'Nhập 2 dòng' }).click();
     await expect(page.getByText('Đã nhập 2 dòng (0 dòng đã có được bỏ qua).')).toBeVisible();
     const groups = page.getByTestId('match-groups');

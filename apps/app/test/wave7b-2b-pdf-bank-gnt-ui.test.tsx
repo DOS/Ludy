@@ -22,7 +22,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
-  uploadCalls: [] as Array<{ filename: string; purpose: string; slug?: string | null }>,
+  uploadCalls: [] as Array<{ filename: string; purpose: string; slug?: string | null | undefined }>,
   parsePdfCalls: [] as Array<Record<string, unknown>>,
   bankImportCalls: [] as Array<Record<string, unknown>>,
   gntParseCalls: [] as Array<Record<string, unknown>>,
@@ -324,7 +324,7 @@ describe('Wave 7B-2B pure helpers (#10905)', () => {
 
     expect(
       resolveStatementBalanceVerification({
-        hasBalances: true,
+        balanceRowCount: 2,
         breakCount: 0,
         pdfBalanceVerified: true,
         pdfBalanceMismatchCount: 0,
@@ -333,7 +333,7 @@ describe('Wave 7B-2B pure helpers (#10905)', () => {
 
     expect(
       resolveStatementBalanceVerification({
-        hasBalances: true,
+        balanceRowCount: 2,
         breakCount: 0,
         pdfBalanceVerified: false,
         pdfBalanceMismatchCount: 2,
@@ -343,15 +343,20 @@ describe('Wave 7B-2B pure helpers (#10905)', () => {
     // Single-row or no-transition PDFs (balanceVerified: false, balanceMismatchCount: 0) stay neutral, never fabricating a mismatch.
     expect(
       resolveStatementBalanceVerification({
-        hasBalances: false,
+        balanceRowCount: 0,
         breakCount: 0,
         pdfBalanceVerified: false,
         pdfBalanceMismatchCount: 0,
       }),
     ).toEqual({ status: 'unknown', mismatchCount: 0 });
 
-    expect(resolveStatementBalanceVerification({ hasBalances: false, breakCount: 0 })).toEqual({
+    // Non-PDF Excel/CSV needs at least 2 balance rows to verify a running-balance transition.
+    expect(resolveStatementBalanceVerification({ balanceRowCount: 1, breakCount: 0 })).toEqual({
       status: 'unknown',
+      mismatchCount: 0,
+    });
+    expect(resolveStatementBalanceVerification({ balanceRowCount: 2, breakCount: 0 })).toEqual({
+      status: 'verified',
       mismatchCount: 0,
     });
   });
@@ -519,7 +524,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
   let container: FakeDomNode;
 
   beforeEach(() => {
-    dom.installScopedDom();
+    container = dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     testState.queryClient.clear();
@@ -531,7 +536,6 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     testState.nextPdfResult = null;
     testState.nextPreviewData = null;
     testState.nextGntResult = null;
-    container = dom.createHostContainer();
     setActiveLocale('vi');
   });
 
