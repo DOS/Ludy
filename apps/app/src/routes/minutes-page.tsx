@@ -57,19 +57,18 @@ export function sanitizeMinutesMultilineText(value: unknown): string {
     .replace(NON_NEWLINE_CONTROL_AND_FORMAT_RE, '');
 }
 
-/** Validates that a YYYY-MM-DD string is a real Gregorian calendar date (including leap-year rules). */
+/** Validates that a YYYY-MM-DD string is a real Gregorian calendar date (including leap-year rules) and rejects years < 100 where Date.UTC rolls to 1900-1999. */
 export function isValidIsoCalendarDay(value: string): boolean {
   const match = ISO_DAY_RE.exec(value);
   if (!match || !match[1] || !match[2] || !match[3]) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  probe.setUTCHours(0, 0, 0, 0);
+  if (year < 100 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const time = Date.UTC(year, month - 1, day);
+  const probe = new Date(time);
   return (
-    Number.isFinite(probe.getTime()) &&
+    Number.isFinite(time) &&
     probe.getUTCFullYear() === year &&
     probe.getUTCMonth() === month - 1 &&
     probe.getUTCDate() === day
@@ -171,11 +170,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
       {!page && (
         <h1 className="break-words text-xl font-semibold text-foreground">{t('heading')}</h1>
       )}
-      {view.kind === 'loading' && (
-        <div role="status" aria-live="polite" data-testid="minutes-loading">
-          <Spinner />
-        </div>
-      )}
+      {view.kind === 'loading' && <div role="status" aria-live="polite" data-testid="minutes-loading"><Spinner /></div>}
       {view.kind === 'invalid' && (
         // A link that does not open says the same thing whatever the reason (expired, revoked, never made, switched off): the reader cannot fix it, the sender can.
         <div className="space-y-1 rounded-md border border-border p-6 text-sm text-muted-foreground" role="alert" data-testid="minutes-invalid">

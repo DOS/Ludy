@@ -111,6 +111,8 @@ describe('minutes-page pure hardening helpers (#11082)', () => {
     expect(isValidIsoCalendarDay('2026-13-01')).toBe(false);
     expect(isValidIsoCalendarDay('2026-00-10')).toBe(false);
     expect(isValidIsoCalendarDay('0000-01-01')).toBe(false);
+    expect(isValidIsoCalendarDay('0001-01-01')).toBe(false);
+    expect(isValidIsoCalendarDay('0099-12-31')).toBe(false);
     expect(isValidIsoCalendarDay('not-a-date')).toBe(false);
   });
 
