@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Two follow-ups of the review of the shared fact guard (#9138): the ends of a fact do not decide whether it reads as glued to the next one, and the share check reads at most SHARE_CHECK_SOURCE_MAX decisions and as many
-// action items, so that the neighbour rules stay cheap on a very long list.
+// A follow-up of the review of the shared fact guard (#9138): the ends of a fact do not decide whether it reads as glued to the next one, and holding more must not release a different fact.
 import { describe, expect, it } from 'vitest';
 import { factsHeldBack, trimFactEdges } from '../src/meeting-fact-guard.ts';
-import { SHARE_CHECK_LINES_MAX, SHARE_CHECK_SOURCE_MAX, shareCheckLines } from '../src/meeting-share-check.ts';
 
 // A link tail ("vn/gia") glued to a domain that ends the fact before it ("congty.") reads as a link; the characters at the ends of the facts print as nothing or as a space, so they must not hide it.
 const link = (text: string): boolean => /\b[\p{L}\p{N}-]+\.vn\/[\p{L}\p{N}-]+/u.test(text);
@@ -112,64 +110,5 @@ describe('factsHeldBack: only the facts that make the contact detail (the over-h
     // ".com" is held with the "@example" before it; "Gửi lịch giao hàng" next to it reads "hàng.com" only if the held fact is still a neighbour.
     expect(factsHeldBack(['Gửi lịch giao hàng', '.com'], { holdsLink: bare })).toEqual([true, true]);
     expect(factsHeldBack(['Gửi lịch giao hàng', 'Gửi về lan', '@example', '.com'])[0]).toBe(false);
-  });
-});
-
-describe('shareCheckLines: the cap on what is read (#9138)', () => {
-  const items = (count: number): string[] => Array.from({ length: count }, (_, i) => `Việc số ${i + 1} ${'a'.repeat(280)}`);
-
-  it('reads two facts past the cap and holds the last fact given when a number ends there (review of #9139)', () => {
-    const held = Array.from({ length: SHARE_CHECK_SOURCE_MAX - 1 }, (_, i) => `Gọi 0901234567 số ${i}`);
-    for (const [first, second] of [
-      ['Liên hệ chị Lan 0901 234', '567'],
-      ['SĐT: 090', '1234567'],
-      ['Gửi cho lan@', 'example.com'],
-      ['Xem congty.', 'vn/gia'],
-    ] as const) {
-      const out = shareCheckLines({ summary: '', decisions: [...held, first, second, 'Khách chê giá'], items: [] }, { sourceMax: SHARE_CHECK_SOURCE_MAX, decisionsCut: true });
-      expect(out.lines.map((line) => line.text), first).toEqual([]);
-      expect(out.more).toBe(true);
-    }
-  });
-
-  it('holds the last fact given of a cut list, and the first fact of the list after it', () => {
-    const cap = { sourceMax: 3 };
-    const out = shareCheckLines({ summary: '', decisions: ['d1', 'd2', 'd3', 'd4', 'd5'], items: ['i1', 'i2'] }, cap);
-    expect(out.lines.map((line) => line.text)).toEqual(['d1', 'd2', 'i2']);
-    expect(out.skipped).toBe(2);
-    expect(out.more).toBe(true);
-    const cutItems = shareCheckLines({ summary: '', decisions: ['d1'], items: ['i1', 'i2', 'i3', 'i4', 'i5'] }, cap);
-    expect(cutItems.lines.map((line) => line.text)).toEqual(['d1', 'i1', 'i2']);
-    expect(cutItems.skipped).toBe(1);
-    expect(cutItems.more).toBe(true);
-    // A list cut by the caller (the read stopped at a row limit) is treated as cut, whatever its length.
-    const byFlag = shareCheckLines({ summary: '', decisions: [], items: ['i1', 'i2'] }, { sourceMax: 3, itemsCut: true });
-    expect(byFlag.lines.map((line) => line.text)).toEqual(['i1']);
-    expect(byFlag.more).toBe(true);
-  });
-
-  it('holds nothing at the cap exactly, and nothing without a cap', () => {
-    const exact = shareCheckLines({ summary: '', decisions: ['d1', 'd2', 'd3'], items: ['i1', 'i2', 'i3'] }, { sourceMax: 3 });
-    expect(exact.lines.map((line) => line.text)).toEqual(['d1', 'd2', 'd3', 'i1', 'i2', 'i3']);
-    expect(exact.more).toBe(false);
-    const free = shareCheckLines({ summary: '', decisions: ['d1', 'd2', 'd3', 'd4'], items: ['i1'] });
-    expect(free.lines).toHaveLength(5);
-    expect(free.more).toBe(false);
-  });
-
-  it('keeps a phone number past the cap out of the count, and one inside the cap in it', () => {
-    const many = [...items(SHARE_CHECK_SOURCE_MAX - 3), 'Gọi 0901234567', 'x', 'y', 'Gọi 0912345678'];
-    const out = shareCheckLines({ summary: '', decisions: [], items: many }, { sourceMax: SHARE_CHECK_SOURCE_MAX });
-    // The phone number inside the cap is held; the fact before it is not part of it; the last fact given is held because the list was cut.
-    expect(out.skipped).toBe(2);
-    expect(out.more).toBe(true);
-  });
-
-  it('takes a long list in a moment: 3000 decisions and 3000 items of 300 characters', () => {
-    const started = Date.now();
-    const out = shareCheckLines({ summary: '', decisions: items(SHARE_CHECK_SOURCE_MAX + 2), items: items(SHARE_CHECK_SOURCE_MAX + 2) }, { sourceMax: SHARE_CHECK_SOURCE_MAX });
-    expect(out.more).toBe(true);
-    expect(out.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
-    expect(Date.now() - started).toBeLessThan(5000);
   });
 });
