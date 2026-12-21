@@ -117,13 +117,35 @@ function createHarness(
           return { rows: [{ n: String(state.totalCount ?? (state.meetings?.length ?? 0)) }] as R[] };
         }
         if (lower.includes('row_number() over (partition by a.meeting_id') && lower.includes('who_drafted')) {
-          return { rows: (state.myMeetingActionRows ?? []) as R[] };
+          const all = state.myMeetingActionRows ?? [];
+          const idsParam = compiled.parameters[1];
+          const requestedIds = Array.isArray(idsParam) ? new Set(idsParam.map(String)) : null;
+          const offset = typeof compiled.parameters[2] === 'number' ? compiled.parameters[2] : 0;
+          const upper = typeof compiled.parameters[3] === 'number' ? compiled.parameters[3] : all.length;
+          const perMeeting = new Map<string, typeof all>();
+          for (const row of all) {
+            if (requestedIds && !requestedIds.has(row.meeting_id)) continue;
+            const list = perMeeting.get(row.meeting_id);
+            if (list) list.push(row);
+            else perMeeting.set(row.meeting_id, [row]);
+          }
+          const sliced: typeof all = [];
+          for (const list of perMeeting.values()) {
+            sliced.push(...list.slice(offset, upper));
+          }
+          return { rows: sliced as R[] };
         }
         if (lower.includes('row_number() over (partition by a.meeting_id')) {
           return { rows: (state.searchActionRows ?? []) as R[] };
         }
         if (lower.includes('from "ludy_meetings"."action_item"') && !lower.includes('inner join')) {
-          return { rows: (state.minutesActions ?? []) as R[] };
+          const all = state.minutesActions ?? [];
+          const hasOffset = lower.includes(' offset ');
+          const limit = hasOffset
+            ? Number(compiled.parameters[compiled.parameters.length - 2] ?? all.length)
+            : Number(compiled.parameters[compiled.parameters.length - 1] ?? all.length);
+          const offset = hasOffset ? Number(compiled.parameters[compiled.parameters.length - 1] ?? 0) : 0;
+          return { rows: all.slice(offset, offset + limit) as R[] };
         }
         if (lower.includes('inner join "ludy_meetings"."action_item"')) {
           return { rows: (state.openActions ?? []) as R[] };
@@ -328,6 +350,44 @@ describe('contact-filtered actionsTruncated non-oracle (#11277)', () => {
     expect(out.actionsTruncated).toBe(true);
   });
 
+  it('refills past withheld rows in mcpMinutes so eligible items beyond MCP_ACTIONS_MAX + 1 are neither dropped nor under-reported', async () => {
+    const withheldEarly: MockActionRow[] = [
+      { title: 'Goi anh Nam 0912345678', who_drafted: 'Nam', when_parsed: null, status: 'suggested', task_id: null },
+      { title: 'Gui mail cho a@example.com', who_drafted: 'Lan', when_parsed: null, status: 'suggested', task_id: null },
+    ];
+    const exactlyMaxClean: MockActionRow[] = Array.from({ length: MCP_ACTIONS_MAX }, (_, i) => ({
+      title: `Viec sach ${i + 1}`,
+      who_drafted: 'Lan',
+      when_parsed: null,
+      status: 'suggested',
+      task_id: null,
+    }));
+
+    const hExact = createHarness({
+      meetings: [baseMeeting],
+      minutesActions: [...withheldEarly, ...exactlyMaxClean],
+    });
+    const outExact = await mcpMinutes.handler(hExact.ctx, { meetingId: MEETING_ID });
+    expect(outExact.actions).toHaveLength(MCP_ACTIONS_MAX);
+    expect(outExact.actions[MCP_ACTIONS_MAX - 1]?.title).toBe(`Viec sach ${MCP_ACTIONS_MAX}`);
+    expect(outExact.actionsTruncated).toBe(false);
+    expect(hExact.getMaxInFlight()).toBe(1);
+
+    const hMore = createHarness({
+      meetings: [baseMeeting],
+      minutesActions: [
+        ...withheldEarly,
+        ...exactlyMaxClean,
+        { title: 'Viec sach vuot han', who_drafted: 'Lan', when_parsed: null, status: 'suggested', task_id: null },
+      ],
+    });
+    const outMore = await mcpMinutes.handler(hMore.ctx, { meetingId: MEETING_ID });
+    expect(outMore.actions).toHaveLength(MCP_ACTIONS_MAX);
+    expect(outMore.actionsTruncated).toBe(true);
+    expect(JSON.stringify(outMore)).not.toContain('0912345678');
+    expect(hMore.getMaxInFlight()).toBe(1);
+  });
+
   it('reports actionsTruncated: false in mcpMyMeetings when withheld contact items reduce outward items to <= MCP_ACTIONS_MAX', async () => {
     const cleanRows = Array.from({ length: MCP_ACTIONS_MAX }, (_, i) => ({
       meeting_id: MEETING_ID,
@@ -377,6 +437,50 @@ describe('contact-filtered actionsTruncated non-oracle (#11277)', () => {
     const out = await mcpMyMeetings.handler(h.ctx, { limit: 10 });
     expect(out.meetings[0]?.actions).toHaveLength(MCP_ACTIONS_MAX);
     expect(out.meetings[0]?.actionsTruncated).toBe(true);
+  });
+
+  it('refills past withheld rows in mcpMyMeetings so eligible items beyond MCP_ACTIONS_MAX + 1 are neither dropped nor under-reported', async () => {
+    const withheldEarly = [
+      { meeting_id: MEETING_ID, title: 'Goi 0901234567 gap', who_drafted: 'Minh', when_parsed: null, task_id: null },
+      { meeting_id: MEETING_ID, title: 'Xem https://example.com/x', who_drafted: 'Minh', when_parsed: null, task_id: null },
+    ];
+    const cleanRows = Array.from({ length: MCP_ACTIONS_MAX }, (_, i) => ({
+      meeting_id: MEETING_ID,
+      title: `Viec rieng ${i + 1}`,
+      who_drafted: 'Minh',
+      when_parsed: null,
+      task_id: null,
+    }));
+
+    const hExact = createHarness(
+      {
+        meetings: [baseMeeting],
+        myMeetingActionRows: [...withheldEarly, ...cleanRows],
+      },
+      { actor: memberActor(), role: 'member' },
+    );
+    const outExact = await mcpMyMeetings.handler(hExact.ctx, { limit: 10 });
+    expect(outExact.meetings[0]?.actions).toHaveLength(MCP_ACTIONS_MAX);
+    expect(outExact.meetings[0]?.actions[MCP_ACTIONS_MAX - 1]?.title).toBe(`Viec rieng ${MCP_ACTIONS_MAX}`);
+    expect(outExact.meetings[0]?.actionsTruncated).toBe(false);
+    expect(hExact.getMaxInFlight()).toBe(1);
+
+    const hMore = createHarness(
+      {
+        meetings: [baseMeeting],
+        myMeetingActionRows: [
+          ...withheldEarly,
+          ...cleanRows,
+          { meeting_id: MEETING_ID, title: 'Viec rieng them', who_drafted: 'Minh', when_parsed: null, task_id: null },
+        ],
+      },
+      { actor: memberActor(), role: 'member' },
+    );
+    const outMore = await mcpMyMeetings.handler(hMore.ctx, { limit: 10 });
+    expect(outMore.meetings[0]?.actions).toHaveLength(MCP_ACTIONS_MAX);
+    expect(outMore.meetings[0]?.actionsTruncated).toBe(true);
+    expect(JSON.stringify(outMore)).not.toContain('0901234567');
+    expect(hMore.getMaxInFlight()).toBe(1);
   });
 });
 

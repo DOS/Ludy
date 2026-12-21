@@ -32,6 +32,8 @@ const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const MEETING_MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const TITLE_MAX = 300;
 const WHO_MAX = 200;
+const MCP_ACTIONS_PAGE_SIZE = MCP_ACTIONS_MAX + 1;
+const MCP_ACTIONS_SCAN_MAX = MCP_ACTIONS_PAGE_SIZE * 10;
 // The owner of an item is free text too, so it goes through the same rule as the title: an owner that holds a phone number, an email or a link is sent as no owner (#8882). The raw text is looked at,
 // not the cut one, so a number the cut would split cannot slip through.
 const ownerOf = (raw: string): string | null => {
@@ -273,20 +275,29 @@ export const mcpMinutes = defineQuery({
       .select(['m.id', 'm.title', startOf.as('at'), 'm.length_seconds', 'm.language', 'r.updated_at as published_at', 'r.summary', 'r.decisions'])
       .executeTakeFirst();
     if (!row) throw notFound();
-    const fetched = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(['title', 'who_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'status', 'task_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', 'published')
-      // Any flagged item (contact_in_title or asked_aloud, even after confirmation) stays out of MCP company reads, matching the pinned action_item_read RLS policy (#7414).
-      .where(sql<boolean>`flags = '[]'::jsonb`)
-      .orderBy('transcript_seconds')
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(MCP_ACTIONS_MAX + 1)
-      .execute();
-    const items = fetched.filter((i) => titleIsOutward(i.title));
+    const items: Array<{ title: string; who_drafted: string; when_parsed: string | null; status: string; task_id: string | null }> = [];
+    for (let offset = 0; offset < MCP_ACTIONS_SCAN_MAX && items.length <= MCP_ACTIONS_MAX; offset += MCP_ACTIONS_PAGE_SIZE) {
+      let actionQuery = ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select(['title', 'who_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'status', 'task_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'published')
+        // Any flagged item (contact_in_title or asked_aloud, even after confirmation) stays out of MCP company reads, matching the pinned action_item_read RLS policy (#7414).
+        .where(sql<boolean>`flags = '[]'::jsonb`)
+        .orderBy('transcript_seconds')
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(MCP_ACTIONS_PAGE_SIZE);
+      if (offset > 0) actionQuery = actionQuery.offset(offset);
+      const batch = await actionQuery.execute();
+      for (const item of batch) {
+        if (!titleIsOutward(item.title)) continue;
+        items.push(item);
+        if (items.length > MCP_ACTIONS_MAX) break;
+      }
+      if (batch.length < MCP_ACTIONS_PAGE_SIZE) break;
+    }
     const summary = linesOf(row.summary, MCP_SUMMARY_LINES_MAX);
     const decisions = decisionLinesOf(row.decisions);
     return {
@@ -298,7 +309,7 @@ export const mcpMinutes = defineQuery({
       actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
         return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
       }),
-      // Check outward-eligible items rather than raw fetched rows so withheld contact-bearing rows in the bounded SQL window never flip actionsTruncated (#11277).
+      // Computed from outward-eligible items after bounded refill pagination so withheld contact rows neither inflate nor under-report truncation (#11277).
       actionsTruncated: items.length > MCP_ACTIONS_MAX,
     };
   },
@@ -593,33 +604,48 @@ export const mcpMyMeetings = defineQuery({
     const page = rows.slice(0, input.limit);
     if (page.length === 0) return { meetings: [], truncated, tainted: true };
 
-    const meetingIds = page.map((r) => r.id);
-    const actionRows = await sql<{ meeting_id: string; title: string; who_drafted: string; when_parsed: string | null; task_id: string | null }>`
-      SELECT x.meeting_id, x.title, x.who_drafted, x.when_parsed, x.task_id
-        FROM (
-          SELECT a.meeting_id, a.title, a.who_drafted, a.when_parsed::text AS when_parsed, a.task_id,
-                 row_number() OVER (PARTITION BY a.meeting_id ORDER BY a.transcript_seconds, a.created_at, a.id) AS n
-            FROM ludy_meetings.action_item a
-           WHERE a.org_id = ${ctx.orgId}
-             AND a.stage = 'published'
-             AND a.flags = '[]'::jsonb
-             AND a.meeting_id = ANY(${meetingIds}::uuid[])
-        ) x
-       WHERE x.n <= ${MCP_ACTIONS_MAX + 1}
-       ORDER BY x.meeting_id, x.n`.execute(ctx.trx);
+    type MyMeetingActionRow = { meeting_id: string; title: string; who_drafted: string; when_parsed: string | null; task_id: string | null };
+    const outwardByMeeting = new Map<string, MyMeetingActionRow[]>();
+    let pendingIds = page.map((r) => r.id);
+    for (let offset = 0; offset < MCP_ACTIONS_SCAN_MAX && pendingIds.length > 0; offset += MCP_ACTIONS_PAGE_SIZE) {
+      const upper = offset + MCP_ACTIONS_PAGE_SIZE;
+      const actionRows = await sql<MyMeetingActionRow>`
+        SELECT x.meeting_id, x.title, x.who_drafted, x.when_parsed, x.task_id
+          FROM (
+            SELECT a.meeting_id, a.title, a.who_drafted, a.when_parsed::text AS when_parsed, a.task_id,
+                   row_number() OVER (PARTITION BY a.meeting_id ORDER BY a.transcript_seconds, a.created_at, a.id) AS n
+              FROM ludy_meetings.action_item a
+             WHERE a.org_id = ${ctx.orgId}
+               AND a.stage = 'published'
+               AND a.flags = '[]'::jsonb
+               AND a.meeting_id = ANY(${pendingIds}::uuid[])
+          ) x
+         WHERE x.n > ${offset} AND x.n <= ${upper}
+         ORDER BY x.meeting_id, x.n`.execute(ctx.trx);
 
-    const actionsByMeeting = new Map<string, Array<{ title: string; who_drafted: string; when_parsed: string | null; task_id: string | null }>>();
-    for (const a of actionRows.rows) {
-      const list = actionsByMeeting.get(a.meeting_id);
-      if (list) list.push(a);
-      else actionsByMeeting.set(a.meeting_id, [a]);
+      const fetchedCountByMeeting = new Map<string, number>();
+      for (const a of actionRows.rows) {
+        fetchedCountByMeeting.set(a.meeting_id, (fetchedCountByMeeting.get(a.meeting_id) ?? 0) + 1);
+        if (!titleIsOutward(a.title)) continue;
+        const list = outwardByMeeting.get(a.meeting_id);
+        if (list) {
+          if (list.length <= MCP_ACTIONS_MAX) list.push(a);
+        } else {
+          outwardByMeeting.set(a.meeting_id, [a]);
+        }
+      }
+
+      pendingIds = pendingIds.filter((id) => {
+        const fetchedCount = fetchedCountByMeeting.get(id) ?? 0;
+        const outwardCount = outwardByMeeting.get(id)?.length ?? 0;
+        return fetchedCount >= MCP_ACTIONS_PAGE_SIZE && outwardCount <= MCP_ACTIONS_MAX;
+      });
     }
 
     const meetings: McpMinutes[] = page.map((row) => {
       const summary = linesOf(row.summary, MCP_SUMMARY_LINES_MAX);
       const decisions = decisionLinesOf(row.decisions);
-      const fetched = actionsByMeeting.get(row.id) ?? [];
-      const items = fetched.filter((i) => titleIsOutward(i.title));
+      const items = outwardByMeeting.get(row.id) ?? [];
       return {
         ...rowOf(row as MeetingRowSql),
         summaryLines: summary.lines,
@@ -629,8 +655,8 @@ export const mcpMyMeetings = defineQuery({
         actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
           return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
         }),
-        // Check outward-eligible items rather than raw fetched rows so withheld contact-bearing rows in the bounded SQL window never flip actionsTruncated (#11277).
-      actionsTruncated: items.length > MCP_ACTIONS_MAX,
+        // Computed from outward-eligible items after bounded refill pagination so withheld contact rows neither inflate nor under-report truncation (#11277).
+        actionsTruncated: items.length > MCP_ACTIONS_MAX,
       };
     });
     return { meetings, truncated, tainted: true };
