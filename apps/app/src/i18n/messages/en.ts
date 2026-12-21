@@ -34115,7 +34115,7 @@ export const en = {
         },
         consent: {
           sectionTitle: 'PDPL Zalo ZNS consent (Decree 13/2023/ND-CP)',
-          pdplNotice: 'Confirm only after the client explicitly agrees to receive project notices via Zalo ZNS. Only phone hashes are stored and revocation blocks sends immediately.',
+          pdplNotice: 'Confirm only with explicit client opt-in for Zalo ZNS. Only phone hashes are stored; revocation blocks sends immediately.',
           emptyPartyHint: 'No client party with a valid Vietnam mobile number is linked to this project yet.',
           provenBadge: 'PDPL consent confirmed',
           revokedBadge: 'PDPL consent revoked',

@@ -53,6 +53,7 @@ export interface PortalNotificationComposeTrigger {
 export interface PortalNotificationsPanelProps {
   projectId: string;
   projectName?: string | undefined;
+  orgName?: string | undefined;
   portalLinkId: string;
   portalLabel: string;
   linkState: ProjectPortalLinkItem['state'];
@@ -78,6 +79,7 @@ function channelIconName(channel: PortalNotificationChannelContract): ProjectIco
 export function PortalNotificationsPanel({
   projectId,
   projectName,
+  orgName,
   portalLinkId,
   portalLabel,
   linkState,
@@ -200,7 +202,7 @@ export function PortalNotificationsPanel({
     for (const item of [...pagedPending, ...baseItems, ...pagedHistory]) {
       if (seen.has(item.id)) continue;
       seen.add(item.id);
-      if (item.portalLinkId !== null && item.portalLinkId !== portalLinkId) continue;
+      if (item.portalLinkId !== portalLinkId) continue;
       scoped.push(item);
     }
     return scoped;
@@ -678,7 +680,6 @@ export function PortalNotificationsPanel({
                                       <span
                                         tabIndex={0}
                                         className="inline-flex"
-                                        title={znsDisabledReasonText ?? undefined}
                                         aria-describedby={znsDisabledReasonText ? znsReasonId : undefined}
                                         data-testid={`portal-reminder-zns-disabled-wrap-${item.id}`}
                                       >
@@ -689,7 +690,6 @@ export function PortalNotificationsPanel({
                                           className="min-h-11"
                                           data-testid={`portal-reminder-approve-zns-${item.id}`}
                                           aria-describedby={znsDisabledReasonText ? znsReasonId : undefined}
-                                          title={znsDisabledReasonText ?? undefined}
                                           disabled
                                         >
                                           {t('actions.approveSendZns')}
@@ -888,9 +888,10 @@ export function PortalNotificationsPanel({
           mode={composeState.mode}
           projectId={projectId}
           projectName={resolvedProjectName}
+          orgName={orgName}
           portalLinkId={portalLinkId}
           portalLabel={portalLabel}
-          isOrgAdmin={isOrgAdmin || Boolean(effectiveSettings?.canManage)}
+          isOrgAdmin={isOrgAdmin}
           initialChannel={composeState.initialChannel}
           fixedTarget={composeState.fixedTarget}
           targetOptions={targetOptions}
@@ -899,6 +900,12 @@ export function PortalNotificationsPanel({
           znsEnabled={znsEnabled}
           settings={effectiveSettings}
           aiDraftSlot={aiDraftSlot}
+          onSent={() => {
+            setExtraPendingItems([]);
+            setExtraPendingCursor(undefined);
+            setExtraHistoryItems([]);
+            setExtraHistoryCursor(undefined);
+          }}
         />
       )}
 

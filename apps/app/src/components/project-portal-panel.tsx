@@ -122,6 +122,7 @@ function feedbackVerdictVariant(verdict: ProjectPortalFeedbackVerdict): 'success
 export function ProjectPortalPanelView({
   projectId,
   projectName,
+  orgName,
   projectStatus,
   slug,
   data,
@@ -146,6 +147,7 @@ export function ProjectPortalPanelView({
 }: {
   projectId: string;
   projectName?: string | undefined;
+  orgName?: string | undefined;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   data: ProjectPortalLinkListResult | undefined;
@@ -261,6 +263,8 @@ export function ProjectPortalPanelView({
     () => links.find((l) => l.id === selectedLinkId) ?? links[0] ?? null,
     [links, selectedLinkId],
   );
+  const activeLinkIdRef = useRef<string | null>(activeLink?.id ?? null);
+  activeLinkIdRef.current = activeLink?.id ?? null;
   const canWrite = Boolean(data?.canWrite) && projectStatus !== 'archived';
   const canManageProject = Boolean(data?.canManage) && projectStatus !== 'archived';
 
@@ -480,11 +484,14 @@ export function ProjectPortalPanelView({
 
   const publishUpdate = useMutation(
     orpc.projects.portal.updatePublish.mutationOptions({
-      onMutate: () => capturePortalOrgEpochContext(queryClient),
+      onMutate: () => ({
+        ...capturePortalOrgEpochContext(queryClient),
+        activeLinkId: activeLinkIdRef.current,
+      }),
       onSuccess: (res, _vars, ctx) => {
         if (!isSamePortalOrgEpochContext(queryClient, ctx)) return;
         invalidate(ctx);
-        if (res?.update?.id) {
+        if (res?.update?.id && ctx?.activeLinkId === activeLinkIdRef.current) {
           setLastPublishedUpdate({ id: res.update.id, title: res.update.title });
         }
         toast(t('updatePublishedToast'), 'success');
@@ -1806,6 +1813,7 @@ export function ProjectPortalPanelView({
                   key={`notifications:${projectId}:${activeLink.id}`}
                   projectId={projectId}
                   projectName={projectName}
+                  orgName={orgName}
                   portalLinkId={activeLink.id}
                   portalLabel={activeLink.label}
                   linkState={activeLink.state}
@@ -2886,6 +2894,7 @@ export function ProjectPortalPanelView({
 export function ProjectPortalPanel({
   projectId,
   projectName,
+  orgName,
   projectStatus,
   slug,
   tasks,
@@ -2895,6 +2904,7 @@ export function ProjectPortalPanel({
 }: {
   projectId: string;
   projectName?: string | undefined;
+  orgName?: string | undefined;
   projectStatus: ProjectStatus;
   slug?: string | undefined;
   tasks: readonly ProjectTaskCard[];
@@ -2920,6 +2930,7 @@ export function ProjectPortalPanel({
     <ProjectPortalPanelView
       projectId={projectId}
       projectName={projectName}
+      orgName={orgName}
       projectStatus={projectStatus}
       slug={slug}
       data={query.data}

@@ -4823,6 +4823,7 @@ export function ProjectDetailView({
               key={project.id}
               projectId={project.id}
               projectName={project.name}
+              orgName={me.data?.orgs.find((o) => o.slug === slug)?.name}
               projectStatus={project.status}
               slug={slug}
               isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}

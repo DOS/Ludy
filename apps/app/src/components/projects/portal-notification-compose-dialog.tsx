@@ -196,9 +196,16 @@ export function PortalNotificationComposeDialog({
     });
   }, [pendingNotification, activeTarget, projectName, portalLabel, locale]);
 
-  const [selectedEmailHash, setSelectedEmailHash] = useState<string>(
-    () => emailRecipients[0]?.recipientHash ?? '',
-  );
+  const defaultEmailHash = useMemo(() => {
+    if (pendingNotification?.channel === 'email') {
+      const matched = emailRecipients.find((r) => r.recipientMasked === pendingNotification.recipientMasked);
+      if (matched) return matched.recipientHash;
+    }
+    return emailRecipients[0]?.recipientHash ?? '';
+  }, [pendingNotification, emailRecipients]);
+
+  const [selectedEmailHash, setSelectedEmailHash] = useState<string>(defaultEmailHash);
+  const [emailRecipientChanged, setEmailRecipientChanged] = useState(false);
   const [customRecipientEmail, setCustomRecipientEmail] = useState('');
   const [selectedPartyId, setSelectedPartyId] = useState<string>(
     () => pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '',
@@ -224,7 +231,8 @@ export function PortalNotificationComposeDialog({
         ? `${targetOptions[0].targetKind}:${targetOptions[0].targetId}`
         : '';
     setSelectedTargetKey(nextKey);
-    setSelectedEmailHash(emailRecipients[0]?.recipientHash ?? '');
+    setSelectedEmailHash(defaultEmailHash);
+    setEmailRecipientChanged(false);
     setCustomRecipientEmail('');
     setSelectedPartyId(pendingNotification?.partyId ?? primaryPartyRecipient?.partyId ?? '');
     setSubject(initialDraft.subject);
@@ -469,13 +477,20 @@ export function PortalNotificationComposeDialog({
     // ADR-0062: Never include manualPortalUrl or raw capability tokens in persisted server payloads.
     const cleanSubject = channel === 'zns' ? undefined : subject.trim() || undefined;
     const cleanBody = channel === 'zns' ? undefined : bodyText.trim() || undefined;
+    const preserveStagedEmailRecipient =
+      mode === 'approve' &&
+      pendingNotification?.channel === 'email' &&
+      !emailRecipientChanged &&
+      !trimmedEmail;
     const recipientPayload =
       channel === 'email'
         ? trimmedEmail
           ? { recipientEmail: trimmedEmail }
-          : selectedEmailRecipient
-            ? { recipientHash: selectedEmailRecipient.recipientHash }
-            : {}
+          : preserveStagedEmailRecipient
+            ? {}
+            : selectedEmailRecipient
+              ? { recipientHash: selectedEmailRecipient.recipientHash }
+              : {}
         : channel === 'zns'
           ? selectedPartyRecipient?.partyId
             ? { partyId: selectedPartyRecipient.partyId }
@@ -649,6 +664,7 @@ export function PortalNotificationComposeDialog({
                       value={selectedEmailRecipient?.recipientHash ?? ''}
                       onChange={(e) => {
                         setSelectedEmailHash(e.target.value);
+                        setEmailRecipientChanged(true);
                         setCustomRecipientEmail('');
                       }}
                       className="w-full [&>select]:min-h-11"
@@ -751,12 +767,14 @@ export function PortalNotificationComposeDialog({
                   />
                 </div>
 
-                {(customRecipientEmail.trim() || selectedEmailRecipient) && (
+                {(customRecipientEmail.trim() || selectedEmailRecipient || pendingNotification?.channel === 'email') && (
                   <p className="text-xs text-muted-foreground" data-testid="portal-notify-resolved-email-recipient">
                     {t('compose.resolvedEmailRecipient', {
                       recipient:
                         (isOrgAdmin && customRecipientEmail.trim()) ||
-                        selectedEmailRecipient?.recipientMasked ||
+                        (mode === 'approve' && pendingNotification?.channel === 'email' && !emailRecipientChanged
+                          ? pendingNotification.recipientMasked
+                          : selectedEmailRecipient?.recipientMasked) ||
                         '',
                     })}
                   </p>
@@ -844,7 +862,7 @@ export function PortalNotificationComposeDialog({
                         key={param.key}
                         className="rounded-md border border-border bg-muted/25 px-2.5 py-1.5"
                       >
-                        <dt className="font-mono text-[11px] text-muted-foreground">{param.key}</dt>
+                        <dt className="font-mono text-xs text-muted-foreground">{param.key}</dt>
                         <dd className="mt-0.5 break-words font-medium text-foreground">{param.value}</dd>
                       </div>
                     ))}

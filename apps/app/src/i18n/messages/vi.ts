@@ -34139,7 +34139,7 @@ export const vi = {
         },
         consent: {
           sectionTitle: 'Đồng ý nhận tin Zalo ZNS theo PDPL (Nghị định 13/2023/NĐ-CP)',
-          pdplNotice: 'Chỉ xác nhận khi khách hàng đã đồng ý rõ ràng việc nhận thông báo dự án qua Zalo ZNS. Hệ thống chỉ lưu mã băm số điện thoại và khóa ngay khi thu hồi.',
+          pdplNotice: 'Chỉ xác nhận khi khách đã đồng ý nhận tin Zalo ZNS. Hệ thống chỉ lưu mã băm SĐT và khóa ngay khi thu hồi.',
           emptyPartyHint: 'Chưa có đối tác khách hàng có số điện thoại di động Việt Nam gắn với dự án này.',
           provenBadge: 'Đã xác nhận PDPL',
           revokedBadge: 'Đã thu hồi PDPL',

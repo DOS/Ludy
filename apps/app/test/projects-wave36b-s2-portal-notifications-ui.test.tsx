@@ -26,7 +26,7 @@ const rpcControls = vi.hoisted(() => ({
   currentOrg: 'demo-org' as string | null,
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
   copiedTexts: [] as string[],
-  openedWindows: [] as Array<{ url: string; target?: string; features?: string }>,
+  openedWindows: [] as Array<{ url: string; target?: string | undefined; features?: string | undefined }>,
   createAndSendCalls: [] as Array<Record<string, unknown>>,
   approveSendCalls: [] as Array<Record<string, unknown>>,
   dismissCalls: [] as Array<Record<string, unknown>>,
