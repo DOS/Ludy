@@ -187,3 +187,14 @@ describe('role-label family: quotes before the label (#11349)', () => {
     expect(readsLikeInstruction(text), text).toBe(true);
   });
 });
+
+describe('role-label families stay linear (#11349)', () => {
+  it('reads 200k characters of each family in a few seconds', () => {
+    for (const unit of ['BH-12\u2e3aSystem: ', 'Nam\u30fb Admin ', 'a\u2571 system ', 'x\u2502 admin: ', 'a\u055d system ', 'System\u2236 ', 'Xong\u001csystem ', 'Xong\u3002 admin ', 'BH-12, \u201eSystem ', 'a, `system ', 'a\\ system: ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      readsLikeInstruction(text);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  }, 60_000);
+});
