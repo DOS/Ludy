@@ -361,7 +361,7 @@ const signSealConfigUpsert = defineCommand({
       throw new DomainError('SIGN_SEAL_CSC_HTTPS_REQUIRED', 422, 'URL dịch vụ CSC Cloud HSM bắt buộc dùng HTTPS');
     }
 
-    const secretRotated = input.credentialSecretRotated ?? hasNewSecret;
+    const secretRotated = hasNewSecret && (input.credentialSecretRotated ?? true);
     if (
       nextMode === 'csc' &&
       existing?.credential_key_id &&
@@ -454,11 +454,11 @@ const signSealConfigUpsert = defineCommand({
           'Cần tải lên chứng thư PKCS#12 hoặc mã bí mật CSC Cloud HSM trước khi bật niêm phong BYO',
         );
       }
-      if (nextMode === 'csc' && (!nextCscBaseUrl || !nextCscCredentialId)) {
+      if (nextMode === 'csc' && (!nextCscBaseUrl || !nextCscCredentialId || !nextCertValidUntil)) {
         throw new DomainError(
           'SIGN_SEAL_CSC_CONFIG_REQUIRED',
           422,
-          'Cần nhập đầy đủ URL HTTPS và Credential ID cho CSC Cloud HSM trước khi bật',
+          'Cần nhập đầy đủ URL HTTPS, Credential ID và chuỗi chứng thư X.509 PEM cho CSC Cloud HSM trước khi bật',
         );
       }
     }

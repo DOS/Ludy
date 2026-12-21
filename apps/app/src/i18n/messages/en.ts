@@ -53554,7 +53554,7 @@ export const en = {
       selfSignedNote: 'The $0 self-signed seal stays active by default with certificate.json and tamper-evident QR verification.',
       pkcs12FileLabel: 'PKCS#12 file (.p12 / .pfx, max 128 KB)',
       pkcs12PassphraseLabel: 'PKCS#12 / private key passphrase',
-      certPemLabel: 'X.509 certificate chain PEM (required for PKCS#12/PEM; optional for CSC expiry tracking)',
+      certPemLabel: 'X.509 certificate chain PEM (required to verify expiry and seal PDFs)',
       privateKeyPemLabel: 'Private key PEM (required for PKCS#12/PEM)',
       cscBaseUrlLabel: 'CSC API base URL (HTTPS required)',
       cscCredentialIdLabel: 'CSC Credential ID',

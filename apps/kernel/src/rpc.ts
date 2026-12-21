@@ -17072,8 +17072,7 @@ export function createRpcHandler(
                   existingSys.mode === 'csc' &&
                   existingSys.credentialKeyId &&
                   existingSys.credentialEnvelopeBase64 &&
-                  !rest.clearCredential &&
-                  !cscUrlChanged
+                  !rest.clearCredential
                     ? openOrgSealCredential(
                         broker,
                         orgId,
@@ -17081,7 +17080,8 @@ export function createRpcHandler(
                         existingSys.credentialEnvelopeBase64,
                       )
                     : null;
-                const mergedSecret = cscApiSecret ?? existingCscPayload?.cscApiSecret;
+                // Never carry forward the old cscApiSecret across a URL change; certPem may be carried forward when rotating URL+secret.
+                const mergedSecret = cscApiSecret ?? (cscUrlChanged ? undefined : existingCscPayload?.cscApiSecret);
                 const mergedCertPem = certPem ? certPem.trim() : existingCscPayload?.certPem;
                 if (mergedSecret) {
                   const sealed = sealOrgSealCredential(

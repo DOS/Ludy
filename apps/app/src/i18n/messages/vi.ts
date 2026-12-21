@@ -53578,7 +53578,7 @@ export const vi = {
       selfSignedNote: 'Chế độ tự ký 0đ luôn sẵn sàng mặc định. Tài liệu vẫn có tệp certificate.json và mã QR xác thực toàn vẹn.',
       pkcs12FileLabel: 'Tệp PKCS#12 (.p12 / .pfx, tối đa 128 KB)',
       pkcs12PassphraseLabel: 'Mật khẩu tệp PKCS#12 / khóa riêng',
-      certPemLabel: 'Chuỗi chứng thư X.509 PEM (bắt buộc cho PKCS#12/PEM; tùy chọn cho CSC để theo dõi hạn dùng)',
+      certPemLabel: 'Chuỗi chứng thư X.509 PEM (bắt buộc để kiểm tra hạn dùng và ký niêm phong PDF)',
       privateKeyPemLabel: 'Khóa riêng PEM (bắt buộc cho PKCS#12/PEM)',
       cscBaseUrlLabel: 'Địa chỉ máy chủ CSC API (bắt buộc HTTPS)',
       cscCredentialIdLabel: 'CSC Credential ID',
