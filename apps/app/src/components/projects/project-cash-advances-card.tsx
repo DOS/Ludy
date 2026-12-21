@@ -711,11 +711,18 @@ export function ProjectCashAdvancesCard({
     const originEpoch = getCacheEpoch(queryClient);
     const originLiveOrg = captureCurrentOrg();
 
+    const targetCanOfferRefundNow =
+      money(proposeSettlementTarget.returnedCashAmount).greaterThan(
+        money(proposeSettlementTarget.overspendReimbursedAmount),
+      ) &&
+      money(proposeSettlementTarget.openRemainingAmount).equals(ZERO) &&
+      proposeSettlementTarget.unbridgedReceiptCount <= EMPLOYEE_ADVANCE_LINE_MAX;
+
     proposeFinanceSettlement.mutate(
       {
         projectId,
         advanceId: proposeSettlementTarget.id,
-        deltaMode: proposeSettlementDraft.deltaMode,
+        ...(targetCanOfferRefundNow ? { deltaMode: proposeSettlementDraft.deltaMode } : {}),
         ...(parsedRate !== undefined ? { exchangeRate: parsedRate } : {}),
         acknowledgeNonCashVatRisk: proposeSettlementDraft.acknowledgeNonCashVatRisk,
         idempotencyKey: crypto.randomUUID(),
@@ -1061,7 +1068,7 @@ export function ProjectCashAdvancesCard({
                 liveItem.financeAdvanceStatus === 'disbursed' ||
                 liveItem.financeAdvanceStatus === 'partially_settled');
             const canOfferRefundNow =
-              money(advance.returnedCashAmount).greaterThan(ZERO) &&
+              money(advance.returnedCashAmount).greaterThan(money(advance.overspendReimbursedAmount)) &&
               !hasRemaining &&
               advance.unbridgedReceiptCount <= EMPLOYEE_ADVANCE_LINE_MAX;
             const settlementClaims = liveItem?.settlementClaims ?? [];

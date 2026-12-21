@@ -1377,6 +1377,98 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
       revision: 1,
     });
 
+    // 7b. Overspend receipt guard against rejected earlier receipt:
+    //     reject A (600k) -> settle overspend B (500k: 400k applied + 100k overspend) ->
+    //     proposing B alone is REFUSED until A is reset -> reset A -> propose A+B -> payout_now 100k!
+    const strandAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Advance guarding rejected receipt A before overspend B',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '1000000',
+        advanceDate: today,
+      },
+    );
+    const strandAdvProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: strandAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: strandAdvProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: strandAdv.advance.id,
+      title: 'Receipt A (600k)',
+      category: 'other',
+      amount: '600000',
+      incurredOn: today,
+    });
+    const claimA = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId, advanceId: strandAdv.advance.id },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.reject', {
+      id: claimA.proposalId,
+      revision: 1,
+      note: 'Reject A to test overspend B guard',
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: strandAdv.advance.id,
+      title: 'Receipt B (500k with 100k overspend)',
+      category: 'other',
+      amount: '500000',
+      incurredOn: today,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId,
+        advanceId: strandAdv.advance.id,
+      }),
+      'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
+    );
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.reset_finance_link', {
+      projectId,
+      advanceId: strandAdv.advance.id,
+      target: 'settlement',
+    });
+    const combinedAB = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        { projectId, advanceId: strandAdv.advance.id },
+      ),
+    );
+    expect(combinedAB.bookAmount).toBe('1100000');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: combinedAB.proposalId,
+      revision: 1,
+    });
+    const liveAB = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId, advanceIds: [strandAdv.advance.id] },
+    );
+    expect(liveAB.items[0]?.financeAdvanceStatus).toBe('settled');
+    expect(liveAB.items[0]?.settlementClaims[0]?.deltaVoucherId).toBeTruthy();
+
     // 8. Regression: advance-settled project_expense older than 7 days must NEVER trigger a false missing-voucher alert in projects.today!
     const oldDate = '2025-01-10';
     const oldAdv = await execFull<ProjectCashAdvanceMutateResult>(

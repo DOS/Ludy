@@ -1348,19 +1348,7 @@ export const projectCashAdvanceCancel = defineCommand({
       );
     }
 
-    if (existing.finance_advance_proposal_id !== null) {
-      const proposals = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, [
-        existing.finance_advance_proposal_id,
-      ]);
-      const latest = proposals.get(canonicalUuid(existing.finance_advance_proposal_id));
-      if (!latest || (latest.status !== 'rejected' && latest.status !== 'cancelled' && latest.status !== 'failed')) {
-        throw new DomainError(
-          'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
-          409,
-          'Khoản tạm ứng đang có đề xuất hoặc đã giải ngân bên Tài chính nên không thể hủy trực tiếp',
-        );
-      }
-    }
+    let linkedFinAdvForCancel: EmployeeAdvanceView | null = null;
     if (existing.finance_advance_id !== null) {
       if (!(await isFinanceActive(ctx))) {
         throw new DomainError(
@@ -1372,12 +1360,32 @@ export const projectCashAdvanceCancel = defineCommand({
       const res = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
         advanceId: existing.finance_advance_id,
       });
-      const finAdv = res.status === 'ok' ? res.value : null;
-      if (!finAdv || finAdv.status !== 'cancelled') {
+      linkedFinAdvForCancel = res.status === 'ok' ? res.value : null;
+      if (!linkedFinAdvForCancel || linkedFinAdvForCancel.status !== 'cancelled') {
         throw new DomainError(
           'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
           409,
           'Khoản tạm ứng bên Tài chính chưa ở trạng thái hủy nên không thể hủy khoản tạm ứng dự án',
+        );
+      }
+    }
+    if (existing.finance_advance_proposal_id !== null) {
+      const proposals = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, [
+        existing.finance_advance_proposal_id,
+      ]);
+      const latest = proposals.get(canonicalUuid(existing.finance_advance_proposal_id));
+      const financeCancelled = linkedFinAdvForCancel?.status === 'cancelled';
+      const proposalTerminal =
+        latest !== undefined &&
+        (latest.status === 'rejected' ||
+          latest.status === 'cancelled' ||
+          latest.status === 'failed' ||
+          (latest.status === 'expired' && financeCancelled));
+      if (!proposalTerminal) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_FINANCE_LINKED',
+          409,
+          'Khoản tạm ứng đang có đề xuất hoặc đã giải ngân bên Tài chính nên không thể hủy trực tiếp',
         );
       }
     }
@@ -2259,12 +2267,37 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     );
     const projectOpenRemainingDec = computeAdvanceOpenRemaining(existing);
     const allReceiptsInThisBatch = eligible.length === allUnbridgedReceipts.length;
-    if (batchOverspendDec.greaterThan(ZERO) && !allReceiptsInThisBatch) {
-      throw new DomainError(
-        'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
-        409,
-        'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
-      );
+    if (batchOverspendDec.greaterThan(ZERO)) {
+      if (!allReceiptsInThisBatch) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
+          409,
+          'Cần quyết toán hết các chứng từ trước đó trước hoặc cùng lô với chứng từ chi vượt tạm ứng',
+        );
+      }
+      // Also verify every previously stamped receipt's Finance claim is actually 'approved'
+      // so a rejected/cancelled/pending earlier receipt is never stranded behind an overspend claim.
+      const priorClaimIds = [
+        ...new Set(
+          allSettlements
+            .filter((s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id !== null)
+            .map((s) => s.finance_claim_id)
+            .filter((id): id is string => id !== null),
+        ),
+      ];
+      for (const priorClaimId of priorClaimIds) {
+        const priorClaimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
+          claimId: priorClaimId,
+        });
+        const priorClaim = priorClaimRes.status === 'ok' ? priorClaimRes.value : null;
+        if (!priorClaim || priorClaim.status !== 'approved') {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_OVERSPEND_REQUIRES_ALL_RECEIPTS',
+            409,
+            'Các chứng từ trước đó đang chờ duyệt hoặc đã bị từ chối/hủy; hãy duyệt hoặc gỡ liên kết và gửi cùng lô trước khi quyết toán chứng từ chi vượt',
+          );
+        }
+      }
     }
     const projectAdvanceClosed = allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO);
     const projectClosedWithoutReturns = projectAdvanceClosed && unbridgedCashReturns.length === 0;
@@ -2628,8 +2661,15 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
       throw new DomainError('PROJECT_CASH_ADVANCE_NOT_FOUND', 404, 'Không tìm thấy khoản tạm ứng này');
     }
 
-    const isTerminalResettable = (status: ProjectCashAdvanceProposalStatus | null): boolean =>
-      status === null || status === 'rejected' || status === 'cancelled' || status === 'failed';
+    const isTerminalResettable = (
+      status: ProjectCashAdvanceProposalStatus | null,
+      financeRecordCancelled: boolean,
+    ): boolean =>
+      status === null ||
+      status === 'rejected' ||
+      status === 'cancelled' ||
+      status === 'failed' ||
+      (status === 'expired' && financeRecordCancelled);
 
     let clearedCount = 0;
 
@@ -2651,6 +2691,15 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
         );
       }
 
+      let finAdv: EmployeeAdvanceView | null = null;
+      if (existing.finance_advance_id !== null) {
+        const finRes = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
+          advanceId: existing.finance_advance_id,
+        });
+        finAdv = finRes.status === 'ok' ? finRes.value : null;
+      }
+      const finAdvCancelled = finAdv === null || finAdv.status === 'cancelled';
+
       let proposalStatus: ProjectCashAdvanceProposalStatus | null = null;
       if (existing.finance_advance_proposal_id !== null) {
         const proposals = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, [
@@ -2658,7 +2707,7 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
         ]);
         const latest = proposals.get(canonicalUuid(existing.finance_advance_proposal_id));
         proposalStatus = latest?.status ?? null;
-        if (!latest || !isTerminalResettable(proposalStatus)) {
+        if (!latest || !isTerminalResettable(proposalStatus, finAdvCancelled)) {
           throw new DomainError(
             'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE',
             409,
@@ -2667,21 +2716,15 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
         }
       }
 
-      if (existing.finance_advance_id !== null) {
-        const finRes = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
-          advanceId: existing.finance_advance_id,
-        });
-        const finAdv = finRes.status === 'ok' ? finRes.value : null;
-        if (finAdv) {
-          if (finAdv.status === 'draft' && proposalStatus !== null && isTerminalResettable(proposalStatus)) {
-            await ctx.run('finance.advance_request.cancel', { advanceId: finAdv.id });
-          } else if (finAdv.status !== 'cancelled') {
-            throw new DomainError(
-              'PROJECT_CASH_ADVANCE_FINANCE_ACTIVE',
-              409,
-              'Phiếu tạm ứng TK 141 bên Tài chính chưa bị hủy nên không thể gỡ liên kết',
-            );
-          }
+      if (finAdv) {
+        if (finAdv.status === 'draft' && proposalStatus !== null && isTerminalResettable(proposalStatus, false)) {
+          await ctx.run('finance.advance_request.cancel', { advanceId: finAdv.id });
+        } else if (finAdv.status !== 'cancelled') {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_FINANCE_ACTIVE',
+            409,
+            'Phiếu tạm ứng TK 141 bên Tài chính chưa bị hủy nên không thể gỡ liên kết',
+          );
         }
       }
 
@@ -2739,9 +2782,16 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
               .filter((id): id is string => id !== null),
           ),
         ];
+        const claimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
+          claimId,
+        });
+        const finClaim = claimRes.status === 'ok' ? claimRes.value : null;
+        const finClaimCancelledOrRejected =
+          !finClaim || finClaim.status === 'cancelled' || finClaim.status === 'rejected';
+
         const allProposalsTerminal = proposalIdsForClaim.every((pid) => {
           const latest = proposalsByRoot.get(canonicalUuid(pid));
-          return latest !== undefined && isTerminalResettable(latest.status);
+          return latest !== undefined && isTerminalResettable(latest.status, finClaimCancelledOrRejected);
         });
         if (!allProposalsTerminal) {
           if (input.settlementId !== undefined) {
@@ -2754,11 +2804,7 @@ export const projectCashAdvanceResetFinanceLink = defineCommand({
           continue;
         }
 
-        const claimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
-          claimId,
-        });
-        const finClaim = claimRes.status === 'ok' ? claimRes.value : null;
-        if (!finClaim || finClaim.status === 'cancelled' || finClaim.status === 'rejected') {
+        if (finClaimCancelledOrRejected) {
           resettableClaimIds.add(claimId);
         } else if (finClaim.status === 'draft' && proposalIdsForClaim.length > 0) {
           await ctx.run('finance.expense_claim.cancel', { claimId: finClaim.id });
