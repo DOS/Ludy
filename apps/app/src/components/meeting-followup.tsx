@@ -1495,9 +1495,10 @@ function FollowupBodyForMeeting({
       return Promise.resolve();
     }
     return pending
-      .catch(() => {
-        // Refetch failure stays surfaced via noteStatus.error; avoid unhandled rejection.
-      })
+      .then(
+        () => undefined,
+        () => undefined,
+      )
       .finally(() => {
         noteStatusRetryLockRef.current = false;
         if (bodyMountedRef.current && bodyEpochRef.current === callEpoch) {
