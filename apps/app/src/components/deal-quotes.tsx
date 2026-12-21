@@ -365,12 +365,8 @@ export function QuoteEditor({
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const isDraft = quote.status === 'draft';
   const readOnly = !isDraft || !canEdit;
-  const defaults = useQuery(
-    orpc.crm.quotes.defaults.queryOptions({
-      input: quote.currency ? { partyId: quote.partyId, currency: quote.currency } : { partyId: quote.partyId },
-    }),
-  );
-  const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
+  const initialCurrency = quote.currency ?? fallbackCurrency ?? 'VND';
+  const [currency, setCurrency] = useState(initialCurrency);
   const [validUntil, setValidUntil] = useState(quote.validUntil);
   const [notes, setNotes] = useState(quote.notes ?? '');
   const [terms, setTerms] = useState(quote.terms ?? '');
@@ -378,10 +374,22 @@ export function QuoteEditor({
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
-  const [opened] = useState(() => JSON.stringify([quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]));
+  const [opened] = useState(() =>
+    JSON.stringify([initialCurrency, quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]),
+  );
+  const quoteCurrency = isDraft ? currency : (quote.currency ?? fallbackCurrency ?? 'VND');
+  const defaults = useQuery(
+    orpc.crm.quotes.defaults.queryOptions({
+      input: { partyId: quote.partyId, currency: quoteCurrency },
+    }),
+  );
+  const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
   const orgBaseCurrency = defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
-  const quoteCurrency = quote.currency ?? orgBaseCurrency;
   const presetsMatchQuoteCurrency = quoteCurrency === orgBaseCurrency;
+  const currencyOptions = useMemo(() => {
+    const known = Object.keys(CURRENCY_MINOR_UNITS);
+    return known.includes(quoteCurrency) ? known : [quoteCurrency, ...known];
+  }, [quoteCurrency]);
   const minorUnits = CURRENCY_MINOR_UNITS[quoteCurrency as keyof typeof CURRENCY_MINOR_UNITS] ?? 0;
   const isGlobalPack = (defaults.data?.localizationPack ?? (isGlobal ? 'global' : 'vn')) === 'global';
   const vat = defaults.data?.defaultVat ?? (isGlobalPack ? '0%' : '10%');
@@ -439,9 +447,17 @@ export function QuoteEditor({
     const bad = lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
     setInvalid(bad < 0 ? null : bad + 1);
     if (bad >= 0) return;
-    save.mutate({ quoteId: quote.id, version: quote.version, validUntil, notes: notes.trim() || null, terms: terms.trim() || null, lines: lines.map(toInput) });
+    save.mutate({
+      quoteId: quote.id,
+      version: quote.version,
+      currency: quoteCurrency,
+      validUntil,
+      notes: notes.trim() || null,
+      terms: terms.trim() || null,
+      lines: lines.map(toInput),
+    });
   };
-  const dirty = JSON.stringify([validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
+  const dirty = JSON.stringify([quoteCurrency, validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
   const others = (earlier.data?.items ?? []).filter(
     (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,
   );
@@ -744,6 +760,24 @@ export function QuoteEditor({
 
             <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
               <h4 className="text-sm font-medium text-foreground">{t('editor.detailsTitle')}</h4>
+              <Field label={t('editor.currency')}>
+                {(c) => (
+                  <NativeSelect
+                    {...c}
+                    disabled={readOnly}
+                    className="w-full"
+                    value={quoteCurrency}
+                    onChange={(e) => setCurrency(e.target.value)}
+                    data-testid="quote-currency-select"
+                  >
+                    {currencyOptions.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
               <Field label={t('editor.validUntil')}>
                 {(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}
               </Field>
@@ -808,7 +842,7 @@ export function QuoteEditor({
           </div>
         </div>
       </form>
-      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={quoteCurrency} defaultVat={vat} />}
+      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={orgBaseCurrency} defaultVat={vat} />}
     </>
   );
 }
@@ -1205,7 +1239,7 @@ export function DealQuotes({
           </div>
         )}
       </div>
-      <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={dealCurrency} defaultVat={isGlobalOrg ? '0%' : '10%'} />
+      <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={orgBaseCurrency} defaultVat={isGlobalOrg ? '0%' : '10%'} />
       {bare && (
         <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-sm text-muted-foreground" data-testid="quote-letterhead-hint">
           {t('settings.bare')}{' '}

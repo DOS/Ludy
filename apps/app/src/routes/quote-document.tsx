@@ -209,9 +209,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       acceptedNote: acceptedNote.trim() || null,
     });
   };
-  // "2 gói × 1.500.000 ₫": the quantity with its unit, times the unit price in the quote's currency, whichever of them the line has.
+  // "2 gói × 1.500.000": the quantity with its unit, times the full-precision unit price (up to 8 decimals), whichever of them the line has.
   const sum = (l: QuoteDocument['lines'][number]): string =>
-    [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : money(l.unitPrice)].filter(Boolean).join(' × ');
+    [[plain(l.quantity), l.unit ?? ''].filter(Boolean).join(' '), l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)].filter(Boolean).join(' × ');
   const columns = 6 + (hasDiscount ? 1 : 0) + (hasVat ? 1 : 0);
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-6 print:max-w-none print:p-0" data-testid="quote-document">
@@ -301,7 +301,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   <th className="py-2 pr-2 font-medium">{t('columns.description')}</th>
                   <th className="py-2 pr-2 text-right font-medium">{t('columns.quantity')}</th>
                   <th className="py-2 pr-2 font-medium">{t('columns.unit')}</th>
-                  <th className="py-2 pr-2 text-right font-medium">{t('columns.unitPrice')}</th>
+                  <th className="py-2 pr-2 text-right font-medium">
+                    {quoteCurrency === 'VND' ? t('columns.unitPrice') : `${t('columns.unitPrice')} (${quoteCurrency})`}
+                  </th>
                   {hasDiscount && <th className="py-2 pr-2 text-right font-medium">{t('columns.discount')}</th>}
                   {hasVat && <th className="py-2 pr-2 text-right font-medium">{t('columns.vat')}</th>}
                   <th className="py-2 text-right font-medium">{t('columns.amount')}</th>
@@ -351,7 +353,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                       </td>
                       <td className="py-2 pr-2 text-right align-top tabular-nums">{plain(l.quantity)}</td>
                       <td className="py-2 pr-2 align-top">{l.unit ?? ''}</td>
-                      <td className="py-2 pr-2 text-right align-top tabular-nums">{l.unitPrice === null ? '' : money(l.unitPrice)}</td>
+                      <td className="py-2 pr-2 text-right align-top tabular-nums">{l.unitPrice === null ? '' : f.decimal(plain(l.unitPrice), 8)}</td>
                       {hasDiscount && <td className="py-2 pr-2 text-right align-top tabular-nums">{hasPercent(l.discountPercent) ? `${plain(l.discountPercent)}%` : ''}</td>}
                       {hasVat && <td className="py-2 pr-2 text-right align-top tabular-nums">{l.vatRate ?? ''}</td>}
                       <td className={`py-2 text-right align-top tabular-nums ${!isSelected ? 'line-through' : ''}`}>{money(l.amount)}</td>

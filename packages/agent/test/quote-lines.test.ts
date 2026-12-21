@@ -182,6 +182,25 @@ describe('checkQuoteLines', () => {
         { description: 'Onboarding session', unit: 'session', quantity: '2', unitPrice: null, priceFrom: null, vatRate: '0%' },
       ],
     });
+
+    // Requires complete numeric tokens so "$2500" grounds 2500 and never truncated prefix 250.
+    const fullTokenReq = {
+      ...usdReq,
+      messages: ['10 seats at $2500 each'],
+    };
+    const truncatedGot = checkQuoteLines(fullTokenReq, {
+      lines: [
+        line({ description: 'Pro seat', unit: 'seat', quantity: '10', unitPrice: '250', vatRate: '0%' }),
+        line({ description: 'Enterprise seat', unit: 'seat', quantity: '10', unitPrice: '2500', vatRate: '0%' }),
+      ],
+    });
+    expect(truncatedGot).toEqual({
+      kind: 'proposal',
+      lines: [
+        { description: 'Pro seat', unit: 'seat', quantity: '10', unitPrice: null, priceFrom: null, vatRate: '0%' },
+        { description: 'Enterprise seat', unit: 'seat', quantity: '10', unitPrice: '2500', priceFrom: 'message', vatRate: '0%' },
+      ],
+    });
   });
 });
 

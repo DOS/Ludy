@@ -154,13 +154,13 @@ const key = (description: string) => description.normalize('NFKC').replace(/\s+/
 type LineProblem = 'FIGURES' | 'RATE' | 'LINK' | 'LINE' | 'DROP';
 
 // For non-VND/KRW/JPY currencies where real prices can be < 1000 (e.g. $49.99 or 250 USD), require explicit currency or price context
-// so bare small integers such as "10 seats" or "2 sessions" are never treated as unit prices.
+// and complete numeric token boundaries so bare quantities ("10 seats") or truncated prefixes ("250" from "$2500") are never treated as unit prices.
 const CONTEXTUAL_PRICE_PATTERNS: readonly RegExp[] = [
-  /[$€£¥₫]\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/gu,
-  /\b(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/giu,
-  /(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)\s*(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\b/giu,
-  /(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b|\bfor\b)\s*[:=]?\s*[$€£¥₫]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)/giu,
-  /\b(\d{1,12}\.\d{2})\b/gu,
+  /[$€£¥₫]\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/gu,
+  /\b(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/giu,
+  /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)\s*(?:USD|EUR|GBP|SGD|AUD|CAD|CHF|HKD|THB|MYR|IDR|PHP|INR|CNY|VND|KRW|JPY)\b/giu,
+  /(?:@|\bat\b|\bprice\b|\brate\b|\bcost\b|\bfor\b)\s*[:=]?\s*[$€£¥₫]?\s*(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d+(?:\.\d{1,6})?)(?!\d)(?!\.\d)/giu,
+  /(?<![\d.,])(\d{1,12}\.\d{2})(?!\d)(?!\.\d)/gu,
 ];
 
 function messagePricesOf(written: string, currency: string): Set<string> {
