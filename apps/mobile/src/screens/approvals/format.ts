@@ -56,10 +56,38 @@ export function formatMoney(
 }
 
 /**
- * Per zPurchaseProposal: when `invoice.foreign` is set, booked invoice totals and line amounts are stored in VND.
+ * Resolves the currency code to display for an amount, preferring an explicit item currency,
+ * then the organization's `baseCurrency`, and falling back to `'VND'` for legacy Vietnam orgs.
  */
-export function bookedInvoiceCurrency(invoice: { currency: string; foreign?: unknown }): string {
-  return invoice.foreign ? 'VND' : invoice.currency;
+export function resolveOrgCurrency(
+  currency?: string | null,
+  orgBaseCurrency?: string | null,
+): string {
+  const item = currency?.trim().toUpperCase();
+  if (item) return item;
+  const base = orgBaseCurrency?.trim().toUpperCase();
+  if (base) return base;
+  return 'VND';
+}
+
+/** Formats an amount in the organization's base currency (falling back to `'VND'`). */
+export function formatOrgMoney(
+  raw: string | null | undefined,
+  orgBaseCurrency?: string | null,
+  locale: Locale = 'vi',
+): string {
+  return formatMoney(raw, resolveOrgCurrency(null, orgBaseCurrency), locale);
+}
+
+/**
+ * Per zPurchaseProposal: when `invoice.foreign` is set, booked invoice totals and line amounts
+ * are stored in the organization's base currency (default `'VND'`).
+ */
+export function bookedInvoiceCurrency(
+  invoice: { currency: string; foreign?: unknown },
+  orgBaseCurrency?: string | null,
+): string {
+  return invoice.foreign ? resolveOrgCurrency(null, orgBaseCurrency) : invoice.currency;
 }
 
 export function isZeroMoney(raw: string | null | undefined): boolean {

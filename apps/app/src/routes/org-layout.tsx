@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -138,16 +138,19 @@ export function OrgLayout() {
   // And what needs a person there (#771): channels to reconnect, posts that did not go out.
   const attention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: socialOn, refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
   // And background work that failed (#1720), which only owners and admins see.
-  const roleHere = me.data?.orgs.find((o) => o.slug === slug)?.role;
+  const org = me.data?.orgs.find((o) => o.slug === slug);
+  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
+  const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
+  const roleHere = org?.role;
   // HR payroll/admin screens stay restricted to owners and admins, while Cổng nhân viên (`hrMy`) is open to org members too (viewers still see none).
   const managerHere = roleHere === 'owner' || roleHere === 'admin';
   const hrMemberHere = managerHere || roleHere === 'member';
   const showAiConnections = aiConnectionsVisible(getConfig().mcpEnabled);
-  const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections };
+  const visibility = { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg };
   // Items left out of the menu and the palette for a member/viewer who cannot use them (#3225): the AI budgets are for owners and admins, and the AI connections
   // exist only where this system runs MCP. Their screens still answer anyone who types the address.
-  const NAV = useMemo(() => allNav.filter((n) => !isShellItemHidden(n, visibility)), [allNav, managerHere, hrMemberHere, showAiConnections]); // oxlint-disable-line react-hooks/exhaustive-deps
-  const apps = useMemo(() => visibleApps(allApps, visibility), [allApps, managerHere, hrMemberHere, showAiConnections]); // oxlint-disable-line react-hooks/exhaustive-deps
+  const NAV = useMemo(() => allNav.filter((n) => !isShellItemHidden(n, visibility)), [allNav, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]); // oxlint-disable-line react-hooks/exhaustive-deps
+  const apps = useMemo(() => visibleApps(allApps, visibility), [allApps, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]); // oxlint-disable-line react-hooks/exhaustive-deps
   const failedJobs = useQuery({
     ...orpc.inbox.raised.queryOptions({ input: {} }),
     enabled: roleHere === 'owner' || roleHere === 'admin',
@@ -166,7 +169,6 @@ export function OrgLayout() {
   const work = useWorkNotifications();
   // The bell counts what Home counts (#3591): a notice that a proposal waits is that proposal, already on the Inbox badge and in Home's list.
   const workUnread = unreadLabel(unreadNotices(work.data) ?? 0);
-  const org = me.data?.orgs.find((o) => o.slug === slug);
   const tp = useTranslations('palette');
   const tmw = useTranslations('myWork');
   const f = useFormat();
@@ -363,7 +365,6 @@ export function OrgLayout() {
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
-  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
   const aiMeter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(org),
@@ -417,7 +418,7 @@ export function OrgLayout() {
     if (!me.isSuccess || !orgIdHere) return;
     const relativePath = normalizeOrgRelativePath(resolvedPathname, slug);
     if (!relativePath) return;
-    if (!isRecentItemVisible({ path: relativePath }, { modules: installedModules(), visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections } })) {
+    if (!isRecentItemVisible({ path: relativePath }, { modules: installedModules(), visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg } })) {
       return;
     }
     if (suppressed === relativePath.toLowerCase()) return;
@@ -547,7 +548,7 @@ export function OrgLayout() {
       buildRecentPaletteEntries({
         items: recentItems,
         modules: installedModules(),
-        visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections },
+        visibility: { manager: managerHere, hrMember: hrMemberHere, showAiConnections, isGlobalPack: isGlobalOrg },
         tNav: t,
         onVisit: (item) => {
           const targetPathname = stripSearchAndHash(item.path).toLowerCase();
@@ -569,7 +570,7 @@ export function OrgLayout() {
           void navigate({ href: `/${encodeURIComponent(slug)}${item.path}` });
         },
       }),
-    [recentItems, modulesVersion, managerHere, hrMemberHere, showAiConnections, t, resolvedPathname, slug, orgIdHere, userIdHere, navigate], // oxlint-disable-line react-hooks/exhaustive-deps
+    [recentItems, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg, t, resolvedPathname, slug, orgIdHere, userIdHere, navigate], // oxlint-disable-line react-hooks/exhaustive-deps
   );
 
   const paletteEntries = useMemo<PaletteEntry[]>(
@@ -836,6 +837,7 @@ export function OrgLayout() {
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
+      isGlobalPack={isGlobalOrg}
       {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
       onOpenPalette={() => {
         onNavigate?.();

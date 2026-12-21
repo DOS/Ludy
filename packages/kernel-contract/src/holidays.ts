@@ -173,21 +173,25 @@ export function countEffectiveLeaveWorkdays(
   return { workdays, totalDays, excludedHolidayCount, compensatoryWorkdayCount };
 }
 
-/** Merges Vietnamese statutory holidays for `year` with org holiday/compensatory overrides, sorted by date. */
+/** Merges statutory holidays (Vietnamese defaults unless disabled for Global orgs) for `year` with org holiday/compensatory overrides, sorted by date. */
 export function listEffectiveHolidaysForYear(
   year: number,
   overrides: readonly OrgHolidayOverrideEntry[] = [],
+  options?: { readonly includeVietnamDefaults?: boolean },
 ): EffectiveHolidayEntry[] {
+  const includeVietnamDefaults = options?.includeVietnamDefaults ?? true;
   const byDate = new Map<string, EffectiveHolidayEntry>();
-  for (const h of vietnamHolidays(year)) {
-    byDate.set(h.date, {
-      date: h.date,
-      name: h.name,
-      kind: 'holiday',
-      source: 'statutory',
-      overrideId: null,
-      note: null,
-    });
+  if (includeVietnamDefaults) {
+    for (const h of vietnamHolidays(year)) {
+      byDate.set(h.date, {
+        date: h.date,
+        name: h.name,
+        kind: 'holiday',
+        source: 'statutory',
+        overrideId: null,
+        note: null,
+      });
+    }
   }
   const prefix = `${String(year).padStart(4, '0')}-`;
   for (const ov of overrides) {

@@ -987,8 +987,15 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
       argsSchema: z.strictObject({}),
       outputSchema: {
         type: 'object',
-        properties: { orgName: { type: 'string' }, clientName: { type: 'string' }, scopes: { type: 'array', items: { type: 'string' } } },
-        required: ['orgName', 'clientName', 'scopes'],
+        properties: {
+          orgName: { type: 'string' },
+          clientName: { type: 'string' },
+          scopes: { type: 'array', items: { type: 'string' } },
+          countryCode: { type: 'string' },
+          localizationPack: { type: 'string', enum: ['vn', 'global'] },
+          baseCurrency: { type: 'string' },
+        },
+        required: ['orgName', 'clientName', 'scopes', 'countryCode', 'localizationPack', 'baseCurrency'],
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       read: async () => await runtime.query<Record<string, unknown>>('kernel.mcp.about', {}, { actor, orgId }),

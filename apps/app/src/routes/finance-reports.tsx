@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { ExportTemplateVoucherKind } from '@ludy/kernel-contract';
+import { isGlobalPack, type ExportTemplateVoucherKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -16,6 +16,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { ReportTargetLink } from '../components/frequent-reports-card.tsx';
 import { Empty, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { orpc } from '../lib/api.ts';
 import {
   FINANCE_REPORTS_CATALOG,
@@ -109,10 +110,11 @@ export function FinanceReportsPage() {
   }, [slug]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
 
   const filtered = useMemo(
-    () => filterFinanceReports(query, category, pinnedIds),
-    [query, category, pinnedIds],
+    () => filterFinanceReports(query, category, pinnedIds, { isGlobalPack: isGlobalOrg }),
+    [query, category, pinnedIds, isGlobalOrg],
   );
 
   const pinnedReports = useMemo(
@@ -163,6 +165,7 @@ export function FinanceReportsPage() {
       />
 
       <div className="mb-6 space-y-3">
+        {isGlobalOrg && <GlobalFinanceInfoNote />}
         <div className="flex flex-wrap items-center gap-2">
           <Input
             type="search"

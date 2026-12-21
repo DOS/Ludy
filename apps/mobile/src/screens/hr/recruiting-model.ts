@@ -826,18 +826,20 @@ export function computeScorecardAverageDecimal(
 export function formatRecruitingWage(
   raw: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
   if (!raw || !raw.trim()) return '';
-  return formatMoney(raw, 'VND', locale);
+  return formatMoney(raw, currency.trim().toUpperCase() || 'VND', locale);
 }
 
 export function formatOpeningBudgetRange(
   budgetMinWage: string | null | undefined,
   budgetMaxWage: string | null | undefined,
   locale: Locale = 'vi',
+  currency = 'VND',
 ): string {
-  const minText = formatRecruitingWage(budgetMinWage, locale);
-  const maxText = formatRecruitingWage(budgetMaxWage, locale);
+  const minText = formatRecruitingWage(budgetMinWage, locale, currency);
+  const maxText = formatRecruitingWage(budgetMaxWage, locale, currency);
   if (minText && maxText) return `${minText} - ${maxText}`;
   if (minText) return `>= ${minText}`;
   if (maxText) return `<= ${maxText}`;
