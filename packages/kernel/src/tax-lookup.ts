@@ -573,7 +573,7 @@ export async function readTaxLookupSwitch(trx: QueryContext['trx'], orgId: strin
     .select(['tax_lookup_enabled', 'localization_pack'])
     .where('org_id', '=', orgId)
     .executeTakeFirst();
-  return row?.tax_lookup_enabled === true && row.localization_pack !== 'global';
+  return row?.tax_lookup_enabled === true && row?.localization_pack !== 'global';
 }
 
 export const taxLookupSwitchGet = defineQuery({

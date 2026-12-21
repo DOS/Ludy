@@ -297,8 +297,8 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(html).toContain('0101234567');
     expect(html).toContain('Theo quý');
     expect(html).toContain('Tờ khai thuế GTGT, Tờ khai thuế TNCN khấu trừ');
-    // Mã số thuế, Kỳ khai thuế GTGT and Lịch thuế, one edit button each; no select or checkbox until "Sửa" is pressed.
-    expect(html.match(/>Sửa<\/button>/g)).toHaveLength(3);
+    // Khu vực, Mã số thuế, Kỳ khai thuế GTGT and Lịch thuế, one edit button each; no select or checkbox until "Sửa" is pressed.
+    expect(html.match(/>Sửa<\/button>/g)).toHaveLength(4);
     expect(html).not.toContain('<select');
     expect(html).not.toContain('type="checkbox"');
   });
@@ -315,9 +315,9 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
   it('offers no edit button to a member, and says the same in English', () => {
     const html = render('SettingsOrgPage', 'member');
     expect(html).not.toContain('>Sửa</button>');
-    // The tax code keeps its own wording ("Change"); the other two say "Edit".
+    // The tax code keeps its own wording ("Change"); the other three (Region/Country, VAT period, Tax calendar) say "Edit".
     const en = render('SettingsOrgPage', 'admin', 'en');
-    expect(en.match(/>Edit<\/button>/g)).toHaveLength(2);
+    expect(en.match(/>Edit<\/button>/g)).toHaveLength(3);
     expect(en).toContain('>Change</button>');
   });
 

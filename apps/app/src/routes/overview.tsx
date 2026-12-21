@@ -392,7 +392,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   const dues = overview.data?.taxDues ?? [];
   // The VAT return in the tax calendar already says when it is due; otherwise the next one is named on its own.
   const vatListed = vat !== null && dues.some((d) => d.obligation === 'vat_return' && d.period === vat.period);
-  const isGlobalOrg = orgDetailMatchesSlug && orgDetail.data?.localizationPack === 'global';
+  const isGlobalOrg = orgDetailMatchesSlug && orgPermissions.orgDetail.data?.localizationPack === 'global';
   const canChooseVat = financeOn && !isGlobalOrg && (role === 'owner' || role === 'admin');
   const noFilingPeriod = financeOn && !isGlobalOrg && overview.data !== undefined && overview.data.vatFilingPeriod === null;
 

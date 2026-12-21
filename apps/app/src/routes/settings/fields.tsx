@@ -16,7 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ORG_COUNTRIES, countryLabel } from '../../lib/org-locale.ts';
+import { ORG_COUNTRIES, countryLabel, orgLocaleCopy } from '../../lib/org-locale.ts';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
@@ -782,6 +782,7 @@ export function OrgLocaleField({
   const t = useTranslations('settings');
   const tc = useTranslations('common');
   const locale = useLocale();
+  const copy = orgLocaleCopy(locale);
   const packId = useId();
   const countryId = useId();
   const [editing, setEditing] = useState(false);
@@ -817,14 +818,14 @@ export function OrgLocaleField({
 
   return (
     <div data-testid="org-locale-field">
-      <dt className="text-subtle-foreground">{t('orgLocale')}</dt>
+      <dt className="text-subtle-foreground">{copy.settingsTitle}</dt>
       {editing ? (
         <dd className="mt-1">
-          <form onSubmit={submit} aria-label={t('orgLocale')} className="space-y-3">
+          <form onSubmit={submit} aria-label={copy.settingsTitle} className="space-y-3">
             <div className="grid max-w-xl grid-cols-1 gap-2 sm:grid-cols-3">
               <div className="space-y-1">
                 <label htmlFor={packId} className="block text-xs text-muted-foreground">
-                  {t('orgLocalePack')}
+                  {copy.settingsPackLabel}
                 </label>
                 <NativeSelect
                   id={packId}
@@ -836,14 +837,14 @@ export function OrgLocaleField({
                   data-testid="org-locale-pack-select"
                 >
                   <NativeSelectOption value="vn" disabled={baseCurrency !== 'VND'}>
-                    {t('orgLocalePackVn')}
+                    {copy.regionVietnam}
                   </NativeSelectOption>
-                  <NativeSelectOption value="global">{t('orgLocalePackGlobal')}</NativeSelectOption>
+                  <NativeSelectOption value="global">{copy.regionGlobal}</NativeSelectOption>
                 </NativeSelect>
               </div>
               <div className="space-y-1">
                 <label htmlFor={countryId} className="block text-xs text-muted-foreground">
-                  {t('orgLocaleCountry')}
+                  {copy.settingsCountryLabel}
                 </label>
                 <NativeSelect
                   id={countryId}
@@ -862,11 +863,11 @@ export function OrgLocaleField({
                 </NativeSelect>
               </div>
               <div className="space-y-1">
-                <span className="block text-xs text-muted-foreground">{t('orgLocaleCurrency')}</span>
+                <span className="block text-xs text-muted-foreground">{copy.settingsCurrencyLabel}</span>
                 <Input
                   readOnly
                   aria-readonly="true"
-                  aria-label={t('orgLocaleCurrency')}
+                  aria-label={copy.settingsCurrencyLabel}
                   value={baseCurrency}
                   className="min-h-11 w-full cursor-default bg-muted/50 font-mono text-foreground sm:min-h-9"
                   data-testid="org-locale-currency-readonly"
@@ -882,7 +883,7 @@ export function OrgLocaleField({
                 disabled={unchanged || save.isPending}
                 data-testid="org-locale-save"
               >
-                {t('orgLocaleSave')}
+                {copy.settingsSave}
               </Button>
               <Button
                 type="button"
@@ -906,7 +907,7 @@ export function OrgLocaleField({
       ) : (
         <dd className="mt-1 flex flex-wrap items-center gap-2">
           <span className="text-foreground" data-testid="org-locale-value">
-            {localizationPack === 'global' ? t('orgLocalePackGlobal') : t('orgLocalePackVn')}
+            {localizationPack === 'global' ? copy.regionGlobal : copy.regionVietnam}
             {' · '}
             {countryLabel(countryCode, locale)}
             {' · '}
@@ -918,7 +919,7 @@ export function OrgLocaleField({
               size="sm"
               variant="outline"
               className="min-h-11 sm:min-h-8"
-              aria-label={`${t('edit')}: ${t('orgLocale')}`}
+              aria-label={`${t('edit')}: ${copy.settingsTitle}`}
               data-testid="org-locale-edit"
               onClick={() => {
                 setNextPack(localizationPack);
@@ -932,7 +933,7 @@ export function OrgLocaleField({
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('orgLocaleHint')}</dd>
+      <dd className="mt-1 text-xs text-subtle-foreground">{copy.settingsHint}</dd>
     </div>
   );
 }

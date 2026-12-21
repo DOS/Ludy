@@ -79,3 +79,55 @@ export function countryLabel(code: string, locale: string): string {
   if (!found) return normalized;
   return locale.startsWith('vi') ? found.labelVi : found.labelEn;
 }
+
+export interface OrgLocaleCopy {
+  regionLegend: string;
+  regionVietnam: string;
+  regionVietnamHint: string;
+  regionGlobal: string;
+  regionGlobalHint: string;
+  countryLabel: string;
+  baseCurrencyLabel: string;
+  settingsTitle: string;
+  settingsPackLabel: string;
+  settingsCountryLabel: string;
+  settingsCurrencyLabel: string;
+  settingsSave: string;
+  settingsHint: string;
+}
+
+const COPY_EN: OrgLocaleCopy = {
+  regionLegend: 'Region & localization pack',
+  regionVietnam: 'Vietnam',
+  regionVietnamHint: 'Includes Vietnam tax code (MST), VAT filing period, and local accounting compliance.',
+  regionGlobal: 'Global / International',
+  regionGlobalHint: 'International workspace without Vietnam tax prompts. Choose your country and base currency.',
+  countryLabel: 'Country',
+  baseCurrencyLabel: 'Base currency',
+  settingsTitle: 'Region, country & base currency',
+  settingsPackLabel: 'Region / Pack',
+  settingsCountryLabel: 'Country',
+  settingsCurrencyLabel: 'Base currency',
+  settingsSave: 'Save locale',
+  settingsHint: 'Controls regional tax compliance screens and the organization default currency.',
+};
+
+const COPY_VI: OrgLocaleCopy = {
+  regionLegend: 'Khu vực & gói bản địa hóa',
+  regionVietnam: 'Việt Nam',
+  regionVietnamHint: 'Bao gồm mã số thuế (MST), kỳ khai thuế GTGT và tuân thủ kế toán Việt Nam.',
+  regionGlobal: 'Quốc tế (Global)',
+  regionGlobalHint: 'Không gian làm việc quốc tế, ẩn các trường thuế Việt Nam. Chọn quốc gia và đồng tiền hạch toán.',
+  countryLabel: 'Quốc gia',
+  baseCurrencyLabel: 'Đồng tiền cơ sở',
+  settingsTitle: 'Khu vực, quốc gia & đồng tiền cơ sở',
+  settingsPackLabel: 'Khu vực / Gói',
+  settingsCountryLabel: 'Quốc gia',
+  settingsCurrencyLabel: 'Đồng tiền cơ sở',
+  settingsSave: 'Lưu khu vực',
+  settingsHint: 'Quyết định các mục tuân thủ thuế theo khu vực và đồng tiền mặc định của tổ chức.',
+};
+
+export function orgLocaleCopy(locale: string): OrgLocaleCopy {
+  return locale.startsWith('vi') ? COPY_VI : COPY_EN;
+}

@@ -17,6 +17,7 @@ import {
   countryLabel,
   currentBrowserDefaultOrgLocale,
   defaultLocaleForPack,
+  orgLocaleCopy,
 } from '../lib/org-locale.ts';
 import { signOut } from '../lib/session-actions.ts';
 
@@ -26,6 +27,7 @@ export function OnboardingPage() {
   const t = useTranslations('onboarding');
   const tc = useTranslations('common');
   const locale = useLocale();
+  const copy = orgLocaleCopy(locale);
   const countryId = useId();
   const currencyId = useId();
   const me = useQuery(orpc.me.get.queryOptions());
@@ -105,7 +107,7 @@ export function OnboardingPage() {
           </Field>
           <OrgKindPicker value={kind} onChange={setKind} />
           <fieldset className="space-y-2" data-testid="onboarding-locale-pack">
-            <legend className="mb-1 text-sm text-muted-foreground">{t('regionLegend')}</legend>
+            <legend className="mb-1 text-sm text-muted-foreground">{copy.regionLegend}</legend>
             {(['vn', 'global'] as const).map((pack) => (
               <label
                 key={pack}
@@ -121,10 +123,10 @@ export function OnboardingPage() {
                 />
                 <span className="flex flex-col">
                   <span className="text-sm font-medium text-foreground">
-                    {pack === 'vn' ? t('regionVietnam') : t('regionGlobal')}
+                    {pack === 'vn' ? copy.regionVietnam : copy.regionGlobal}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {pack === 'vn' ? t('regionVietnamHint') : t('regionGlobalHint')}
+                    {pack === 'vn' ? copy.regionVietnamHint : copy.regionGlobalHint}
                   </span>
                 </span>
               </label>
@@ -133,7 +135,7 @@ export function OnboardingPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor={countryId} className="block text-sm text-muted-foreground">
-                {t('countryLabel')}
+                {copy.countryLabel}
               </label>
               <NativeSelect
                 id={countryId}
@@ -151,7 +153,7 @@ export function OnboardingPage() {
             </div>
             <div className="space-y-1">
               <label htmlFor={currencyId} className="block text-sm text-muted-foreground">
-                {t('baseCurrencyLabel')}
+                {copy.baseCurrencyLabel}
               </label>
               <NativeSelect
                 id={currencyId}
