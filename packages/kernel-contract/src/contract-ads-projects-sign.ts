@@ -73,6 +73,8 @@ import {
   zPortalNotificationRecipientsInput,
   zPortalNotificationRecipientsResult,
   zPortalNotificationSendResult,
+  zPortalNotificationVyDraftInput,
+  zPortalNotificationVyDraftResult,
   zPortalZnsConsentConfirmInput,
   zPortalZnsConsentResult,
   zPortalZnsConsentRevokeInput,
@@ -2035,6 +2037,9 @@ export const projectsContract = {
       dismiss: oc
         .input(zPortalNotificationDismissInput.extend({ idempotencyKey: zId }))
         .output(zPortalNotificationDismissResult),
+      vyDraft: oc
+        .input(zPortalNotificationVyDraftInput)
+        .output(zPortalNotificationVyDraftResult),
     },
   },
   intakeForms: {

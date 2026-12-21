@@ -54,6 +54,7 @@ import { notesInstalled } from './notes-panel.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
+import { PortalNotificationVyBar } from './projects/portal-notification-vy-bar.tsx';
 import { ProjectPortalCsatPanel } from './projects/project-portal-csat-panel.tsx';
 import { ProjectPortalDocumentRequestsPanel } from './projects/project-portal-document-requests-panel.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
@@ -2951,6 +2952,25 @@ export function ProjectPortalPanel({
           slug={slug}
           disabled={projectStatus === 'archived'}
           onPrefillReply={onInsertDraft}
+        />
+      )}
+      renderNotificationAiDraft={({
+        projectId: slotProjectId,
+        portalLinkId: slotPortalLinkId,
+        targetKind,
+        targetId,
+        channel,
+        onApplyDraft,
+      }) => (
+        <PortalNotificationVyBar
+          slug={slug}
+          projectId={slotProjectId}
+          portalLinkId={slotPortalLinkId}
+          targetKind={targetKind}
+          targetId={targetId}
+          channel={channel}
+          disabled={projectStatus === 'archived'}
+          onApplyDraft={onApplyDraft}
         />
       )}
     />
