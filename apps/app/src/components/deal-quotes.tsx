@@ -9,6 +9,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CURRENCY_MINOR_UNITS,
   ORDER_LINE_INVOICE_ORDERS_MAX,
   PROJECT_CRM_SOURCE_LOOKUP_MAX,
   QUOTE_DESCRIPTION_MAX,
@@ -17,6 +18,7 @@ import {
   QUOTE_UNIT_MAX,
   SIGN_BY_SOURCE_MAX,
   vietnamToday,
+  zBaseCurrency,
   zQuoteLineInput,
   type Deal,
   type ProjectByCrmSourceItem,
@@ -87,6 +89,20 @@ export interface DealQuotesKpi {
   acceptedTotal: string;
 }
 
+export interface DealQuotesCurrencyTotal {
+  currency: string;
+  count: number;
+  total: string;
+}
+
+export interface DealQuotesCurrencyKpi {
+  totalCount: number;
+  draftCount: number;
+  sentCount: number;
+  acceptedCount: number;
+  acceptedByCurrency: DealQuotesCurrencyTotal[];
+}
+
 export function summarizeDealQuotes(items: readonly QuoteSummary[]): DealQuotesKpi {
   let draftCount = 0;
   let sentCount = 0;
@@ -111,6 +127,49 @@ export function summarizeDealQuotes(items: readonly QuoteSummary[]): DealQuotesK
     sentCount,
     acceptedCount,
     acceptedTotal: acceptedSum.toFixed(),
+  };
+}
+
+// Group accepted totals by currency so a deal with quotes in multiple currencies never sums mixed currencies.
+export function summarizeDealQuotesByCurrency(items: readonly QuoteSummary[], fallbackCurrency = 'VND'): DealQuotesCurrencyKpi {
+  let draftCount = 0;
+  let sentCount = 0;
+  let acceptedCount = 0;
+  const acceptedBuckets = new Map<string, { count: number; total: InstanceType<typeof Decimal> }>();
+  for (const quote of items) {
+    if (quote.status === 'draft') draftCount += 1;
+    else if (quote.status === 'sent') sentCount += 1;
+    else if (quote.status === 'accepted') {
+      acceptedCount += 1;
+      const code = quote.currency ?? fallbackCurrency;
+      const entry = acceptedBuckets.get(code) ?? { count: 0, total: new Decimal(0) };
+      entry.count += 1;
+      try {
+        const parsed = new Decimal(quote.total);
+        if (parsed.isFinite()) entry.total = entry.total.plus(parsed);
+      } catch {
+        // Ignore malformed amount strings in UI summary aggregation.
+      }
+      acceptedBuckets.set(code, entry);
+    }
+  }
+  const acceptedByCurrency = [...acceptedBuckets.entries()]
+    .sort(([a], [b]) => {
+      if (a === fallbackCurrency) return -1;
+      if (b === fallbackCurrency) return 1;
+      return a.localeCompare(b);
+    })
+    .map(([currency, bucket]) => ({
+      currency,
+      count: bucket.count,
+      total: bucket.total.toFixed(),
+    }));
+  return {
+    totalCount: items.length,
+    draftCount,
+    sentCount,
+    acceptedCount,
+    acceptedByCurrency,
   };
 }
 
@@ -173,14 +232,29 @@ type SuggestedLine = QuoteSuggested['lines'][number];
 // The sales coworker's suggestions for the lines (#2698). A read the person asks for: nothing runs by itself, nothing is stored, and a line becomes a quote line only through the person's save.
 // Each suggestion is marked as the coworker's, says where its price came from (a price no source holds is empty), and is used or dropped one by one. With no model, a spent budget, the org's
 // switch for AI on customers' words off or a refused answer, one line says so and the editor works as it does without AI.
-export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: string; room: number; vat: string; onApply: (lines: LineDraft[]) => void }) {
+export function QuoteSuggestions({
+  dealId,
+  room,
+  vat,
+  currency = 'VND',
+  onApply,
+}: {
+  dealId: string;
+  room: number;
+  vat: string;
+  currency?: string | undefined;
+  onApply: (lines: LineDraft[]) => void;
+}) {
   const t = useTranslations('quotes.suggest');
   const { locale } = useLocaleSetting();
   const [answer, setAnswer] = useState<QuoteSuggested | null>(null);
   const [shown, setShown] = useState<SuggestedLine[]>([]);
   const [applied, setApplied] = useState(false);
   const ask = useMutation({
-    mutationFn: () => client.crm.quotes.suggest({ dealId }),
+    mutationFn: () => {
+      const parsed = zBaseCurrency.safeParse(currency);
+      return client.crm.quotes.suggest(parsed.success ? { dealId, currency: parsed.data } : { dealId });
+    },
     onSuccess: (next) => {
       setAnswer(next);
       setShown(next.lines);
@@ -194,7 +268,7 @@ export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: strin
     setShown((current) => current.filter((l) => !take.includes(l)));
     setApplied(true);
   };
-  const price = (l: SuggestedLine) => (l.unitPrice === null ? t('priceEmpty') : `${formatMoney(l.unitPrice, locale, 'VND')}${l.priceFrom ? ` (${t(`priceFrom.${l.priceFrom}`)})` : ''}`);
+  const price = (l: SuggestedLine) => (l.unitPrice === null ? t('priceEmpty') : `${formatMoney(l.unitPrice, locale, currency)}${l.priceFrom ? ` (${t(`priceFrom.${l.priceFrom}`)})` : ''}`);
   return (
     <ProposalSurface proposed className="space-y-2.5 p-3.5" data-testid="quote-suggest">
       <div className="flex flex-wrap items-center gap-2">
@@ -258,6 +332,8 @@ export function QuoteEditor({
   sent,
   onSent,
   onClose,
+  fallbackCurrency,
+  isGlobal,
   signEnabled,
   signEnvelope,
   confirmedOrder,
@@ -272,6 +348,8 @@ export function QuoteEditor({
   sent: SentState | null;
   onSent: (done: SentState) => void;
   onClose: () => void;
+  fallbackCurrency?: string | undefined;
+  isGlobal?: boolean | undefined;
   signEnabled?: boolean | undefined;
   signEnvelope?: SignEnvelopeBySourceItem | null | undefined;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
@@ -287,8 +365,8 @@ export function QuoteEditor({
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const isDraft = quote.status === 'draft';
   const readOnly = !isDraft || !canEdit;
-  const defaults = useQuery(orpc.crm.quotes.defaults.queryOptions({ input: { partyId: quote.partyId } }));
-  const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
+  const initialCurrency = quote.currency ?? fallbackCurrency ?? 'VND';
+  const [currency, setCurrency] = useState(initialCurrency);
   const [validUntil, setValidUntil] = useState(quote.validUntil);
   const [notes, setNotes] = useState(quote.notes ?? '');
   const [terms, setTerms] = useState(quote.terms ?? '');
@@ -296,8 +374,25 @@ export function QuoteEditor({
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
-  const [opened] = useState(() => JSON.stringify([quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]));
-  const vat = defaults.data?.defaultVat ?? '10%';
+  const [opened] = useState(() =>
+    JSON.stringify([initialCurrency, quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]),
+  );
+  const quoteCurrency = isDraft ? currency : (quote.currency ?? fallbackCurrency ?? 'VND');
+  const defaults = useQuery(
+    orpc.crm.quotes.defaults.queryOptions({
+      input: { partyId: quote.partyId, currency: quoteCurrency },
+    }),
+  );
+  const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
+  const orgBaseCurrency = defaults.data?.baseCurrency ?? fallbackCurrency ?? 'VND';
+  const presetsMatchQuoteCurrency = quoteCurrency === orgBaseCurrency;
+  const currencyOptions = useMemo(() => {
+    const known = Object.keys(CURRENCY_MINOR_UNITS);
+    return known.includes(quoteCurrency) ? known : [quoteCurrency, ...known];
+  }, [quoteCurrency]);
+  const minorUnits = CURRENCY_MINOR_UNITS[quoteCurrency as keyof typeof CURRENCY_MINOR_UNITS] ?? 0;
+  const isGlobalPack = (defaults.data?.localizationPack ?? (isGlobal ? 'global' : 'vn')) === 'global';
+  const vat = defaults.data?.defaultVat ?? (isGlobalPack ? '0%' : '10%');
   const hints: readonly QuoteHint[] = defaults.data?.hints ?? [];
   const save = useMutation(
     orpc.crm.quotes.save.mutationOptions({
@@ -336,6 +431,7 @@ export function QuoteEditor({
       unitPrice: decimal(l.unitPrice),
       discountPercent: decimal(l.discount) || '0',
       vatRate: l.vatRate,
+      minorUnits,
     });
     return preview ?? { amount: '0', vatAmount: '0' };
   });
@@ -351,11 +447,21 @@ export function QuoteEditor({
     const bad = lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
     setInvalid(bad < 0 ? null : bad + 1);
     if (bad >= 0) return;
-    save.mutate({ quoteId: quote.id, version: quote.version, validUntil, notes: notes.trim() || null, terms: terms.trim() || null, lines: lines.map(toInput) });
+    save.mutate({
+      quoteId: quote.id,
+      version: quote.version,
+      currency: quoteCurrency,
+      validUntil,
+      notes: notes.trim() || null,
+      terms: terms.trim() || null,
+      lines: lines.map(toInput),
+    });
   };
-  const dirty = JSON.stringify([validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
-  const others = (earlier.data?.items ?? []).filter((q) => q.id !== quote.id && q.lineCount > 0);
-  const money = (value: string) => formatMoney(value, locale, 'VND');
+  const dirty = JSON.stringify([quoteCurrency, validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
+  const others = (earlier.data?.items ?? []).filter(
+    (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,
+  );
+  const money = (value: string, currency = quoteCurrency) => formatMoney(value, locale, currency);
 
   return (
     <>
@@ -398,59 +504,67 @@ export function QuoteEditor({
 
             {!readOnly && (
               <div className="space-y-3">
-                <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
-                  <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
-                    <QuotePresetPicker
-                      room={QUOTE_LINES_MAX - lines.length}
-                      canEdit={canEdit}
-                      onInsert={(preset) =>
-                        setLines((current) =>
-                          [
-                            ...current,
-                            {
-                              key: nextKey++,
-                              kind: 'item' as const,
-                              description: preset.description,
-                              unit: preset.unit ?? '',
-                              quantity: '1',
-                              unitPrice: preset.unitPrice,
-                              discount: '',
-                              vatRate: preset.vatRate,
-                              stockItemId: null,
-                              optional: false,
-                              selected: true,
-                            },
-                          ].slice(0, QUOTE_LINES_MAX),
-                        )
-                      }
-                      onOpenManage={() => setPresetsOpen(true)}
-                    />
+                {(presetsMatchQuoteCurrency || others.length > 0) && (
+                  <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                    {presetsMatchQuoteCurrency && (
+                      <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <QuotePresetPicker
+                          room={QUOTE_LINES_MAX - lines.length}
+                          canEdit={canEdit}
+                          currency={quoteCurrency}
+                          onInsert={(preset) =>
+                            setLines((current) =>
+                              [
+                                ...current,
+                                {
+                                  key: nextKey++,
+                                  kind: 'item' as const,
+                                  description: preset.description,
+                                  unit: preset.unit ?? '',
+                                  quantity: '1',
+                                  unitPrice: preset.unitPrice,
+                                  discount: '',
+                                  vatRate: preset.vatRate,
+                                  stockItemId: null,
+                                  optional: false,
+                                  selected: true,
+                                },
+                              ].slice(0, QUOTE_LINES_MAX),
+                            )
+                          }
+                          onOpenManage={() => setPresetsOpen(true)}
+                        />
+                      </div>
+                    )}
+                    {others.length > 0 && (
+                      <div className={presetsMatchQuoteCurrency ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                        <Field label={t('editor.copyFrom')}>
+                          {(c) => (
+                            <NativeSelect
+                              {...c}
+                              className="w-full"
+                              value=""
+                              disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
+                              onChange={(e) => e.target.value && copy.mutate(e.target.value)}
+                            >
+                              <option value="">{t('editor.copyPick')}</option>
+                              {others.map((q) => (
+                                <option key={q.id} value={q.id}>
+                                  {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total, q.currency ?? quoteCurrency) })}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                          )}
+                        </Field>
+                      </div>
+                    )}
                   </div>
-                  {others.length > 0 && (
-                    <Field label={t('editor.copyFrom')}>
-                      {(c) => (
-                        <NativeSelect
-                          {...c}
-                          className="w-full"
-                          value=""
-                          disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
-                          onChange={(e) => e.target.value && copy.mutate(e.target.value)}
-                        >
-                          <option value="">{t('editor.copyPick')}</option>
-                          {others.map((q) => (
-                            <option key={q.id} value={q.id}>
-                              {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total) })}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      )}
-                    </Field>
-                  )}
-                </div>
+                )}
                 <QuoteSuggestions
                   dealId={quote.dealId}
                   room={QUOTE_LINES_MAX - lines.length}
                   vat={vat}
+                  currency={quoteCurrency}
                   onApply={(added) => setLines((current) => [...current, ...added].slice(0, QUOTE_LINES_MAX))}
                 />
               </div>
@@ -646,6 +760,24 @@ export function QuoteEditor({
 
             <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
               <h4 className="text-sm font-medium text-foreground">{t('editor.detailsTitle')}</h4>
+              <Field label={t('editor.currency')}>
+                {(c) => (
+                  <NativeSelect
+                    {...c}
+                    disabled={readOnly}
+                    className="w-full"
+                    value={quoteCurrency}
+                    onChange={(e) => setCurrency(e.target.value)}
+                    data-testid="quote-currency-select"
+                  >
+                    {currencyOptions.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
               <Field label={t('editor.validUntil')}>
                 {(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}
               </Field>
@@ -710,7 +842,7 @@ export function QuoteEditor({
           </div>
         </div>
       </form>
-      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
+      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={orgBaseCurrency} defaultVat={vat} />}
     </>
   );
 }
@@ -720,6 +852,8 @@ function QuoteRow({
   slug,
   canEdit,
   isOpen,
+  fallbackCurrency = 'VND',
+  isGlobal = false,
   signEnabled,
   signEnvelope,
   signLoading,
@@ -735,6 +869,8 @@ function QuoteRow({
   slug: string;
   canEdit: boolean;
   isOpen?: boolean | undefined;
+  fallbackCurrency?: string | undefined;
+  isGlobal?: boolean | undefined;
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signLoading: boolean;
@@ -769,7 +905,9 @@ function QuoteRow({
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
-      link.download = `bao-gia-${(quote.number ?? 'nhap').replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
+      const prefix = isGlobal ? 'quote' : 'bao-gia';
+      const fallbackName = isGlobal ? 'draft' : 'nhap';
+      link.download = `${prefix}-${(quote.number ?? fallbackName).replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
       link.click();
       URL.revokeObjectURL(url);
     },
@@ -803,7 +941,7 @@ function QuoteRow({
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <MoneyText className="text-sm font-semibold text-foreground" data-testid="quote-row-total">
-            {formatMoney(quote.total, locale, 'VND')}
+            {formatMoney(quote.total, locale, quote.currency ?? fallbackCurrency)}
           </MoneyText>
           <div className="flex flex-wrap items-center gap-1.5">
             {/* One primary action by the quote's state, the rest in the menu (#3645): a sent quote's next step is the customer's answer. */}
@@ -923,8 +1061,12 @@ export function DealQuotes({
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [kickoffQuote, setKickoffQuote] = useState<QuoteKickoffSource | null>(null);
   const [recentAcceptedOrders, setRecentAcceptedOrders] = useState<Readonly<Record<string, { id: string; number: string }>>>({});
-  const kpi = useMemo(() => summarizeDealQuotes(quotes.data ?? []), [quotes.data]);
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
+  const isGlobalOrg = org.data?.localizationPack === 'global';
+  const rawDealCurrency: string | undefined = deal.currency;
+  const dealCurrency = rawDealCurrency && rawDealCurrency !== 'VND' ? rawDealCurrency : orgBaseCurrency;
+  const kpi = useMemo(() => summarizeDealQuotesByCurrency(quotes.data ?? [], dealCurrency), [quotes.data, dealCurrency]);
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
   // The letterhead is the org's, set once in Settings (#3645); here a hint while there is neither a logo nor a phone or email to print.
@@ -1087,13 +1229,17 @@ export function DealQuotes({
             <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
               <p className="text-xs text-muted-foreground">{t('kpi.acceptedTotal')}</p>
               <p className="mt-0.5 text-sm font-semibold text-foreground" data-testid="deal-quotes-kpi-accepted-total">
-                <MoneyText>{formatMoney(kpi.acceptedTotal, locale, 'VND')}</MoneyText>
+                <MoneyText>
+                  {kpi.acceptedByCurrency.length > 0
+                    ? kpi.acceptedByCurrency.map((b) => formatMoney(b.total, locale, b.currency)).join(' · ')
+                    : formatMoney('0', locale, dealCurrency)}
+                </MoneyText>
               </p>
             </div>
           </div>
         )}
       </div>
-      <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />
+      <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} currency={orgBaseCurrency} defaultVat={isGlobalOrg ? '0%' : '10%'} />
       {bare && (
         <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-sm text-muted-foreground" data-testid="quote-letterhead-hint">
           {t('settings.bare')}{' '}
@@ -1103,7 +1249,7 @@ export function DealQuotes({
         </p>
       )}
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
-      {quotes.data && <QuoteDealOffers dealId={deal.id} quotes={quotes.data} canEdit={canEdit} />}
+      {quotes.data && <QuoteDealOffers dealId={deal.id} quotes={quotes.data} canEdit={canEdit} currency={dealCurrency} />}
       {quotes.error ? (
         <ErrorText>{errorMessage(quotes.error)}</ErrorText>
       ) : quotes.data?.length === 0 ? (
@@ -1119,6 +1265,8 @@ export function DealQuotes({
                 slug={slug ?? ''}
                 canEdit={canEdit}
                 isOpen={openId === q.id}
+                fallbackCurrency={dealCurrency}
+                isGlobal={isGlobalOrg}
                 signEnabled={signEnabled}
                 signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
                 signLoading={signEnvelopesPending || signEnvelopesError}
@@ -1150,6 +1298,8 @@ export function DealQuotes({
             quote={opened.data}
             canEdit={canEdit}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
+            fallbackCurrency={dealCurrency}
+            isGlobal={isGlobalOrg}
             signEnabled={signEnabled}
             signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}
             projectsEnabled={projectsEnabled}
@@ -1167,7 +1317,7 @@ export function DealQuotes({
           />
         );
       })()}
-      <DealOrders dealId={deal.id} canEdit={canEdit} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
+      <DealOrders dealId={deal.id} canEdit={canEdit} fallbackCurrency={dealCurrency} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
       {projectsEnabled && kickoffQuote !== null && (
         <Suspense fallback={null}>
           <LazyQuoteProjectKickoffDialog

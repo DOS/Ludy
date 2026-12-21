@@ -4,7 +4,7 @@
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
 import { QUOTE_DESCRIPTION_MAX, QUOTE_LINE_KINDS, QUOTE_UNIT_MAX, zQuoteLine } from './crm-quotes.ts';
-import { zId } from './schemas.ts';
+import { zBaseCurrency, zId } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
@@ -89,6 +89,7 @@ export const zSalesOrderSummary = z.strictObject({
   buyerName: z.string(),
   orderDate: z.string(),
   status: z.enum(SALES_ORDER_STATUSES),
+  currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
@@ -112,7 +113,7 @@ export type SalesOrderBuyer = z.infer<typeof zSalesOrderBuyer>;
 
 export const zSalesOrder = zSalesOrderSummary.extend({
   issuerEntityId: z.string(),
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   buyer: zSalesOrderBuyer,
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable(),
   cancelReason: z.string().nullable(),
@@ -146,7 +147,7 @@ export const zSalesOrderHandoff = z.strictObject({
   orderNumber: z.string(),
   orderDate: z.string(),
   legalEntityId: zId,
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   buyer: zSalesOrderBuyer,
   lines: z.array(zSalesOrderHandoffLine),
   subtotal: z.string(),
@@ -215,6 +216,7 @@ export const zSalesOrderCommissionFact = z.strictObject({
   createdBy: z.uuid().nullable(),
   orderDate: z.string(),
   status: z.enum(SALES_ORDER_STATUSES),
+  currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),

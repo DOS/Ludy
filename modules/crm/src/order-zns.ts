@@ -78,8 +78,9 @@ function parseParamMap(raw: unknown): OrderZnsParamMap {
   return parsed.success ? parsed.data : {};
 }
 
-function formatVndDisplay(raw: string): string {
-  return `${formatMoney2(money(raw))} VND`;
+function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
+  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
+  return `${formatMoney2(money(raw))} ${code}`;
 }
 
 async function resolveCanonicalParty(
@@ -1067,6 +1068,7 @@ export const orderZnsSendRead = defineQuery({
         'o.number as order_number',
         'o.buyer_name',
         'o.total as order_total',
+        'o.currency as order_currency',
         'o.order_date',
         'sh.tracking_code',
         'sh.carrier',
@@ -1126,7 +1128,7 @@ export const orderZnsSendRead = defineQuery({
     const fieldValues: Record<OrderZnsParamSource, string> = {
       order_number: row.order_number,
       customer_name: (row.buyer_name ?? 'Quý khách').trim() || 'Quý khách',
-      order_total: formatVndDisplay(row.order_total),
+      order_total: formatOrderAmountDisplay(row.order_total, row.order_currency),
       order_date: typeof row.order_date === 'string' ? row.order_date.slice(0, 10) : new Date(row.order_date).toISOString().slice(0, 10),
       tracking_code: trackingCode,
       carrier_name: carrierName,

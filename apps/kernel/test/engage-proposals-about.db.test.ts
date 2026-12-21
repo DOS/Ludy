@@ -157,10 +157,10 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     const empty = await exec<Quote>('crm.quote.save', { dealId, lines: [] });
     const quote = await exec<Quote>('crm.quote.save', { quoteId: empty.id, version: empty.version, lines: [item()] });
     const card = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email', to: 'someone-else@example.test' });
-    // A draft has no number yet: the line is left out. The total is what the database stores (a decimal string).
+    // A draft has no number yet: the line is left out. The total is what the database stores with its ISO currency code.
     expect(card.about).toEqual([
       { label: 'quoteStatus', value: 'draft' },
-      { label: 'quoteTotal', value: '3300000.0000' },
+      { label: 'quoteTotal', value: '3300000.0000 VND' },
       { label: 'party', value: 'Công ty Khách' },
       { label: 'partyEmail', value: 'khach@example.test' },
       // The address is not the customer's own on file: flagged (#8200).
