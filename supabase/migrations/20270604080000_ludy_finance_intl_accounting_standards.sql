@@ -394,6 +394,10 @@ BEGIN
 
   v_entity := ludy_finance.period_lock_entity(v_org, p_legal_entity_id);
 
+  -- Lock order matches kernel.legal_entity.update, set_books_regime, and tax_profile_fiscal_year_guard:
+  -- tax_profile advisory lock first, then tenant FOR SHARE, then period_lock FOR UPDATE.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || v_org::text));
+
   SELECT t.localization_pack, t.status
     INTO v_pack, v_status
     FROM ludy_kernel.tenant t
@@ -416,9 +420,6 @@ BEGIN
     RAISE EXCEPTION 'FISCAL_YEAR_END_INVALID' USING ERRCODE = '22023',
       DETAIL = 'fiscal_year_end_month must be between 1 and 12';
   END IF;
-
-  -- Lock order matches set_books_regime and tax_profile_fiscal_year_guard: tax_profile advisory lock first, then period_lock.
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ludy_kernel.tax_profile:' || v_org::text));
 
   INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id)
   VALUES (v_org, v_entity)
@@ -486,11 +487,6 @@ BEGIN
        SELECT 1 FROM ludy_finance.categorization_rule cr
         WHERE cr.org_id = v_org AND cr.legal_entity_id = v_entity
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = cr.debit_account)
-     )
-     OR EXISTS (
-       SELECT 1 FROM ludy_finance.vendor_account_rule var
-        WHERE var.org_id = v_org
-          AND NOT EXISTS (SELECT 1 FROM ludy_finance.chart_account ca WHERE ca.regime = p_regime AND ca.version = '2026.1' AND ca.code = var.debit_account)
      ) THEN
     RAISE EXCEPTION 'BOOKS_SETUP_DATA_EXISTS' USING ERRCODE = '23514',
       DETAIL = pg_catalog.json_build_object('legalEntityId', v_entity, 'targetRegime', p_regime)::text;
@@ -672,17 +668,18 @@ BEGIN
         TG_TABLE_NAME, v_code, v_regime, v_version, v_entity USING ERRCODE = '23503';
     END IF;
   ELSE
-    -- vendor_account_rule (org-scoped, no legal_entity_id column): resolve via default legal entity.
-    -- Apply chart_account check only for international regimes; Vietnam keeps TT133 + org_account sub-accounts.
+    -- vendor_account_rule is org-scoped (shared across entities in a mixed-regime org): accept any active
+    -- international chart account of the org's entities, otherwise fall through to the TT133 + org_account path.
     v_code := NEW.debit_account;
-    SELECT eb.regime, eb.chart_version INTO v_regime, v_version
-      FROM ludy_finance.effective_books(NEW.org_id, NULL, NULL) eb;
-    IF ludy_finance.is_international_regime(v_regime) THEN
-      IF EXISTS (SELECT 1 FROM ludy_finance.chart_account a WHERE a.regime = v_regime AND a.version = v_version AND a.code = v_code) THEN
-        RETURN NULL;
-      END IF;
-      RAISE EXCEPTION 'insert or update on table "%" violates foreign key check: account % is not in the % % chart of accounts of org %',
-        TG_TABLE_NAME, v_code, v_regime, v_version, NEW.org_id USING ERRCODE = '23503';
+    IF EXISTS (
+      SELECT 1
+        FROM ludy_finance.legal_entity_books b
+        JOIN ludy_finance.chart_account a
+          ON a.regime = b.regime AND a.version = b.chart_version AND a.code = v_code
+       WHERE b.org_id = NEW.org_id
+         AND ludy_finance.is_international_regime(b.regime)
+    ) THEN
+      RETURN NULL;
     END IF;
   END IF;
 

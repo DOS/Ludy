@@ -408,43 +408,69 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
 
     // 1 & 2. check_account_ref + check_line_direction + categorization_rule direction trigger
     await withAdmin(async (c) => {
-      // Valid US GAAP sale (credit 4000) and purchase (debit 6200)
-      const saleId = randomUUID();
-      const purchId = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, 'sale', $4, 'US-S1', '2026-08-01', 'USD', 100, 0, 100),
-                ($1, $5, $3, 'purchase', $4, 'US-P1', '2026-08-01', 'USD', 100, 0, 100)`,
-        [usOrg.orgId, saleId, usOrg.entityId, usOrg.partyId, purchId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account)
-         VALUES ($1, $2, 1, 'SaaS subscription', 100, '4000')`,
-        [usOrg.orgId, saleId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account)
-         VALUES ($1, $2, 1, 'Cloud hosting', 100, '6200')`,
-        [usOrg.orgId, purchId],
-      );
-
-      // Invalid US GAAP purchase debited to revenue account 4000 -> rejected
-      await expect(
-        c.query(
-          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account)
-           VALUES ($1, $2, 2, 'Wrong rev', 10, '4000')`,
-          [usOrg.orgId, purchId],
-        ),
-      ).rejects.toThrow(/must not be debited to the revenue account/);
-
-      // Invalid VN account 511 on US GAAP sale -> rejected
-      await expect(
-        c.query(
+      // Valid US GAAP sale (credit 4000) and purchase (debit 6200), each paired with its journal_entry in one tx
+      await c.query('BEGIN');
+      try {
+        const saleId = randomUUID();
+        const purchId = randomUUID();
+        const saleEntryId = randomUUID();
+        const purchEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, 'sale', $4, 'US-S1', '2026-08-01', 'USD', 100, 0, 100),
+                  ($1, $5, $3, 'purchase', $4, 'US-P1', '2026-08-01', 'USD', 100, 0, 100)`,
+          [usOrg.orgId, saleId, usOrg.entityId, usOrg.partyId, purchId],
+        );
+        await c.query(
           `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account)
-           VALUES ($1, $2, 2, 'VN account on US org', 10, '511')`,
+           VALUES ($1, $2, 1, 'SaaS subscription', 100, '4000')`,
           [usOrg.orgId, saleId],
-        ),
-      ).rejects.toThrow(/must be credited to a revenue account/);
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account)
+           VALUES ($1, $2, 1, 'Cloud hosting', 100, '6200')`,
+          [usOrg.orgId, purchId],
+        );
+
+        // Invalid US GAAP purchase debited to revenue account 4000 -> rejected under savepoint
+        await c.query('SAVEPOINT bad_purch_line');
+        await expect(
+          c.query(
+            `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account)
+             VALUES ($1, $2, 2, 'Wrong rev', 10, '4000')`,
+            [usOrg.orgId, purchId],
+          ),
+        ).rejects.toThrow(/must not be debited to the revenue account/);
+        await c.query('ROLLBACK TO SAVEPOINT bad_purch_line');
+
+        // Invalid VN account 511 on US GAAP sale -> rejected under savepoint
+        await c.query('SAVEPOINT bad_sale_line');
+        await expect(
+          c.query(
+            `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, credit_account)
+             VALUES ($1, $2, 2, 'VN account on US org', 10, '511')`,
+            [usOrg.orgId, saleId],
+          ),
+        ).rejects.toThrow(/must be credited to a revenue account/);
+        await c.query('ROLLBACK TO SAVEPOINT bad_sale_line');
+
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, '2026-08-01', 'US-S1 sale', 'finance.purchase_document', $4),
+                  ($1, $5, $3, '2026-08-01', 'US-P1 purchase', 'finance.purchase_document', $6)`,
+          [usOrg.orgId, saleEntryId, usOrg.entityId, saleId, purchEntryId, purchId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+           VALUES ($1, $2, 1, '1100', 100, 0, $3), ($1, $2, 2, '4000', 0, 100, NULL),
+                  ($1, $4, 1, '6200', 100, 0, NULL), ($1, $4, 2, '2000', 0, 100, $3)`,
+          [usOrg.orgId, saleEntryId, usOrg.partyId, purchEntryId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
 
       // Valid US GAAP categorization rules (sale -> 4000, purchase -> 6200) and invalid cross-direction (preserves constraint name)
       await c.query(
@@ -538,11 +564,34 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
 
       // 3 & 7. cash_voucher account trigger (preserves constraint name) + check_cash_voucher_fx_settlement & entry (2-decimal USD FX loss -> 7150 on 2000)
       const eurBillId = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_number, invoice_date, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, 'purchase', $4, 'EUR-US-1', '2026-08-01', 'EUR', 1.10, 'entered', 100, 0, 100, 110, 0, 110)`,
-        [usOrg.orgId, eurBillId, usOrg.entityId, usOrg.partyId],
-      );
+      await c.query('BEGIN');
+      try {
+        const eurEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_number, invoice_date, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, 'purchase', $4, 'EUR-US-1', '2026-08-01', 'EUR', 1.10, 'entered', 100, 0, 100, 110, 0, 110)`,
+          [usOrg.orgId, eurBillId, usOrg.entityId, usOrg.partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account)
+           VALUES ($1, $2, 1, 'EUR consulting', 110, '6200')`,
+          [usOrg.orgId, eurBillId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, '2026-08-01', 'EUR-US-1 bill', 'finance.purchase_document', $4)`,
+          [usOrg.orgId, eurEntryId, usOrg.entityId, eurBillId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+           VALUES ($1, $2, 1, '6200', 110, 0, NULL), ($1, $2, 2, '2000', 0, 110, $3)`,
+          [usOrg.orgId, eurEntryId, usOrg.partyId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
 
       await expect(
         c.query(
