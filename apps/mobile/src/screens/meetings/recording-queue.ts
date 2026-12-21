@@ -827,10 +827,8 @@ function parseClearScope(
   ) {
     return null;
   }
-  if (orgSlug !== undefined && (typeof orgSlug !== 'string' || orgSlug.length === 0)) {
-    return null;
-  }
-  return { serverUrl, orgId, userId, orgSlug };
+  const validOrgSlug = typeof orgSlug === 'string' && orgSlug.length > 0 ? orgSlug : undefined;
+  return { serverUrl, orgId, userId, orgSlug: validOrgSlug };
 }
 
 function isValidScope(scope: MeetingRecordingScope): boolean {

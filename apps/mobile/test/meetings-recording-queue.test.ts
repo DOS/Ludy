@@ -1120,8 +1120,6 @@ describe('recording queue Hermes regex safety and clearScope hardening (#11191)'
       { serverUrl: '', orgId: SCOPE_A.orgId, userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
       { serverUrl: SCOPE_A.serverUrl, orgId: '', userId: SCOPE_A.userId, orgSlug: SCOPE_A.orgSlug },
       { serverUrl: SCOPE_A.serverUrl, orgId: SCOPE_A.orgId, userId: '', orgSlug: SCOPE_A.orgSlug },
-      { serverUrl: SCOPE_A.serverUrl, orgId: SCOPE_A.orgId, userId: SCOPE_A.userId, orgSlug: '' },
-      { serverUrl: SCOPE_A.serverUrl, orgId: SCOPE_A.orgId, userId: SCOPE_A.userId, orgSlug: 123 },
       Object.create(SCOPE_A),
     ];
 
@@ -1137,7 +1135,35 @@ describe('recording queue Hermes regex safety and clearScope hardening (#11191)'
     expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1']);
     expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
 
+    // Valid (serverUrl, orgId, userId) with empty or non-string orgSlug still wipes the slot (fail-closed on retention) while preserving verified orgs.
+    await store.rememberVerifiedOrgId(SCOPE_A);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: '',
+    });
+    expect(store.epoch()).toBe(epochBefore + 1);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
+    expect(await store.save(SCOPE_A, [makeRecording(3)])).toBe(true);
+    await store.clearScope({
+      serverUrl: SCOPE_A.serverUrl,
+      orgId: SCOPE_A.orgId,
+      userId: SCOPE_A.userId,
+      orgSlug: 123 as unknown as string,
+    });
+    expect(store.epoch()).toBe(epochBefore + 2);
+    expect(await store.load(SCOPE_A)).toEqual([]);
+    expect(await store.resolveVerifiedOrgId(SCOPE_A.serverUrl, SCOPE_A.orgSlug, SCOPE_A.userId)).toBe(
+      SCOPE_A.orgId,
+    );
+
     // Valid scope without optional own orgSlug ignores any prototype-inherited orgSlug and clears its slot cleanly.
+    expect(await store.save(SCOPE_A, [makeRecording(4)])).toBe(true);
     await store.rememberVerifiedOrgId(SCOPE_B_ORG);
     const inheritedSlugScope = Object.assign(
       Object.create({ orgSlug: SCOPE_B_ORG.orgSlug }) as { orgSlug?: string },
@@ -1148,7 +1174,7 @@ describe('recording queue Hermes regex safety and clearScope hardening (#11191)'
       },
     );
     await store.clearScope(inheritedSlugScope);
-    expect(store.epoch()).toBe(epochBefore + 1);
+    expect(store.epoch()).toBe(epochBefore + 3);
     expect(await store.load(SCOPE_A)).toEqual([]);
     expect((await store.load(SCOPE_B_ORG)).map((i) => i.id)).toEqual(['rec-2']);
     expect(await store.resolveVerifiedOrgId(SCOPE_B_ORG.serverUrl, SCOPE_B_ORG.orgSlug, SCOPE_B_ORG.userId)).toBe(
