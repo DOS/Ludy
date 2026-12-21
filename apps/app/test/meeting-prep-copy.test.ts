@@ -312,25 +312,25 @@ describe('meeting-prep-copy hardening (#10528)', () => {
 
     it('sanitizes bidi/zero-width/lone-surrogate characters in search query and event title', () => {
       const event = makeEvent({
-        title: 'Họp\u202Eđịnh\u200B kỳ khách\uD800 Á Châu ---',
+        title: 'Họp \u202Eđịnh\u200B kỳ khách\uD800 Á Châu ---',
         joinUrl: 'https://meet.google.com/secret-room',
       });
 
       expect(matchesUpcomingAgendaSearch(event, '\u200B\u202Ehop\u200C dinh ky\uD800')).toBe(true);
-      expect(matchesUpcomingAgendaSearch(event, 'họp\u202Ekhách')).toBe(true);
+      expect(matchesUpcomingAgendaSearch(event, 'họp \u202Ekhách')).toBe(true);
       expect(matchesUpcomingAgendaSearch(event, '\u200B---\u202E')).toBe(true);
       expect(matchesUpcomingAgendaSearch(event, '\u200B\u202E\uD800')).toBe(true);
       expect(matchesUpcomingAgendaSearch(event, 'secret-room')).toBe(false);
 
       const events = [event];
       const prepMap = new Map<string, unknown>();
-      expect(
-        filterUpcomingAgendaEvents(events, {
-          filter: 'all',
-          query: '  \u200B\u202E\uD800  ',
-          prepByAgendaId: prepMap,
-        }),
-      ).toBe(events);
+      const filteredBlankQuery = filterUpcomingAgendaEvents(events, {
+        filter: 'all',
+        query: '  \u200B\u202E\uD800  ',
+        prepByAgendaId: prepMap,
+      });
+      expect(filteredBlankQuery).toEqual(events);
+      expect(filteredBlankQuery).not.toBe(events);
     });
 
     it('formats decimal-string money cleanly without trailing spaces or float rounding', () => {
@@ -366,7 +366,7 @@ describe('meeting-prep-copy hardening (#10528)', () => {
     });
   });
 
-  describe('case-insensitive member and prepByAgendaId lookups with identity preservation', () => {
+  describe('case-insensitive member and prepByAgendaId lookups with shallow-copy fast paths', () => {
     it('resolves mixed-case member UUIDs in O(N+M) and falls back to email when displayName cleans to empty', () => {
       const brief = makeBrief({
         decisions: [],
@@ -408,7 +408,7 @@ describe('meeting-prep-copy hardening (#10528)', () => {
       expect(out).toContain('- [2] Đối chiếu công nợ (nam@example.com | Chưa làm)');
     });
 
-    it('matches mixed-case prepByAgendaId keys, rejects blank IDs, and preserves identity on all filters', () => {
+    it('matches mixed-case prepByAgendaId keys, rejects blank IDs, and returns shallow copies on all filters', () => {
       const evMixed = makeEvent({ id: 'abc-DEF-123', meetingId: null });
       const evBlank = makeEvent({ id: '   \u200B   ', meetingId: null });
       const evRecorded = makeEvent({ id: 'ABC-def-123', meetingId: 'm-1' });
@@ -438,18 +438,20 @@ describe('meeting-prep-copy hardening (#10528)', () => {
         }).map((e) => e.id),
       ).toEqual(['abc-DEF-123']);
 
-      // Identity preservation on 'all'.
-      expect(
-        filterUpcomingAgendaEvents(events, {
-          filter: 'all',
-          query: '',
-          prepByAgendaId: prepMap,
-          todayDay: '2026-12-18',
-        }),
-      ).toBe(events);
+      // Shallow copy on 'all' prevents caller mutations from leaking into source arrays (#11317).
+      const allUpcoming = filterUpcomingAgendaEvents(events, {
+        filter: 'all',
+        query: '',
+        prepByAgendaId: prepMap,
+        todayDay: '2026-12-18',
+      });
+      expect(allUpcoming).toEqual(events);
+      expect(allUpcoming).not.toBe(events);
 
       const todayItems = [{ event: evMixed, brief: makeBrief() }];
-      expect(filterTodayAgendaItems(todayItems, 'all')).toBe(todayItems);
+      const allToday = filterTodayAgendaItems(todayItems, 'all');
+      expect(allToday).toEqual(todayItems);
+      expect(allToday).not.toBe(todayItems);
     });
   });
 
