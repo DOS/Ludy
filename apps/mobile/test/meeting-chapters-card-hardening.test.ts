@@ -795,6 +795,52 @@ describe('MeetingChaptersCard hardening behavior (#11278)', () => {
     expect(queryHarness.statusRegistered?.enabled).toBe(true);
   });
 
+  it('wakes up via bounded awaitingBind poll when session.bindUser settles after mount and avoids infinite spinners while unbound', async () => {
+    vi.useFakeTimers();
+    try {
+      const driver = activeDriver!;
+      runtimeHarness.boundUserId = null;
+      queryHarness.chaptersState = {
+        data: undefined,
+        isPending: true,
+        isFetching: false,
+        isSuccess: false,
+        isError: false,
+        error: null,
+        refetch: vi.fn(async () => ({ isError: false })),
+      };
+      queryHarness.statusState = {
+        data: undefined,
+        isPending: true,
+        isFetching: false,
+        isSuccess: false,
+        isError: false,
+        error: null,
+        refetch: vi.fn(async () => ({ isError: false })),
+      };
+
+      const props = makeProps();
+      let tree = driver.render(props);
+
+      // Unbound initial mount disables both queries and does NOT render endless loading spinners
+      expect(queryHarness.chaptersRegistered?.enabled).toBe(false);
+      expect(queryHarness.statusRegistered?.enabled).toBe(false);
+      expect(findBodyText(tree, t('meetings.detail.chapters.loading'))).toBe(false);
+      expect(findBodyText(tree, t('meetings.detail.vy.checking'))).toBe(false);
+
+      // Simulate session.bindUser(USER_1) completing WITHOUT notifying session.subscribe()
+      runtimeHarness.boundUserId = USER_1;
+      await vi.advanceTimersByTimeAsync(10);
+      tree = driver.flushDirty();
+
+      expect(queryHarness.chaptersRegistered?.enabled).toBe(true);
+      expect(queryHarness.statusRegistered?.enabled).toBe(true);
+      expect(findBodyText(tree, t('meetings.detail.chapters.loading'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drops mid-flight auth error as stale-session when active session boundUserId drops to null', async () => {
     const driver = activeDriver!;
     driver.render(makeProps());
@@ -1249,6 +1295,16 @@ describe('MeetingChaptersCard hardening behavior (#11278)', () => {
           corrected: false,
           source: 'ludy',
         },
+        {
+          id: SEG_2,
+          startSeconds: 20,
+          endSeconds: 35,
+          speakerLabel: 'Chị Lan',
+          text: '\u202E\u200B\uFEFF\u0007',
+          stage: 'draft',
+          corrected: false,
+          source: 'ludy',
+        },
       ]),
     });
 
@@ -1330,6 +1386,13 @@ describe('MeetingChaptersCard hardening behavior (#11278)', () => {
         expect(txt.includes(ch)).toBe(false);
       }
     }
+
+    // Invisible-only anchor snippet falls back cleanly to clock without a dangling middot
+    const invisibleOnlyAnchors = findElementsByType(tree, stubComponents.Pressable).filter((el) =>
+      String(el.props['accessibilityLabel'] ?? '').startsWith('00:20'),
+    );
+    expect(invisibleOnlyAnchors).toHaveLength(1);
+    expect(invisibleOnlyAnchors[0]!.props['accessibilityLabel']).toBe('00:20');
   });
 
   it('announces error/feedback banners via accessibilityRole="alert" and accessibilityLiveRegion="polite" and works 100% with AI off', async () => {

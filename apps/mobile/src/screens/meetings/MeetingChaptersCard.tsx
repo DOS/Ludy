@@ -79,6 +79,8 @@ type QueryReasonError = Error & {
 };
 
 const ANCHOR_PAGE_SIZE = 40;
+const BIND_WAIT_INTERVAL_MS = 250;
+const BIND_WAIT_ATTEMPTS = 40;
 
 /**
  * Fail-closed user binding check: requires a non-null, non-empty userId and an
@@ -209,6 +211,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   onScopeRevokedRef.current = onScopeRevoked;
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   onMeetingNotFoundRef.current = onMeetingNotFound;
+  const qcRef = useRef(qc);
+  qcRef.current = qc;
 
   const chaptersQueryKey = useMemo(
     () => ['meetings', 'chapters', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -231,22 +235,23 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     chaptersKey: readonly unknown[] = chaptersQueryKey,
     statusKey: readonly unknown[] = chaptersStatusQueryKey,
   ) {
+    const queryClient = qcRef.current;
     try {
-      if (typeof qc.cancelQueries === 'function') {
-        void Promise.resolve(qc.cancelQueries({ queryKey: chaptersKey, exact: true })).catch(
-          () => undefined,
-        );
-        void Promise.resolve(qc.cancelQueries({ queryKey: statusKey, exact: true })).catch(
-          () => undefined,
-        );
+      if (typeof queryClient.cancelQueries === 'function') {
+        void Promise.resolve(
+          queryClient.cancelQueries({ queryKey: chaptersKey, exact: true }),
+        ).catch(() => undefined);
+        void Promise.resolve(
+          queryClient.cancelQueries({ queryKey: statusKey, exact: true }),
+        ).catch(() => undefined);
       }
     } catch {
       // Never block teardown or revocation on synchronous cancel failures.
     }
     try {
-      if (typeof qc.removeQueries === 'function') {
-        qc.removeQueries({ queryKey: chaptersKey, exact: true });
-        qc.removeQueries({ queryKey: statusKey, exact: true });
+      if (typeof queryClient.removeQueries === 'function') {
+        queryClient.removeQueries({ queryKey: chaptersKey, exact: true });
+        queryClient.removeQueries({ queryKey: statusKey, exact: true });
       }
     } catch {
       // Never block teardown or revocation on synchronous cache purge failures.
@@ -306,7 +311,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     return () => {
       purgeChapterCaches(chaptersQueryKey, chaptersStatusQueryKey);
     };
-  }, [currentScope, chaptersQueryKey, chaptersStatusQueryKey, qc]);
+  }, [currentScope, chaptersQueryKey, chaptersStatusQueryKey]);
 
   useEffect(() => {
     lastEpochRef.current = meetingsCache.epoch();
@@ -328,7 +333,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       }
       wasValid = nextBoundValid;
     });
-  }, [serverUrl, orgSlug, userId, meetingId, chaptersQueryKey, chaptersStatusQueryKey, qc]);
+  }, [serverUrl, orgSlug, userId, meetingId, chaptersQueryKey, chaptersStatusQueryKey]);
 
   useEffect(() => {
     if (!aiEnabled || isReadOnly) {
@@ -346,18 +351,19 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       setCopyingVy(false);
       setRetryingStatus(false);
       if (!aiEnabled) {
+        const queryClient = qcRef.current;
         try {
-          if (typeof qc.cancelQueries === 'function') {
+          if (typeof queryClient.cancelQueries === 'function') {
             void Promise.resolve(
-              qc.cancelQueries({ queryKey: chaptersStatusQueryKey, exact: true }),
+              queryClient.cancelQueries({ queryKey: chaptersStatusQueryKey, exact: true }),
             ).catch(() => undefined);
           }
         } catch {
           // Ignore cancel errors during AI-off cleanup.
         }
         try {
-          if (typeof qc.removeQueries === 'function') {
-            qc.removeQueries({ queryKey: chaptersStatusQueryKey, exact: true });
+          if (typeof queryClient.removeQueries === 'function') {
+            queryClient.removeQueries({ queryKey: chaptersStatusQueryKey, exact: true });
           }
         } catch {
           // Ignore cache purge errors during AI-off cleanup.
@@ -369,11 +375,42 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       retryingChaptersRef.current = false;
       setRetryingChapters(false);
     }
-  }, [aiEnabled, isReadOnly, chaptersStatusQueryKey, qc]);
+  }, [aiEnabled, isReadOnly, chaptersStatusQueryKey]);
 
   const canView = canViewMeetingChapters({ role });
   const canEdit = canEditMeetingChapters({ isRecorder, role, isReadOnly });
   const hasStrictUserBinding = isStrictlyBoundChapterUser(session.boundUserId(), userId);
+  const awaitingBind =
+    canView &&
+    !isReadOnly &&
+    hasLiveDetail &&
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    !hasStrictUserBinding;
+
+  // session.bindUser() does not notify session.subscribe(); poll briefly while unbound on mount.
+  useEffect(() => {
+    if (!awaitingBind) return;
+    const activeScope = currentScope;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      timer = null;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
+      if (isStrictlyBoundChapterUser(session.boundUserId(), userId)) {
+        setSessionBindRevision((n) => n + 1);
+        return;
+      }
+      attempts += 1;
+      if (attempts < BIND_WAIT_ATTEMPTS) {
+        timer = setTimeout(check, BIND_WAIT_INTERVAL_MS);
+      }
+    };
+    timer = setTimeout(check, 0);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [awaitingBind, userId, currentScope]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -614,7 +651,6 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     userId,
     chaptersQueryKey,
     chaptersStatusQueryKey,
-    qc,
   ]);
 
   const visible = useMemo(
@@ -637,7 +673,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
   // Non-recorders see published chapters only; hide the entire card when there are none to show.
   if (!isRecorder) {
-    if (isReadOnly || !hasLiveDetail) {
+    if (isReadOnly || !hasLiveDetail || !hasStrictUserBinding) {
       return null;
     }
     if (chaptersQuery.isPending) {
@@ -963,6 +999,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     setRetryingChapters(true);
     try {
       await chaptersQuery.refetch();
+    } catch {
+      // Refetch failures surface through TanStack Query error state.
     } finally {
       if (retryChaptersSeqRef.current === retrySeq && scopeRef.current === activeScope) {
         retryingChaptersRef.current = false;
@@ -996,6 +1034,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     setRetryingStatus(true);
     try {
       await chaptersStatusQuery.refetch();
+    } catch {
+      // Refetch failures surface through TanStack Query error state.
     } finally {
       if (retryStatusSeqRef.current === retrySeq && scopeRef.current === activeScope) {
         retryingStatusRef.current = false;
@@ -1372,7 +1412,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
             <Body tone="warning">{t('meetings.detail.chapters.offlineNote')}</Body>
           </Banner>
         </View>
-      ) : chaptersQuery.isPending && hasLiveDetail ? (
+      ) : chaptersQuery.isPending && hasLiveDetail && hasStrictUserBinding ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.chapters.loading')} />
           <Body tone="muted">{t('meetings.detail.chapters.loading')}</Body>
@@ -1398,6 +1438,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
               anyBusy ||
               isReadOnly ||
               !hasLiveDetail ||
+              !hasStrictUserBinding ||
               retryingChapters ||
               Boolean(chaptersQuery.isFetching)
             }
@@ -1405,7 +1446,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
           />
         </View>
       ) : chaptersQuery.isError ? (
-        hasLiveDetail ? (
+        hasLiveDetail && hasStrictUserBinding && Boolean(chaptersQuery.isFetching) ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <ActivityIndicator accessibilityLabel={t('meetings.detail.chapters.loading')} />
             <Body tone="muted">{t('meetings.detail.chapters.loading')}</Body>
@@ -1597,8 +1638,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                                 <>
                                   {displayedAnchors.map((option) => {
                                     const selected = row.startSeconds === option.second;
-                                    const safeOptionLabel =
-                                      sanitizeHermesDisplayLine(option.label) || option.clock;
+                                    const safeClock =
+                                      sanitizeHermesDisplayLine(option.clock) || '00:00';
+                                    const safeSnippet = sanitizeHermesDisplayLine(option.snippet);
+                                    const safeOptionLabel = safeSnippet
+                                      ? `${safeClock} · ${safeSnippet}`
+                                      : safeClock;
                                     return (
                                       <Pressable
                                         key={`${row.key}-anc-${option.second}`}
@@ -1750,8 +1795,11 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                   <Body tone="muted">{t('meetings.detail.chapters.vy.aiOffHint')}</Body>
                 ) : !(hasTranscript || transcriptSegments.length > 0) ? (
                   <Body tone="muted">{t('meetings.detail.chapters.vy.noTranscriptHint')}</Body>
-                ) : (chaptersStatusQuery.isPending ||
-                    (chaptersStatusQuery.isError && !statusHasVisibleError)) &&
+                ) : ((chaptersStatusQuery.isPending && hasStrictUserBinding) ||
+                    (chaptersStatusQuery.isError &&
+                      !statusHasVisibleError &&
+                      hasStrictUserBinding &&
+                      Boolean(chaptersStatusQuery.isFetching))) &&
                   canEdit &&
                   !isReadOnly &&
                   hasLiveDetail ? (
@@ -1780,6 +1828,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                         anyBusy ||
                         isReadOnly ||
                         !hasLiveDetail ||
+                        !canEdit ||
+                        !hasStrictUserBinding ||
                         retryingStatus ||
                         Boolean(chaptersStatusQuery.isFetching)
                       }
