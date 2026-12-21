@@ -6,32 +6,45 @@
 import { startBlocker } from '@ludy/meeting-recorder';
 
 // `in_call_chat`: the recorder pasted the recording notice in the call's chat (A1, #3159).
-export const CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
+// Every allowlist below is frozen and backed by a private Set snapshot, so mutating the exported array at runtime can
+// never widen what the gate accepts (#10982).
+export const CONSENT_METHODS = Object.freeze(['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const);
 export type ConsentMethod = (typeof CONSENT_METHODS)[number];
 // Default 1-click consent method under standard org policy (owner decision 2026-12-18, #9906).
 export const DEFAULT_STANDARD_CONSENT_METHOD: ConsentMethod = 'told_at_start';
 // Written methods accepted under strict org policy (A2, #3160).
-export const WRITTEN_CONSENT_METHODS = ['in_invite', 'in_writing', 'in_call_chat'] as const satisfies readonly ConsentMethod[];
+export const WRITTEN_CONSENT_METHODS = Object.freeze(['in_invite', 'in_writing', 'in_call_chat'] as const) satisfies readonly ConsentMethod[];
 export type WrittenConsentMethod = (typeof WRITTEN_CONSENT_METHODS)[number];
 
-export function isWrittenConsentMethod(value: unknown): value is WrittenConsentMethod {
-  return typeof value === 'string' && (WRITTEN_CONSENT_METHODS as readonly string[]).includes(value);
+const CONSENT_METHOD_SET: ReadonlySet<string> = new Set<string>(CONSENT_METHODS);
+const WRITTEN_CONSENT_METHOD_SET: ReadonlySet<string> = new Set<string>(WRITTEN_CONSENT_METHODS);
+
+export function isConsentMethod(value: unknown): value is ConsentMethod {
+  return typeof value === 'string' && CONSENT_METHOD_SET.has(value);
 }
 
-export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
+export function isWrittenConsentMethod(value: unknown): value is WrittenConsentMethod {
+  return typeof value === 'string' && WRITTEN_CONSENT_METHOD_SET.has(value);
+}
+
+export const BUILT_IN_SUMMARY_TEMPLATES = Object.freeze(['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const);
 export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
 export const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
 
-export const MEETING_LANGUAGES = ['vi', 'en'] as const;
+export const MEETING_LANGUAGES = Object.freeze(['vi', 'en'] as const);
 export type MeetingLanguage = (typeof MEETING_LANGUAGES)[number];
 export const DEFAULT_MEETING_LANGUAGE: MeetingLanguage = 'vi';
 
-export const MEETING_VISIBILITIES = ['attendees', 'org'] as const;
+export const MEETING_VISIBILITIES = Object.freeze(['attendees', 'org'] as const);
 export type MeetingVisibility = (typeof MEETING_VISIBILITIES)[number];
 export const DEFAULT_MEETING_VISIBILITY: MeetingVisibility = 'attendees';
 
+const SUMMARY_TEMPLATE_SET: ReadonlySet<string> = new Set<string>(BUILT_IN_SUMMARY_TEMPLATES);
+const MEETING_LANGUAGE_SET: ReadonlySet<string> = new Set<string>(MEETING_LANGUAGES);
+const MEETING_VISIBILITY_SET: ReadonlySet<string> = new Set<string>(MEETING_VISIBILITIES);
+
 export function isBuiltInSummaryTemplate(value: unknown): value is BuiltInSummaryTemplate {
-  return typeof value === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(value);
+  return typeof value === 'string' && SUMMARY_TEMPLATE_SET.has(value);
 }
 
 export function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
@@ -39,7 +52,7 @@ export function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
 }
 
 export function isMeetingLanguage(value: unknown): value is MeetingLanguage {
-  return typeof value === 'string' && (MEETING_LANGUAGES as readonly string[]).includes(value);
+  return typeof value === 'string' && MEETING_LANGUAGE_SET.has(value);
 }
 
 export function normalizeMeetingLanguage(raw: unknown): MeetingLanguage {
@@ -47,7 +60,7 @@ export function normalizeMeetingLanguage(raw: unknown): MeetingLanguage {
 }
 
 export function isMeetingVisibility(value: unknown): value is MeetingVisibility {
-  return typeof value === 'string' && (MEETING_VISIBILITIES as readonly string[]).includes(value);
+  return typeof value === 'string' && MEETING_VISIBILITY_SET.has(value);
 }
 
 export function normalizeMeetingVisibility(raw: unknown): MeetingVisibility {
@@ -62,19 +75,37 @@ export interface ConsentInput {
 
 export type ConsentBlocker = ReturnType<typeof startBlocker>;
 
-const INVISIBLE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+// Control and format characters, plus the invisible fillers outside those classes that still render as nothing:
+// Hangul fillers, Braille blank, Mongolian free variation selectors, the combining grapheme joiner, variation
+// selectors, line and paragraph separators, interlinear annotation marks and lone UTF-16 surrogates (#10337, #10982).
+const INVISIBLE_RE =
+  /[\p{Cc}\p{Cf}\u115F\u1160\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB]|\u034F|\u180B|\u180C|\u180D|\u180E|\p{Variation_Selector}|\p{Cs}/gu;
+const WHITESPACE_RUN_RE = /\s+/gu;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  try {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  } catch {
+    // A revoked Proxy throws from Array.isArray: fail closed.
+    return false;
+  }
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    // A throwing own getter or a Proxy trap reads as missing, so the gate fails closed.
+    return undefined;
+  }
 }
 
+// The title as a person sees it: invisible characters dropped, whitespace runs folded, trimmed and NFC normalized.
+// A plain NFC title comes back unchanged.
 function visibleTitle(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(INVISIBLE_CONTROL_OR_FORMAT_RE, '').trim();
+  // Fold whitespace first so a tab or newline (a control character) separates words instead of gluing them.
+  return raw.replace(WHITESPACE_RUN_RE, ' ').replace(INVISIBLE_RE, '').replace(WHITESPACE_RUN_RE, ' ').trim().normalize('NFC');
 }
 
 // Why a recording cannot start yet, or null. An unknown consent method counts as none.
@@ -83,7 +114,7 @@ export function consentBlocker(input: ConsentInput): ConsentBlocker {
   if (!isPlainRecord(raw)) return 'title';
   const title = visibleTitle(readOwn(raw, 'title'));
   const rawMethod = readOwn(raw, 'consentMethod');
-  const method = typeof rawMethod === 'string' && (CONSENT_METHODS as readonly string[]).includes(rawMethod) ? rawMethod : '';
+  const method = isConsentMethod(rawMethod) ? rawMethod : '';
   const agreed = readOwn(raw, 'consentAgreed') === true;
   return startBlocker({ title, consentMethod: method, consentAgreed: agreed });
 }
@@ -99,8 +130,8 @@ export function resolveStartConsent(input: ConsentInput, strictOrg: boolean): Co
       consentAgreed: false,
     };
   }
-  const rawTitle = readOwn(raw, 'title');
-  const title = typeof rawTitle === 'string' ? rawTitle : '';
+  // The title sent on start is the cleaned one, so a poisoned or NFD title never reaches the capture or the server.
+  const title = visibleTitle(readOwn(raw, 'title'));
   if (strictOrg === false) {
     return {
       title,

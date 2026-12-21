@@ -133,6 +133,7 @@ describe('capture plan', () => {
       'stream\tid',
       'stream\x1fid',
       'stream\x7fid',
+      '  tab-stream_01:abc/xyz  ',
     ];
     for (const badStreamId of invalidStreamIds) {
       expect(() =>
@@ -172,7 +173,8 @@ describe('capture plan', () => {
     expect(nullProtoPlan.tabConstraints.audio).not.toBe(nullProtoPlan.tabConstraints.video);
     expect(nullProtoPlan.mimeType).toMatch(/^video\//);
 
-    const verbatimStreamId = '  tab-stream_01:abc/xyz  ';
+    // Edge whitespace is now refused (#10982); an inner id with punctuation still comes back verbatim.
+    const verbatimStreamId = 'tab-stream_01:abc/xyz';
     const videoPlan = capturePlan({ streamId: verbatimStreamId, keepVideo: true, isTypeSupported: supports });
     expect(videoPlan.tabConstraints.audio).toEqual({
       mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: verbatimStreamId },
