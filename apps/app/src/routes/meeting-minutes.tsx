@@ -4,9 +4,16 @@
 // published; until then it says "Bản nháp". The facts come from the meeting row and code (see lib/minutes.ts); Ludy signs nothing, so the signature block is blank.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate, type MinutesVersion, type TranslationTarget } from '@ludy/kernel-contract';
+import {
+  INVISIBLE_PATTERN,
+  MEETING_PLACE_MAX,
+  type MeetingLanguage,
+  type MeetingSummaryTemplate,
+  type MinutesVersion,
+  type TranslationTarget,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -32,6 +39,20 @@ import { langTag } from '../lib/translation-targets.ts';
 // Reading the results is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const DOTS = '………………………………';
+const PLACE_UNSAFE_RE = new RegExp(`(?:[\\p{Cc}\\p{Cf}\\u2028\\u2029]|${INVISIBLE_PATTERN})+`, 'gu');
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+/** Strips lone UTF-16 surrogates, C0/C1 control and bidi/invisible format characters, normalizes Vietnamese text to NFC, and trims. */
+export function sanitizePlace(value: string): string {
+  if (typeof value !== 'string' || value === '') return '';
+  let withoutLoneSurrogates = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    withoutLoneSurrogates += ch;
+  }
+  return withoutLoneSurrogates.replace(PLACE_UNSAFE_RE, '').normalize('NFC').trim();
+}
 
 export type MinutesDisplayMode = FormalMinutesDisplayMode;
 
@@ -58,6 +79,7 @@ export function MinutesSheet({
   const m = mode === 'translated' && translated ? translated : model;
   const translatedLang = translatedVersion ? langTag(translatedVersion.language) : undefined;
   const sheetLang = mode === 'translated' ? translatedLang : undefined;
+  const cleanPlace = sanitizePlace(place);
   const clock = m.to
     ? t('minutes.timeRange', { from: m.from.time, to: m.to.time, day: m.from.day, month: m.from.month, year: m.from.year })
     : t('minutes.timeStart', { from: m.from.time, day: m.from.day, month: m.from.month, year: m.from.year });
@@ -90,7 +112,7 @@ export function MinutesSheet({
         </div>
         <div className="flex gap-2">
           <dt className="font-semibold">{t('minutes.place')}:</dt>
-          <dd className="min-w-0 [overflow-wrap:anywhere]" data-testid="minutes-place">{place.trim() === '' ? DOTS : place.trim()}</dd>
+          <dd className="min-w-0 [overflow-wrap:anywhere]" data-testid="minutes-place">{cleanPlace === '' ? DOTS : cleanPlace}</dd>
         </div>
         <div>
           <dt className="font-semibold">{t('minutes.attendees')}:</dt>
@@ -229,15 +251,27 @@ export function editPlace(draft: PlaceDraft | null, text: string, loadedAt: stri
   return { text, basedOn: draft ? draft.basedOn : loadedAt };
 }
 
-/** Shapes the `meetings.meeting.set_place` call with trimmed empty-to-null conversion and loaded stamp (#6054). */
+/** Shapes the `meetings.meeting.set_place` call with NFC sanitization, empty-to-null conversion, and loaded stamp (#6054, #10979). */
 export function placeSaveInput(meetingId: string, value: string, basedOn: string) {
-  return { meetingId, place: value.trim() === '' ? null : value, basedOn };
+  const cleaned = sanitizePlace(value);
+  return { meetingId, place: cleaned === '' ? null : cleaned, basedOn };
 }
+
+type SavePlaceVars = {
+  meetingId: string;
+  scopeKey: string;
+  epoch: number;
+  seq: number;
+  text: string;
+  basedOn: string;
+};
 
 export function MeetingMinutesPage() {
   const t = useTranslations('meetings');
+  const tc = useTranslations('common');
   const tt = useTranslations('meetings.translationTargets');
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
+  const scopeKey = `${slug ?? ''}\u0000${id ?? ''}`;
   // What the person typed since the page opened plus the meeting updatedAt it loaded from (#5013, #6054).
   const [typed, setTyped] = useState<PlaceDraft | null>(null);
   const [reloadingPlace, setReloadingPlace] = useState(false);
@@ -245,42 +279,43 @@ export function MeetingMinutesPage() {
   const [viewLang, setViewLang] = useState<TranslationTarget | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const placeRef = useRef<HTMLInputElement>(null);
-  const copyMountedRef = useRef(true);
+  const mountedRef = useRef(true);
+  const latestScopeRef = useRef(scopeKey);
+  latestScopeRef.current = scopeKey;
+  const lastScopeRef = useRef(scopeKey);
+  const routeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+  const saveSeqRef = useRef(0);
+  const reloadingRef = useRef(false);
+  const retryingVersionsRef = useRef(false);
+  const copyingRef = useRef(false);
+  const focusRafRef = useRef<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copySeqRef = useRef(0);
 
-  const resetCopyState = () => {
-    copySeqRef.current += 1;
+  const clearCopyTimer = () => {
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+  };
+
+  const cancelFocusRaf = () => {
+    if (focusRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafRef.current);
+      }
+      focusRafRef.current = null;
+    }
+  };
+
+  const resetCopyState = () => {
+    copySeqRef.current += 1;
+    copyingRef.current = false;
+    clearCopyTimer();
     setCopyState('idle');
   };
 
-  useEffect(() => {
-    copyMountedRef.current = true;
-    return () => {
-      copyMountedRef.current = false;
-      copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    setTyped(null);
-    setViewMode('original');
-    setViewLang(null);
-    copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopyState('idle');
-  }, [id]);
   // Paper gets the light theme while printing, whatever the screen uses.
   usePrintInLight();
   // Outside the shell nothing else names the tab (WCAG 2.4.2, DESIGN.md section 7).
@@ -288,20 +323,78 @@ export function MeetingMinutesPage() {
   const meeting = useQuery(orpc.meetings.get.queryOptions({ input: { meetingId: id } }));
   // The recorder saves the place on the meeting; it is then in the meeting's own read, for the recorder and the readers.
   const savePlace = useMutation({
-    mutationFn: (value: PlaceDraft) => orpc.meetings.setPlace.call(placeSaveInput(id, value.text, value.basedOn)),
+    mutationFn: (vars: SavePlaceVars) => orpc.meetings.setPlace.call(placeSaveInput(vars.meetingId, vars.text, vars.basedOn)),
     onSuccess: async (_saved, vars) => {
-      const refetched = await meeting.refetch();
-      const freshStamp = refetched.data?.updatedAt;
-      if (!refetched.isError) {
+      if (!mountedRef.current || latestScopeRef.current !== vars.scopeKey || routeEpochRef.current !== vars.epoch) {
+        return;
+      }
+      let refetched: Awaited<ReturnType<typeof meeting.refetch>> | null = null;
+      try {
+        refetched = await meeting.refetch();
+      } catch {
+        refetched = null;
+      }
+      if (!mountedRef.current || latestScopeRef.current !== vars.scopeKey || routeEpochRef.current !== vars.epoch) {
+        return;
+      }
+      const freshStamp = refetched?.data?.updatedAt;
+      if (refetched && !refetched.isError) {
         setTyped((cur) => {
           if (!cur) return null;
           if (cur.text === vars.text && cur.basedOn === vars.basedOn) return null;
           return freshStamp ? { text: cur.text, basedOn: freshStamp } : cur;
         });
       }
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input: { meetingId: vars.meetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (
+        saveSeqRef.current === vars.seq &&
+        latestScopeRef.current === vars.scopeKey &&
+        routeEpochRef.current === vars.epoch
+      ) {
+        savingRef.current = false;
+      }
     },
   });
+  const savePlaceResetRef = useRef(savePlace.reset);
+  savePlaceResetRef.current = savePlace.reset;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      routeEpochRef.current += 1;
+      savingRef.current = false;
+      reloadingRef.current = false;
+      retryingVersionsRef.current = false;
+      copyingRef.current = false;
+      cancelFocusRaf();
+      copySeqRef.current += 1;
+      clearCopyTimer();
+    };
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (lastScopeRef.current === scopeKey) return;
+    lastScopeRef.current = scopeKey;
+    routeEpochRef.current += 1;
+    savingRef.current = false;
+    reloadingRef.current = false;
+    retryingVersionsRef.current = false;
+    copyingRef.current = false;
+    cancelFocusRaf();
+    copySeqRef.current += 1;
+    clearCopyTimer();
+    setTyped(null);
+    setReloadingPlace(false);
+    setViewMode('original');
+    setViewLang(null);
+    setCopyState('idle');
+    savePlaceResetRef.current();
+  }, [slug, id, scopeKey]);
+
   const results = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId: id } }), ...READ_ONCE });
   const hasPublishedResults = Boolean(results.data && (results.data.published !== null || results.data.items.some((i) => i.stage === 'published')));
   const versions = useQuery({
@@ -327,13 +420,29 @@ export function MeetingMinutesPage() {
       </div>,
     );
   }
+  const isStaleScopeRender = lastScopeRef.current !== scopeKey;
+  const effectiveTyped = isStaleScopeRender ? null : typed;
+  const effectiveReloadingPlace = isStaleScopeRender ? false : reloadingPlace;
+  const effectiveViewModeState: MinutesDisplayMode = isStaleScopeRender ? 'original' : viewMode;
+  const effectiveViewLang: TranslationTarget | null = isStaleScopeRender ? null : viewLang;
+  const effectiveCopyState: 'idle' | 'copied' | 'failed' = isStaleScopeRender ? 'idle' : copyState;
+  const saveMatchesScope =
+    savePlace.variables !== undefined &&
+    savePlace.variables.scopeKey === scopeKey &&
+    savePlace.variables.epoch === routeEpochRef.current;
+  const savePending = !isStaleScopeRender && savePlace.isPending && saveMatchesScope;
+  const saveError = !isStaleScopeRender && saveMatchesScope ? savePlace.error : null;
+
   const members = org.data.members;
   const savedPlace = meeting.data.place ?? '';
-  const place = typed ? typed.text : savedPlace;
-  // The limit is counted in code points, as the server and the database count it (#5043): an emoji is one, so the field's maxLength is only the loose UTF-16 bound the schemas use (two units a character at most).
-  const placeTooLong = [...place.trim()].length > MEETING_PLACE_MAX;
-  const placeStale = (savePlace.error as { code?: string } | null)?.code === 'PLACE_STALE';
-  const placeError = savePlace.error ? errorMessage(savePlace.error) : placeTooLong ? t('minutes.placeTooLong', { max: String(MEETING_PLACE_MAX) }) : null;
+  const place = effectiveTyped ? effectiveTyped.text : savedPlace;
+  const normalizedPlace = sanitizePlace(place);
+  const normalizedSavedPlace = sanitizePlace(savedPlace);
+  const placeDirty = normalizedPlace !== normalizedSavedPlace;
+  // The limit is counted in NFC code points, as the server and the database count it (#5043, #10979): an emoji or composed Vietnamese letter is one.
+  const placeTooLong = [...normalizedPlace].length > MEETING_PLACE_MAX;
+  const placeStale = (saveError as { code?: string } | null)?.code === 'PLACE_STALE';
+  const placeError = saveError ? errorMessage(saveError) : placeTooLong ? t('minutes.placeTooLong', { max: String(MEETING_PLACE_MAX) }) : null;
   const model = buildMinutes(meeting.data, results.data, (userId) => memberLabel(members, userId, t('results.unknownMember')));
   const originalLanguage: MeetingLanguage =
     versions.data?.from ?? ((meeting.data as { language?: MeetingLanguage }).language === 'en' ? 'en' : 'vi');
@@ -342,8 +451,15 @@ export function MeetingMinutesPage() {
     .map((v) => v.language)
     .filter((lang): lang is MeetingLanguage => (lang === 'vi' || lang === 'en') && lang !== originalLanguage);
   const versionNames: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
-  const activeVersion = (viewLang ? publishedVersions.find((v) => v.language === viewLang) : null) ?? publishedVersions[0] ?? null;
-  const effectiveViewMode: MinutesDisplayMode = activeVersion ? viewMode : 'original';
+  const versionLabel = (language: string): string => {
+    if (Object.hasOwn(versionNames, language)) {
+      const label = versionNames[language as TranslationTarget];
+      if (typeof label === 'string' && label.trim() !== '') return label;
+    }
+    return language;
+  };
+  const activeVersion = (effectiveViewLang ? publishedVersions.find((v) => v.language === effectiveViewLang) : null) ?? publishedVersions[0] ?? null;
+  const effectiveViewMode: MinutesDisplayMode = activeVersion ? effectiveViewModeState : 'original';
   const canCopy = canCopyFormalMinutes({
     isRecorder: meeting.data.isRecorder,
     published: results.data.published,
@@ -356,7 +472,7 @@ export function MeetingMinutesPage() {
     ? formatFormalMinutesPlainText({
         company: org.data.name,
         title: meeting.data.title,
-        place,
+        place: normalizedPlace,
         model,
         translatedVersion: activeVersion,
         displayMode: effectiveViewMode,
@@ -375,24 +491,128 @@ export function MeetingMinutesPage() {
           : undefined,
       })
     : '';
-  const handleCopyMinutes = () => {
-    if (minutesCopyText === '') return;
-    const seq = ++copySeqRef.current;
-    void copyPlainText(minutesCopyText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
-      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
+  const handleSavePlace = () => {
+    if (
+      !meeting.data.isRecorder ||
+      savingRef.current ||
+      savePending ||
+      reloadingRef.current ||
+      effectiveReloadingPlace ||
+      placeTooLong ||
+      !placeDirty
+    ) {
+      return;
+    }
+    savingRef.current = true;
+    const seq = ++saveSeqRef.current;
+    const epoch = routeEpochRef.current;
+    const targetScope = latestScopeRef.current;
+    savePlace.mutate({
+      meetingId: id,
+      scopeKey: targetScope,
+      epoch,
+      seq,
+      text: place,
+      basedOn: effectiveTyped ? effectiveTyped.basedOn : meeting.data.updatedAt,
+    });
+  };
+  const handleReloadLatestPlace = async () => {
+    if (reloadingRef.current || savingRef.current) return;
+    const epoch = routeEpochRef.current;
+    const targetScope = latestScopeRef.current;
+    reloadingRef.current = true;
+    setReloadingPlace(true);
+    let refetchedOk = false;
+    try {
+      const res = await meeting.refetch();
+      if (!mountedRef.current || latestScopeRef.current !== targetScope || routeEpochRef.current !== epoch) {
+        return;
       }
+      if (!res.isError) {
+        refetchedOk = true;
+        setTyped(null);
+        savePlace.reset();
+        resetCopyState();
+      }
+    } catch {
+      // Leave stale error intact so the recorder can retry reloading.
+    } finally {
+      if (latestScopeRef.current === targetScope && routeEpochRef.current === epoch) {
+        reloadingRef.current = false;
+        if (mountedRef.current) {
+          setReloadingPlace(false);
+        }
+      }
+    }
+    if (
+      refetchedOk &&
+      mountedRef.current &&
+      latestScopeRef.current === targetScope &&
+      routeEpochRef.current === epoch &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      cancelFocusRaf();
+      focusRafRef.current = requestAnimationFrame(() => {
+        focusRafRef.current = null;
+        if (!mountedRef.current || latestScopeRef.current !== targetScope || routeEpochRef.current !== epoch) {
+          return;
+        }
+        placeRef.current?.focus();
+      });
+    }
+  };
+  const handleRetryVersions = async () => {
+    if (retryingVersionsRef.current || versions.isFetching) return;
+    const epoch = routeEpochRef.current;
+    const targetScope = latestScopeRef.current;
+    retryingVersionsRef.current = true;
+    try {
+      await versions.refetch();
+    } catch {
+      // Query error state remains visible for another retry.
+    } finally {
+      if (latestScopeRef.current === targetScope && routeEpochRef.current === epoch) {
+        retryingVersionsRef.current = false;
+      }
+    }
+  };
+  const handleCopyMinutes = () => {
+    if (copyingRef.current || minutesCopyText === '') return;
+    const seq = ++copySeqRef.current;
+    const epoch = routeEpochRef.current;
+    const targetScope = latestScopeRef.current;
+    copyingRef.current = true;
+    const runCopy = async () => {
+      try {
+        return await copyPlainText(minutesCopyText, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+      } catch {
+        return false;
+      }
+    };
+    void runCopy().then((ok) => {
+      if (copySeqRef.current === seq && routeEpochRef.current === epoch && latestScopeRef.current === targetScope) {
+        copyingRef.current = false;
+      }
+      if (!mountedRef.current || copySeqRef.current !== seq || routeEpochRef.current !== epoch || latestScopeRef.current !== targetScope) {
+        return;
+      }
+      clearCopyTimer();
       setCopyState(ok ? 'copied' : 'failed');
       if (ok) {
         copyTimerRef.current = setTimeout(() => {
-          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          if (!mountedRef.current || copySeqRef.current !== seq || routeEpochRef.current !== epoch || latestScopeRef.current !== targetScope) {
+            return;
+          }
           setCopyState('idle');
           copyTimerRef.current = null;
         }, 2500);
       }
     });
+  };
+  const handlePrint = () => {
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print();
+    }
   };
   return frame(
     <div className="space-y-4">
@@ -408,10 +628,11 @@ export function MeetingMinutesPage() {
               ref={placeRef}
               {...fieldControl('minutes-place', { hint: true, error: placeError !== null })}
               value={place}
-              maxLength={MEETING_PLACE_MAX * 2}
-              disabled={reloadingPlace}
+              maxLength={MEETING_PLACE_MAX * 4}
+              disabled={effectiveReloadingPlace}
               onChange={(e) => {
                 setTyped((cur) => editPlace(cur, e.target.value, meeting.data.updatedAt));
+                if (saveError !== null) savePlace.reset();
                 resetCopyState();
               }}
               className="w-72"
@@ -424,36 +645,30 @@ export function MeetingMinutesPage() {
               <Button
                 type="button"
                 variant="outline"
-                className="whitespace-normal h-auto min-h-8 py-1.5 max-w-full text-left"
-                loading={reloadingPlace}
-                disabled={reloadingPlace}
-                onClick={async () => {
-                  setReloadingPlace(true);
-                  let refetchedOk = false;
-                  try {
-                    const res = await meeting.refetch();
-                    if (!res.isError) {
-                      refetchedOk = true;
-                      setTyped(null);
-                      savePlace.reset();
-                      resetCopyState();
-                    }
-                  } finally {
-                    setReloadingPlace(false);
-                  }
-                  if (refetchedOk) requestAnimationFrame(() => placeRef.current?.focus());
-                }}
+                className={`whitespace-normal h-auto md:min-h-8 py-1.5 max-w-full text-left ${PHONE_TARGET}`}
+                loading={effectiveReloadingPlace}
+                disabled={effectiveReloadingPlace}
+                data-testid="minutes-place-reload"
+                onClick={() => void handleReloadLatestPlace()}
               >
                 {t('minutes.placeReloadLatest')}
               </Button>
             )}
           </div>
-          {meeting.data.isRecorder && place.trim() !== savedPlace && (
-            <Button type="button" variant="outline" loading={savePlace.isPending} disabled={placeTooLong || reloadingPlace} onClick={() => savePlace.mutate({ text: place, basedOn: typed ? typed.basedOn : meeting.data.updatedAt })}>
+          {meeting.data.isRecorder && placeDirty && (
+            <Button
+              type="button"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={savePending}
+              disabled={placeTooLong || effectiveReloadingPlace || savePending}
+              data-testid="minutes-place-save"
+              onClick={handleSavePlace}
+            >
               {t('minutes.placeSave')}
             </Button>
           )}
-          <Button type="button" className={PHONE_TARGET} onClick={() => window.print()}>{t('minutes.print')}</Button>
+          <Button type="button" className={PHONE_TARGET} onClick={handlePrint} data-testid="minutes-print-btn">{t('minutes.print')}</Button>
           {canCopy && (
             <Button
               type="button"
@@ -463,7 +678,7 @@ export function MeetingMinutesPage() {
               onClick={handleCopyMinutes}
               data-testid="minutes-copy-btn"
             >
-              {copyState === 'copied' ? t('minutes.copied') : t('minutes.copy')}
+              {effectiveCopyState === 'copied' ? t('minutes.copied') : t('minutes.copy')}
             </Button>
           )}
           <MeetingQuickShareTrigger
@@ -479,7 +694,7 @@ export function MeetingMinutesPage() {
           {model.published && (
             <MinutesDocxButton
               meetingId={id}
-              place={place}
+              place={normalizedPlace}
               originalLanguage={originalLanguage}
               availableLanguages={availableDocxLanguages}
               disabled={placeTooLong}
@@ -502,13 +717,30 @@ export function MeetingMinutesPage() {
                 },
                 results: results.data,
                 companyName: org.data.name,
-                place,
+                place: normalizedPlace,
                 orgMembers: members,
               }}
               canEdit={canCreateMeetingMinutesEnvelope(org.data.role, meeting.data.isRecorder)}
             />
           )}
         </div>
+        {model.published && versions.error && (
+          <div className="flex flex-wrap items-center gap-2" data-testid="minutes-versions-error">
+            <ErrorText>{errorMessage(versions.error)}</ErrorText>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={versions.isFetching}
+              disabled={versions.isFetching}
+              data-testid="minutes-versions-retry"
+              onClick={() => void handleRetryVersions()}
+            >
+              {tc('retry')}
+            </Button>
+          </div>
+        )}
         {model.published && publishedVersions.length > 0 && (
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('minutes.viewLanguageLabel')} data-testid="minutes-language-switch">
             <Button
@@ -541,7 +773,7 @@ export function MeetingMinutesPage() {
                   resetCopyState();
                 }}
               >
-                {versionNames[v.language]}
+                {versionLabel(v.language)}
               </Button>
             ))}
             <Button
@@ -562,7 +794,7 @@ export function MeetingMinutesPage() {
           </div>
         )}
         <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="minutes-copy-status">
-          {copyState === 'copied' ? t('minutes.copied') : copyState === 'failed' ? t('minutes.copyFailed') : ''}
+          {effectiveCopyState === 'copied' ? t('minutes.copied') : effectiveCopyState === 'failed' ? t('minutes.copyFailed') : ''}
         </p>
         <p className="text-xs text-muted-foreground">{t('minutes.printHint')}</p>
       </div>
@@ -570,7 +802,7 @@ export function MeetingMinutesPage() {
         model={model}
         company={org.data.name}
         title={meeting.data.title}
-        place={place}
+        place={normalizedPlace}
         template={meeting.data.summaryTemplate}
         translatedVersion={activeVersion}
         displayMode={effectiveViewMode}
