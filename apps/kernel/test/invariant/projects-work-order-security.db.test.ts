@@ -839,7 +839,7 @@ suite('invariant (#11031): project work-order public edge, private RLS, tainted 
     const privUp = await postWorkOrderAttachment(app, {
       token: privToken,
       bytes: PDF_BYTES,
-      filename: `file ${pdplEmail}.pdf`,
+      filename: `file ${pdplEmail} final.pdf`,
     });
     expect(privUp.status).toBe(201);
     const privAttId = (await privUp.json()).attachment.id as string;

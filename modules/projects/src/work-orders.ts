@@ -1213,7 +1213,6 @@ export const projectWorkOrderCancel = defineCommand({
       projectId: project.id,
       workOrderId: workOrder.id,
       from: existing.status,
-      hasReason: Boolean(input.reason),
     });
     await ctx.emit('projects.work_order.cancelled', {
       projectId: project.id,
