@@ -110,18 +110,26 @@ describe('build configuration', () => {
       submit?: Record<string, Record<string, unknown>>;
     };
     const pkg = JSON.parse(readFileSync(join(mobileRoot, 'package.json'), 'utf8')) as { version?: string };
-    const rootPkg = JSON.parse(readFileSync(join(mobileRoot, '..', '..', 'package.json'), 'utf8')) as { packageManager?: string };
+    const rootPkg = JSON.parse(readFileSync(join(mobileRoot, '..', '..', 'package.json'), 'utf8')) as {
+      packageManager?: string;
+      engines?: { node?: string };
+    };
     const pnpmVersionMatch = /^pnpm@(\d+\.\d+\.\d+)$/.exec(rootPkg.packageManager ?? '');
+    const minNodeMajorMatch = /^>=(\d+)$/.exec(rootPkg.engines?.node ?? '');
 
     expect(pkg.version).toBe(APP_VERSION);
     expect(pnpmVersionMatch).not.toBeNull();
+    expect(minNodeMajorMatch).not.toBeNull();
     const expectedPnpm = pnpmVersionMatch?.[1];
+    const minNodeMajor = Number(minNodeMajorMatch?.[1]);
     expect(eas.cli?.appVersionSource).toBe('local');
     expect(eas.cli?.version).toBeTruthy();
 
     for (const profile of ['development', 'preview', 'production'] as const) {
       expect(eas.build?.[profile]?.pnpm).toBe(expectedPnpm);
-      expect(eas.build?.[profile]?.node).toMatch(/^\d+\.\d+\.\d+$/);
+      const nodeMatch = /^(\d+)\.\d+\.\d+$/.exec(eas.build?.[profile]?.node ?? '');
+      expect(nodeMatch).not.toBeNull();
+      expect(Number(nodeMatch?.[1])).toBeGreaterThanOrEqual(minNodeMajor);
     }
 
     expect(eas.build?.['development']?.channel).toBe('development');

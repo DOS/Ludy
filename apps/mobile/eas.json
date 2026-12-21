@@ -9,7 +9,7 @@
       "distribution": "internal",
       "channel": "development",
       "autoIncrement": false,
-      "node": "24.22.3",
+      "node": "26.15.1",
       "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_CUSTOM_SERVER": "1"
@@ -19,7 +19,7 @@
       "distribution": "internal",
       "channel": "preview",
       "autoIncrement": false,
-      "node": "24.22.3",
+      "node": "26.15.1",
       "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
@@ -33,7 +33,7 @@
       "distribution": "store",
       "channel": "production",
       "autoIncrement": false,
-      "node": "24.22.3",
+      "node": "26.15.1",
       "pnpm": "12.11.2",
       "env": {
         "EXPO_PUBLIC_LUDY_URL": "https://api.ludy.vn",
