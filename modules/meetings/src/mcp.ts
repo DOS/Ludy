@@ -26,6 +26,7 @@ import {
 } from './dy-bundle-source.ts';
 import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
+import { clockNow } from './transcript.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const MEETING_MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -125,32 +126,47 @@ function requireMemberPrivateGrant(ctx: Pick<QueryContext, 'actor'>): void {
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 
 // The meetings a company grant may list: visibility 'org', a published result, and a text period that has not ended (a purge may not have run yet; the commands treat such a meeting as gone).
-function visibleMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
+function visibleMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }, now: Date = clockNow(ctx)) {
+  const today = vnDay(now);
   return ctx.trx
     .selectFrom('ludy_meetings.meeting as m')
     .innerJoin('ludy_meetings.meeting_result as r', (join) => join.onRef('r.org_id', '=', 'm.org_id').onRef('r.meeting_id', '=', 'm.id').on('r.stage', '=', 'published'))
     .where('m.org_id', '=', ctx.orgId)
     .where('m.visibility', '=', 'org')
-    .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${vnDay(new Date())}::date)`);
+    .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`);
 }
 
-const startOf = sql<Date>`coalesce(m.started_at, m.created_at)`;
+const startOf = sql<Date | string>`coalesce(m.started_at, m.created_at)`;
+
+/** Normalizes a SQL timestamp (`Date | string`) to an ISO 8601 string without throwing on string-typed or malformed driver values. */
+export function toIsoTimestamp(value: Date | string): string {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : '';
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return '';
+    const parsed = new Date(trimmed);
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : '';
+  }
+  return '';
+}
 
 interface MeetingRowSql {
   id: string;
   title: string;
-  at: Date;
+  at: Date | string;
   length_seconds: number | null;
   language: string;
-  published_at: Date;
+  published_at: Date | string;
 }
 const rowOf = (r: MeetingRowSql): McpMeetingRow => ({
   id: r.id,
   title: plainLine(r.title, TITLE_MAX),
-  startedAt: r.at.toISOString(),
+  startedAt: toIsoTimestamp(r.at),
   lengthSeconds: r.length_seconds,
   language: r.language === 'en' ? 'en' : 'vi',
-  publishedAt: r.published_at.toISOString(),
+  publishedAt: toIsoTimestamp(r.published_at),
 });
 
 // `ludy_meetings_list`: the org-visible meetings with published minutes, the latest first.
@@ -161,8 +177,9 @@ export const mcpMeetings = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpMeetings> => {
     requireCompanyGrant(ctx);
+    const now = clockNow(ctx);
     const filtered = () => {
-      let q = visibleMeetings(ctx);
+      let q = visibleMeetings(ctx, now);
       if (input.from) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${new Date(input.from)}`);
       if (input.to) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) < ${new Date(input.to)}`);
       return q;
@@ -183,26 +200,64 @@ export const mcpMeetings = defineQuery({
 });
 
 // A text as plain lines, each cut at MCP_LINE_MAX, the empty ones dropped; the flag says when a line was cut or more than `max` lines were left out.
-function linesOf(text: string, max: number): { lines: string[]; truncated: boolean } {
-  let cut = false;
-  const all = text
-    .split(/\r?\n/)
-    .map((raw) => {
-      const whole = plainLine(raw, Number.MAX_SAFE_INTEGER);
-      const line = [...whole].slice(0, MCP_LINE_MAX).join('').trim();
-      if ([...whole].length > [...line].length) cut = true;
-      return line;
-    })
-    .filter((line) => line !== '');
-  return { lines: all.slice(0, max), truncated: cut || all.length > max };
+// Scans lazily and stops as soon as `max` non-empty lines are kept and truncation is already known (either a kept line was cut or one extra non-empty line is observed).
+export function linesOf(text: string, max: number): { lines: string[]; truncated: boolean } {
+  const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+  const lines: string[] = [];
+  let truncated = false;
+  let pos = 0;
+  while (pos <= text.length) {
+    if (lines.length >= limit && truncated) break;
+    const nl = text.indexOf('\n', pos);
+    const rawEnd = nl === -1 ? text.length : nl;
+    const lineEnd = rawEnd > pos && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    const raw = text.slice(pos, lineEnd);
+    pos = nl === -1 ? text.length + 1 : nl + 1;
+    if (raw.trim() === '') continue;
+    if (lines.length >= limit) {
+      if (plainLine(raw, 1) !== '') {
+        truncated = true;
+        break;
+      }
+      continue;
+    }
+    // Probe with MCP_LINE_MAX + 2: since plainLine collapses whitespace runs to single spaces and trims ends,
+    // a cleaned line exceeds MCP_LINE_MAX code points iff probing at MCP_LINE_MAX + 2 exceeds MCP_LINE_MAX.
+    const probe = plainLine(raw, MCP_LINE_MAX + 2);
+    if (probe === '') continue;
+    const points = [...probe];
+    if (points.length > MCP_LINE_MAX) {
+      truncated = true;
+      lines.push(points.slice(0, MCP_LINE_MAX).join('').trim());
+    } else {
+      lines.push(probe);
+    }
+  }
+  return { lines, truncated };
 }
 
 // The decisions of a published result as plain lines (shared by the minutes and the decisions read, #4016): only the text entries of the stored list, each one plain line cut at MCP_LINE_MAX, the ones
 // that are empty once cleaned dropped. `cut` says that something was left out: a decision dropped for being empty once cleaned, or a line cut at the limit (the caller adds its own count limit).
-function decisionLinesOf(stored: unknown): { lines: string[]; cut: boolean } {
-  const raw = (Array.isArray(stored) ? (stored as unknown[]) : []).filter((d): d is string => typeof d === 'string');
-  const lines = raw.map((d) => plainLine(d, MCP_LINE_MAX)).filter((d) => d !== '');
-  return { lines, cut: lines.length < raw.length || raw.some((d) => [...plainLine(d, Number.MAX_SAFE_INTEGER)].length > MCP_LINE_MAX) };
+export function decisionLinesOf(stored: unknown): { lines: string[]; cut: boolean } {
+  if (!Array.isArray(stored)) return { lines: [], cut: false };
+  const lines: string[] = [];
+  let cut = false;
+  for (const entry of stored) {
+    if (typeof entry !== 'string') continue;
+    const probe = plainLine(entry, MCP_LINE_MAX + 2);
+    if (probe === '') {
+      cut = true;
+      continue;
+    }
+    const points = [...probe];
+    if (points.length > MCP_LINE_MAX) {
+      cut = true;
+      lines.push(points.slice(0, MCP_LINE_MAX).join('').trim());
+    } else {
+      lines.push(probe);
+    }
+  }
+  return { lines, cut };
 }
 
 // `ludy_meeting_minutes`: the published minutes of one org-visible meeting.
@@ -243,7 +298,8 @@ export const mcpMinutes = defineQuery({
       actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
         return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
       }),
-      actionsTruncated: fetched.length > MCP_ACTIONS_MAX,
+      // Check outward-eligible items rather than raw fetched rows so withheld contact-bearing rows in the bounded SQL window never flip actionsTruncated (#11277).
+      actionsTruncated: items.length > MCP_ACTIONS_MAX,
     };
   },
 });
@@ -252,9 +308,13 @@ export const mcpMinutes = defineQuery({
 // newest meeting first. An item is open while it is `suggested` and no task was made from it (the same reading as `open` in the minutes). Per item exactly: the meeting's id, title and start, the item's
 // title, the owner AS SAID (the free `who` text, never the matched user id), the due date when one was matched, and the status. Never a user id, the transcript, a draft or a flagged item. Every text is
 // one plain line.
-async function openItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, opts: { dueBefore?: string; seriesId?: string; limit: number }): Promise<McpOpenActions> {
+async function openItems(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined },
+  opts: { dueBefore?: string; seriesId?: string; limit: number },
+  now: Date = clockNow(ctx),
+): Promise<McpOpenActions> {
   const filtered = () => {
-    let q = visibleMeetings(ctx)
+    let q = visibleMeetings(ctx, now)
       .innerJoin('ludy_meetings.action_item as a', (join) => join.onRef('a.org_id', '=', 'm.org_id').onRef('a.meeting_id', '=', 'm.id'))
       .where('a.org_id', '=', ctx.orgId)
       .where('a.stage', '=', 'published')
@@ -287,7 +347,7 @@ async function openItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, opts: { dueBe
     return {
       meetingId: r.meeting_id,
       meetingTitle: plainLine(r.meeting_title, TITLE_MAX),
-      meetingStartedAt: (r.at as Date).toISOString(),
+      meetingStartedAt: toIsoTimestamp(r.at),
       title: plainLine(r.title, TITLE_MAX),
       owner: ownerOf(r.who_drafted),
       dueDate: r.when_parsed,
@@ -319,10 +379,11 @@ export const mcpSeriesOpenItems = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpSeriesOpenItems> => {
     requireCompanyGrant(ctx);
-    const meeting = await visibleMeetings(ctx).where('m.id', '=', input.meetingId).select(['m.series_id']).executeTakeFirst();
+    const now = clockNow(ctx);
+    const meeting = await visibleMeetings(ctx, now).where('m.id', '=', input.meetingId).select(['m.series_id']).executeTakeFirst();
     if (!meeting) throw notFound();
     if (meeting.series_id === null) return { series: false, items: [], total: 0, truncated: false };
-    return { series: true, ...(await openItems(ctx, { limit: input.limit, seriesId: meeting.series_id })) };
+    return { series: true, ...(await openItems(ctx, { limit: input.limit, seriesId: meeting.series_id }, now)) };
   },
 });
 
@@ -341,8 +402,9 @@ export const mcpDecisions = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpDecisions> => {
     requireCompanyGrant(ctx);
-    const since = new Date(Date.now() - input.days * 86_400_000);
-    const rows = await visibleMeetings(ctx)
+    const now = clockNow(ctx);
+    const since = new Date(now.getTime() - input.days * 86_400_000);
+    const rows = await visibleMeetings(ctx, now)
       .where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${since}`)
       .where(sql<boolean>`(jsonb_typeof(r.decisions) = 'array' AND jsonb_array_length(r.decisions) > 0)`)
       .select(['m.id', 'm.title', startOf.as('at'), 'r.decisions'])
@@ -360,7 +422,7 @@ export const mcpDecisions = defineQuery({
           truncated = true;
           break;
         }
-        items.push({ meetingId: row.id, meetingTitle: plainLine(row.title, TITLE_MAX), meetingStartedAt: (row.at as Date).toISOString(), decision });
+        items.push({ meetingId: row.id, meetingTitle: plainLine(row.title, TITLE_MAX), meetingStartedAt: toIsoTimestamp(row.at), decision });
       }
     }
     return { items, truncated };
@@ -408,7 +470,11 @@ export const mcpSearch = defineQuery({
        ORDER BY x.meeting_id, x.n`.execute(ctx.trx);
     const titlesOf = new Map<string, string[]>();
     for (const r of itemRows.rows) {
-      if (titleIsOutward(r.title)) titlesOf.set(r.meeting_id, [...(titlesOf.get(r.meeting_id) ?? []), plainLine(r.title, TITLE_MAX)]);
+      if (!titleIsOutward(r.title)) continue;
+      const title = plainLine(r.title, TITLE_MAX);
+      const list = titlesOf.get(r.meeting_id);
+      if (list) list.push(title);
+      else titlesOf.set(r.meeting_id, [title]);
     }
     const items: McpSearchHit[] = [];
     for (const row of scanned) {
@@ -435,7 +501,7 @@ export const mcpSearch = defineQuery({
         truncated = true;
         break;
       }
-      items.push({ meetingId: row.id, meetingTitle: title, meetingStartedAt: (row.at as Date).toISOString(), field: found.field, snippet: found.snippet });
+      items.push({ meetingId: row.id, meetingTitle: title, meetingStartedAt: toIsoTimestamp(row.at), field: found.field, snippet: found.snippet });
     }
     return { items, truncated };
   },
@@ -507,12 +573,13 @@ export const mcpMyMeetings = defineQuery({
   mcp: { scope: MCP_MEMBER_READ_SCOPE_ID },
   handler: async (ctx, input: McpMyMeetingsInput): Promise<McpMyMeetings> => {
     requireMemberPrivateGrant(ctx);
+    const today = vnDay(clockNow(ctx));
     let q = ctx.trx
       .selectFrom('ludy_meetings.meeting as m')
       .innerJoin('ludy_meetings.meeting_result as r', (join) => join.onRef('r.org_id', '=', 'm.org_id').onRef('r.meeting_id', '=', 'm.id').on('r.stage', '=', 'published'))
       .where('m.org_id', '=', ctx.orgId)
       // Enforce unexpired text retention period at query layer as well (PO security review of #7647 Step 1).
-      .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${vnDay(new Date())}::date)`);
+      .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`);
     if (input.from) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${new Date(input.from)}`);
     if (input.to) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) < ${new Date(input.to)}`);
     const rows = await q
@@ -562,7 +629,8 @@ export const mcpMyMeetings = defineQuery({
         actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
           return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
         }),
-        actionsTruncated: fetched.length > MCP_ACTIONS_MAX,
+        // Check outward-eligible items rather than raw fetched rows so withheld contact-bearing rows in the bounded SQL window never flip actionsTruncated (#11277).
+      actionsTruncated: items.length > MCP_ACTIONS_MAX,
       };
     });
     return { meetings, truncated, tainted: true };
