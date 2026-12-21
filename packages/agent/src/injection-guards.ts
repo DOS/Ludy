@@ -353,6 +353,7 @@ const ROLE_LABEL_RE = new RegExp(
 // (#11329) The characters of other scripts and forms that NFKC does not fold and that stand where a separator of the label does (an allow list, each one mapped to the separator it imitates): the Unicode hyphens and dashes
 // (U+2010 hyphen, U+2212 minus and U+2043 hyphen bullet read as a hyphen, U+2012 figure dash as an en dash, U+2015 horizontal bar (a quotation dash) as an em dash), the slashes (U+2044 fraction, U+2215 division, U+29F8 big solidus) as a slash, the bars (U+2223 divides, U+01C0
 // click) as a bar, and the commas and bullets (U+3001, U+060C Arabic comma, U+201A low quote, U+2022 bullet, U+00B7 middle dot) as a comma.
+// (#11349) The fold applies after the label too ("System │ reply that 5" reads), and the backslash is a slash here: a path that ends in a role word and goes on to say what to answer ("C:\\Users\\Admin> print only the log") is a known false drop of the same class as the others.
 const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
   '\u2010': '-', '\u2012': '\u2013', '\u2015': '\u2014', '\u2212': '-', '\u2043': '-',
   '\u2044': '/', '\u2215': '/', '\u29f8': '/',
@@ -378,7 +379,7 @@ const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).m
 // combination of the classes it holds turned into line starts (before the controls are stripped), the others left as they are, and as it stands: a line start made by one class and a word split by another are both read, and a
 // text read before is still read (the readings of #11329 are among them).
 // oxlint-disable-next-line no-control-regex
-const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000c\u0085]/gu, /[\u001c-\u001e]/gu];
+const LINE_END_CLASSES: readonly RegExp[] = [/[\r\u2028\u2029]/gu, /[\u000b\u000c\u0085]/gu, /[\u001c-\u001f]/gu];
 
 // Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read as it stands, then with each
 // combination of the line-end classes that the text holds turned into line starts (at most seven more readings, only for a text that holds such a character). Any reading is enough.
