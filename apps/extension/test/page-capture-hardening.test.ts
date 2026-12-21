@@ -146,7 +146,7 @@ describe('page-capture Unicode format/tag/separator scrubbing and Vietnamese NFC
     expect(validateClipUrl('  https://example.com/ok  ')).toBe('https://example.com/ok');
 
     const md = htmlToMarkdown(
-      '<p><a href="https://example.com/\u200bevil">ZWSP Link</a> <a href="https://example.com/&#x0a;bad">NL Entity Link</a> <a href="https://example.com/safe">Safe Link</a></p>',
+      '<p><a href="https://example.com/\u200bevil">ZWSP Link</a> <a href="https://example.com/&#x0a;bad">NL Entity Link</a> <a href="\n  https://example.com/safe  \n">Safe Link</a></p>',
       'https://example.com/',
     );
     expect(md).toContain('ZWSP Link');
@@ -211,14 +211,15 @@ describe('page-capture bounded HTML/entity parsing and precompiled regexes (#109
     expect(mdOpeners).not.toContain('<!--');
     expect(mdOpeners).toContain('Before');
 
-    // Alternating comment inside CDATA deeper than pass limit fails closed with zero remaining openers.
-    let alternating = 'SECRET';
-    for (let i = 0; i < 24; i += 1) {
-      alternating = i % 2 === 0 ? `<!${alternating}--x-->` : `<![CD${alternating}ATA[y]]>`;
+    // Alternating comment inside CDATA deeper than pass limit (> 32 layers = > 16 passes) fails closed.
+    let alternating = '<!--inner-->';
+    for (let i = 0; i < 40; i += 1) {
+      alternating = i % 2 === 0 ? `<![CD${alternating}ATA[y]]>` : `<!${alternating}--x-->`;
     }
     const mdAlt = htmlToMarkdown(`<p>Keep${alternating}Tail</p>`, 'https://example.com/');
     expect(mdAlt).not.toContain('<!--');
     expect(mdAlt).not.toContain('<![CDATA[');
+    expect(mdAlt).not.toContain('Tail');
     expect(mdAlt).toContain('Keep');
   });
 

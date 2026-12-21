@@ -32,12 +32,11 @@ export function capturePage(feature: PageCaptureFeature, clicked: boolean, read:
   return { command: feature.command, input: feature.toInput({ page: read() }) };
 }
 
-const WHITESPACE_RUN_RE = /[\s\u0085]+/g;
-// Strip Unicode format controls (ZWSP/ZWNJ/ZWJ/BOM/bidi), line/paragraph separators, and the full Unicode Tags block.
-const UNSAFE_FORMAT_AND_SEPARATORS_RE = /[\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/gu;
+// Strip C0/C1 controls, Unicode format controls (ZWSP/ZWNJ/ZWJ/BOM/bidi), line/paragraph separators, and Unicode Tags.
 const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/gu;
 const UNSAFE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/u;
 const UNSAFE_CODE_POINT_RE = /^[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]$/u;
+const EDGE_ASCII_WS_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 
 function isUnsafeDecodedCodePoint(code: number): boolean {
   if (code === 0x09 || code === 0x0a || code === 0x0d) return false;
@@ -96,12 +95,7 @@ function clampBodyWithEllipsis(value: string, maxUnits: number): string {
  * inline whitespace.
  */
 function sanitizeInlineText(value: string): string {
-  return stripLoneSurrogates(value)
-    .replace(UNSAFE_FORMAT_AND_SEPARATORS_RE, '')
-    .replace(WHITESPACE_RUN_RE, ' ')
-    .replace(UNSAFE_TEXT_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return sanitizeMultilineText(value).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -132,9 +126,9 @@ function hasControlChar(value: string): boolean {
 /** Validates an http/https tab or link URL, rejecting browser internal, file, data, and javascript URLs. */
 export function validateClipUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null;
-  if (hasControlChar(raw)) return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > CLIP_URL_MAX) return null;
+  if (hasControlChar(raw)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -267,7 +261,7 @@ function decodeEntities(text: string): string {
 function readHrefAttr(attrs: string): string | null {
   const match = HREF_ATTR_RE.exec(attrs);
   const raw = match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
-  return raw === null ? null : decodeEntities(raw);
+  return raw === null ? null : decodeEntities(raw.replace(EDGE_ASCII_WS_RE, ''));
 }
 
 function resolveSafeHref(rawHref: string | null, baseUrl: string | null): string | null {
