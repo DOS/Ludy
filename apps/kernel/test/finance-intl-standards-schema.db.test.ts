@@ -83,15 +83,24 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
     name: string,
     locale?: { countryCode: string; localizationPack: 'vn' | 'global'; baseCurrency: string },
   ) {
-    const created = await createOrg(rt, asMfa(ownerId), name, randomUUID(), 'team', locale);
+    // Use a dedicated creator identity per org so the test stays under the 5-orgs/day per-user rate limit,
+    // then grant ownerId full owner membership on every created org.
+    const creatorTag = randomUUID();
+    const creatorId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: `intl-s1-creator-${creatorTag}`,
+      email: `creator-${creatorTag}@intl-s1.test`,
+      name: 'Creator',
+    });
+    const created = await createOrg(rt, asMfa(creatorId), name, randomUUID(), 'team', locale);
     const orgId = created.orgId;
     let entityId = '';
     const partyId = randomUUID();
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
-        [orgId, adminUserId, memberId, viewerId],
+         VALUES ($1, $2, 'owner'), ($1, $3, 'admin'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
+        [orgId, ownerId, adminUserId, memberId, viewerId],
       );
       entityId = (
         await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])
@@ -309,7 +318,7 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-         VALUES ($1, $2, '1121', '3000000001')`,
+         VALUES ($1, $2, '1121', '30000001')`,
         [strandedOrg.orgId, strandedOrg.entityId],
       ),
     );
@@ -504,25 +513,25 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
       // 4. check_bank_account: US GAAP accepts 1010 and rejects 1121; VN accepts 1121 and rejects 1010
       await c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-         VALUES ($1, $2, '1010', '1000000001')`,
+         VALUES ($1, $2, '1010', '10000001')`,
         [usOrg.orgId, usOrg.entityId],
       );
       await expect(
         c.query(
           `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-           VALUES ($1, $2, '1121', '1000000002')`,
+           VALUES ($1, $2, '1121', '10000002')`,
           [usOrg.orgId, usOrg.entityId],
         ),
       ).rejects.toThrow(/is not a bank account \(1010\)/);
       await c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-         VALUES ($1, $2, '1121', '2000000001')`,
+         VALUES ($1, $2, '1121', '20000001')`,
         [vnOrg.orgId, vnOrg.entityId],
       );
       await expect(
         c.query(
           `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-           VALUES ($1, $2, '1010', '2000000002')`,
+           VALUES ($1, $2, '1010', '20000002')`,
           [vnOrg.orgId, vnOrg.entityId],
         ),
       ).rejects.toThrow(/is not a bank account \(112\)/);
