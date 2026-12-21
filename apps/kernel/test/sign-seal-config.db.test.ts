@@ -141,21 +141,36 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
 
   async function seedOrg(): Promise<{ orgId: string; ownerId: string; memberId: string }> {
     const orgId = randomUUID();
-    const ownerId = randomUUID();
-    const memberId = randomUUID();
-    await admin(async (c) => {
+    const tag = orgId.slice(0, 8);
+    return admin(async (c) => {
+      const ownerId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+           VALUES ('seal-test', $1, $2)
+           RETURNING id`,
+          [`owner-${tag}`, `owner-${tag}@example.com`],
+        )
+      ).rows[0]!.id;
+      const memberId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.user_account (issuer, subject, email)
+           VALUES ('seal-test', $1, $2)
+           RETURNING id`,
+          [`member-${tag}`, `member-${tag}@example.com`],
+        )
+      ).rows[0]!.id;
       await c.query(
         `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by)
          VALUES ($1::uuid, $2, 'Seal Org', $3::uuid)`,
-        [orgId, `seal-${orgId.slice(0, 8)}`, ownerId],
+        [orgId, `seal-${tag}`, ownerId],
       );
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'member')`,
         [orgId, ownerId, memberId],
       );
+      return { orgId, ownerId, memberId };
     });
-    return { orgId, ownerId, memberId };
   }
 
   it('enforces MFA step-up, rejects expired certs, guards CSC URL rotation, masks member metadata, disables cleanly, and purges on org_purge', async () => {
