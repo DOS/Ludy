@@ -436,7 +436,21 @@ function defaultSubjectForTarget(
   targetKind: PortalNotificationTargetKind,
   projectName: string,
   itemTitle: string,
+  locale: 'vi' | 'en' = 'vi',
 ): string {
+  if (locale === 'en') {
+    const prefix =
+      targetKind === 'deliverable_approval'
+        ? 'Approval requested'
+        : targetKind === 'change_order'
+          ? 'Change order confirmation'
+          : targetKind === 'doc_request'
+            ? 'Document upload reminder'
+            : targetKind === 'milestone_payment'
+              ? 'Milestone payment notice'
+              : 'Project progress update';
+    return `${prefix}: ${itemTitle} (${projectName})`.slice(0, PORTAL_NOTIFICATION_SUBJECT_MAX);
+  }
   const prefix =
     targetKind === 'deliverable_approval'
       ? 'Mời duyệt hạng mục'
@@ -455,7 +469,21 @@ function defaultBodyForTarget(
   projectName: string,
   portalLabel: string,
   itemTitle: string,
+  locale: 'vi' | 'en' = 'vi',
 ): string {
+  if (locale === 'en') {
+    const action =
+      targetKind === 'deliverable_approval'
+        ? `Deliverable "${itemTitle}" is waiting for your review and sign-off on the client portal.`
+        : targetKind === 'change_order'
+          ? `Change order "${itemTitle}" is waiting for your review and approval on the client portal.`
+          : targetKind === 'doc_request'
+            ? `Document request "${itemTitle}" needs your upload on the client portal to keep the project on schedule.`
+            : targetKind === 'milestone_payment'
+              ? `Milestone "${itemTitle}" is ready for payment. Please check the details on the client portal.`
+              : `A new update "${itemTitle}" has been published on the client portal.`;
+    return `${action}\n\nProject: ${projectName}\nClient portal: ${portalLabel}`.slice(0, PORTAL_NOTIFICATION_BODY_MAX);
+  }
   const action =
     targetKind === 'deliverable_approval'
       ? `Hạng mục "${itemTitle}" đang chờ Quý khách xem và xác nhận trên cổng khách hàng.`
@@ -708,12 +736,14 @@ async function resolveTargetTitle(
       client_title: string | null;
       task_title: string;
       source_ref: unknown;
+      approval_required: boolean;
       resolved_for_reminder: boolean;
     }>`
       SELECT
         pt.client_title,
         t.title AS task_title,
         t.source_ref,
+        pt.approval_required,
         COALESCE((
           SELECT (
             pf.verdict = 'approved'
@@ -747,11 +777,13 @@ async function resolveTargetTitle(
         'Hạng mục có nguồn từ cuộc họp cần đặt tiêu đề hiển thị cho khách hàng trước khi gửi thông báo',
       );
     }
-    if (opts.requirePending && row.resolved_for_reminder) {
+    if (opts.requirePending && (!row.approval_required || row.resolved_for_reminder)) {
       throw new DomainError(
         'PORTAL_REMINDER_ALREADY_RESOLVED',
         409,
-        'Hạng mục này đã có phản hồi hoặc đã được khách hàng duyệt nên không cần gửi lời nhắc nữa',
+        !row.approval_required
+          ? 'Hạng mục này không còn yêu cầu khách hàng duyệt nên không cần gửi lời nhắc nữa'
+          : 'Hạng mục này đã có phản hồi hoặc đã được khách hàng duyệt nên không cần gửi lời nhắc nữa',
       );
     }
     return cleanClientTitle || row.task_title;
@@ -995,12 +1027,12 @@ async function prepareChannelDispatch(
     const recipientHash = await mailAddressHash(ctx, rawEmail);
     await assertRecipientCooldown(ctx, params.project.id, recipientHash);
 
-    const subject = (params.subject ?? defaultSubjectForTarget(params.targetKind, params.project.name, params.itemTitle)).slice(
-      0,
-      PORTAL_NOTIFICATION_SUBJECT_MAX,
-    );
+    const subject = (
+      params.subject ?? defaultSubjectForTarget(params.targetKind, params.project.name, params.itemTitle, params.locale)
+    ).slice(0, PORTAL_NOTIFICATION_SUBJECT_MAX);
     const bodyText = (
-      params.bodyText ?? defaultBodyForTarget(params.targetKind, params.project.name, params.portalLink.label, params.itemTitle)
+      params.bodyText ??
+      defaultBodyForTarget(params.targetKind, params.project.name, params.portalLink.label, params.itemTitle, params.locale)
     ).slice(0, PORTAL_NOTIFICATION_BODY_MAX);
 
     const mail = await createMailMessage(ctx, {
@@ -1079,7 +1111,8 @@ async function prepareChannelDispatch(
     await assertRecipientCooldown(ctx, params.project.id, recipientHash);
 
     const bodyText = (
-      params.bodyText ?? defaultBodyForTarget(params.targetKind, params.project.name, params.portalLink.label, params.itemTitle)
+      params.bodyText ??
+      defaultBodyForTarget(params.targetKind, params.project.name, params.portalLink.label, params.itemTitle, params.locale)
     ).slice(0, PORTAL_NOTIFICATION_BODY_MAX);
 
     return {
@@ -1209,7 +1242,13 @@ async function prepareChannelDispatch(
   });
 
   // ZNS always uses server-derived template parameters only; never passes free/AI bodyText to Zalo.
-  const auditBody = defaultBodyForTarget(params.targetKind, params.project.name, params.portalLink.label, params.itemTitle);
+  const auditBody = defaultBodyForTarget(
+    params.targetKind,
+    params.project.name,
+    params.portalLink.label,
+    params.itemTitle,
+    params.locale,
+  );
 
   return {
     partyId: party.id,
@@ -1799,6 +1838,7 @@ const portalNotificationList = defineQuery({
     const effectiveStatusSql = sql<string>`CASE
       WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status IN ('sent', 'delivered') THEN 'sent'
       WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status = 'suppressed' THEN 'suppressed'
+      WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status = 'ambiguous' THEN 'unknown'
       WHEN pn.channel = 'email' AND pn.status = 'queued' AND mm.status IN ('failed', 'bounced', 'complained') THEN 'failed'
       ELSE pn.status
     END`;

@@ -1488,6 +1488,184 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     });
   });
 
+  it('handles P2 review follow-ups: rejects approve_send when approval_required is disabled, maps ambiguous email status to unknown in list, and localizes default EN copy (#11281)', async () => {
+    // 1. Staged deliverable reminder must be rejected by approve_send if approval_required was later turned off.
+    const toggledTaskId = randomUUID();
+    const toggledPortalTaskId = randomUUID();
+    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type)
+         VALUES ($1, $2, 'Ban giao kiem tra tat duyet', 'human', 'user')`,
+        [orgId, toggledTaskId],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (org_id, id, project_id, task_id)
+         VALUES ($1, $2, $3, $4)`,
+        [orgId, randomUUID(), publicProjectId, toggledTaskId],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.portal_task (
+           org_id, id, portal_link_id, project_id, task_id, client_title, approval_required, added_by, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, 'Duyet giao dien mobile', true, $6, $7, $7)`,
+        [orgId, toggledPortalTaskId, portalLinkId, publicProjectId, toggledTaskId, owner.id, tenDaysAgo],
+      );
+    });
+
+    const stagedSweep = await sweepProjectsPortalNotificationOverdue({ runtime: workerRt, workerDb });
+    expect(stagedSweep.failures).toBe(0);
+    expect(stagedSweep.created).toBeGreaterThanOrEqual(1);
+
+    const stagedList = await rt.query<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, status: 'pending_approval', targetKind: 'deliverable_approval' },
+      { actor: asUser(owner), orgId },
+    );
+    const stagedNotif = stagedList.items.find((n) => n.targetId === toggledPortalTaskId);
+    expect(stagedNotif).toBeDefined();
+
+    // Turn off approval_required before the manager approves the staged reminder.
+    await admin((c) =>
+      c.query(`UPDATE ludy_projects.portal_task SET approval_required = false WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        toggledPortalTaskId,
+      ]),
+    );
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.notification.approve_send',
+        {
+          projectId: publicProjectId,
+          notificationId: stagedNotif!.id,
+          channel: 'email',
+          recipientEmail: 'approval-off@client.test',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PORTAL_REMINDER_ALREADY_RESOLVED',
+      409,
+    );
+    // Verify the staged row was not transitioned out of pending_approval.
+    const stagedAfter = await admin((c) =>
+      c.query<{ status: string; mail_message_id: string | null }>(
+        `SELECT status, mail_message_id FROM ludy_projects.portal_notification WHERE org_id = $1 AND id = $2`,
+        [orgId, stagedNotif!.id],
+      ),
+    );
+    expect(stagedAfter.rows[0]).toEqual({ status: 'pending_approval', mail_message_id: null });
+
+    // 2. Email notifications whose mail_message transitioned to 'ambiguous' project as 'unknown' in list (both filter and item status).
+    const ambigSend = await rt.execute<PortalNotificationSendResult>(
+      'projects.portal.notification.create_and_send',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'portal_update',
+        targetId: portalUpdateId,
+        channel: 'email',
+        recipientEmail: 'ambiguous-status@client.test',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ambigSend.notification.status).toBe('queued');
+    expect(ambigSend.notification.mailMessageId).toBeTruthy();
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET status = 'sending', attempts = 1 WHERE org_id = $1 AND id = $2`,
+        [orgId, ambigSend.notification.mailMessageId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET status = 'ambiguous', error_code = 'WORKER_LOST' WHERE org_id = $1 AND id = $2`,
+        [orgId, ambigSend.notification.mailMessageId],
+      );
+    });
+
+    const unknownList = await rt.query<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, status: 'unknown', channel: 'email' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(unknownList.items.some((n) => n.id === ambigSend.notification.id && n.status === 'unknown')).toBe(true);
+
+    const unfilteredEmailList = await rt.query<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, channel: 'email' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(unfilteredEmailList.items.find((n) => n.id === ambigSend.notification.id)?.status).toBe('unknown');
+
+    const queuedEmailList = await rt.query<PortalNotificationListResult>(
+      'projects.portal.notification.list',
+      { projectId: publicProjectId, status: 'queued', channel: 'email' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(queuedEmailList.items.some((n) => n.id === ambigSend.notification.id)).toBe(false);
+
+    // 3. Default subject and body localize to English when locale: 'en' is requested and custom copy is omitted.
+    const enEmail = await rt.execute<PortalNotificationSendResult>(
+      'projects.portal.notification.create_and_send',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'deliverable_approval',
+        targetId: portalTaskId,
+        channel: 'email',
+        recipientEmail: 'en-default@client.test',
+        locale: 'en',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(enEmail.notification.subject).toContain('Approval requested:');
+    expect(enEmail.notification.subject).toContain('Nghiem thu giao dien trang chu');
+    expect(enEmail.notification.subject).not.toContain('Mời duyệt hạng mục');
+    expect(enEmail.notification.bodyText).toContain('waiting for your review and sign-off on the client portal.');
+    expect(enEmail.notification.bodyText).toContain('Project: Du an Portal Notify');
+    expect(enEmail.notification.bodyText).toContain('Client portal: Cong Chinh');
+    expect(enEmail.notification.bodyText).not.toContain('Dự án:');
+
+    const enMailRow = await admin((c) =>
+      c.query<{ subject: string; payload: Record<string, unknown> }>(
+        `SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+        [orgId, enEmail.notification.mailMessageId],
+      ),
+    );
+    expect(enMailRow.rows[0]?.subject).toBe(enEmail.notification.subject);
+    expect(enMailRow.rows[0]?.payload).toMatchObject({
+      locale: 'en',
+      subject: enEmail.notification.subject,
+      bodyText: enEmail.notification.bodyText,
+    });
+
+    // Manual Zalo default body also respects locale: 'en' when bodyText is omitted.
+    const enPrivateUpdateId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_projects.portal_update (
+           org_id, id, portal_link_id, project_id, title, body_md, status, published_at, created_by
+         ) VALUES ($1, $2, $3, $4, 'Sprint 2 recap', 'Published notes', 'published', now(), $5)`,
+        [orgId, enPrivateUpdateId, privatePortalLinkId, privateProjectId, owner.id],
+      ),
+    );
+    const enManual = await rt.execute<PortalNotificationSendResult>(
+      'projects.portal.notification.create_and_send',
+      {
+        projectId: privateProjectId,
+        portalLinkId: privatePortalLinkId,
+        targetKind: 'portal_update',
+        targetId: enPrivateUpdateId,
+        channel: 'zalo_manual',
+        recipientEmail: 'en-manual@client.test',
+        locale: 'en',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(enManual.notification.bodyText).toContain('A new update "Sprint 2 recap" has been published on the client portal.');
+    expect(enManual.notification.bodyText).toContain('Project: Du an Rieng Tu');
+    expect(enManual.notification.bodyText).toContain('Client portal: Cong Rieng Tu');
+    expect(enManual.notification.bodyText).not.toContain('Dự án:');
+  });
+
   it('supports offboarding export (omitting hashes), PDPL personal_data.erase, and ludy_kernel.org_purge', async () => {
     // Create a notification carrying an identifiable PDPL email in subject/body and pending_approval for clientPartyId.
     const pdplEmail = 'pdpl-erase-36b@client.test';
