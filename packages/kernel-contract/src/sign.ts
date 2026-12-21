@@ -765,6 +765,94 @@ const zSignDirectFieldValues = z
 
 export type SignDirectFieldValues = z.infer<typeof zSignDirectFieldValues>;
 
+export const SIGN_DIRECT_INTAKE_FIELD_TYPES = [
+  'text',
+  'tax_code',
+  'email',
+  'phone',
+  'address',
+  'number',
+  'date',
+] as const;
+export type SignDirectIntakeFieldType = (typeof SIGN_DIRECT_INTAKE_FIELD_TYPES)[number];
+export const zSignDirectIntakeFieldType = z.enum(SIGN_DIRECT_INTAKE_FIELD_TYPES);
+
+export const SIGN_DIRECT_INTAKE_MAX_FIELDS = 30;
+export const SIGN_DIRECT_INTAKE_MAX_LENGTH = 500;
+export const SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH = 200;
+
+const SIGN_DIRECT_INTAKE_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const SIGN_DIRECT_INTAKE_RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasIntakeControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export const zSignDirectIntakeFieldKey = z
+  .string()
+  .trim()
+  .regex(SIGN_DIRECT_INTAKE_KEY_PATTERN, 'Intake field key must start with a letter and use letters, digits, or _')
+  .refine((k) => !SIGN_DIRECT_INTAKE_RESERVED_KEYS.has(k.toLowerCase()), 'Reserved intake field key');
+
+export type ZSignDirectIntakeFieldShape = {
+  key: string;
+  label: string;
+  type: SignDirectIntakeFieldType;
+  required: boolean;
+  maxLength?: number | null | undefined;
+  placeholder?: string | null | undefined;
+};
+
+export const zSignDirectIntakeField: z.ZodType<ZSignDirectIntakeFieldShape, ZSignDirectIntakeFieldShape> = z.strictObject({
+  key: zSignDirectIntakeFieldKey,
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+  type: zSignDirectIntakeFieldType,
+  required: z.boolean(),
+  maxLength: z.number().int().min(1).max(SIGN_DIRECT_INTAKE_MAX_LENGTH).nullable().optional(),
+  placeholder: z
+    .string()
+    .max(120)
+    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
+    .nullable()
+    .optional(),
+});
+
+export type SignDirectIntakeField = z.infer<typeof zSignDirectIntakeField>;
+
+export const zSignDirectIntakeSchema = z
+  .array(zSignDirectIntakeField)
+  .min(1)
+  .max(SIGN_DIRECT_INTAKE_MAX_FIELDS)
+  .refine((items) => {
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+    }
+    return true;
+  }, 'Intake field keys must be unique');
+
+export const zSignDirectIntakeValues = z
+  .record(
+    zSignDirectIntakeFieldKey,
+    z
+      .string()
+      .max(SIGN_DIRECT_INTAKE_MAX_LENGTH)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+  )
+  .refine((v) => Object.keys(v).length <= SIGN_DIRECT_INTAKE_MAX_FIELDS, 'At most 30 intake values are allowed');
+
+export type SignDirectIntakeValues = z.infer<typeof zSignDirectIntakeValues>;
+
 export const zSignDirectStartInput = z.strictObject({
   token: zSignToken,
   name: z.string().trim().min(1).max(200),
@@ -772,6 +860,7 @@ export const zSignDirectStartInput = z.strictObject({
   otpSessionToken: zSignToken.optional(),
   mergeValues: zSignDocxMergeValues.optional(),
   fieldValues: zSignDirectFieldValues.optional(),
+  intakeValues: zSignDirectIntakeValues.optional(),
 });
 
 export type SignDirectView =
@@ -813,6 +902,7 @@ export type SignDirectView =
       fieldCount: number;
       mergeVariables?: string[];
       formFields?: SignDirectFormField[];
+      intakeSchema?: SignDirectIntakeField[] | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
@@ -2044,6 +2134,7 @@ export const zSignEnvelopeDetail = z.strictObject({
     sourceKind: zSignSourceKind,
     sourceId: zId.nullable(),
     isDirectLink: z.boolean().optional(),
+    directIntakeValues: z.record(z.string(), z.string()).nullable().optional(),
     parentEnvelopeId: zId.nullable().optional(),
     relationshipKind: zSignRelationshipKind.nullable().optional(),
     sourceFileId: zId.nullable(),
@@ -2934,6 +3025,7 @@ export type ZSignTemplateDirectLinkSummaryShape = {
     maxUses?: number | null | undefined;
     usesCount?: number | undefined;
     expiresAt?: string | null | undefined;
+    intakeFieldCount?: number | undefined;
     lastRotatedAt: string | null;
   };
 export const zSignTemplateDirectLinkSummary: z.ZodType<ZSignTemplateDirectLinkSummaryShape, ZSignTemplateDirectLinkSummaryShape> = z.strictObject({
@@ -2943,6 +3035,7 @@ export const zSignTemplateDirectLinkSummary: z.ZodType<ZSignTemplateDirectLinkSu
   maxUses: z.number().int().min(1).max(100_000).nullable().optional(),
   usesCount: z.number().int().min(0).optional(),
   expiresAt: z.string().nullable().optional(),
+  intakeFieldCount: z.number().int().min(0).max(SIGN_DIRECT_INTAKE_MAX_FIELDS).optional(),
   lastRotatedAt: z.string().nullable(),
 });
 
@@ -2954,6 +3047,7 @@ export type ZSignTemplateDirectLinkDetailShape = {
     maxUses?: number | null | undefined;
     usesCount?: number | undefined;
     expiresAt?: string | null | undefined;
+    intakeSchema?: SignDirectIntakeField[] | null | undefined;
     lastRotatedAt: string | null;
     createdAt: string;
     updatedAt: string;
@@ -2966,6 +3060,7 @@ export const zSignTemplateDirectLinkDetail: z.ZodType<ZSignTemplateDirectLinkDet
   maxUses: z.number().int().min(1).max(100_000).nullable().optional(),
   usesCount: z.number().int().min(0).optional(),
   expiresAt: z.string().nullable().optional(),
+  intakeSchema: zSignDirectIntakeSchema.nullable().optional(),
   lastRotatedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -3467,6 +3562,7 @@ export type ZSignTemplateDirectLinkSetInputShape = {
     listedOnPublicHub?: boolean | undefined;
     maxUses?: number | null | undefined;
     expiresAt?: string | null | undefined;
+    intakeSchema?: SignDirectIntakeField[] | null | undefined;
   };
 export const zSignTemplateDirectLinkSetInput: z.ZodType<ZSignTemplateDirectLinkSetInputShape, ZSignTemplateDirectLinkSetInputShape> = z.strictObject({
   templateId: zId,
@@ -3475,6 +3571,7 @@ export const zSignTemplateDirectLinkSetInput: z.ZodType<ZSignTemplateDirectLinkS
   listedOnPublicHub: z.boolean().optional(),
   maxUses: z.number().int().min(1).max(100_000).nullable().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  intakeSchema: zSignDirectIntakeSchema.nullable().optional(),
 });
 
 export type ZSignTemplateDirectLinkRotateInputShape = {
@@ -3483,6 +3580,7 @@ export type ZSignTemplateDirectLinkRotateInputShape = {
     listedOnPublicHub?: boolean | undefined;
     maxUses?: number | null | undefined;
     expiresAt?: string | null | undefined;
+    intakeSchema?: SignDirectIntakeField[] | null | undefined;
   };
 export const zSignTemplateDirectLinkRotateInput: z.ZodType<ZSignTemplateDirectLinkRotateInputShape, ZSignTemplateDirectLinkRotateInputShape> = z.strictObject({
   templateId: zId,
@@ -3490,6 +3588,7 @@ export const zSignTemplateDirectLinkRotateInput: z.ZodType<ZSignTemplateDirectLi
   listedOnPublicHub: z.boolean().optional(),
   maxUses: z.number().int().min(1).max(100_000).nullable().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  intakeSchema: zSignDirectIntakeSchema.nullable().optional(),
 });
 
 export type ZSignTemplateDirectLinkResultShape = {
@@ -3500,6 +3599,7 @@ export type ZSignTemplateDirectLinkResultShape = {
     maxUses?: number | null | undefined;
     usesCount?: number | undefined;
     expiresAt?: string | null | undefined;
+    intakeSchema?: SignDirectIntakeField[] | null | undefined;
     url: string | null;
     token: string | null;
     lastRotatedAt: string | null;
@@ -3512,6 +3612,7 @@ export const zSignTemplateDirectLinkResult: z.ZodType<ZSignTemplateDirectLinkRes
   maxUses: z.number().int().min(1).max(100_000).nullable().optional(),
   usesCount: z.number().int().min(0).optional(),
   expiresAt: z.string().nullable().optional(),
+  intakeSchema: zSignDirectIntakeSchema.nullable().optional(),
   url: z.string().nullable(),
   token: z.string().nullable(),
   lastRotatedAt: z.string().nullable(),

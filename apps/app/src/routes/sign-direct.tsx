@@ -26,7 +26,11 @@ import {
   PublicSignError,
   type PublicDirectSignViewState,
 } from '../lib/sign-api.ts';
-import type { SignDirectFieldValues, SignDirectFormField } from '@ludy/kernel-contract';
+import type {
+  SignDirectFieldValues,
+  SignDirectFormField,
+  SignDirectIntakeField,
+} from '@ludy/kernel-contract';
 import {
   buildSigningUrl,
   forgetDirectSignToken,
@@ -125,6 +129,24 @@ export function extractInitialDirectToken(): string | null {
 }
 
 const DIRECT_NUMBER_VAL_RE = /^[0-9]+(?:\.[0-9]+)?$/;
+const DIRECT_INTAKE_NUMBER_RE = /^-?[0-9]+(?:\.[0-9]+)?$/;
+const DIRECT_INTAKE_PHONE_RE = /^[+0-9][0-9 \-().]{6,19}$/;
+const DIRECT_INTAKE_DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+
+export type DirectStartValidationErrorKey =
+  | 'nameRequiredError'
+  | 'emailRequiredError'
+  | 'emailInvalidError'
+  | 'mergeValuesRequiredError'
+  | 'pdfFormRequiredError'
+  | 'pdfFormNumberError'
+  | 'intakeRequiredError'
+  | 'intakeMaxLengthError'
+  | 'intakeTaxCodeError'
+  | 'intakeEmailError'
+  | 'intakePhoneError'
+  | 'intakeNumberError'
+  | 'intakeDateError';
 
 export function validateDirectStartForm(input: {
   name: string;
@@ -134,6 +156,8 @@ export function validateDirectStartForm(input: {
   mergeValues?: Readonly<Record<string, string>> | undefined;
   formFields?: readonly SignDirectFormField[] | undefined;
   fieldValues?: Readonly<SignDirectFieldValues> | undefined;
+  intakeSchema?: readonly SignDirectIntakeField[] | null | undefined;
+  intakeValues?: Readonly<Record<string, string>> | undefined;
 }):
   | {
       ok: true;
@@ -141,16 +165,12 @@ export function validateDirectStartForm(input: {
       email: string | null;
       mergeValues?: Record<string, string>;
       fieldValues?: SignDirectFieldValues;
+      intakeValues?: Record<string, string>;
     }
   | {
       ok: false;
-      errorKey:
-        | 'nameRequiredError'
-        | 'emailRequiredError'
-        | 'emailInvalidError'
-        | 'mergeValuesRequiredError'
-        | 'pdfFormRequiredError'
-        | 'pdfFormNumberError';
+      errorKey: DirectStartValidationErrorKey;
+      errorFieldKey?: string;
     } {
   const cleanName = input.name.trim();
   if (!cleanName || cleanName.length > 200) {
@@ -164,11 +184,63 @@ export function validateDirectStartForm(input: {
   } else if (cleanEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(cleanEmail)) {
     return { ok: false, errorKey: 'emailInvalidError' };
   }
+
+  let normalizedIntakeValues: Record<string, string> | undefined;
+  const intakeKeys = new Set<string>();
+  if (input.intakeSchema && input.intakeSchema.length > 0) {
+    const rawIntakeValues = input.intakeValues;
+    const out = Object.create(null) as Record<string, string>;
+    for (const field of input.intakeSchema) {
+      intakeKeys.add(field.key);
+      const rawVal =
+        rawIntakeValues && Object.hasOwn(rawIntakeValues, field.key) ? rawIntakeValues[field.key] : '';
+      const val = (typeof rawVal === 'string' ? rawVal : '').trim();
+      const maxLen = field.maxLength ?? 200;
+      if (!val) {
+        if (field.required) {
+          return { ok: false, errorKey: 'intakeRequiredError', errorFieldKey: field.key };
+        }
+        continue;
+      }
+      if (val.length > maxLen) {
+        return { ok: false, errorKey: 'intakeMaxLengthError', errorFieldKey: field.key };
+      }
+      if (field.type === 'tax_code' && !DIRECT_TAX_CODE_VAL_RE.test(val)) {
+        return { ok: false, errorKey: 'intakeTaxCodeError', errorFieldKey: field.key };
+      }
+      if (field.type === 'email' && (val.length > 254 || !SIMPLE_EMAIL_PATTERN.test(val))) {
+        return { ok: false, errorKey: 'intakeEmailError', errorFieldKey: field.key };
+      }
+      if (field.type === 'phone' && !DIRECT_INTAKE_PHONE_RE.test(val)) {
+        return { ok: false, errorKey: 'intakePhoneError', errorFieldKey: field.key };
+      }
+      if (field.type === 'number' && !DIRECT_INTAKE_NUMBER_RE.test(val)) {
+        return { ok: false, errorKey: 'intakeNumberError', errorFieldKey: field.key };
+      }
+      if (field.type === 'date' && !DIRECT_INTAKE_DATE_RE.test(val)) {
+        return { ok: false, errorKey: 'intakeDateError', errorFieldKey: field.key };
+      }
+      Object.defineProperty(out, field.key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    normalizedIntakeValues = out;
+  }
+
   if (input.mergeVariables && input.mergeVariables.length > 0) {
     const rawMergeValues = input.mergeValues;
     const normalizedMergeValues = Object.create(null) as Record<string, string>;
     for (const key of input.mergeVariables) {
-      const rawVal = rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : '';
+      const fromMerge =
+        rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : undefined;
+      const fromIntake =
+        normalizedIntakeValues && Object.hasOwn(normalizedIntakeValues, key)
+          ? normalizedIntakeValues[key]
+          : undefined;
+      const rawVal = fromMerge !== undefined && fromMerge.trim().length > 0 ? fromMerge : (fromIntake ?? '');
       const val = (typeof rawVal === 'string' ? rawVal : '').trim();
       if (!val || val.length > 500) {
         return { ok: false, errorKey: 'mergeValuesRequiredError' };
@@ -180,7 +252,13 @@ export function validateDirectStartForm(input: {
         configurable: true,
       });
     }
-    return { ok: true, name: cleanName, email: cleanEmail || null, mergeValues: normalizedMergeValues };
+    return {
+      ok: true,
+      name: cleanName,
+      email: cleanEmail || null,
+      mergeValues: normalizedMergeValues,
+      ...(normalizedIntakeValues ? { intakeValues: normalizedIntakeValues } : {}),
+    };
   }
   if (input.formFields && input.formFields.length > 0) {
     const rawFieldValues = input.fieldValues;
@@ -202,9 +280,20 @@ export function validateDirectStartForm(input: {
         }
       }
     }
-    return { ok: true, name: cleanName, email: cleanEmail || null, fieldValues: normalizedFieldValues };
+    return {
+      ok: true,
+      name: cleanName,
+      email: cleanEmail || null,
+      fieldValues: normalizedFieldValues,
+      ...(normalizedIntakeValues ? { intakeValues: normalizedIntakeValues } : {}),
+    };
   }
-  return { ok: true, name: cleanName, email: cleanEmail || null };
+  return {
+    ok: true,
+    name: cleanName,
+    email: cleanEmail || null,
+    ...(normalizedIntakeValues ? { intakeValues: normalizedIntakeValues } : {}),
+  };
 }
 
 export function handoffDirectSigningToken(
@@ -374,6 +463,8 @@ export interface SignDirectReadyViewProps {
   name: string;
   email: string;
   mergeValues?: Readonly<Record<string, string>> | undefined;
+  intakeValues?: Readonly<Record<string, string>> | undefined;
+  intakeFieldErrorKey?: string | null | undefined;
   starting: boolean;
   startError: string | null;
   pdfBytes: Uint8Array | null;
@@ -384,6 +475,7 @@ export interface SignDirectReadyViewProps {
   onNameChange: (value: string) => void;
   onEmailChange: (value: string) => void;
   onMergeValueChange?: ((key: string, value: string) => void) | undefined;
+  onIntakeValueChange?: ((key: string, value: string) => void) | undefined;
   fieldValues?: Readonly<SignDirectFieldValues> | undefined;
   onFieldValueChange?:
     | ((fieldId: string, next: { valueText?: string | null; valueChecked?: boolean | null }) => void)
@@ -398,6 +490,8 @@ export function SignDirectReadyView({
   name,
   email,
   mergeValues,
+  intakeValues,
+  intakeFieldErrorKey,
   starting,
   startError,
   pdfBytes,
@@ -408,6 +502,7 @@ export function SignDirectReadyView({
   onNameChange,
   onEmailChange,
   onMergeValueChange,
+  onIntakeValueChange,
   fieldValues,
   onFieldValueChange,
   onPageChange,
@@ -418,8 +513,10 @@ export function SignDirectReadyView({
   const tBulkPublic = useTranslations('sign.bulkPublicV2');
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
-  const mergeVars = viewState.mergeVariables ?? [];
-  const formFields = mergeVars.length === 0 ? (viewState.formFields ?? []) : [];
+  const intakeSchema = viewState.intakeSchema ?? [];
+  const intakeKeySet = new Set(intakeSchema.map((f) => f.key));
+  const mergeVars = (viewState.mergeVariables ?? []).filter((varKey) => !intakeKeySet.has(varKey));
+  const formFields = (viewState.mergeVariables ?? []).length === 0 ? (viewState.formFields ?? []) : [];
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [mobilePdfOpen, setMobilePdfOpen] = useState(false);
@@ -565,6 +662,91 @@ export function SignDirectReadyView({
                   {viewState.countersignerRoleLabel
                     ? t('countersignHintWithRole', { role: viewState.countersignerRoleLabel })
                     : t('countersignHintGeneric')}
+                </div>
+              ) : null}
+
+              {intakeSchema.length > 0 ? (
+                <div
+                  className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                  data-testid="direct-intake-form-section"
+                >
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-medium text-foreground">{t('intakeHeading')}</p>
+                    <p className="text-xs text-muted-foreground">{t('intakeHint')}</p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {intakeSchema.map((field) => {
+                      const inputId = `direct-intake-${field.key}`;
+                      const errId = `${inputId}-error`;
+                      const currentVal =
+                        intakeValues && Object.hasOwn(intakeValues, field.key) ? (intakeValues[field.key] ?? '') : '';
+                      const isInvalid = Boolean(startError && intakeFieldErrorKey === field.key);
+                      const hintCode =
+                        !isInvalid && (touchedFields[`intake:${field.key}`] || currentVal.trim().length > 0)
+                          ? validateDirectFieldHint(
+                              field.type === 'tax_code' ? 'tax_code' : field.type === 'phone' ? 'phone' : field.key,
+                              currentVal,
+                            )
+                          : null;
+                      const inputType =
+                        field.type === 'email'
+                          ? 'email'
+                          : field.type === 'phone'
+                            ? 'tel'
+                            : field.type === 'date'
+                              ? 'date'
+                              : 'text';
+                      const inputMode =
+                        field.type === 'email'
+                          ? 'email'
+                          : field.type === 'phone'
+                            ? 'tel'
+                            : field.type === 'number'
+                              ? 'decimal'
+                              : undefined;
+                      return (
+                        <div
+                          key={field.key}
+                          className={cn('space-y-1.5', field.type === 'address' ? 'sm:col-span-2' : undefined)}
+                        >
+                          <Label htmlFor={inputId}>
+                            {field.label}
+                            {field.required ? <span className="ml-0.5 text-destructive">*</span> : null}
+                          </Label>
+                          <Input
+                            id={inputId}
+                            type={inputType}
+                            inputMode={inputMode}
+                            maxLength={field.maxLength ?? 200}
+                            placeholder={field.placeholder ?? undefined}
+                            value={currentVal}
+                            aria-invalid={isInvalid || undefined}
+                            aria-describedby={isInvalid ? errId : undefined}
+                            onBlur={() => markFieldTouched(`intake:${field.key}`)}
+                            onChange={(e) => {
+                              markFieldTouched(`intake:${field.key}`);
+                              onIntakeValueChange?.(field.key, e.target.value);
+                            }}
+                            className="min-h-11"
+                            data-testid={`direct-intake-input-${field.key}`}
+                          />
+                          {isInvalid ? (
+                            <p id={errId} className="text-xs text-destructive" role="alert">
+                              {startError}
+                            </p>
+                          ) : hintCode ? (
+                            <p
+                              className="text-xs text-warning"
+                              role="status"
+                              data-testid={`direct-intake-hint-${field.key}`}
+                            >
+                              {t(`fieldHints.${hintCode}`)}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : null}
 
@@ -874,6 +1056,8 @@ export function SignDirectPage() {
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
   const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
+  const [intakeValues, setIntakeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
+  const [intakeFieldErrorKey, setIntakeFieldErrorKey] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<SignDirectFieldValues>({});
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -903,6 +1087,8 @@ export function SignDirectPage() {
     setRecipientName('');
     setRecipientEmail('');
     setMergeValues(() => Object.create(null) as Record<string, string>);
+    setIntakeValues(() => Object.create(null) as Record<string, string>);
+    setIntakeFieldErrorKey(null);
     setFieldValues({});
     otpRequestInFlightRef.current = null;
     otpVerifyInFlightRef.current = null;
@@ -1109,15 +1295,19 @@ export function SignDirectPage() {
       mergeValues,
       formFields: snapshotView.formFields,
       fieldValues,
+      intakeSchema: snapshotView.intakeSchema,
+      intakeValues,
     });
     if (!checked.ok) {
       setStartError(t(checked.errorKey));
+      setIntakeFieldErrorKey(checked.errorFieldKey ?? null);
       return;
     }
 
     startInFlightRef.current = session;
     setStarting(true);
     setStartError(null);
+    setIntakeFieldErrorKey(null);
     try {
       const started = await publicDirectSignApi.start({
         token: activeToken,
@@ -1128,6 +1318,7 @@ export function SignDirectPage() {
         ...(checked.fieldValues && Object.keys(checked.fieldValues).length > 0
           ? { fieldValues: checked.fieldValues }
           : {}),
+        ...(checked.intakeValues ? { intakeValues: checked.intakeValues } : {}),
       });
       if (linkSessionRef.current !== session) return;
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
@@ -1217,6 +1408,8 @@ export function SignDirectPage() {
             name={recipientName}
             email={recipientEmail}
             mergeValues={mergeValues}
+            intakeValues={intakeValues}
+            intakeFieldErrorKey={intakeFieldErrorKey}
             fieldValues={fieldValues}
             starting={starting}
             startError={startError}
@@ -1245,6 +1438,20 @@ export function SignDirectPage() {
                 return next;
               });
               setStartError(null);
+            }}
+            onIntakeValueChange={(key, value) => {
+              setIntakeValues((prev) => {
+                const next = Object.assign(Object.create(null), prev) as Record<string, string>;
+                Object.defineProperty(next, key, {
+                  value,
+                  enumerable: true,
+                  writable: true,
+                  configurable: true,
+                });
+                return next;
+              });
+              setStartError(null);
+              setIntakeFieldErrorKey(null);
             }}
             onFieldValueChange={(fieldId, nextVal) => {
               setFieldValues((prev) => ({ ...prev, [fieldId]: nextVal }));

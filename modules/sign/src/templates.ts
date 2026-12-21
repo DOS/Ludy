@@ -15,6 +15,7 @@ import {
   SIGN_MAX_SIGNERS,
   SIGN_SHA256_HEX_PATTERN,
   zId,
+  zSignDirectIntakeSchema,
   zSignTemplateArchiveInput,
   zSignTemplateCreateInput,
   zSignTemplateDirectLinkRotateInput,
@@ -28,6 +29,7 @@ import {
   zSignTemplateRolesSetInput,
   zSignSharedSummary,
   zSignTemplateUpdateInput,
+  type SignDirectIntakeField,
   type zSignTemplateDirectLinkDetail,
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
@@ -110,6 +112,7 @@ const TEMPLATE_DIRECT_LINK_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 
   'max_uses',
   'uses_count',
   'expires_at',
+  'intake_schema_json',
   'revoked_at',
   'revoked_by',
   'last_rotated_at',
@@ -211,15 +214,23 @@ interface DirectLinkMutationSqlResult {
   maxUses: number | null;
   usesCount: number;
   expiresAt: string | null;
+  intakeSchema?: unknown;
   minted: boolean;
   revokedCount: number;
   lastRotatedAt: string | null;
+}
+
+function parseDirectIntakeSchema(raw: unknown): SignDirectIntakeField[] | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zSignDirectIntakeSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseDirectLinkJson(raw: unknown): DirectLinkDetail | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== 'string' || typeof obj.enabled !== 'boolean') return null;
+  const intakeSchema = parseDirectIntakeSchema(obj.intakeSchema);
   return {
     id: obj.id,
     enabled: obj.enabled,
@@ -228,6 +239,7 @@ function parseDirectLinkJson(raw: unknown): DirectLinkDetail | null {
     maxUses: typeof obj.maxUses === 'number' ? obj.maxUses : null,
     usesCount: typeof obj.usesCount === 'number' ? obj.usesCount : 0,
     expiresAt: typeof obj.expiresAt === 'string' ? obj.expiresAt : null,
+    ...(intakeSchema ? { intakeSchema } : { intakeSchema: null }),
     lastRotatedAt: typeof obj.lastRotatedAt === 'string' ? obj.lastRotatedAt : null,
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date(String(obj.createdAt)).toISOString(),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date(String(obj.updatedAt)).toISOString(),
@@ -243,6 +255,7 @@ function toDirectLinkSummary(detail: DirectLinkDetail | null): DirectLinkSummary
     maxUses: detail.maxUses ?? null,
     usesCount: detail.usesCount ?? 0,
     expiresAt: detail.expiresAt ?? null,
+    intakeFieldCount: detail.intakeSchema?.length ?? 0,
     lastRotatedAt: detail.lastRotatedAt,
   };
 }
@@ -3549,6 +3562,7 @@ const templateDirectLinkSet = defineCommand({
         maxUses: null,
         usesCount: 0,
         expiresAt: null,
+        intakeSchema: null,
         url: null,
         token: null,
         lastRotatedAt: null,
@@ -3567,6 +3581,14 @@ const templateDirectLinkSet = defineCommand({
       SELECT ludy_sign.template_direct_link_state(${input.templateId}::uuid) AS state
     `.execute(ctx.trx);
     const existingState = parseDirectLinkJson(existingRows[0]?.state ?? null);
+
+    const setIntakeGuc = input.intakeSchema !== undefined ? '1' : '0';
+    const intakeJsonGuc =
+      input.intakeSchema !== undefined && input.intakeSchema !== null ? JSON.stringify(input.intakeSchema) : '';
+    await sql`
+      SELECT pg_catalog.set_config('ludy_sign.direct_intake_schema_set', ${setIntakeGuc}, true),
+             pg_catalog.set_config('ludy_sign.direct_intake_schema_json', ${intakeJsonGuc}, true)
+    `.execute(ctx.trx);
 
     if (existingState?.enabled) {
       const nextOtp = input.requireEmailOtp ?? existingState.requireEmailOtp;
@@ -3599,11 +3621,13 @@ const templateDirectLinkSet = defineCommand({
         ) AS res
       `.execute(ctx.trx);
       const res = rows[0]?.res;
+      const nextIntakeSchema = parseDirectIntakeSchema(res?.intakeSchema ?? (input.intakeSchema !== undefined ? input.intakeSchema : existingState.intakeSchema));
       ctx.audit({
         templateId: input.templateId,
         enabled: true,
         requireEmailOtp: nextOtp,
         listedOnPublicHub: nextHub,
+        intakeFieldCount: nextIntakeSchema?.length ?? 0,
         minted: false,
       });
       return {
@@ -3614,6 +3638,7 @@ const templateDirectLinkSet = defineCommand({
         maxUses: res?.maxUses ?? nextMaxUses,
         usesCount: res?.usesCount ?? existingState.usesCount ?? 0,
         expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+        intakeSchema: nextIntakeSchema,
         url: null,
         token: null,
         lastRotatedAt: res?.lastRotatedAt ?? existingState.lastRotatedAt,
@@ -3639,11 +3664,13 @@ const templateDirectLinkSet = defineCommand({
       ) AS res
     `.execute(ctx.trx);
     const res = rows[0]?.res;
+    const nextIntakeSchema = parseDirectIntakeSchema(res?.intakeSchema ?? input.intakeSchema ?? null);
     ctx.audit({
       templateId: input.templateId,
       enabled: true,
       requireEmailOtp: nextOtp,
       listedOnPublicHub: nextHub,
+      intakeFieldCount: nextIntakeSchema?.length ?? 0,
       minted: true,
     });
     return {
@@ -3654,6 +3681,7 @@ const templateDirectLinkSet = defineCommand({
       maxUses: res?.maxUses ?? nextMaxUses,
       usesCount: res?.usesCount ?? 0,
       expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+      intakeSchema: nextIntakeSchema,
       url: `${SIGN_DIRECT_PAGE_PATH}#${rawToken}`,
       token: rawToken,
       lastRotatedAt: res?.lastRotatedAt ?? null,
@@ -3693,6 +3721,14 @@ const templateDirectLinkRotate = defineCommand({
           ? new Date(existingState.expiresAt)
           : null;
 
+    const setIntakeGuc = input.intakeSchema !== undefined ? '1' : '0';
+    const intakeJsonGuc =
+      input.intakeSchema !== undefined && input.intakeSchema !== null ? JSON.stringify(input.intakeSchema) : '';
+    await sql`
+      SELECT pg_catalog.set_config('ludy_sign.direct_intake_schema_set', ${setIntakeGuc}, true),
+             pg_catalog.set_config('ludy_sign.direct_intake_schema_json', ${intakeJsonGuc}, true)
+    `.execute(ctx.trx);
+
     const rawToken = generateRawSigningToken();
     const tokenHash = hashSigningToken(rawToken);
     const { rows } = await sql<{ res: DirectLinkMutationSqlResult }>`
@@ -3707,10 +3743,14 @@ const templateDirectLinkRotate = defineCommand({
       ) AS res
     `.execute(ctx.trx);
     const res = rows[0]?.res;
+    const nextIntakeSchema = parseDirectIntakeSchema(
+      res?.intakeSchema ?? (input.intakeSchema !== undefined ? input.intakeSchema : existingState?.intakeSchema),
+    );
     ctx.audit({
       templateId: input.templateId,
       rotated: true,
       listedOnPublicHub: Boolean(res?.listedOnPublicHub),
+      intakeFieldCount: nextIntakeSchema?.length ?? 0,
       revokedCount: res?.revokedCount ?? 0,
     });
     return {
@@ -3721,6 +3761,7 @@ const templateDirectLinkRotate = defineCommand({
       maxUses: res?.maxUses ?? nextMaxUses,
       usesCount: res?.usesCount ?? 0,
       expiresAt: res?.expiresAt ?? (nextExpiresAt ? nextExpiresAt.toISOString() : null),
+      intakeSchema: nextIntakeSchema,
       url: `${SIGN_DIRECT_PAGE_PATH}#${rawToken}`,
       token: rawToken,
       lastRotatedAt: res?.lastRotatedAt ?? ctx.now.toISOString(),
