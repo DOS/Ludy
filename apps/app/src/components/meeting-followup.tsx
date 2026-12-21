@@ -3,7 +3,7 @@
 // reviewed/manual unpublished draft) clicks "Soạn thư cảm ơn", picks either the structured minutes layout or a personal note prose style (optionally drafted by their own
 // member-scoped Vy under meetings.followup_note), edits the text and the recipients, and sends it. Nothing is sent without that click.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   FOLLOWUP_CLOSING_MAX,
@@ -32,6 +32,7 @@ import { MeetingShareCheck } from './meeting-share-check.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatFollowupEmailPlainText } from '../lib/meeting-minutes-workbench.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
@@ -46,6 +47,87 @@ const NOTE_STATE = {
 
 // A draft is read fresh each time the dialog opens: the facts key must be the chosen stage's now.
 const FRESH = { staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false } as const;
+
+type ActionContext = {
+  epoch: number;
+  orgScope: string;
+  meetingId: string;
+};
+
+function readOrgScope(): string {
+  return (readLiveOrgSlug() ?? '').trim();
+}
+
+function stripUnsafeFollowupChars(value: string, preserveNewline: boolean): string {
+  const normalizedInput = preserveNewline ? value.replace(/\r\n?/g, '\n') : value;
+  let out = '';
+  for (const ch of normalizedInput) {
+    const code = ch.codePointAt(0) ?? 0;
+    // Strip unpaired UTF-16 surrogates so broken code units never reach rendered UI or starter text.
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    const isLineBreak = ch === '\n' || ch === '\r' || code === 0x0085 || code === 0x2028 || code === 0x2029;
+    if (isLineBreak) {
+      out += preserveNewline ? '\n' : ' ';
+      continue;
+    }
+    if (ch === '\t') {
+      out += ' ';
+      continue;
+    }
+    const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    const isBidi =
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069);
+    if (!isControl && !isBidi) {
+      out += ch;
+    }
+  }
+  return out.normalize('NFC');
+}
+
+/** Sanitizes a single-line server display string (recipient name, decision, item field) against C0/C1/bidi controls and lone surrogates. */
+export function sanitizeFollowupDisplayInline(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return stripUnsafeFollowupChars(value, false).replace(/\s+/gu, ' ').trim();
+}
+
+/** Sanitizes a multiline server display string (summary, starter note prose) while preserving intentional line breaks. */
+export function sanitizeFollowupDisplayMultiline(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return stripUnsafeFollowupChars(value, true)
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/gu, ''))
+    .join('\n')
+    .trim();
+}
+
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function clampGraphemeSafe(text: string, max: number): string {
+  if (!Number.isFinite(max) || max <= 0 || text === '') return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  if (text.length <= limit) return text;
+  let out = '';
+  if (GRAPHEME_SEGMENTER !== null) {
+    for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+      if (out.length + segment.length > limit) break;
+      out += segment;
+    }
+    return out;
+  }
+  for (const ch of text) {
+    if (out.length + ch.length > limit) break;
+    out += ch;
+  }
+  return out;
+}
 
 function Label({ htmlFor, children }: { htmlFor: string; children: React.ReactNode }) {
   return (
@@ -71,26 +153,32 @@ export function handleExtraAddressKeyDown(
   }
 }
 
-function buildPersonalNoteStarter(draft: FollowupDraft): string {
-  const parts: string[] = [draft.words.greeting, '', draft.words.lead];
-  if (draft.facts.summary.trim() !== '') {
-    parts.push('', draft.facts.summary.trim());
+export function buildPersonalNoteStarter(draft: FollowupDraft): string {
+  const greeting = sanitizeFollowupDisplayInline(draft.words.greeting);
+  const lead = sanitizeFollowupDisplayMultiline(draft.words.lead);
+  const summary = sanitizeFollowupDisplayMultiline(draft.facts.summary);
+  const closing = sanitizeFollowupDisplayMultiline(draft.words.closing);
+  const parts: string[] = [greeting, '', lead];
+  if (summary !== '') {
+    parts.push('', summary);
   }
   const bullets = [
-    ...draft.facts.decisions.filter((d) => d.trim() !== '').map((d) => `- ${d.trim()}`),
-    ...draft.facts.items.map((item) => `- ${item.title.trim()}`).filter((line) => line !== '- '),
+    ...draft.facts.decisions.map((d) => sanitizeFollowupDisplayInline(d)).filter((d) => d !== '').map((d) => `- ${d}`),
+    ...draft.facts.items.map((item) => sanitizeFollowupDisplayInline(item.title)).filter((title) => title !== '').map((title) => `- ${title}`),
   ];
   if (bullets.length > 0) {
     parts.push('', ...bullets);
   }
-  parts.push('', draft.words.closing);
-  return parts.join('\n').slice(0, FOLLOWUP_NOTE_MAX);
+  parts.push('', closing);
+  return clampGraphemeSafe(parts.join('\n').normalize('NFC'), FOLLOWUP_NOTE_MAX);
 }
 
 export function FollowupForm({
   draft,
   noteStatus = null,
   noteStatusPending = false,
+  noteStatusError = null,
+  reloading = false,
   initialStyle = 'structured',
   versionLanguage,
   bilingual = false,
@@ -105,6 +193,8 @@ export function FollowupForm({
   draft: FollowupDraft;
   noteStatus?: FollowupNoteStatus | null | undefined;
   noteStatusPending?: boolean | undefined;
+  noteStatusError?: unknown;
+  reloading?: boolean | undefined;
   initialStyle?: FollowupStyle | undefined;
   versionLanguage?: MeetingLanguage | undefined;
   bilingual?: boolean | undefined;
@@ -113,11 +203,21 @@ export function FollowupForm({
   onBilingualChange?: ((on: boolean) => void) | undefined;
   onStyleChange?: ((style: FollowupStyle) => void) | undefined;
   onSent: (queued: number) => void;
-  onReload?: (() => void) | undefined;
+  onReload?: (() => Promise<unknown> | void) | undefined;
   idPrefix?: string | undefined;
 }) {
   const t = useTranslations('meetings.followup');
   const tt = useTranslations('meetings.translationTargets');
+  const reactId = useId();
+  const safeAutoPrefix = `${reactId.replace(/[^A-Za-z0-9_-]/g, '') || 'followup'}-`;
+  const fieldPrefix = idPrefix !== '' ? idPrefix : safeAutoPrefix;
+  const subjectId = `${fieldPrefix}followup-subject`;
+  const greetingId = `${fieldPrefix}followup-greeting`;
+  const leadId = `${fieldPrefix}followup-lead`;
+  const closingId = `${fieldPrefix}followup-closing`;
+  const noteBodyId = `${fieldPrefix}followup-note-body`;
+  const extraAddressErrorId = `${fieldPrefix}followup-extra-error`;
+
   const effectiveStage: FollowupStage = draft.stage ?? 'published';
   const availableVersions = (draft.availableVersions ?? []).filter((v): v is MeetingLanguage => v === 'vi' || v === 'en');
   const effectiveBilingual = effectiveStage === 'published' && availableVersions.length > 0 && (bilingual || draft.bilingual === true);
@@ -150,7 +250,21 @@ export function FollowupForm({
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   // One key per version of the form: a double click or a retry of the same send is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
-  const copyMountedRef = useRef(true);
+  const mountedRef = useRef(true);
+  const actionEpochRef = useRef(0);
+  const draftMeetingIdRef = useRef(draft.meetingId);
+  draftMeetingIdRef.current = draft.meetingId;
+  const leadRef = useRef(lead);
+  leadRef.current = lead;
+  const closingRef = useRef(closing);
+  closingRef.current = closing;
+  const noteBodyRef = useRef(noteBody);
+  noteBodyRef.current = noteBody;
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
+  const sendLockRef = useRef(false);
+  const aiLockRef = useRef(false);
+  const reloadLockRef = useRef(false);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -164,9 +278,10 @@ export function FollowupForm({
   };
 
   useEffect(() => {
-    copyMountedRef.current = true;
+    mountedRef.current = true;
     return () => {
-      copyMountedRef.current = false;
+      mountedRef.current = false;
+      actionEpochRef.current += 1;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -175,14 +290,26 @@ export function FollowupForm({
     };
   }, []);
 
+  const prevMeetingIdRef = useRef(draft.meetingId);
   useEffect(() => {
-    copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
+    if (prevMeetingIdRef.current !== draft.meetingId) {
+      prevMeetingIdRef.current = draft.meetingId;
+      actionEpochRef.current += 1;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopyState('idle');
     }
-    setCopyState('idle');
   }, [draft.meetingId]);
+
+  const isStaleAction = (ctx: ActionContext | undefined): boolean =>
+    !ctx ||
+    !mountedRef.current ||
+    actionEpochRef.current !== ctx.epoch ||
+    draftMeetingIdRef.current !== ctx.meetingId ||
+    readOrgScope() !== ctx.orgScope;
 
   // A new version of the mail: a new key, and the refusal of the old one (its repeat ask, a stale reload) no longer stands for the edited mail.
   const touch = () => {
@@ -197,17 +324,20 @@ export function FollowupForm({
   };
 
   const wording = useMutation({
-    mutationFn: () =>
+    mutationFn: (_ctx: ActionContext) =>
       orpc.meetings.followup.wording.call({
         meetingId: draft.meetingId,
         stage: effectiveStage,
         ...(effectiveVersionLanguage ? { versionLanguage: effectiveVersionLanguage } : {}),
         ...(hint.trim() ? { hint: hint.trim() } : {}),
       }),
-    onSuccess: (answer: FollowupWording) => {
+    onSuccess: (answer: FollowupWording, ctx: ActionContext) => {
+      if (isStaleAction(ctx)) return;
       if (!answer.words) return;
       // The words before Vy's first text: Undo goes back to these, never to an earlier Vy text that would lose its review tick.
-      setBefore((b) => b ?? { lead, closing });
+      const snapshotLead = leadRef.current;
+      const snapshotClosing = closingRef.current;
+      setBefore((b) => b ?? { lead: snapshotLead, closing: snapshotClosing });
       setLead(answer.words.lead);
       setClosing(answer.words.closing);
       // Vy's words are the model's until the recorder says they read them.
@@ -215,28 +345,36 @@ export function FollowupForm({
       setReviewed(false);
       touch();
     },
+    onSettled: () => {
+      aiLockRef.current = false;
+    },
   });
 
   const generateNote = useMutation({
-    mutationFn: () =>
+    mutationFn: (_ctx: ActionContext) =>
       orpc.meetings.followup.note.call({
         meetingId: draft.meetingId,
         stage: effectiveStage,
         ...(effectiveVersionLanguage ? { versionLanguage: effectiveVersionLanguage } : {}),
         ...(noteHint.trim() ? { hint: noteHint.trim() } : {}),
       }),
-    onSuccess: (answer: FollowupNoteAnswer) => {
+    onSuccess: (answer: FollowupNoteAnswer, ctx: ActionContext) => {
+      if (isStaleAction(ctx)) return;
       if (answer.ai !== 'used' || answer.note === null) return;
-      setNoteBefore((b) => b ?? noteBody);
+      const snapshotNoteBody = noteBodyRef.current;
+      setNoteBefore((b) => b ?? snapshotNoteBody);
       setNoteBody(answer.note);
       setNoteFromVy(true);
       setNoteReviewed(false);
       touch();
     },
+    onSettled: () => {
+      aiLockRef.current = false;
+    },
   });
 
   const send = useMutation({
-    mutationFn: () =>
+    mutationFn: (_ctx: ActionContext) =>
       orpc.meetings.followup.send.call({
         meetingId: draft.meetingId,
         style,
@@ -267,31 +405,60 @@ export function FollowupForm({
         confirmRepeat,
         idempotencyKey: key.current,
       }),
-    onSuccess: (sent) => onSent(sent.queued),
+    onSuccess: (sent, ctx: ActionContext) => {
+      if (isStaleAction(ctx)) return;
+      onSentRef.current(sent.queued);
+    },
+    onSettled: () => {
+      sendLockRef.current = false;
+    },
   });
 
   const suggested = new Set(draft.recipients.map((r) => r.email));
   const addExtra = () => {
+    if (locked || sendLockRef.current || aiLockRef.current) return;
     const address = followupAddress(extraText);
     if (address === null) {
       setExtraError(true);
       return;
     }
     setExtraError(false);
+    // Enforce FOLLOWUP_RECIPIENTS_MAX consistently across suggested, new outsider, and re-entered outsider branches.
+    if (suggested.has(address)) {
+      if (chosen.has(address)) {
+        setExtraText('');
+        return;
+      }
+      if (chosen.size >= FOLLOWUP_RECIPIENTS_MAX) return;
+      setExtraText('');
+      touch();
+      setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
+      return;
+    }
+    if (!extra.includes(address)) {
+      if (extra.length >= FOLLOWUP_RECIPIENTS_MAX || chosen.size >= FOLLOWUP_RECIPIENTS_MAX) return;
+      setExtraText('');
+      touch();
+      setExtra((e) => (e.includes(address) || e.length >= FOLLOWUP_RECIPIENTS_MAX ? e : [...e, address]));
+      setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
+      return;
+    }
+    // An outsider added before and unticked: entering it again ticks it again, within the recipient cap.
+    if (chosen.has(address)) {
+      setExtraText('');
+      return;
+    }
+    if (chosen.size >= FOLLOWUP_RECIPIENTS_MAX) return;
     setExtraText('');
     touch();
-    if (suggested.has(address)) setChosen((c) => new Set(c).add(address));
-    else if (!extra.includes(address)) {
-      setExtra((e) => [...e, address]);
-      setChosen((c) => new Set(c).add(address));
-    } else {
-      // An outsider added before and unticked: entering it again ticks it again, within the recipient cap.
-      setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
-    }
+    setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
   };
   const toggle = (address: string, on: boolean) => {
+    if (locked || sendLockRef.current || aiLockRef.current) return;
+    if (on && (chosen.has(address) || chosen.size >= FOLLOWUP_RECIPIENTS_MAX)) return;
     touch();
     setChosen((c) => {
+      if (on && (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX)) return c;
       const next = new Set(c);
       if (on) next.add(address);
       else next.delete(address);
@@ -299,6 +466,7 @@ export function FollowupForm({
     });
   };
   const tick = (address: string, on: boolean) => {
+    if (locked || sendLockRef.current || aiLockRef.current) return;
     touch();
     setConfirmed((c) => {
       const next = new Set(c);
@@ -346,10 +514,10 @@ export function FollowupForm({
     taintedUnreviewed: activeReviewBlocked,
   });
   const handleCopyEmail = () => {
-    if (emailPlainText === '' || busyAi || activeReviewBlocked) return;
+    if (emailPlainText === '' || busyAi || aiLockRef.current || activeReviewBlocked) return;
     const seq = ++copySeqRef.current;
     void copyPlainText(emailPlainText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
-      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (!mountedRef.current || copySeqRef.current !== seq) return;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -357,40 +525,89 @@ export function FollowupForm({
       setCopyState(ok ? 'copied' : 'failed');
       if (ok) {
         copyTimerRef.current = setTimeout(() => {
-          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          if (!mountedRef.current || copySeqRef.current !== seq) return;
           setCopyState('idle');
           copyTimerRef.current = null;
         }, 2500);
       }
     });
   };
-  const noteAiOff = noteStatus !== null && !noteStatus.enabled && noteStatus.reason === 'off';
+  const hasNoteStatusError = noteStatusError !== null && noteStatusError !== undefined;
+  const noteAiOff = !hasNoteStatusError && noteStatus !== null && !noteStatus.enabled && noteStatus.reason === 'off';
   const noteAiDisabledReason =
-    noteStatus !== null && !noteStatus.enabled && (noteStatus.reason === 'budget' || noteStatus.reason === 'paused' || noteStatus.reason === 'forbidden')
+    !hasNoteStatusError &&
+    noteStatus !== null &&
+    !noteStatus.enabled &&
+    (noteStatus.reason === 'budget' || noteStatus.reason === 'paused' || noteStatus.reason === 'forbidden')
       ? noteStatus.reason
       : null;
+  const noteAiBlocked =
+    hasNoteStatusError ||
+    noteStatusPending ||
+    noteAiDisabledReason !== null ||
+    (noteStatus !== null && !noteStatus.enabled);
+
+  const handleReloadClick = () => {
+    if (!onReload || locked || reloading || sendLockRef.current || aiLockRef.current || reloadLockRef.current) return;
+    reloadLockRef.current = true;
+    let pending: unknown;
+    try {
+      pending = onReload();
+    } catch {
+      reloadLockRef.current = false;
+      return;
+    }
+    void Promise.resolve(pending)
+      .catch(() => undefined)
+      .finally(() => {
+        reloadLockRef.current = false;
+      });
+  };
+
+  const primarySummary = sanitizeFollowupDisplayMultiline(draft.facts.summary);
+  const primaryDecisions = draft.facts.decisions.map((d) => sanitizeFollowupDisplayInline(d)).filter((d) => d !== '');
+  const primaryItems = draft.facts.items
+    .map((item) => ({
+      title: sanitizeFollowupDisplayInline(item.title),
+      who: sanitizeFollowupDisplayInline(item.who),
+      when: sanitizeFollowupDisplayInline(item.when),
+    }))
+    .filter((item) => item.title !== '');
+  const secondarySummary = draft.secondary ? sanitizeFollowupDisplayMultiline(draft.secondary.facts.summary) : '';
+  const secondaryDecisions = draft.secondary
+    ? draft.secondary.facts.decisions.map((d) => sanitizeFollowupDisplayInline(d)).filter((d) => d !== '')
+    : [];
+  const secondaryItems = draft.secondary
+    ? draft.secondary.facts.items
+        .map((item) => ({
+          title: sanitizeFollowupDisplayInline(item.title),
+          who: sanitizeFollowupDisplayInline(item.who),
+          when: sanitizeFollowupDisplayInline(item.when),
+        }))
+        .filter((item) => item.title !== '')
+    : [];
 
   // The minutes the text rests on, shown beside the words in both layouts (the structured mail repeats them, the personal note does not, and its panel says so): the recorder who ticks "I have read it" has them in view to compare names, figures, dates and negations (#7189).
   const factsPanel = (note: string) => (
     <div className="space-y-1">
       <h4 className="text-xs font-medium text-muted-foreground">{t('factsTitle')}</h4>
       <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm" data-testid="followup-facts">
-        {draft.facts.summary && <p className="whitespace-pre-wrap">{draft.facts.summary}</p>}
-        {draft.facts.decisions.length > 0 && (
+        {primarySummary && <p className="whitespace-pre-wrap">{primarySummary}</p>}
+        {primaryDecisions.length > 0 && (
           <div>
             <p className="text-xs font-medium text-muted-foreground">{t('decisions')}</p>
             <ul className="list-disc space-y-1 pl-5">
-              {draft.facts.decisions.map((d, i) => (
+              {primaryDecisions.map((d, i) => (
                 <li key={i}>{d}</li>
               ))}
             </ul>
           </div>
         )}
-        {draft.facts.items.length > 0 && (
+        {primaryItems.length > 0 && (
           <div>
             <p className="text-xs font-medium text-muted-foreground">{t('items')}</p>
             <ul className="list-disc space-y-1 pl-5">
-              {draft.facts.items.map((item, i) => (
+              {primaryItems.map((item, i) => (
                 <li key={i}>
                   {item.title}
                   {item.who ? `, ${t('owner')}: ${item.who}` : ''}
@@ -405,22 +622,22 @@ export function FollowupForm({
         <div className="space-y-1">
           <h4 className="text-xs font-medium text-muted-foreground">{t('secondaryFactsTitle', { language: versionNames[draft.secondary.lang] })}</h4>
           <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm" lang={draft.secondary.lang} data-testid="followup-facts-secondary">
-            {draft.secondary.facts.summary && <p className="whitespace-pre-wrap">{draft.secondary.facts.summary}</p>}
-            {draft.secondary.facts.decisions.length > 0 && (
+            {secondarySummary && <p className="whitespace-pre-wrap">{secondarySummary}</p>}
+            {secondaryDecisions.length > 0 && (
               <div>
                 <p className="text-xs font-medium text-muted-foreground">{t('decisions')}</p>
                 <ul className="list-disc space-y-1 pl-5">
-                  {draft.secondary.facts.decisions.map((d, i) => (
+                  {secondaryDecisions.map((d, i) => (
                     <li key={i}>{d}</li>
                   ))}
                 </ul>
               </div>
             )}
-            {draft.secondary.facts.items.length > 0 && (
+            {secondaryItems.length > 0 && (
               <div>
                 <p className="text-xs font-medium text-muted-foreground">{t('items')}</p>
                 <ul className="list-disc space-y-1 pl-5">
-                  {draft.secondary.facts.items.map((item, i) => (
+                  {secondaryItems.map((item, i) => (
                     <li key={i}>
                       {item.title}
                       {item.who ? `, ${t('owner')}: ${item.who}` : ''}
@@ -446,10 +663,14 @@ export function FollowupForm({
           <Button
             type="button"
             size="sm"
+            className="max-md:min-h-11"
             variant={effectiveStage === 'published' ? 'secondary' : 'outline'}
             aria-pressed={effectiveStage === 'published'}
             disabled={send.isPending || busyAi}
-            onClick={() => onStageChange('published')}
+            onClick={() => {
+              if (locked || sendLockRef.current || aiLockRef.current) return;
+              onStageChange('published');
+            }}
             data-testid="followup-stage-published"
           >
             {t('stagePublished')}
@@ -457,10 +678,14 @@ export function FollowupForm({
           <Button
             type="button"
             size="sm"
+            className="max-md:min-h-11"
             variant={effectiveStage === 'draft' ? 'secondary' : 'outline'}
             aria-pressed={effectiveStage === 'draft'}
             disabled={send.isPending || busyAi}
-            onClick={() => onStageChange('draft')}
+            onClick={() => {
+              if (locked || sendLockRef.current || aiLockRef.current) return;
+              onStageChange('draft');
+            }}
             data-testid="followup-stage-draft"
           >
             {t('stageDraft')}
@@ -478,6 +703,7 @@ export function FollowupForm({
             aria-pressed={!effectiveBilingual && effectiveVersionLanguage === undefined}
             disabled={send.isPending || busyAi}
             onClick={() => {
+              if (locked || sendLockRef.current || aiLockRef.current) return;
               onBilingualChange?.(false);
               onVersionLanguageChange?.(undefined);
             }}
@@ -496,6 +722,7 @@ export function FollowupForm({
               lang={lang}
               disabled={send.isPending || busyAi}
               onClick={() => {
+                if (locked || sendLockRef.current || aiLockRef.current) return;
                 onBilingualChange?.(false);
                 onVersionLanguageChange?.(lang);
               }}
@@ -512,6 +739,7 @@ export function FollowupForm({
             aria-pressed={effectiveBilingual}
             disabled={send.isPending || busyAi}
             onClick={() => {
+              if (locked || sendLockRef.current || aiLockRef.current) return;
               setStyle('structured');
               onStyleChange?.('structured');
               onVersionLanguageChange?.(undefined);
@@ -528,7 +756,15 @@ export function FollowupForm({
         <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm" data-testid="followup-unpublished-notice">
           <p className="text-xs text-foreground">{t('unpublishedNotice')}</p>
           <label className="flex cursor-pointer items-center gap-2 text-xs font-medium max-md:min-h-11" data-testid="followup-confirm-unpublished">
-            <Checkbox checked={confirmUnpublished} disabled={locked} onCheckedChange={(on) => { setConfirmUnpublished(on === true); touch(); }} />
+            <Checkbox
+              checked={confirmUnpublished}
+              disabled={locked}
+              onCheckedChange={(on) => {
+                if (locked || sendLockRef.current || aiLockRef.current) return;
+                setConfirmUnpublished(on === true);
+                touch();
+              }}
+            />
             <span>{t('confirmUnpublished')}</span>
           </label>
         </div>
@@ -538,10 +774,16 @@ export function FollowupForm({
         <Button
           type="button"
           size="sm"
+          className="max-md:min-h-11"
           variant={style === 'structured' ? 'secondary' : 'outline'}
           aria-pressed={style === 'structured'}
           disabled={send.isPending || busyAi}
-          onClick={() => { setStyle('structured'); onStyleChange?.('structured'); touch(); }}
+          onClick={() => {
+            if (locked || sendLockRef.current || aiLockRef.current) return;
+            setStyle('structured');
+            onStyleChange?.('structured');
+            touch();
+          }}
           data-testid="followup-style-structured"
         >
           {t('styleStructured')}
@@ -549,10 +791,12 @@ export function FollowupForm({
         <Button
           type="button"
           size="sm"
+          className="max-md:min-h-11"
           variant={style === 'personal_note' ? 'secondary' : 'outline'}
           aria-pressed={style === 'personal_note'}
           disabled={send.isPending || busyAi}
           onClick={() => {
+            if (locked || sendLockRef.current || aiLockRef.current) return;
             setStyle('personal_note');
             onStyleChange?.('personal_note');
             if (effectiveBilingual) onBilingualChange?.(false);
@@ -567,36 +811,68 @@ export function FollowupForm({
       <section className="space-y-2">
         <h3 className="text-xs font-medium text-muted-foreground">{t('wordsTitle')}</h3>
         <div className="space-y-1">
-          <Label htmlFor={`${idPrefix}followup-subject`}>{t('subject')}</Label>
-          <Input id={`${idPrefix}followup-subject`} value={subject} maxLength={FOLLOWUP_SUBJECT_MAX} disabled={locked} onChange={(e) => { setSubject(e.target.value); touch(); }} />
+          <Label htmlFor={subjectId}>{t('subject')}</Label>
+          <Input
+            id={subjectId}
+            className="max-md:min-h-11"
+            value={subject}
+            maxLength={FOLLOWUP_SUBJECT_MAX}
+            disabled={locked}
+            onChange={(e) => { setSubject(e.target.value); touch(); }}
+            data-testid="followup-subject"
+          />
         </div>
 
         {style === 'structured' ? (
           <>
             <div className="space-y-1">
-              <Label htmlFor={`${idPrefix}followup-greeting`}>{t('greeting')}</Label>
-              <Input id={`${idPrefix}followup-greeting`} value={greeting} maxLength={FOLLOWUP_GREETING_MAX} disabled={locked} onChange={(e) => { setGreeting(e.target.value); touch(); }} />
+              <Label htmlFor={greetingId}>{t('greeting')}</Label>
+              <Input
+                id={greetingId}
+                className="max-md:min-h-11"
+                value={greeting}
+                maxLength={FOLLOWUP_GREETING_MAX}
+                disabled={locked}
+                onChange={(e) => { setGreeting(e.target.value); touch(); }}
+                data-testid="followup-greeting"
+              />
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`${idPrefix}followup-lead`}>{t('lead')}</Label>
-              <Textarea id={`${idPrefix}followup-lead`} value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} disabled={locked} onChange={(e) => { setLead(e.target.value); touch(); }} />
+              <Label htmlFor={leadId}>{t('lead')}</Label>
+              <Textarea
+                id={leadId}
+                value={lead}
+                rows={3}
+                maxLength={FOLLOWUP_LEAD_MAX}
+                disabled={locked}
+                onChange={(e) => { setLead(e.target.value); touch(); }}
+                data-testid="followup-lead"
+              />
             </div>
             {factsPanel(t('factsNote'))}
             <div className="space-y-1">
-              <Label htmlFor={`${idPrefix}followup-closing`}>{t('closing')}</Label>
-              <Textarea id={`${idPrefix}followup-closing`} value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} disabled={locked} onChange={(e) => { setClosing(e.target.value); touch(); }} />
+              <Label htmlFor={closingId}>{t('closing')}</Label>
+              <Textarea
+                id={closingId}
+                value={closing}
+                rows={2}
+                maxLength={FOLLOWUP_CLOSING_MAX}
+                disabled={locked}
+                onChange={(e) => { setClosing(e.target.value); touch(); }}
+                data-testid="followup-closing"
+              />
             </div>
           </>
         ) : (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor={`${idPrefix}followup-note-body`}>{t('noteBody')}</Label>
+              <Label htmlFor={noteBodyId}>{t('noteBody')}</Label>
               <span className="text-xs tabular-nums text-muted-foreground">
                 {Array.from(noteBody).length} / {FOLLOWUP_NOTE_MAX}
               </span>
             </div>
             <Textarea
-              id={`${idPrefix}followup-note-body`}
+              id={noteBodyId}
               value={noteBody}
               rows={9}
               maxLength={FOLLOWUP_NOTE_MAX}
@@ -622,7 +898,7 @@ export function FollowupForm({
           <div className="flex flex-wrap items-center gap-2">
             <Input
               aria-label={t('hint')}
-              className="min-w-48 flex-1"
+              className="min-w-48 flex-1 max-md:min-h-11"
               value={hint}
               maxLength={FOLLOWUP_HINT_MAX}
               placeholder={t('hintExample')}
@@ -630,31 +906,41 @@ export function FollowupForm({
               onChange={(e) => { setHint(e.target.value); wording.reset(); }}
             />
             <Button
+              type="button"
               variant="outline"
               size="sm"
+              className="max-md:min-h-11"
               loading={wording.isPending}
               disabled={locked}
               onClick={() => {
-                if (locked) return;
-                wording.mutate();
+                if (locked || aiLockRef.current || sendLockRef.current) return;
+                aiLockRef.current = true;
+                wording.mutate({
+                  epoch: actionEpochRef.current,
+                  orgScope: readOrgScope(),
+                  meetingId: draft.meetingId,
+                });
               }}
               data-testid="followup-wording"
             >
               {t('wordingButton')}
             </Button>
           </div>
-          {wording.data && (
+          {wording.data && !isStaleAction(wording.variables) && (
             <p className="text-xs text-subtle-foreground" role="status" data-testid="followup-wording-state">
               {t(WORDING[wording.data.ai])}
             </p>
           )}
-          {wording.error && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
-          {before && wording.data?.words && (
+          {wording.error && !isStaleAction(wording.variables) && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
+          {before && wording.data?.words && !isStaleAction(wording.variables) && (
             <Button
+              type="button"
               variant="ghost"
               size="sm"
+              className="max-md:min-h-11"
               disabled={locked}
               onClick={() => {
+                if (locked || sendLockRef.current || aiLockRef.current) return;
                 setLead(before.lead);
                 setClosing(before.closing);
                 setBefore(null);
@@ -663,13 +949,22 @@ export function FollowupForm({
                 touch();
                 wording.reset();
               }}
+              data-testid="followup-wording-undo"
             >
               {t('wordingUndo')}
             </Button>
           )}
           {fromVy && (
             <label className="flex cursor-pointer items-center gap-2 text-sm max-md:min-h-11" data-testid="followup-review">
-              <Checkbox checked={reviewed} disabled={locked} onCheckedChange={(on) => { setReviewed(on === true); touch(); }} />
+              <Checkbox
+                checked={reviewed}
+                disabled={locked}
+                onCheckedChange={(on) => {
+                  if (locked || sendLockRef.current || aiLockRef.current) return;
+                  setReviewed(on === true);
+                  touch();
+                }}
+              />
               <Badge variant="outline">{t('fromVy')}</Badge>
               <span>{t('reviewed')}</span>
             </label>
@@ -685,11 +980,11 @@ export function FollowupForm({
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 aria-label={t('hint')}
-                className="min-w-48 flex-1"
+                className="min-w-48 flex-1 max-md:min-h-11"
                 value={noteHint}
                 maxLength={FOLLOWUP_HINT_MAX}
                 placeholder={t('noteHintExample')}
-                disabled={send.isPending || busyAi || noteAiDisabledReason !== null}
+                disabled={send.isPending || busyAi || noteAiBlocked}
                 onChange={(e) => { setNoteHint(e.target.value); generateNote.reset(); }}
                 data-testid="followup-note-hint"
               />
@@ -697,11 +992,17 @@ export function FollowupForm({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="max-md:min-h-11"
                 loading={generateNote.isPending}
-                disabled={locked || noteStatusPending || noteAiDisabledReason !== null}
+                disabled={locked || noteAiBlocked}
                 onClick={() => {
-                  if (locked) return;
-                  generateNote.mutate();
+                  if (locked || noteAiBlocked || aiLockRef.current || sendLockRef.current) return;
+                  aiLockRef.current = true;
+                  generateNote.mutate({
+                    epoch: actionEpochRef.current,
+                    orgScope: readOrgScope(),
+                    meetingId: draft.meetingId,
+                  });
                 }}
                 data-testid="followup-note-generate"
               >
@@ -709,24 +1010,31 @@ export function FollowupForm({
               </Button>
             </div>
           )}
+          {hasNoteStatusError && (
+            <div data-testid="followup-note-status-error">
+              <ErrorText>{errorMessage(noteStatusError)}</ErrorText>
+            </div>
+          )}
           {noteAiDisabledReason && (
             <p className="text-xs text-muted-foreground" role="status" data-testid="followup-note-disabled-reason">
               {t(`noteAiStatus.${noteAiDisabledReason}`)}
             </p>
           )}
-          {generateNote.data && (
+          {generateNote.data && !isStaleAction(generateNote.variables) && (
             <p className="text-xs text-subtle-foreground" role="status" data-testid="followup-note-state">
               {t(NOTE_STATE[generateNote.data.ai])}
             </p>
           )}
-          {generateNote.error && <ErrorText>{errorMessage(generateNote.error)}</ErrorText>}
+          {generateNote.error && !isStaleAction(generateNote.variables) && <ErrorText>{errorMessage(generateNote.error)}</ErrorText>}
           {noteBefore !== null && noteFromVy && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
+              className="max-md:min-h-11"
               disabled={locked}
               onClick={() => {
+                if (locked || sendLockRef.current || aiLockRef.current) return;
                 setNoteBody(noteBefore);
                 setNoteBefore(null);
                 setNoteFromVy(false);
@@ -741,7 +1049,15 @@ export function FollowupForm({
           )}
           {noteFromVy && (
             <label className="flex cursor-pointer items-center gap-2 text-sm max-md:min-h-11" data-testid="followup-review">
-              <Checkbox checked={noteReviewed} disabled={locked} onCheckedChange={(on) => { setNoteReviewed(on === true); touch(); }} />
+              <Checkbox
+                checked={noteReviewed}
+                disabled={locked}
+                onCheckedChange={(on) => {
+                  if (locked || sendLockRef.current || aiLockRef.current) return;
+                  setNoteReviewed(on === true);
+                  touch();
+                }}
+              />
               <Badge variant="outline">{t('fromVy')}</Badge>
               <span>{t('reviewed')}</span>
             </label>
@@ -755,16 +1071,20 @@ export function FollowupForm({
           <p className="text-xs text-muted-foreground">{effectiveStage === 'draft' ? t('noRecipientsDraft') : t('noRecipients')}</p>
         )}
         <ul className="space-y-1 text-sm" data-testid="followup-recipients">
-          {draft.recipients.map((r) => (
-            <li key={r.email}>
-              <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
-                <Checkbox checked={chosen.has(r.email)} disabled={locked} onCheckedChange={(on) => toggle(r.email, on === true)} />
-                <span>{r.name}</span>
-                <span className="text-xs text-muted-foreground">{r.email}</span>
-                {r.alreadySent && <Badge variant="outline">{t('alreadySent')}</Badge>}
-              </label>
-            </li>
-          ))}
+          {draft.recipients.map((r) => {
+            const safeName = sanitizeFollowupDisplayInline(r.name);
+            const safeEmail = sanitizeFollowupDisplayInline(r.email);
+            return (
+              <li key={r.email}>
+                <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
+                  <Checkbox checked={chosen.has(r.email)} disabled={locked} onCheckedChange={(on) => toggle(r.email, on === true)} />
+                  <span>{safeName}</span>
+                  <span className="text-xs text-muted-foreground">{safeEmail}</span>
+                  {r.alreadySent && <Badge variant="outline">{t('alreadySent')}</Badge>}
+                </label>
+              </li>
+            );
+          })}
           {extra.map((address) => (
             <li key={address} className="space-y-1" data-testid="followup-outsider">
               <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
@@ -784,7 +1104,9 @@ export function FollowupForm({
         <div className="flex flex-wrap items-center gap-2">
           <Input
             aria-label={t('addAddress')}
-            className="min-w-48 flex-1"
+            aria-invalid={extraError || undefined}
+            aria-describedby={extraError ? extraAddressErrorId : undefined}
+            className="min-w-48 flex-1 max-md:min-h-11"
             type="email"
             value={extraText}
             placeholder={t('addAddress')}
@@ -792,15 +1114,32 @@ export function FollowupForm({
             disabled={locked}
             onChange={(e) => { setExtraText(e.target.value); setExtraError(false); }}
             onKeyDown={(e) => handleExtraAddressKeyDown(e, () => { if (!locked) addExtra(); })}
+            data-testid="followup-extra-input"
           />
-          <Button variant="outline" size="sm" onClick={addExtra} disabled={locked || extraText.trim() === ''} data-testid="followup-add">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={addExtra}
+            disabled={locked || extraText.trim() === ''}
+            data-testid="followup-add"
+          >
             {t('add')}
           </Button>
         </div>
-        {extraError && <ErrorText>{t('addressInvalid')}</ErrorText>}
+        {extraError && <ErrorText id={extraAddressErrorId}>{t('addressInvalid')}</ErrorText>}
         {showRepeat && (
           <label className="flex cursor-pointer items-center gap-2 text-xs max-md:min-h-11" data-testid="followup-repeat">
-            <Checkbox checked={confirmRepeat} disabled={locked} onCheckedChange={(on) => { setConfirmRepeat(on === true); rotateKey(); }} />
+            <Checkbox
+              checked={confirmRepeat}
+              disabled={locked}
+              onCheckedChange={(on) => {
+                if (locked || sendLockRef.current || aiLockRef.current) return;
+                setConfirmRepeat(on === true);
+                rotateKey();
+              }}
+            />
             <span>{t('confirmRepeat', { count: String(Math.max(repeats.length, 1)) })}</span>
           </label>
         )}
@@ -810,18 +1149,33 @@ export function FollowupForm({
         <p className="text-xs text-muted-foreground">{draft.sendsLeft === 0 ? t('limitReached') : t('sendsLeft', { count: String(draft.sendsLeft) })}</p>
         {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}
         {sendCode === 'STALE_FOLLOWUP' && onReload && (
-          <Button variant="outline" size="sm" onClick={onReload} data-testid="followup-reload">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            loading={reloading}
+            disabled={locked || reloading}
+            onClick={handleReloadClick}
+            data-testid="followup-reload"
+          >
             {t('reload')}
           </Button>
         )}
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            type="button"
             className="max-md:min-h-11"
             loading={send.isPending}
             disabled={blocked || locked}
             onClick={() => {
-              if (blocked || locked) return;
-              send.mutate();
+              if (blocked || locked || sendLockRef.current || aiLockRef.current) return;
+              sendLockRef.current = true;
+              send.mutate({
+                epoch: actionEpochRef.current,
+                orgScope: readOrgScope(),
+                meetingId: draft.meetingId,
+              });
             }}
             data-testid="followup-send"
           >
@@ -849,20 +1203,38 @@ export function FollowupForm({
 export function MeetingFollowup({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.followup');
   const common = useTranslations('common');
+  const trimmedMeetingId = meetingId.trim();
+  const orgScope = readOrgScope();
+  const scopeKey = `${orgScope}:${trimmedMeetingId}`;
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<number | null>(null);
-  // "Queued" belongs to the meeting it was sent for: another meeting on the same screen starts without it.
-  const [doneFor, setDoneFor] = useState(meetingId);
-  const shownRef = useRef(meetingId);
-  shownRef.current = meetingId;
-  if (doneFor !== meetingId) {
-    setDoneFor(meetingId);
+  // "Queued" and dialog state belong to the org + meeting they were opened for: switching org or meeting closes the dialog and drops "queued".
+  const [scopeFor, setScopeFor] = useState(scopeKey);
+  const shownScopeRef = useRef(scopeKey);
+  shownScopeRef.current = scopeKey;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  if (scopeFor !== scopeKey) {
+    setScopeFor(scopeKey);
     setDone(null);
+    setOpen(false);
   }
+  if (trimmedMeetingId === '') return null;
   return (
     <div className="space-y-1" data-testid="meeting-followup">
-      <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (next) setDone(null); }}>
-        <DialogTrigger render={<Button size="sm" variant="outline" />}>{t('open')}</DialogTrigger>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next) setDone(null);
+        }}
+      >
+        <DialogTrigger render={<Button type="button" size="sm" variant="outline" className="max-md:min-h-11" />}>{t('open')}</DialogTrigger>
         <DialogContent closeLabel={common('close')} className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('title')}</DialogTitle>
@@ -870,10 +1242,11 @@ export function MeetingFollowup({ meetingId }: { meetingId: string }) {
           </DialogHeader>
           {open && (
             <FollowupBody
-              meetingId={meetingId}
+              key={scopeKey}
+              meetingId={trimmedMeetingId}
               onSent={(queued) => {
-                // A send that ends after another meeting is shown is not that meeting's.
-                if (shownRef.current !== meetingId) return;
+                // A send that ends after unmount or after another org/meeting is shown is not this scope's.
+                if (!mountedRef.current || shownScopeRef.current !== scopeKey || readOrgScope() !== orgScope) return;
                 setDone(queued);
                 setOpen(false);
               }}
@@ -925,35 +1298,66 @@ type FollowupBodyProps = {
   idPrefix?: string | undefined;
 };
 
-/** The choices (stage, version, bilingual, style) are one meeting's: another meeting starts from the defaults (#10008). */
+/** The choices (stage, version, bilingual, style) are one org + meeting's: another org or meeting starts from the defaults (#10008, #11376). */
 export function FollowupBody(props: FollowupBodyProps) {
-  return <FollowupBodyForMeeting key={props.meetingId} {...props} />;
+  const trimmedMeetingId = props.meetingId.trim();
+  const orgScope = readOrgScope();
+  const scopeKey = `${orgScope}:${trimmedMeetingId}`;
+  return <FollowupBodyForMeeting key={scopeKey} {...props} meetingId={trimmedMeetingId} orgScope={orgScope} />;
 }
 
-function FollowupBodyForMeeting({ meetingId, onSent, idPrefix = '' }: FollowupBodyProps) {
+function FollowupBodyForMeeting({
+  meetingId,
+  orgScope,
+  onSent,
+  idPrefix = '',
+}: FollowupBodyProps & { orgScope: string }) {
+  const enabled = meetingId !== '';
+  const scopeKey = `${orgScope}:${meetingId}`;
   // Bumped once an asked reload has the fresh draft: the form starts again from it even when the facts key did not change (sends left, who already got it).
   const [reloadEpoch, setReloadEpoch] = useState(0);
+  const [reloading, setReloading] = useState(false);
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
   const [bilingualChoice, setBilingualChoice] = useState(false);
   // Said above the form when the chosen version was refused as incomplete and the original is shown instead (#5784): never a silent switch.
   const [versionNotice, setVersionNotice] = useState<string | null>(null);
   const [style, setStyle] = useState<FollowupStyle>('structured');
+  const bodyMountedRef = useRef(true);
+  const bodyEpochRef = useRef(0);
+  const bodyScopeRef = useRef(scopeKey);
+  bodyScopeRef.current = scopeKey;
+  const reloadLockRef = useRef(false);
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
+  useEffect(() => {
+    bodyMountedRef.current = true;
+    return () => {
+      bodyMountedRef.current = false;
+      bodyEpochRef.current += 1;
+    };
+  }, []);
   const effectiveBilingualChoice = stageChoice === 'draft' ? false : bilingualChoice;
   const effectiveVersionChoice = stageChoice === 'draft' || effectiveBilingualChoice ? undefined : versionChoice;
-  const draft = useQuery({
-    ...orpc.meetings.followup.draft.queryOptions({
-      input: {
-        meetingId,
-        ...(stageChoice ? { stage: stageChoice } : {}),
-        ...(effectiveBilingualChoice ? { bilingual: true } : effectiveVersionChoice ? { versionLanguage: effectiveVersionChoice } : {}),
-      },
-    }),
-    ...FRESH,
+  const draftQueryOpts = orpc.meetings.followup.draft.queryOptions({
+    input: {
+      meetingId,
+      ...(stageChoice ? { stage: stageChoice } : {}),
+      ...(effectiveBilingualChoice ? { bilingual: true } : effectiveVersionChoice ? { versionLanguage: effectiveVersionChoice } : {}),
+    },
   });
-  const noteStatus = useQuery({
-    ...orpc.meetings.followup.noteStatus.queryOptions({ input: { meetingId } }),
+  const draft = useQuery({
+    ...draftQueryOpts,
+    queryKey: [...draftQueryOpts.queryKey, orgScope],
     ...FRESH,
+    enabled,
+  });
+  const noteStatusQueryOpts = orpc.meetings.followup.noteStatus.queryOptions({ input: { meetingId } });
+  const noteStatus = useQuery({
+    ...noteStatusQueryOpts,
+    queryKey: [...noteStatusQueryOpts.queryKey, orgScope],
+    ...FRESH,
+    enabled,
   });
   const fallback = draft.error ? stageAfterLoadError(stageChoice, draft.error) : stageChoice;
   const fallbackVersion = draft.error ? versionAfterLoadError(effectiveVersionChoice, draft.error) : effectiveVersionChoice;
@@ -973,20 +1377,59 @@ function FollowupBodyForMeeting({ meetingId, onSent, idPrefix = '' }: FollowupBo
       setBilingualChoice(fallbackBilingual);
     }
   }, [fallbackBilingual, effectiveBilingualChoice, stageChoice, draft.error]);
-  if (draft.isPending) return null;
+  if (!enabled || draft.isPending) return null;
   // The default stage or original version is being asked for: nothing is shown for the one render before it loads, not the error of the version that is gone.
   if (draft.error && (fallback !== stageChoice || fallbackVersion !== effectiveVersionChoice || fallbackBilingual !== effectiveBilingualChoice)) return null;
   if (draft.error) return <ErrorText>{errorMessage(draft.error)}</ErrorText>;
+  const handleReload = (): Promise<void> => {
+    if (reloadLockRef.current) return Promise.resolve();
+    reloadLockRef.current = true;
+    setReloading(true);
+    const callEpoch = bodyEpochRef.current;
+    const callScope = scopeKey;
+    const callOrg = orgScope;
+    let pending: Promise<{ isError?: boolean }>;
+    try {
+      pending = Promise.resolve(draft.refetch());
+    } catch {
+      reloadLockRef.current = false;
+      if (bodyMountedRef.current && bodyEpochRef.current === callEpoch) setReloading(false);
+      return Promise.resolve();
+    }
+    return pending
+      .then((r) => {
+        if (
+          !bodyMountedRef.current ||
+          bodyEpochRef.current !== callEpoch ||
+          bodyScopeRef.current !== callScope ||
+          readOrgScope() !== callOrg
+        ) {
+          return;
+        }
+        if (!r?.isError) setReloadEpoch((n) => n + 1);
+      })
+      .catch(() => {
+        // Refetch failure is surfaced via TanStack Query's draft.error; avoid unhandled rejection.
+      })
+      .finally(() => {
+        reloadLockRef.current = false;
+        if (bodyMountedRef.current && bodyEpochRef.current === callEpoch) {
+          setReloading(false);
+        }
+      });
+  };
   return (
     <>
       {versionNotice !== null && <ErrorText>{versionNotice}</ErrorText>}
       {/* The check reads the PUBLISHED minutes, so it is offered only while the mail is made from them (not from the recorder's unpublished draft). */}
       {(draft.data.stage ?? 'published') === 'published' && <MeetingShareCheck meetingId={meetingId} />}
       <FollowupForm
-        key={`${draft.data.meetingId}-${reloadEpoch}-${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
+        key={`${orgScope}-${draft.data.meetingId}-${reloadEpoch}-${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
         draft={draft.data}
-        noteStatus={noteStatus.data ?? null}
+        noteStatus={noteStatus.isError ? null : (noteStatus.data ?? null)}
         noteStatusPending={noteStatus.isPending}
+        noteStatusError={noteStatus.isError ? (noteStatus.error ?? new Error('noteStatus failed')) : null}
+        reloading={reloading}
         initialStyle={style}
         versionLanguage={effectiveVersionChoice}
         bilingual={effectiveBilingualChoice}
@@ -1007,12 +1450,11 @@ function FollowupBodyForMeeting({ meetingId, onSent, idPrefix = '' }: FollowupBo
           setBilingualChoice(next);
         }}
         onStyleChange={setStyle}
-        onSent={onSent}
-        onReload={() => {
-          void draft.refetch().then((r) => {
-            if (!r.isError) setReloadEpoch((n) => n + 1);
-          });
+        onSent={(queued) => {
+          if (!bodyMountedRef.current || bodyScopeRef.current !== scopeKey || readOrgScope() !== orgScope) return;
+          onSentRef.current(queued);
         }}
+        onReload={handleReload}
         idPrefix={idPrefix}
       />
     </>
