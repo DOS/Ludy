@@ -12,6 +12,8 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { purgeOpsBranchCostQueries } from './branch-coverage-model.ts';
+import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
@@ -70,6 +72,7 @@ export interface HrOpsCommandViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  selfEmployeeId?: string | null;
   role: OrgRole;
   locale: Locale;
   canOpenTeam: boolean;
@@ -87,6 +90,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     serverUrl,
     orgSlug,
     userId,
+    selfEmployeeId = null,
     role,
     locale,
     canOpenTeam,
@@ -126,6 +130,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     if (!canAccessOps || !isActiveTab) {
       purgePayrollCloseQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
+      purgeCommissionApprovalQueries(qc);
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -150,6 +155,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     if (activePill === 'pulse' && next !== 'pulse') {
       purgeOpsBranchCostQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
+      purgeCommissionApprovalQueries(qc);
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
@@ -186,20 +192,37 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       </ScrollView>
 
       {activePill === 'pulse' ? (
-        <HrStaffExpenseApprovalSection
-          serverUrl={serverUrl}
-          orgSlug={orgSlug}
-          userId={userId}
-          role={role}
-          locale={locale}
-          mode="owner"
-          isActive={isActiveTab && activePill === 'pulse'}
-          isReadOnly={isReadOnly}
-          onScopeRevoked={onScopeRevoked}
-          onDecided={() => {
-            void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
-          }}
-        />
+        <View style={{ gap: 10 }}>
+          <HrStaffExpenseApprovalSection
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            locale={locale}
+            mode="owner"
+            isActive={isActiveTab && activePill === 'pulse'}
+            isReadOnly={isReadOnly}
+            onScopeRevoked={onScopeRevoked}
+            onDecided={() => {
+              void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+            }}
+          />
+          <HrCommissionApprovalSection
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            selfEmployeeId={selfEmployeeId}
+            role={role}
+            locale={locale}
+            mode="owner"
+            isActive={isActiveTab && activePill === 'pulse'}
+            isReadOnly={isReadOnly}
+            onScopeRevoked={onScopeRevoked}
+            onDecided={() => {
+              void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+            }}
+          />
+        </View>
       ) : null}
     </View>
   );

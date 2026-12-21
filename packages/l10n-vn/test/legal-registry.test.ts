@@ -94,12 +94,46 @@ describe('Offline bitemporal VN tax-law registry (#10814)', () => {
 
     const nd126Before = resolveLegalCitation('vn/nd/126-2020-cp/art-8', '2021-10-15');
     expect(nd126Before?.status).toBe('effective');
+    expect(nd126Before?.citation.titleVi).toContain('75%');
+    expect(nd126Before?.citation.titleEn).toContain('75%');
     expect(nd126Before?.citation.summaryEn).toContain('75%');
+    expect(nd126Before?.citation.officialSourceLabel).toBe('Chính phủ - Nghị định số 126/2020/NĐ-CP');
+    expect(nd126Before?.citation.amendedNoteVi).toBeNull();
+    expect(nd126Before?.citation.amendedNoteEn).toBeNull();
     const listed2021 = listLegalCitations('2021-10-15').find((c) => c.id === 'vn/nd/126-2020-cp/art-8');
+    expect(listed2021?.titleEn).toContain('75%');
     expect(listed2021?.summaryEn).toContain('75%');
+    expect(listed2021?.amendedNoteVi).toBeNull();
     const nd126After = resolveLegalCitation('vn/nd/126-2020-cp/art-8', '2022-10-30');
     expect(nd126After?.status).toBe('amended');
+    expect(nd126After?.citation.titleEn).toContain('80%');
     expect(nd126After?.citation.summaryEn).toContain('80%');
+    expect(nd126After?.citation.officialSourceLabel).toContain('91/2022/NĐ-CP');
+    expect(nd126After?.citation.amendedNoteEn).toContain('91/2022/ND-CP');
+
+    // Every citation with amendedFrom clears amendedNoteVi/En prior to amendedFrom even without preAmendmentSummary* (#11043).
+    const preAmendmentChecks: Array<[string, string]> = [
+      ['vn/tt/78-2014-btc/art-6', '2015-08-05'],
+      ['vn/tt/45-2013-btc/art-3', '2016-11-27'],
+      ['vn/nd/123-2020-cp/art-10', '2025-05-31'],
+      ['vn/nd/132-2020-cp/art-16', '2025-03-26'],
+      ['vn/tt/48-2019-btc/art-4', '2022-05-24'],
+    ];
+    for (const [id, date] of preAmendmentChecks) {
+      const resolved = resolveLegalCitation(id, date);
+      expect(resolved?.status, id).toBe('effective');
+      expect(resolved?.citation.amendedNoteVi, id).toBeNull();
+      expect(resolved?.citation.amendedNoteEn, id).toBeNull();
+      expect(resolved?.activeCitation?.amendedNoteVi, id).toBeNull();
+      expect(resolved?.activeCitation?.amendedNoteEn, id).toBeNull();
+    }
+
+    // Predecessor resolution also clears future amendment notes before amendedFrom.
+    const tt96Before = resolveLegalCitation('vn/tt/96-2015-btc/art-4', '2015-08-05');
+    expect(tt96Before?.status).toBe('not_yet_effective');
+    expect(tt96Before?.activeCitation?.id).toBe('vn/tt/78-2014-btc/art-6');
+    expect(tt96Before?.activeCitation?.amendedNoteVi).toBeNull();
+    expect(tt96Before?.activeCitation?.amendedNoteEn).toBeNull();
   });
 
   it('lists all citations without date and filters active citations by asOfDate', () => {

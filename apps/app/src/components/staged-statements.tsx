@@ -305,17 +305,17 @@ export function StagedStatements({ canDecide, refetchMs }: { canDecide: boolean;
                     data-testid="staged-statement-verification"
                   >
                     {file.statement.bankCode && (
-                      <Badge variant="outline" className="max-w-full whitespace-normal text-left" data-testid="staged-bank-badge">
+                      <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="staged-bank-badge">
                         {tBank('pdfBankDetected', { bank: tBank(`pdfBankNames.${file.statement.bankCode}`) })}
                       </Badge>
                     )}
                     {file.statement.balanceVerified === true && (file.statement.balanceMismatchCount ?? 0) === 0 && (
-                      <Badge variant="success" className="max-w-full whitespace-normal text-left" data-testid="staged-balance-verification-badge">
+                      <Badge variant="success" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="staged-balance-verification-badge">
                         {tBank('balanceVerifiedBadge')}
                       </Badge>
                     )}
                     {(file.statement.balanceMismatchCount ?? 0) > 0 && (
-                      <Badge variant="warning" className="max-w-full whitespace-normal text-left" data-testid="staged-balance-verification-badge">
+                      <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left leading-snug" data-testid="staged-balance-verification-badge">
                         {tBank('balanceMismatchBadge')}
                       </Badge>
                     )}

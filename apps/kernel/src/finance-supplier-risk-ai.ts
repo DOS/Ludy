@@ -2,7 +2,7 @@
 // Ly's metered, PII-free Supplier Risk & 5M Split-Invoice executive summary on the kernel API side
 // (Wave 7A-1A, issue #10814).
 // Runs strictly outside any DB transaction under the request's withAiScope, guarded by DraftBudget
-// and a bounded 30-min in-memory cache keyed by (orgId, language, factsDigest).
+// and a bounded 30-min in-memory cache keyed by (orgId, legalEntityId, language, factsDigest).
 // Sends ONLY aggregate finding counts and total VAT/CIT exposure VND (ZERO vendor names, ZERO MSTs,
 // ZERO raw invoice descriptions, ZERO document/party IDs); returns a deterministic fallback whenever
 // AI is off, busy, out of budget, or refused. Never writes to DB.
@@ -69,6 +69,7 @@ function factsDigest(facts: SupplierRiskSummaryFacts): string {
 export async function explainSupplierRiskSummary(
   ai: SupplierRiskSummaryAi,
   orgId: string,
+  legalEntityId: string,
   userId: string,
   month: string,
   scan: Pick<SupplierRiskScanResult, 'summary'>,
@@ -85,10 +86,18 @@ export async function explainSupplierRiskSummary(
 
   if (!ai.reader) return asFallback('off');
 
-  const key = `${orgId}\n${language}\n${factsDigest(facts)}`;
+  const entityScope = legalEntityId.trim().toLowerCase() || 'default';
+  const key = `${orgId}\n${entityScope}\n${language}\n${factsDigest(facts)}`;
+  const currentNow = now();
   const hit = ai.kept.get(key);
-  if (hit && now() - hit.at < SUPPLIER_RISK_SUMMARY_KEEP_MS) {
-    return { ai: 'used', summary: hit.summary, fallback: false };
+  if (hit) {
+    if (currentNow - hit.at < SUPPLIER_RISK_SUMMARY_KEEP_MS) {
+      // Refresh Map order on hit for LRU eviction while preserving original TTL timestamp.
+      ai.kept.delete(key);
+      ai.kept.set(key, hit);
+      return { ai: 'used', summary: hit.summary, fallback: false };
+    }
+    ai.kept.delete(key);
   }
 
   const ticket = ai.budget.take(orgId, userId);
@@ -100,11 +109,17 @@ export async function explainSupplierRiskSummary(
       console.error(`[finance-supplier-risk-ai] summary refused: ${result.code}`);
       return asFallback('failed');
     }
+    const writeNow = now();
     if (ai.kept.size >= SUPPLIER_RISK_SUMMARY_KEEP_MAX) {
-      const oldest = ai.kept.keys().next().value;
-      if (oldest !== undefined) ai.kept.delete(oldest);
+      for (const [k, v] of ai.kept) {
+        if (writeNow - v.at >= SUPPLIER_RISK_SUMMARY_KEEP_MS) ai.kept.delete(k);
+      }
+      if (ai.kept.size >= SUPPLIER_RISK_SUMMARY_KEEP_MAX) {
+        const oldest = ai.kept.keys().next().value;
+        if (oldest !== undefined) ai.kept.delete(oldest);
+      }
     }
-    ai.kept.set(key, { summary: result.summary, at: now() });
+    ai.kept.set(key, { summary: result.summary, at: writeNow });
     return { ai: 'used', summary: result.summary, fallback: false };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return asFallback('budget');

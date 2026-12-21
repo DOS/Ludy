@@ -235,9 +235,21 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(103);
+    expect(personal.length).toBe(115);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.project_work_order.vendor_name',
+        'ludy_projects.project_work_order.vendor_contact',
+        'ludy_projects.project_work_order.vendor_tax_code',
+        'ludy_projects.project_work_order.title',
+        'ludy_projects.project_work_order.scope_md',
+        'ludy_projects.project_work_order_submission.delivery_note',
+        'ludy_projects.project_work_order_submission.deliverable_links',
+        'ludy_projects.project_work_order_submission.bank_info',
+        'ludy_projects.project_work_order_submission.invoice_ref',
+        'ludy_projects.project_work_order_submission.submitter_name',
+        'ludy_projects.project_work_order_submission.decision_note',
+        'ludy_projects.project_work_order_attachment.filename',
         'ludy_projects.portal_csat_rating.author_name',
         'ludy_projects.portal_csat_rating.note',
         'ludy_projects.portal_csat_rating.recovery_note',
@@ -367,6 +379,9 @@ describe('personal-data registry: projects (#2591)', () => {
     expect(entries['ludy_projects.portal_otp.email_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.roadmap_vote.voter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.roadmap_subscriber.mail_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
+    expect(entries['ludy_projects.project_work_order.token_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
+    expect(entries['ludy_projects.project_work_order_submission.ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.project_work_order_attachment.uploader_ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
   });
 });
 

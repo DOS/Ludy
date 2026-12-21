@@ -46,6 +46,7 @@ import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
 import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
 import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
+import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1613,6 +1614,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'branch-cost-spike': 'branchCostSpike',
   'staff-expense-pending': 'staffExpensePending',
   'petty-cash-cap-warning': 'pettyCashCapWarning',
+  'commission-pending-approval': 'commissionPendingApproval',
+  'commission-clawback-review': 'commissionClawbackReview',
 };
 
 function buildActionFeedBrief(
@@ -2317,6 +2320,12 @@ async function hrActionFeedForManager(
       managedLocationIds: new Set<string>(),
       legalEntityId,
     }),
+    // Stage 39C S39C-2 (#10856): Deterministic content-free commission approval & clawback review watches (llmCost: 0).
+    appendCommissionWatches(ctx, items, {
+      isAdmin: true,
+      managedDepartmentIds: new Set<string>(),
+      legalEntityId,
+    }),
   ]);
 
   return { items, pliPeriod };
@@ -2806,6 +2815,47 @@ async function appendStaffExpenseWatches(
   }
 }
 
+async function appendCommissionWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  opts: {
+    isAdmin: boolean;
+    managedDepartmentIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  const watches = await loadCommissionWatchesForScope(ctx, opts);
+  const href = opts.isAdmin ? '/hr/employees' : '/hr/my';
+
+  if (watches.pendingApprovalCount > 0) {
+    items.push({
+      id: 'commission-pending-approval',
+      category: 'commission_pending_approval',
+      bucket: 'attention',
+      count: watches.pendingApprovalCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'commissions',
+      severity: 'warn',
+    });
+  }
+
+  if (watches.clawbackReviewCount > 0) {
+    items.push({
+      id: 'commission-clawback-review',
+      category: 'commission_clawback_review',
+      bucket: 'attention',
+      count: watches.clawbackReviewCount,
+      dueDate: null,
+      daysRemaining: null,
+      href,
+      tabHint: 'commissions',
+      severity: 'warn',
+    });
+  }
+}
+
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
@@ -2919,6 +2969,14 @@ async function hrActionFeedForL1Manager(
         severity: 'warn',
       });
     }
+
+    // Stage 39C S39C-2 (#10856): L1 department managers see content-free commission approval
+    // and clawback review watches strictly for their managed departments (zero salary/VND data).
+    await appendCommissionWatches(ctx, items, {
+      isAdmin: false,
+      managedDepartmentIds: new Set(managedDeptIds),
+      legalEntityId,
+    });
   }
 
   // Stage 38A S38A-2 (#9862) + Stage 38B S38B-2 (#10095): Branch managers see understaffing

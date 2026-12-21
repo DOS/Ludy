@@ -50,6 +50,16 @@ import {
   PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX,
   PROJECT_CHANGE_ORDER_DESCRIPTION_MAX,
   PROJECT_CHANGE_ORDER_TITLE_MAX,
+  PROJECT_WORK_ORDER_DECISION_NOTE_MAX,
+  PROJECT_WORK_ORDER_DELIVERY_NOTE_MAX,
+  PROJECT_WORK_ORDER_FILENAME_MAX,
+  PROJECT_WORK_ORDER_INVOICE_REF_MAX,
+  PROJECT_WORK_ORDER_SCOPE_MD_MAX,
+  PROJECT_WORK_ORDER_SUBMITTER_NAME_MAX,
+  PROJECT_WORK_ORDER_TITLE_MAX,
+  PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX,
+  PROJECT_WORK_ORDER_VENDOR_NAME_MAX,
+  PROJECT_WORK_ORDER_VENDOR_TAX_CODE_MAX,
   PROJECT_COLUMN_NAME_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
@@ -1697,6 +1707,82 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal change order decision without storing an address',
+  },
+  'ludy_projects.project_work_order.vendor_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External subcontractor or freelancer name on a work order (#11031); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order.vendor_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional subcontractor contact info on a work order (#11031); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order.vendor_tax_code': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional subcontractor tax code on a work order (#11031); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Work order title (#11031) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order.scope_md': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional work order scope markdown (#11031) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order.token_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    machinery: true,
+    reason: 'SHA-256 hash of a work order zero-login magic-link capability token (#11031); contains no personal data and is deleted on org purge',
+  },
+  'ludy_projects.project_work_order_submission.delivery_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External subcontractor delivery note (#11031) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order_submission.deliverable_links': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External subcontractor deliverable links JSONB (#11031) which may mention a person; cleared to empty array on free-text match',
+  },
+  'ludy_projects.project_work_order_submission.bank_info': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional external subcontractor bank payout details JSONB (#11031); cleared to null on free-text match',
+  },
+  'ludy_projects.project_work_order_submission.invoice_ref': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional subcontractor invoice reference (#11031) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order_submission.submitter_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External subcontractor submitter display name (#11031); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order_submission.decision_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Manager revision or acceptance decision note on a work order submission (#11031); mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order_submission.ip_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hash of external submitter IP address preserved for rate-limit and submission integrity without storing raw IP',
+  },
+  'ludy_projects.project_work_order_attachment.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uploaded deliverable attachment filename on a work order (#11031) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_work_order_attachment.uploader_ip_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hash of external uploader IP address preserved for upload integrity without storing raw IP',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -4210,7 +4296,9 @@ async function findPersonalData(
                     key === 'ludy_crm.pre_meeting_brief.points' ||
                     key === 'ludy_crm.pre_meeting_brief.facts' ||
                     key === 'ludy_projects.project_handover_pack.snapshot_json' ||
-                    key === 'ludy_projects.project_handover_pack.retro_action_items'
+                    key === 'ludy_projects.project_handover_pack.retro_action_items' ||
+                    key === 'ludy_projects.project_work_order_submission.deliverable_links' ||
+                    key === 'ludy_projects.project_work_order_submission.bank_info'
                   ? projectSavedViewFiltersMatch(probe, ref)
                   : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
@@ -5047,6 +5135,18 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_change_order.description',
   'ludy_projects.project_change_order.decision_note',
   'ludy_projects.project_change_order.decided_by_name',
+  'ludy_projects.project_work_order.vendor_name',
+  'ludy_projects.project_work_order.vendor_contact',
+  'ludy_projects.project_work_order.vendor_tax_code',
+  'ludy_projects.project_work_order.title',
+  'ludy_projects.project_work_order.scope_md',
+  'ludy_projects.project_work_order_submission.delivery_note',
+  'ludy_projects.project_work_order_submission.deliverable_links',
+  'ludy_projects.project_work_order_submission.bank_info',
+  'ludy_projects.project_work_order_submission.invoice_ref',
+  'ludy_projects.project_work_order_submission.submitter_name',
+  'ludy_projects.project_work_order_submission.decision_note',
+  'ludy_projects.project_work_order_attachment.filename',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -7454,6 +7554,169 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_change_order.description', changeOrderRows.filter((r) => r.description).length);
       add('ludy_projects.project_change_order.decision_note', changeOrderRows.filter((r) => r.decision_note).length);
       add('ludy_projects.project_change_order.decided_by_name', changeOrderRows.filter((r) => r.decided_by_name).length);
+
+      // External Subcontractor Work Orders (#11031, Wave 36A Slice 1): redact child attachment, submission, and parent work order fields.
+      const woAttFilenameMatch = freeTextMatch(probe, sql.ref('pwoa.filename'));
+      const { rows: woAttRows } = await sql<{ filename: boolean }>`
+        UPDATE ludy_projects.project_work_order_attachment pwoa
+           SET filename = CASE
+                            WHEN ${woAttFilenameMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwoa.filename'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_FILENAME_MAX}::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE pwoa.filename
+                          END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_work_order_attachment o
+         WHERE o.org_id = pwoa.org_id AND o.id = pwoa.id AND pwoa.org_id = ${ctx.orgId}::uuid
+           AND ${woAttFilenameMatch}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
+      add('ludy_projects.project_work_order_attachment.filename', woAttRows.filter((r) => r.filename).length);
+
+      const woSubNoteMatch = freeTextMatch(probe, sql.ref('pwos.delivery_note'));
+      const woSubLinksMatch = projectSavedViewFiltersMatch(probe, sql.ref('pwos.deliverable_links'));
+      const woSubBankMatch = projectSavedViewFiltersMatch(probe, sql.ref('pwos.bank_info'));
+      const woSubInvoiceRefMatch = freeTextMatch(probe, sql.ref('pwos.invoice_ref'));
+      const woSubSubmitterMatch = freeTextMatch(probe, sql.ref('pwos.submitter_name'));
+      const woSubDecisionNoteMatch = freeTextMatch(probe, sql.ref('pwos.decision_note'));
+      const { rows: woSubRows } = await sql<{
+        delivery_note: boolean;
+        deliverable_links: boolean;
+        bank_info: boolean;
+        invoice_ref: boolean;
+        submitter_name: boolean;
+        decision_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_work_order_submission pwos
+           SET delivery_note = CASE
+                                 WHEN pwos.delivery_note IS NOT NULL AND ${woSubNoteMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pwos.delivery_note'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_DELIVERY_NOTE_MAX}::int)
+                                 ELSE pwos.delivery_note
+                               END,
+               deliverable_links = CASE
+                                     WHEN ${woSubLinksMatch} THEN '[]'::jsonb
+                                     ELSE pwos.deliverable_links
+                                   END,
+               bank_info = CASE
+                             WHEN pwos.bank_info IS NOT NULL AND ${woSubBankMatch} THEN NULL
+                             ELSE pwos.bank_info
+                           END,
+               invoice_ref = CASE
+                               WHEN pwos.invoice_ref IS NOT NULL AND ${woSubInvoiceRefMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwos.invoice_ref'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_INVOICE_REF_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pwos.invoice_ref
+                             END,
+               submitter_name = CASE
+                                  WHEN pwos.submitter_name IS NOT NULL AND ${woSubSubmitterMatch}
+                                    THEN COALESCE(
+                                      NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwos.submitter_name'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_SUBMITTER_NAME_MAX}::int)), ''),
+                                      ${REDACTED_MARK}
+                                    )
+                                  ELSE pwos.submitter_name
+                                END,
+               decision_note = CASE
+                                 WHEN pwos.decision_note IS NOT NULL AND ${woSubDecisionNoteMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pwos.decision_note'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_DECISION_NOTE_MAX}::int)
+                                 ELSE pwos.decision_note
+                               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_work_order_submission o
+         WHERE o.org_id = pwos.org_id AND o.id = pwos.id AND pwos.org_id = ${ctx.orgId}::uuid
+           AND (
+             (pwos.delivery_note IS NOT NULL AND coalesce(${woSubNoteMatch}, false))
+             OR ${woSubLinksMatch}
+             OR (pwos.bank_info IS NOT NULL AND ${woSubBankMatch})
+             OR (pwos.invoice_ref IS NOT NULL AND coalesce(${woSubInvoiceRefMatch}, false))
+             OR (pwos.submitter_name IS NOT NULL AND coalesce(${woSubSubmitterMatch}, false))
+             OR (pwos.decision_note IS NOT NULL AND coalesce(${woSubDecisionNoteMatch}, false))
+           )
+         RETURNING (o.delivery_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.delivery_note'))}, false)) AS delivery_note,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.deliverable_links'))} AS deliverable_links,
+                   (o.bank_info IS NOT NULL AND ${projectSavedViewFiltersMatch(probe, sql.ref('o.bank_info'))}) AS bank_info,
+                   (o.invoice_ref IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.invoice_ref'))}, false)) AS invoice_ref,
+                   (o.submitter_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.submitter_name'))}, false)) AS submitter_name,
+                   (o.decision_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.decision_note'))}, false)) AS decision_note`.execute(ctx.trx);
+      add('ludy_projects.project_work_order_submission.delivery_note', woSubRows.filter((r) => r.delivery_note).length);
+      add('ludy_projects.project_work_order_submission.deliverable_links', woSubRows.filter((r) => r.deliverable_links).length);
+      add('ludy_projects.project_work_order_submission.bank_info', woSubRows.filter((r) => r.bank_info).length);
+      add('ludy_projects.project_work_order_submission.invoice_ref', woSubRows.filter((r) => r.invoice_ref).length);
+      add('ludy_projects.project_work_order_submission.submitter_name', woSubRows.filter((r) => r.submitter_name).length);
+      add('ludy_projects.project_work_order_submission.decision_note', woSubRows.filter((r) => r.decision_note).length);
+
+      const woVendorNameMatch = freeTextMatch(probe, sql.ref('pwo.vendor_name'));
+      const woVendorContactMatch = freeTextMatch(probe, sql.ref('pwo.vendor_contact'));
+      const woVendorTaxMatch = freeTextMatch(probe, sql.ref('pwo.vendor_tax_code'));
+      const woTitleMatch = freeTextMatch(probe, sql.ref('pwo.title'));
+      const woScopeMatch = freeTextMatch(probe, sql.ref('pwo.scope_md'));
+      const { rows: woRows } = await sql<{
+        vendor_name: boolean;
+        vendor_contact: boolean;
+        vendor_tax_code: boolean;
+        title: boolean;
+        scope_md: boolean;
+      }>`
+        UPDATE ludy_projects.project_work_order pwo
+           SET vendor_name = CASE
+                               WHEN ${woVendorNameMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwo.vendor_name'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_VENDOR_NAME_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pwo.vendor_name
+                             END,
+               vendor_contact = CASE
+                                  WHEN pwo.vendor_contact IS NOT NULL AND ${woVendorContactMatch}
+                                    THEN COALESCE(
+                                      NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwo.vendor_contact'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_VENDOR_CONTACT_MAX}::int)), ''),
+                                      ${REDACTED_MARK}
+                                    )
+                                  ELSE pwo.vendor_contact
+                                END,
+               vendor_tax_code = CASE
+                                   WHEN pwo.vendor_tax_code IS NOT NULL AND ${woVendorTaxMatch}
+                                     THEN COALESCE(
+                                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwo.vendor_tax_code'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_VENDOR_TAX_CODE_MAX}::int)), ''),
+                                       ${REDACTED_MARK}
+                                     )
+                                   ELSE pwo.vendor_tax_code
+                                 END,
+               title = CASE
+                         WHEN ${woTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pwo.title'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pwo.title
+                       END,
+               scope_md = CASE
+                            WHEN pwo.scope_md IS NOT NULL AND ${woScopeMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pwo.scope_md'), REDACTED_MARK)}, ${PROJECT_WORK_ORDER_SCOPE_MD_MAX}::int)
+                            ELSE pwo.scope_md
+                          END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_work_order o
+         WHERE o.org_id = pwo.org_id AND o.id = pwo.id AND pwo.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${woVendorNameMatch}
+             OR (pwo.vendor_contact IS NOT NULL AND coalesce(${woVendorContactMatch}, false))
+             OR (pwo.vendor_tax_code IS NOT NULL AND coalesce(${woVendorTaxMatch}, false))
+             OR ${woTitleMatch}
+             OR (pwo.scope_md IS NOT NULL AND coalesce(${woScopeMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.vendor_name'))} AS vendor_name,
+                   (o.vendor_contact IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.vendor_contact'))}, false)) AS vendor_contact,
+                   (o.vendor_tax_code IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.vendor_tax_code'))}, false)) AS vendor_tax_code,
+                   ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.scope_md IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.scope_md'))}, false)) AS scope_md`.execute(ctx.trx);
+      add('ludy_projects.project_work_order.vendor_name', woRows.filter((r) => r.vendor_name).length);
+      add('ludy_projects.project_work_order.vendor_contact', woRows.filter((r) => r.vendor_contact).length);
+      add('ludy_projects.project_work_order.vendor_tax_code', woRows.filter((r) => r.vendor_tax_code).length);
+      add('ludy_projects.project_work_order.title', woRows.filter((r) => r.title).length);
+      add('ludy_projects.project_work_order.scope_md', woRows.filter((r) => r.scope_md).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

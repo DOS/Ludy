@@ -244,6 +244,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
     useQueryClient: () =>
       ({
         invalidateQueries: queryHarness.invalidateQueries,
+        removeQueries: vi.fn(),
       }) as unknown as QueryClient,
     useQuery: (options: {
       queryKey: readonly unknown[];
@@ -280,6 +281,7 @@ vi.mock('../src/runtime.ts', async () => {
     clientFor: () => ({}),
     meetingsCache: {
       epoch: () => runtimeHarness.epoch,
+      clearScope: vi.fn(async () => undefined),
     },
     session: {
       state: () => runtimeHarness.sessionState,
@@ -713,16 +715,16 @@ describe('DraftMinutesCard hardening (#10061)', () => {
     expect(queryHarness.invalidateQueries).not.toHaveBeenCalled();
     expect(findBodyText(tree, t('meetings.detail.vy.readyManualExists'))).toBe(false);
 
-    // boundUserId === null remains allowed (matching MeetingNotesCard bound === null || bound === userId)
+    // Fail-closed strict user binding (#11071): boundUserId === null must reject as stale-session
+    // without issuing loadMeetingSummaryStatus.
+    actionsMock.loadMeetingSummaryStatus.mockClear();
     runtimeHarness.boundUserId = null;
-    actionsMock.loadMeetingSummaryStatus.mockResolvedValueOnce({
-      ok: true,
-      value: { meetingId: MEETING_1, enabled: true, reason: null },
-    });
-    const nullBoundResult = await queryHarness.registered!.queryFn({
-      signal: new AbortController().signal,
-    });
-    expect(nullBoundResult).toEqual({ meetingId: MEETING_1, enabled: true, reason: null });
+    await expect(
+      queryHarness.registered!.queryFn({
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('stale-session');
+    expect(actionsMock.loadMeetingSummaryStatus).not.toHaveBeenCalled();
   });
 
   it('subscribes to session.subscribe() and immediately clears polling, Vy state, refs, and edit/conflict state on invalidation', async () => {

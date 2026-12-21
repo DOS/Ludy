@@ -29,6 +29,8 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { purgeSelfCommissionQueries } from './commission-model.ts';
+import { HrSelfCommissionSection } from './HrSelfCommissionSection.tsx';
 import { formatDecimalString, type HrSelfProfile } from './model.ts';
 import {
   cancelHrSelfDependent,
@@ -273,6 +275,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
   const [appraisalSummary, setAppraisalSummary] = useState('');
   const [appraisalHighlights, setAppraisalHighlights] = useState('');
   const [appraisalChallenges, setAppraisalChallenges] = useState('');
+  const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
 
   const mountedRef = useRef(true);
   const inFlightRef = useRef<Set<string>>(new Set());
@@ -310,8 +313,9 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
       mountedRef.current = false;
       setSealedBankDraft(wipeSealedBankDraft());
       setSealedDependentDraft(wipeSealedDependentDraft());
+      purgeSelfCommissionQueries(qc);
     };
-  }, []);
+  }, [qc]);
 
   // Org / user / server switch wipe & reset
   useEffect(() => {
@@ -362,7 +366,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
     setAppraisalSummary('');
     setAppraisalHighlights('');
     setAppraisalChallenges('');
-  }, [serverUrl, orgSlug, userId, employeeLinked]);
+    purgeSelfCommissionQueries(qc);
+  }, [serverUrl, orgSlug, userId, employeeLinked, qc]);
 
   // Tab leave, pill leave, read-only, or unlink wipes sealed inputs immediately
   useEffect(() => {
@@ -373,7 +378,10 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
         setDepFormOpen(false);
       }
     }
-  }, [isActiveTab, isReadOnly, employeeLinked, pill, wipeAllSealedInputs]);
+    if (!isActiveTab || isReadOnly || !employeeLinked || pill !== 'growth') {
+      purgeSelfCommissionQueries(qc);
+    }
+  }, [isActiveTab, isReadOnly, employeeLinked, pill, wipeAllSealedInputs, qc]);
 
   // AppState background / inactive wipes sealed inputs immediately
   useEffect(() => {
@@ -734,7 +742,10 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
         okrQuery.refetch(),
         appraisalQuery.refetch(),
       ];
-      if (employeeLinked) tasks.push(kudosQuery.refetch());
+      if (employeeLinked) {
+        setCommissionRefreshSignal((prev) => prev + 1);
+        tasks.push(kudosQuery.refetch());
+      }
       if (expandedPulseResultsId) tasks.push(pulseResultsQuery.refetch());
       await Promise.all(tasks);
     }
@@ -2252,9 +2263,24 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
         )
       ) : null}
 
-      {/* PILL 3: GROWTH & GOALS (KUDOS, PULSE, OKR, APPRAISAL) */}
+      {/* PILL 3: GROWTH & GOALS (COMMISSION STATEMENT, KUDOS, PULSE, OKR, APPRAISAL) */}
       {pill === 'growth' ? (
         <View style={{ gap: 14 }}>
+          {/* 3.0 Sales Commission Statement (linked-only, auto-hides for non-sales staff) */}
+          {employeeLinked ? (
+            <HrSelfCommissionSection
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              locale={locale}
+              employeeLinked={employeeLinked}
+              isActive={isActiveTab && pill === 'growth'}
+              isReadOnly={isReadOnly}
+              refreshSignal={commissionRefreshSignal}
+              onScopeRevoked={onScopeRevoked}
+            />
+          ) : null}
+
           {/* 3.1 Peer Kudos & Own Records (linked-only) */}
           <View
             style={[

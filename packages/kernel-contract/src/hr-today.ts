@@ -42,6 +42,8 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'branch_cost_spike',
   'staff_expense_pending',
   'petty_cash_cap_warning',
+  'commission_pending_approval',
+  'commission_clawback_review',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -72,6 +74,8 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'branch-cost-spike',
   'staff-expense-pending',
   'petty-cash-cap-warning',
+  'commission-pending-approval',
+  'commission-clawback-review',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -102,6 +106,8 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'branchCostSpike',
   'staffExpensePending',
   'pettyCashCapWarning',
+  'commissionPendingApproval',
+  'commissionClawbackReview',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

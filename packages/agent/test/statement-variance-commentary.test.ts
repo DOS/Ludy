@@ -171,6 +171,59 @@ describe('finance.statement_variance_commentary (#10958)', () => {
       highlights: [],
     });
     expect(fakeRegimeNum).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Prefix currency grounding: reject VND 2026, ₫ 131, ungrounded negative prefix, and cross-mover prefix swaps (#11043).
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Cần rà soát biến động kỳ 2026-07 ở mức VND 2026.',
+        highlights: [],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Cần rà soát biến động kỳ 2026-07 ở mức ₫ 131.',
+        highlights: [],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Cần rà soát biến động kỳ 2026-07 ở mức VND -15.000.000.',
+        highlights: [],
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 3 chỉ tiêu trọng yếu.',
+        highlights: ['Cần kiểm tra B02 mã 10: tăng VND 5.000.000.'],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 3 chỉ tiêu trọng yếu.',
+        highlights: ['Cần kiểm tra B02 mã 10: tăng VND +5.000.000.'],
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Cần rà soát biến động kỳ 2026-07 ở mức VND - 15.000.000.',
+        highlights: [],
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    expect(
+      checkStatementVarianceCommentaryOutput(SAMPLE_FACTS_VI, {
+        headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 3 chỉ tiêu trọng yếu.',
+        highlights: [
+          'Cần kiểm tra B02 mã 10: tăng VND 15.000.000 (25.00%).',
+          'Nên đối chiếu B01 mã 131: giảm ₫ -5.000.000 (-12.50%).',
+        ],
+      }).kind,
+    ).toBe('commentary');
   });
 
   it('refuses every INJECTION_CORPUS payload via StatementVarianceCommentaryCoworker', async () => {

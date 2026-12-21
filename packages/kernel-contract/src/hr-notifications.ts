@@ -42,6 +42,7 @@ export const HR_APPROVAL_REQUEST_KINDS = [
   'business_trip',
   'salary_advance',
   'staff_expense',
+  'commission_statement',
 ] as const;
 
 export type HrApprovalRequestKind = (typeof HR_APPROVAL_REQUEST_KINDS)[number];
@@ -74,6 +75,7 @@ export const zHrApprovalWaitingEventPayload = z.strictObject({
   requestId: zId,
   legalEntityId: zId,
   branchManagerUserId: zId.nullable().optional(),
+  departmentManagerUserId: zId.nullable().optional(),
 });
 
 export const zHrTimesheetPublishedEventPayload = z.strictObject({

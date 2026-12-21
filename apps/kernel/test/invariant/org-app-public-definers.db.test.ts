@@ -59,53 +59,8 @@ interface PendingEntry {
 // #10764 (External Email API v1.2, graduated from Step 0 #10766): ludy_email.api_v1_{templates_list,template_get,domains_list} graduated to CHECKED below.
 // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_submit graduated to CHECKED below.
 // #10875 (Email Huong 2 Slice 2, graduated from Step 0 #10885): ludy_email.api_v1_resolve_send_context(text,text,uuid,text) graduated to CHECKED and ludy_email.api_guard_resume(timestamp with time zone) graduated to EXEMPT below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10977 (Projects Wave 36A Step 0 pre-registration): public subcontractor work order view, attachment preflight/record, and delivery submission RPCs.
-  {
-    fn: 'ludy_projects.work_order_public_view(text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10977 (Wave 36A Step 0: public subcontractor work order magic-link view RPC enforcing org_app_on(org_id, projects), active tenant, live non-revoked token hash, and non-template project projection)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.work_order_public_preflight_attachment(text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10977 (Wave 36A Step 0: public subcontractor work order deliverable attachment preflight RPC enforcing org_app_on(org_id, projects), active tenant, live token hash, submittable status, and attachment quota check before blob storage)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.work_order_public_record_attachment(text,uuid,text,text,integer,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10977 (Wave 36A Step 0: public subcontractor work order deliverable attachment metadata recording RPC enforcing org_app_on(org_id, projects), active tenant, live token hash, tainted = true, and advisory-locked attachment cap)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.work_order_public_submit(text,numeric,text,jsonb,jsonb,text,text,uuid[],text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10977 (Wave 36A Step 0: public subcontractor work order delivery submission RPC enforcing org_app_on(org_id, projects), active tenant, live token hash, submittable status, tainted = true, and monotonic submission round creation)',
-    expires: '2027-07-31',
-  },
-];
+// #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.work_order_public_{view,preflight_attachment,record_attachment,submit} graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -293,6 +248,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text,jsonb)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_calendar_feed_events(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-calendar-feed.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_preflight_attachment(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_record_attachment(text,uuid,text,text,integer,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_submit(text,numeric,text,jsonb,jsonb,text,text,uuid[],text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },

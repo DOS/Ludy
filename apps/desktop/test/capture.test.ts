@@ -299,8 +299,10 @@ describe('desktop-capture probe, lifecycle, DEVICE_INVALIDATED, timeout cleanup,
     proc!.emit('close', 0);
     await Promise.resolve();
     expect(reasons).toEqual(['device_lost']);
+    await mod.stop();
 
     // Simulate worker never sending worker-stopped: 4000 ms timeout must still call offStopped().
+    await mod.start('microphone', '');
     vi.useFakeTimers();
     try {
       tracker.setEmitStoppedOnStop(false);

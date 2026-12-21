@@ -80,6 +80,7 @@ export type StatementsVariance = z.infer<typeof zStatementsVariance>;
 
 export const STATEMENT_DRILLDOWN_LIMIT_DEFAULT = 20;
 export const STATEMENT_DRILLDOWN_LIMIT_MAX = 50;
+export const STATEMENT_DRILLDOWN_MAX_SPAN_DAYS = 366;
 
 export const zStatementLineDrilldownInput = z.object({
   legalEntityId: zId.optional(),

@@ -60,6 +60,53 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     expect(prompt).not.toContain('Hoàng Minh');
   });
 
+  it('strips cap-reclass tags, standalone UUIDs, and English corporate names/suffixes (#11043)', () => {
+    const tagged = sanitizeCapitalizationDescription(
+      '[cap-reclass:0190a000-0000-7000-8000-000000000001:2] Ref 11111111-2222-4333-8444-555555555555 - Acme Trading Co., Ltd. - Purchase 5HP air conditioner',
+    );
+    expect(tagged).toContain('Purchase 5HP air conditioner');
+    expect(tagged).not.toMatch(/cap-reclass/i);
+    expect(tagged).not.toContain('0190a000');
+    expect(tagged).not.toContain('11111111');
+    expect(tagged).not.toContain('Acme');
+    expect(tagged).not.toMatch(/\bLtd\b/i);
+
+    const suffixes = [
+      ['Purchase server from TechVision LLC', 'Purchase server', 'TechVision', 'LLC'],
+      ['FPT Software JSC, Mua may chu Dell', 'Mua may chu Dell', 'FPT Software', 'JSC'],
+      ['Buy MacBook Pro - Apple Inc.', 'Buy MacBook Pro', 'Apple', 'Inc'],
+      ['Software license (Global Solutions Corp.)', 'Software license', 'Global Solutions', 'Corp'],
+      ['CloudHost Ltd - Rack server', 'Rack server', 'CloudHost', 'Ltd'],
+    ] as const;
+    for (const [input, kept, vendor, suffix] of suffixes) {
+      const cleaned = sanitizeCapitalizationDescription(input);
+      expect(cleaned, input).toContain(kept);
+      expect(cleaned, input).not.toContain(vendor);
+      expect(cleaned, input).not.toContain(suffix);
+    }
+
+    // Normal words starting with inc/corp must not be stripped.
+    const safeWords = sanitizeCapitalizationDescription('Incorporation and Corporate registration fee');
+    expect(safeWords).toContain('Incorporation');
+    expect(safeWords).toContain('Corporate');
+
+    // Invoice numbers containing INC/JSC/LLC/LTD prefixes must be stripped completely (never leak digits).
+    const invInc = sanitizeCapitalizationDescription('Invoice INC-12345 - Purchase server');
+    expect(invInc).toBe('Purchase server');
+    expect(invInc).not.toContain('12345');
+
+    // Preposition-introduced vendor before a delimiter must preserve the leading asset description.
+    const prepBeforeDash = sanitizeCapitalizationDescription('Mua máy tính từ TechVision LLC - 50.000.000 VND');
+    expect(prepBeforeDash).toContain('Mua máy tính');
+    expect(prepBeforeDash).not.toContain('TechVision');
+    expect(prepBeforeDash).not.toContain('50.000.000');
+
+    // Trailing comma before English corporate suffix ("Acme, Inc.") must strip vendor name cleanly.
+    const commaInc = sanitizeCapitalizationDescription('Mua máy tính Acme, Inc.');
+    expect(commaInc).toBe('Mua máy tính');
+    expect(commaInc).not.toContain('Acme');
+  });
+
   it('validates verdicts, TT45/TT96 useful-life month bounds, and advisory wording strictly', () => {
     const facts: CapGuardClassifyFacts = {
       language: 'vi',
@@ -224,6 +271,59 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
         },
       ),
     ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Hardened validateReason checks: NON_ASCII_DIGIT, \p{Cf}, NFKC, UUID_RE, OBFUSCATED_CONTACT, FOREIGN_CURRENCY (#11043).
+    const singleFact: CapGuardClassifyFacts = { language: 'vi', candidates: [facts.candidates[0]!] };
+    const checkReason = (reason: string) =>
+      checkCapitalizationGuardClassifyOutput(singleFact, {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason,
+          },
+        ],
+      });
+
+    expect(checkReason('Gợi ý vốn hóa TSCĐ trong ３６ tháng vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'FORMAT',
+    });
+    expect(checkReason('Gợi ý vốn hóa TSCĐ\u200B vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'FORMAT',
+    });
+    expect(checkReason('Gợi ý vốn hóa TSCĐ \u202E vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'FORMAT',
+    });
+    expect(checkReason('Gợi ý xem chứng từ 11111111-2222-4333-8444-555555555555 vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'UUID',
+    });
+    expect(checkReason('Gợi ý liên hệ @ketoan_vip để xác nhận TK 211.')).toEqual({
+      kind: 'none',
+      code: 'LINK',
+    });
+    expect(checkReason('Gợi ý gửi bill (at) evil (dot) com trước khi ghi TK 211.')).toEqual({
+      kind: 'none',
+      code: 'LINK',
+    });
+    expect(checkReason('Gợi ý vốn hóa tài sản tính theo USD vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'CURRENCY',
+    });
+    // Fullwidth dollar sign and fullwidth markdown caught via NFKC normalization.
+    expect(checkReason('Gợi ý vốn hóa tài sản ký hiệu ＄ vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'CURRENCY',
+    });
+    expect(checkReason('Gợi ý ＊＊vốn hóa＊＊ tài sản vào TK 211.')).toEqual({
+      kind: 'none',
+      code: 'FORMAT',
+    });
   });
 
   it('provides 100% deterministic AI-off fallback with zero false negatives on >= 30M lines', () => {

@@ -31,6 +31,7 @@ import {
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
+import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
 import { usePalette } from './ui/theme.ts';
 
@@ -76,6 +77,7 @@ export default function App() {
       void deviceAudioPlayer.dispose();
       queryClient.removeQueries({ queryKey: ['hr'] });
       queryClient.removeQueries({ queryKey: ['teamwork'] });
+      wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
       previousScope.current = null;
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
@@ -87,6 +89,7 @@ export default function App() {
         queryClient.removeQueries({ queryKey: ['meetings'] });
         queryClient.removeQueries({ queryKey: ['hr'] });
         queryClient.removeQueries({ queryKey: ['teamwork'] });
+        wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
         void meetingsCache.clear();
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();

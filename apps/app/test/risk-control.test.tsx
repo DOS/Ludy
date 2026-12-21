@@ -52,6 +52,7 @@ vi.mock('../src/lib/ai-availability.ts', () => ({
 }));
 
 const { RiskControlView } = await import('../src/routes/risk-control.tsx');
+const { computeSupplierRiskScanDigest } = await import('../src/components/finance/supplier-risk-panel.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 
 const ENTITY_ID = '0190a000-0000-7000-8000-000000000001';
@@ -84,9 +85,14 @@ async function renderRiskControl(
 ): Promise<string> {
   cache.current.clear();
   cache.current.setQueryData(['financeRiskControl', 'summary'], summary);
-  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], options?.audit ?? CLEAN_AUDIT);
+  const audit = options?.audit ?? CLEAN_AUDIT;
+  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], audit);
   if (options?.supplierRiskSummary) {
-    cache.current.setQueryData(['financeMonthEnd', 'supplierRiskSummary'], options.supplierRiskSummary);
+    const scanDigest = audit.supplierRisk ? computeSupplierRiskScanDigest(audit.supplierRisk) : null;
+    cache.current.setQueryData(
+      ['financeMonthEnd', 'supplierRiskSummary', scanDigest],
+      options.supplierRiskSummary,
+    );
   }
 
   const root = createRootRoute({
