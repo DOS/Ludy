@@ -57,15 +57,24 @@ const MAX_UTTERANCES = 1_200;
 const INVISIBLE_FORMAT_RE = /[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Cf}\p{Co}\p{Cn}\u{E0000}-\u{E007F}]|\u034F/gu;
 const ALLOWED_TRANSCRIPT_EXTENSIONS = new Set(['vtt', 'srt', 'txt']);
 const DANGEROUS_TAG_NAMES = ['script', 'style', 'iframe', 'object', 'embed', 'svg'] as const;
-const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
-  ['&nbsp;', ' '],
-  ['&lt;', '<'],
-  ['&gt;', '>'],
-  ['&quot;', '"'],
-  ['&#39;', "'"],
-  ['&apos;', "'"],
-  ['&amp;', '&'],
-];
+const NAMED_HTML_ENTITIES = new Map<string, string>([
+  ['nbsp', ' '],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['amp', '&'],
+]);
+const NUMERIC_HTML_ENTITIES = new Map<number, string>([
+  [34, '"'],
+  [38, '&'],
+  [39, "'"],
+  [60, '<'],
+  [62, '>'],
+  [160, ' '],
+]);
+const HTML_ENTITY_RE = /&(?:#(\d{1,12})|#[xX]([0-9a-fA-F]{1,12})|([a-zA-Z]{2,8}));/g;
+const UTF8_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 
 const DECISION_COLON_RE = /(?:^|[^a-z0-9])(?:chot|decision|conclusion):/;
 const DECISION_PHRASE_RE =
@@ -89,9 +98,16 @@ const WEEKDAY_DETECTOR: ReadonlyArray<{ weekday: number; re: RegExp }> = [
   { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/g },
 ];
 
-const ISO_DATE_RE = /(?:^|[^\d/-])(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?!\d)/g;
-const DMY_DATE_RE = /(?:^|[^\d/-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?!\d)/g;
-const VI_DATE_RE = /(?:^|[^\d])(\d{1,2})\s+thang\s+(\d{1,2})(?:\s+nam\s+(\d{4}))?(?!\d)/;
+const ISO_DATE_RE = /(?:^|[^\d/-])(\d{4})([/-])(\d{1,2})\2(\d{1,2})(?!(?:\d|[/-]\d))/g;
+const DMY_DATE_RE = /(?:^|[^\d/-])(\d{1,2})([/-])(\d{1,2})(?:\2((?:\d{4})|(?:\d{2})))?(?!(?:\d|[/-]\d))/g;
+const VI_DATE_RE = /(?:^|[^\d])(\d{1,2})\s+thang\s+(\d{1,2})(?:(?:\s+nam\s+|\/)(\d{4}))?(?!(?:\d|[/-]\d|\s+nam\s+\d))/g;
+const END_OF_MONTH_RE = /(?:^|[^a-z0-9])(cuoi thang|end of (?:this |next |the )?month)(?=[^a-z0-9]|$)/g;
+const CUOI_THANG_NUM_MONTH_RE = /^\s+(\d{1,2})(?:(?:\s+nam\s+|\/)(\d{4}))?(?!(?:\d|[/-]\d|\s+nam\s+\d))/;
+const CUOI_THANG_BAD_NUM_RE = /^\s+\d+/;
+const CUOI_THANG_THIS_RE = /^\s+(?:nay|sau\s+khi)(?=[^a-z0-9]|$)/;
+const CUOI_THANG_NEXT_RE = /^\s+(?:sau|toi)(?=[^a-z0-9]|$)/;
+const CUOI_THANG_OTHER_QUAL_RE =
+  /^\s+(?:truoc|qua|gieng|mot|hai|ba|tu|bon|nam|bay|tam|chin|muoi|chap)(?=[^a-z0-9]|$)/;
 
 function foldAscii(text: string): string {
   return text
@@ -99,6 +115,31 @@ function foldAscii(text: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, (ch) => (ch === 'Đ' ? 'D' : 'd'))
     .toLowerCase();
+}
+
+function toLowerAscii(raw: string): string {
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x41 && code <= 0x5a) {
+      out += raw.slice(chunkStart, i) + String.fromCharCode(code + 32);
+      chunkStart = i + 1;
+    }
+  }
+  if (chunkStart === 0) return raw;
+  return out + raw.slice(chunkStart);
+}
+
+function sliceSurrogateSafe(raw: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
+  if (raw.length <= maxLength) return raw;
+  let end = maxLength;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
 }
 
 function stripControlsAndInvisible(raw: string): string {
@@ -119,13 +160,13 @@ function stripControlsAndInvisible(raw: string): string {
       out += withoutInvisible[i]!;
       continue;
     }
-    if (code < 0x20 || code === 0x7f) {
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
       out += ' ';
       continue;
     }
     out += code === 0x2014 ? ' ' : withoutInvisible[i]!;
   }
-  return out;
+  return out.normalize('NFC');
 }
 
 function collapseSpaces(raw: string): string {
@@ -149,17 +190,28 @@ function collapseSpaces(raw: string): string {
 function clipText(raw: string, maxChars: number): string {
   const trimmed = raw.trim();
   if (trimmed.length <= maxChars) return trimmed;
-  return trimmed.slice(0, maxChars).trimEnd();
+  return sliceSurrogateSafe(trimmed, maxChars).trimEnd();
 }
 
 function decodeHtmlEntities(raw: string): string {
-  let out = raw;
-  for (const [entity, ch] of HTML_ENTITIES) {
-    if (out.includes(entity)) {
-      out = out.split(entity).join(ch);
-    }
-  }
-  return out;
+  if (!raw.includes('&')) return raw;
+  return raw.replace(
+    HTML_ENTITY_RE,
+    (match, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
+      if (dec !== undefined) {
+        const code = Number.parseInt(dec, 10);
+        return NUMERIC_HTML_ENTITIES.get(code) ?? match;
+      }
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16);
+        return NUMERIC_HTML_ENTITIES.get(code) ?? match;
+      }
+      if (name !== undefined) {
+        return NAMED_HTML_ENTITIES.get(toLowerAscii(name)) ?? match;
+      }
+      return match;
+    },
+  );
 }
 
 function stripDangerousTagBlocks(raw: string): string {
@@ -167,7 +219,7 @@ function stripDangerousTagBlocks(raw: string): string {
   for (const tag of DANGEROUS_TAG_NAMES) {
     const openNeedle = `<${tag}`;
     const closeNeedle = `</${tag}`;
-    const lower = current.toLowerCase();
+    const lower = toLowerAscii(current);
     let out = '';
     let pos = 0;
     while (pos < current.length) {
@@ -183,13 +235,24 @@ function stripDangerousTagBlocks(raw: string): string {
         continue;
       }
       out += current.slice(pos, idx);
-      const endTag = lower.indexOf(closeNeedle, idx + openNeedle.length);
+      let searchClose = idx + openNeedle.length;
+      let endTag = -1;
+      while (searchClose < current.length) {
+        const candidate = lower.indexOf(closeNeedle, searchClose);
+        if (candidate < 0) break;
+        const afterClose = lower[candidate + closeNeedle.length];
+        if (afterClose === undefined || /[\s>/]/.test(afterClose)) {
+          endTag = candidate;
+          break;
+        }
+        searchClose = candidate + closeNeedle.length;
+      }
       if (endTag < 0) {
         pos = current.length;
         break;
       }
       const closeGt = current.indexOf('>', endTag + closeNeedle.length);
-      pos = closeGt >= 0 ? closeGt + 1 : endTag + closeNeedle.length;
+      pos = closeGt >= 0 ? closeGt + 1 : current.length;
       out += ' ';
     }
     current = out;
@@ -320,7 +383,7 @@ function splitCueVoiceSegmentsLinear(rawLine: string): CueVoiceSegment[] {
           cachedGt = -1;
         } else {
           const inner = safeInput.slice(i + 1, gt).trim();
-          const lower = inner.toLowerCase();
+          const lower = toLowerAscii(inner);
           if (lower === 'v' || lower.startsWith('v ') || lower.startsWith('v\t') || lower.startsWith('v.')) {
             flushSeg(false);
             let sp = inner.slice(1);
@@ -328,7 +391,7 @@ function splitCueVoiceSegmentsLinear(rawLine: string): CueVoiceSegment[] {
               const firstSpace = sp.search(/[ \t]/);
               sp = firstSpace >= 0 ? sp.slice(firstSpace + 1) : '';
             }
-            const candidate = clipText(collapseSpaces(sp), NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX);
+            const candidate = clipText(scrubSegmentPlainText(sp), NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX);
             currentVoice = candidate.length > 0 ? candidate : null;
           } else if (lower === '/v') {
             flushSeg(true);
@@ -576,8 +639,8 @@ function isVttMetadataBlockHeader(trimmed: string): boolean {
 
 /** Measures UTF-8 byte length safely in browser or Node runtimes without Node Buffer. */
 export function measureUtf8Bytes(text: string): number {
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(text).length;
+  if (UTF8_ENCODER) {
+    return UTF8_ENCODER.encode(text).length;
   }
   return text.length * 3;
 }
@@ -598,7 +661,8 @@ export function suggestTranscriptTitleFromFilename(filename: string): string {
   const base = filename.split(/[\\/]/).pop() ?? filename;
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 ? base.slice(0, dot) : base;
-  return clipText(collapseSpaces(stem.replace(/[_-]+/g, ' ')), NOTE_TITLE_MAX);
+  const cleaned = stripControlsAndInvisible(stem).replace(/[_-]+/g, ' ');
+  return clipText(collapseSpaces(cleaned), NOTE_TITLE_MAX);
 }
 
 /** Validates file extension and byte size BEFORE reading file bytes into memory. */
@@ -646,7 +710,10 @@ export function decodeTranscriptFileBytes(bytes: Uint8Array): string {
   } catch {
     throw new TranscriptFileValidationError('INVALID_ENCODING', 'Transcript file must be valid UTF-8 text');
   }
-  if (decoded.trim().length === 0) {
+  if (decoded.includes('\uFFFD')) {
+    throw new TranscriptFileValidationError('INVALID_ENCODING', 'Transcript contains Unicode replacement characters');
+  }
+  if (stripControlsAndInvisible(decoded).trim().length === 0) {
     throw new TranscriptFileValidationError('EMPTY_FILE', 'Transcript file contains no readable text');
   }
   return decoded;
@@ -687,7 +754,7 @@ export function parseTranscriptLinearClient(
   requestedFormat: NoteTranscriptSourceFormat = 'auto',
 ): ParsedTranscriptResult {
   const truncatedByChars = rawInput.length > NOTE_TRANSCRIPT_MAX_CHARS;
-  const boundedInput = truncatedByChars ? rawInput.slice(0, NOTE_TRANSCRIPT_MAX_CHARS) : rawInput;
+  const boundedInput = truncatedByChars ? sliceSurrogateSafe(rawInput, NOTE_TRANSCRIPT_MAX_CHARS) : rawInput;
   const normalized = stripControlsAndInvisible(boundedInput).replace(/\r\n?/g, '\n');
   const rawLines = normalized.split('\n');
   const detectedFormat = detectFormat(rawLines, requestedFormat);
@@ -704,6 +771,7 @@ export function parseTranscriptLinearClient(
   };
 
   const utterances: ParsedTranscriptUtterance[] = [];
+  let truncatedByUtterances = false;
   let inVttHeaderMeta = false;
   let inCue = detectedFormat === 'txt';
   let sawWebVttHeader = false;
@@ -715,9 +783,11 @@ export function parseTranscriptLinearClient(
   const pushParsedUtterance = (speaker: string | null, text: string) => {
     const cleanText = collapseSpaces(text);
     if (!cleanText) return;
-    recordSpeaker(speaker);
     if (utterances.length < MAX_UTTERANCES) {
+      recordSpeaker(speaker);
       utterances.push({ speaker, text: cleanText });
+    } else {
+      truncatedByUtterances = true;
     }
   };
 
@@ -873,7 +943,7 @@ export function parseTranscriptLinearClient(
     speakers,
     utterances,
     plainText: plainLines.join('\n'),
-    truncated: truncatedByChars,
+    truncated: truncatedByChars || truncatedByUtterances,
   };
 }
 
@@ -889,29 +959,37 @@ function addLocalDays(isoDate: string, deltaDays: number): string | null {
   return isRealCalendarDate(out) ? out : null;
 }
 
+function lastDayOfMonthIso(year: number, month: number): string | null {
+  if (month < 1 || month > 12) return null;
+  const d = new Date(Date.UTC(year, month, 0));
+  const iso = `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  return isRealCalendarDate(iso) ? iso : null;
+}
+
 /** Extracts an explicit YYYY-MM-DD / DD-MM(-YYYY) or relative weekday date grounded in `text`. */
 export function extractGroundedDueDate(text: string, today: string): string | null {
-  ISO_DATE_RE.lastIndex = 0;
-  let isoMatch: RegExpExecArray | null;
-  while ((isoMatch = ISO_DATE_RE.exec(text)) !== null) {
-    const candidate = `${isoMatch[1]}-${isoMatch[2]!.padStart(2, '0')}-${isoMatch[3]!.padStart(2, '0')}`;
+  const hasValidToday = isRealCalendarDate(today);
+  const todayYear = hasValidToday ? Number(today.slice(0, 4)) : 0;
+  const todayMonth = hasValidToday ? Number(today.slice(5, 7)) : 0;
+
+  for (const isoMatch of text.matchAll(ISO_DATE_RE)) {
+    const candidate = `${isoMatch[1]}-${isoMatch[3]!.padStart(2, '0')}-${isoMatch[4]!.padStart(2, '0')}`;
     if (isRealCalendarDate(candidate)) return candidate;
   }
 
-  const todayYear = Number(today.slice(0, 4));
-  const todayMonth = Number(today.slice(5, 7));
-  DMY_DATE_RE.lastIndex = 0;
-  let dmyMatch: RegExpExecArray | null;
-  while ((dmyMatch = DMY_DATE_RE.exec(text)) !== null) {
+  for (const dmyMatch of text.matchAll(DMY_DATE_RE)) {
     const dayNum = Number(dmyMatch[1]);
-    const monthNum = Number(dmyMatch[2]);
-    let yearNum = dmyMatch[3]
-      ? Number(dmyMatch[3])
-      : monthNum < todayMonth && todayMonth === 12
-        ? todayYear + 1
-        : todayYear;
-    if (dmyMatch[3] && dmyMatch[3].length === 2) {
-      yearNum = Math.floor(todayYear / 100) * 100 + Number(dmyMatch[3]);
+    const monthNum = Number(dmyMatch[3]);
+    const yearRaw = dmyMatch[4];
+    let yearNum: number;
+    if (yearRaw && yearRaw.length === 4) {
+      yearNum = Number(yearRaw);
+    } else if (yearRaw && yearRaw.length === 2) {
+      if (!hasValidToday) continue;
+      yearNum = Math.floor(todayYear / 100) * 100 + Number(yearRaw);
+    } else {
+      if (!hasValidToday) continue;
+      yearNum = monthNum < todayMonth && todayMonth === 12 ? todayYear + 1 : todayYear;
     }
     if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
       const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
@@ -920,66 +998,111 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   }
 
   const folded = foldAscii(text);
-  const viDateMatch = VI_DATE_RE.exec(folded);
-  if (viDateMatch) {
+  for (const viDateMatch of folded.matchAll(VI_DATE_RE)) {
     const dayNum = Number(viDateMatch[1]);
     const monthNum = Number(viDateMatch[2]);
-    const yearNum = viDateMatch[3]
-      ? Number(viDateMatch[3])
-      : monthNum < todayMonth && todayMonth === 12
-        ? todayYear + 1
-        : todayYear;
+    const yearRaw = viDateMatch[3];
+    let yearNum: number;
+    if (yearRaw) {
+      yearNum = Number(yearRaw);
+    } else {
+      if (!hasValidToday) continue;
+      yearNum = monthNum < todayMonth && todayMonth === 12 ? todayYear + 1 : todayYear;
+    }
     if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
       const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
       if (isRealCalendarDate(candidate)) return candidate;
     }
   }
 
-  if (/(?:^|[^a-z0-9])(?:hom nay|today)(?=[^a-z0-9]|$)/.test(folded)) {
-    return isRealCalendarDate(today) ? today : null;
-  }
-  if (/(?:^|[^a-z0-9])(?:ngay kia|ngay mot|day after tomorrow)(?=[^a-z0-9]|$)/.test(folded)) {
-    return addLocalDays(today, 2);
-  }
-  const withoutDayAfter = folded.replace(/(?:^|[^a-z0-9])day after tomorrow(?=[^a-z0-9]|$)/g, ' ');
-  if (/(?:^|[^a-z0-9])(?:ngay mai|sang mai|chieu mai|toi mai|tomorrow)(?=[^a-z0-9]|$)/.test(withoutDayAfter)) {
-    return addLocalDays(today, 1);
-  }
-  if (!isRealCalendarDate(today)) return null;
+  if (hasValidToday) {
+    if (/(?:^|[^a-z0-9])(?:hom nay|today)(?=[^a-z0-9]|$)/.test(folded)) {
+      return today;
+    }
+    if (/(?:^|[^a-z0-9])(?:ngay kia|ngay mot|day after tomorrow)(?=[^a-z0-9]|$)/.test(folded)) {
+      return addLocalDays(today, 2);
+    }
+    const withoutDayAfter = folded.replace(/(?:^|[^a-z0-9])day after tomorrow(?=[^a-z0-9]|$)/g, ' ');
+    if (/(?:^|[^a-z0-9])(?:ngay mai|sang mai|chieu mai|toi mai|tomorrow)(?=[^a-z0-9]|$)/.test(withoutDayAfter)) {
+      return addLocalDays(today, 1);
+    }
 
-  for (const entry of WEEKDAY_DETECTOR) {
-    entry.re.lastIndex = 0;
-    let wdMatch: RegExpExecArray | null;
-    while ((wdMatch = entry.re.exec(folded)) !== null) {
-      const tokenStart = wdMatch.index + (wdMatch[0].length - wdMatch[1]!.length);
-      const prefix = folded.slice(Math.max(0, tokenStart - 16), tokenStart);
-      const suffix = folded.slice(tokenStart + wdMatch[1]!.length, tokenStart + wdMatch[1]!.length + 24);
-      const isNextWeek =
-        /^\s+(tuan sau|tuan toi|next week)(?=[^a-z0-9]|$)/.test(suffix) ||
-        /(?:^|[^a-z0-9])next\s+$/.test(prefix) ||
-        /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next week)\s*$/.test(prefix);
-      const [yStr, mStr, dStr] = today.split('-');
-      const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
-      const isoCurrent = currentDow === 0 ? 7 : currentDow;
-      const isoTarget = entry.weekday === 0 ? 7 : entry.weekday;
-      let delta = isoTarget - isoCurrent;
-      if (isNextWeek) {
-        delta += 7;
-      } else if (delta < 0) {
-        delta += 7;
+    for (const entry of WEEKDAY_DETECTOR) {
+      for (const wdMatch of folded.matchAll(entry.re)) {
+        const matchIndex = wdMatch.index ?? 0;
+        const tokenStart = matchIndex + (wdMatch[0].length - wdMatch[1]!.length);
+        const prefix = folded.slice(Math.max(0, tokenStart - 16), tokenStart);
+        const suffix = folded.slice(tokenStart + wdMatch[1]!.length, tokenStart + wdMatch[1]!.length + 24);
+        const isNextWeek =
+          /^\s+(tuan sau|tuan toi|next week)(?=[^a-z0-9]|$)/.test(suffix) ||
+          /(?:^|[^a-z0-9])next\s+$/.test(prefix) ||
+          /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next week)\s*$/.test(prefix);
+        const [yStr, mStr, dStr] = today.split('-');
+        const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
+        const isoCurrent = currentDow === 0 ? 7 : currentDow;
+        const isoTarget = entry.weekday === 0 ? 7 : entry.weekday;
+        let delta = isoTarget - isoCurrent;
+        if (isNextWeek) {
+          delta += 7;
+        } else if (delta < 0) {
+          delta += 7;
+        }
+        return addLocalDays(today, delta);
       }
-      return addLocalDays(today, delta);
     }
   }
 
-  if (/(?:^|[^a-z0-9])(?:cuoi thang|end of (?:this |next )?month)(?=[^a-z0-9]|$)/.test(folded)) {
-    const todayMonth = Number(today.slice(5, 7));
-    const nextMonth = /(?:^|[^a-z0-9])(?:thang sau|next month)(?=[^a-z0-9]|$)/.test(folded);
-    const targetYear = nextMonth && todayMonth === 12 ? todayYear + 1 : todayYear;
-    const targetMonth = nextMonth ? (todayMonth === 12 ? 1 : todayMonth + 1) : todayMonth;
-    const d = new Date(Date.UTC(targetYear, targetMonth, 0));
-    const iso = `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-    return isRealCalendarDate(iso) ? iso : null;
+  for (const eomMatch of folded.matchAll(END_OF_MONTH_RE)) {
+    const phrase = eomMatch[1]!;
+    const matchIndex = eomMatch.index ?? 0;
+    const phraseEnd = matchIndex + eomMatch[0].length;
+    const suffix = folded.slice(phraseEnd, phraseEnd + 32);
+
+    if (phrase === 'end of next month') {
+      if (!hasValidToday) continue;
+      const targetYear = todayMonth === 12 ? todayYear + 1 : todayYear;
+      const targetMonth = todayMonth === 12 ? 1 : todayMonth + 1;
+      return lastDayOfMonthIso(targetYear, targetMonth);
+    }
+    if (phrase !== 'cuoi thang') {
+      if (!hasValidToday) continue;
+      return lastDayOfMonthIso(todayYear, todayMonth);
+    }
+
+    const numMonthMatch = CUOI_THANG_NUM_MONTH_RE.exec(suffix);
+    if (numMonthMatch) {
+      const monthNum = Number(numMonthMatch[1]);
+      if (monthNum >= 1 && monthNum <= 12) {
+        let targetYear: number;
+        if (numMonthMatch[2]) {
+          targetYear = Number(numMonthMatch[2]);
+        } else {
+          if (!hasValidToday) continue;
+          targetYear = monthNum < todayMonth && todayMonth === 12 ? todayYear + 1 : todayYear;
+        }
+        const iso = lastDayOfMonthIso(targetYear, monthNum);
+        if (iso) return iso;
+      }
+      continue;
+    }
+    if (CUOI_THANG_BAD_NUM_RE.test(suffix)) {
+      continue;
+    }
+    if (CUOI_THANG_THIS_RE.test(suffix)) {
+      if (!hasValidToday) continue;
+      return lastDayOfMonthIso(todayYear, todayMonth);
+    }
+    if (CUOI_THANG_NEXT_RE.test(suffix)) {
+      if (!hasValidToday) continue;
+      const targetYear = todayMonth === 12 ? todayYear + 1 : todayYear;
+      const targetMonth = todayMonth === 12 ? 1 : todayMonth + 1;
+      return lastDayOfMonthIso(targetYear, targetMonth);
+    }
+    if (CUOI_THANG_OTHER_QUAL_RE.test(suffix)) {
+      continue;
+    }
+    if (!hasValidToday) continue;
+    return lastDayOfMonthIso(todayYear, todayMonth);
   }
 
   return null;
@@ -1006,7 +1129,9 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
         .replace(/^let's\s+/iu, ''),
     );
     if (clean.length >= 4) {
-      return { matched: true, strippedTitle: clean.charAt(0).toUpperCase() + clean.slice(1) };
+      const firstCp = clean.codePointAt(0);
+      const firstLen = firstCp !== undefined && firstCp > 0xffff ? 2 : 1;
+      return { matched: true, strippedTitle: clean.slice(0, firstLen).toUpperCase() + clean.slice(firstLen) };
     }
   }
   return { matched: false, strippedTitle: trimmed };
@@ -1101,6 +1226,14 @@ export function buildClientTranscriptProposalPreview(input: {
   };
 }
 
+function sanitizeMarkdownInline(raw: string): string {
+  return collapseSpaces(stripControlsAndInvisible(raw));
+}
+
+function sanitizeMarkdownSpeakerTag(raw: string): string {
+  return collapseSpaces(sanitizeMarkdownInline(raw).replace(/[[\]]/g, ''));
+}
+
 /** Builds clean Markdown note body bounded within NOTE_BODY_MAX (zero HTML, zero em dashes). */
 export function formatTranscriptNoteMarkdown(params: {
   summary: string;
@@ -1117,7 +1250,7 @@ export function formatTranscriptNoteMarkdown(params: {
   const metaParts: string[] = [
     isEn ? `Format: ${params.detectedFormat.toUpperCase()}` : `Định dạng: ${params.detectedFormat.toUpperCase()}`,
   ];
-  const cleanSpeakers = params.speakers.map((s) => s.trim()).filter(Boolean);
+  const cleanSpeakers = params.speakers.map((s) => sanitizeMarkdownInline(s)).filter(Boolean);
   if (cleanSpeakers.length > 0) {
     metaParts.push(
       isEn ? `Speakers: ${cleanSpeakers.join(', ')}` : `Người tham gia: ${cleanSpeakers.join(', ')}`,
@@ -1125,38 +1258,41 @@ export function formatTranscriptNoteMarkdown(params: {
   }
   sections.push(`_${metaParts.join(' · ')}_`);
 
-  const summaryTrim = params.summary.trim();
+  const summaryTrim = sanitizeMarkdownInline(params.summary);
   if (summaryTrim) {
     sections.push(`${isEn ? '## Summary' : '## Tóm tắt'}\n${summaryTrim}`);
   }
 
-  const cleanBullets = params.bullets.map((b) => b.trim()).filter(Boolean);
+  const cleanBullets = params.bullets.map((b) => sanitizeMarkdownInline(b)).filter(Boolean);
   if (cleanBullets.length > 0) {
     sections.push(`${isEn ? '## Key points' : '## Nội dung chính'}\n${cleanBullets.map((b) => `- ${b}`).join('\n')}`);
   }
 
-  const cleanDecisions = params.decisions.map((d) => d.trim()).filter(Boolean);
+  const cleanDecisions = params.decisions.map((d) => sanitizeMarkdownInline(d)).filter(Boolean);
   if (cleanDecisions.length > 0) {
     sections.push(
       `${isEn ? '## Decisions' : '## Quyết định'}\n${cleanDecisions.map((d) => `- ${d}`).join('\n')}`,
     );
   }
 
-  const cleanActions = params.actionItems.filter((item) => item.title.trim().length > 0);
-  if (cleanActions.length > 0) {
-    const lines = cleanActions.map((item) => {
-      const sp = item.speaker?.trim();
-      const due = item.dueOn?.trim();
-      const spPrefix = sp ? `[${sp}] ` : '';
-      const dueSuffix = due ? ` (${due})` : '';
-      return `- [ ] ${spPrefix}${item.title.trim()}${dueSuffix}`;
-    });
-    sections.push(`${isEn ? '## Action items' : '## Công việc cần làm'}\n${lines.join('\n')}`);
+  const cleanActionLines: string[] = [];
+  for (const item of params.actionItems) {
+    const title = sanitizeMarkdownInline(item.title);
+    if (!title) continue;
+    const sp = item.speaker ? sanitizeMarkdownSpeakerTag(item.speaker) : '';
+    const rawDue = item.dueOn ? sanitizeMarkdownInline(item.dueOn) : '';
+    const due = isRealCalendarDate(rawDue) ? rawDue : '';
+    const spPrefix = sp ? `[${sp}] ` : '';
+    const dueSuffix = due ? ` (${due})` : '';
+    cleanActionLines.push(`- [ ] ${spPrefix}${title}${dueSuffix}`);
+  }
+  if (cleanActionLines.length > 0) {
+    sections.push(`${isEn ? '## Action items' : '## Công việc cần làm'}\n${cleanActionLines.join('\n')}`);
   }
 
   const full = sections.join('\n\n');
   if (full.length <= NOTE_BODY_MAX) return full;
-  return full.slice(0, NOTE_BODY_MAX - 3).trimEnd() + '...';
+  return `${sliceSurrogateSafe(full, NOTE_BODY_MAX - 3).trimEnd()}...`;
 }
 
 export interface TranscriptIdempotencyEntry {
