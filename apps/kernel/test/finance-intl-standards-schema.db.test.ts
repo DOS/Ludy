@@ -367,8 +367,8 @@ suite('International Accounting Standards Slice 1: DB schema, 4-digit charts & r
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors)
-         VALUES ($1, $2, $3, 'finance.cash_voucher', 'finance.voucher.record', 'pending', 'Pending cash voucher', '{"date":"2026-07-01"}'::jsonb, ARRAY['owner', 'admin']::text[], '[]'::jsonb)`,
-        [sgOrg.orgId, propId, sgOrg.entityId],
+         VALUES ($1, $2, $3, 'finance.cash_voucher', 'finance.voucher.record', 'pending', 'Pending cash voucher', '{"date":"2026-07-01"}'::jsonb, ARRAY[$4::uuid], '[]'::jsonb)`,
+        [sgOrg.orgId, propId, sgOrg.entityId, ownerId],
       ),
     );
     await expect(
