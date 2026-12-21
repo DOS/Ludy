@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Messenger channel/DM thread screen: message timeline, read cursor mark, and send composer (issue #11057).
+// All message bodies (including Vy replies) are rendered strictly as plain text (<Text>, ADR-0018).
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { deviceCrypto } from '../../platform/crypto.ts';
+import { clientFor, t } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  PrimaryButton,
+  SecondaryButton,
+  Title,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { createIdempotencyKey, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import {
+  formatMessengerChannelPrefix,
+  mergeSentMessage,
+  orderMessengerMessages,
+  resolveMessengerSenderLabel,
+  validateMessengerDraft,
+  type MessengerChannelView,
+  type MessengerMessageListResult,
+} from './model.ts';
+
+export interface MessengerThreadScreenProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  locale: Locale;
+  channel: MessengerChannelView;
+  isReadOnly?: boolean;
+  onBack: () => void;
+}
+
+export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
+  const { serverUrl, orgSlug, userId, locale, channel, isReadOnly = false, onBack } = props;
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+
+  const [draft, setDraft] = useState('');
+  const [sendError, setSendError] = useState<string | null>(null);
+  const lastMarkedRef = useRef<string | null>(null);
+
+  const messagesQueryKey = useMemo(
+    () => ['messenger', 'messages', serverUrl, orgSlug, userId, channel.id] as const,
+    [serverUrl, orgSlug, userId, channel.id],
+  );
+  const channelsQueryKey = useMemo(
+    () => ['messenger', 'channels', serverUrl, orgSlug, userId] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  useEffect(() => {
+    setDraft('');
+    setSendError(null);
+    lastMarkedRef.current = null;
+  }, [serverUrl, orgSlug, userId, channel.id]);
+
+  const messagesQuery = useQuery({
+    queryKey: messagesQueryKey,
+    queryFn: () => client.messenger.messageList({ channelId: channel.id, limit: 50 }),
+    enabled: Boolean(orgSlug && !isReadOnly),
+    staleTime: 10_000,
+  });
+
+  const orderedMessages = useMemo(
+    () => orderMessengerMessages(messagesQuery.data?.items ?? []),
+    [messagesQuery.data?.items],
+  );
+
+  const latestMessageId = orderedMessages[orderedMessages.length - 1]?.id ?? null;
+
+  useEffect(() => {
+    if (isReadOnly || !messagesQuery.isSuccess || channel.unreadCount <= 0) return;
+    const markKey = `${channel.id}:${latestMessageId ?? 'empty'}`;
+    if (lastMarkedRef.current === markKey) return;
+    lastMarkedRef.current = markKey;
+
+    void client.messenger
+      .readMark({
+        channelId: channel.id,
+        ...(latestMessageId ? { lastReadMessageId: latestMessageId } : {}),
+        idempotencyKey: createIdempotencyKey(deviceCrypto),
+      })
+      .then(() => {
+        void qc.invalidateQueries({ queryKey: channelsQueryKey });
+      })
+      .catch(() => {
+        lastMarkedRef.current = null;
+      });
+  }, [
+    isReadOnly,
+    messagesQuery.isSuccess,
+    channel.id,
+    channel.unreadCount,
+    latestMessageId,
+    client,
+    qc,
+    channelsQueryKey,
+  ]);
+
+  const sendMutation = useMutation({
+    mutationFn: async (body: string) => {
+      const idempotencyKey = createIdempotencyKey(deviceCrypto);
+      return client.messenger.messageSend({
+        channelId: channel.id,
+        body,
+        idempotencyKey,
+        clientIdempotencyKey: idempotencyKey,
+      });
+    },
+    onSuccess: (result) => {
+      setDraft('');
+      setSendError(null);
+      if (result.message.channelId === channel.id) {
+        qc.setQueryData<MessengerMessageListResult>(messagesQueryKey, (prev) => {
+          const currentItems = prev?.items ?? [];
+          return {
+            items: mergeSentMessage(currentItems, result.message),
+            nextCursor: prev?.nextCursor ?? null,
+            hasMore: prev?.hasMore ?? false,
+          };
+        });
+      }
+      void qc.invalidateQueries({ queryKey: channelsQueryKey });
+    },
+    onError: () => {
+      setSendError(t('messenger.thread.sendError'));
+    },
+  });
+
+  const senderLabels = useMemo(
+    () => ({
+      you: t('messenger.thread.sender.you'),
+      vy: t('messenger.thread.sender.vy'),
+      system: t('messenger.thread.sender.system'),
+      member: t('messenger.thread.sender.member'),
+    }),
+    [],
+  );
+
+  const prefix = formatMessengerChannelPrefix(channel);
+  const channelLabel = `${prefix} ${channel.name}`;
+  const draftCheck = validateMessengerDraft(draft);
+
+  function handleSend() {
+    if (isReadOnly || sendMutation.isPending || !draftCheck.ok) return;
+    setSendError(null);
+    sendMutation.mutate(draftCheck.body);
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <ScrollView
+        style={styles.scrollContainer}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={messagesQuery.isRefetching}
+            onRefresh={() => void messagesQuery.refetch()}
+            enabled={!isReadOnly}
+          />
+        }
+      >
+        <View style={styles.row}>
+          <SecondaryButton
+            label={t('messenger.thread.back')}
+            accessibilityLabel={t('messenger.thread.backA11y')}
+            onPress={onBack}
+          />
+          <SecondaryButton
+            label={t('messenger.refresh')}
+            disabled={isReadOnly || messagesQuery.isRefetching}
+            onPress={() => void messagesQuery.refetch()}
+          />
+        </View>
+
+        <View style={{ gap: 4 }}>
+          <Title>{channelLabel}</Title>
+          {channel.description.trim().length > 0 ? (
+            <Body tone="muted">{channel.description}</Body>
+          ) : null}
+        </View>
+
+        {isReadOnly ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('messenger.thread.readOnlyHint')}</Body>
+          </Banner>
+        ) : messagesQuery.isPending ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <ActivityIndicator accessibilityLabel={t('messenger.thread.loading')} />
+            <Body tone="muted">{t('messenger.thread.loading')}</Body>
+          </View>
+        ) : messagesQuery.isError ? (
+          <Banner tone="danger">
+            <Body tone="danger">{t('messenger.thread.loadError')}</Body>
+            <SecondaryButton label={t('messenger.refresh')} onPress={() => void messagesQuery.refetch()} />
+          </Banner>
+        ) : orderedMessages.length === 0 ? (
+          <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+            <Body tone="muted">{t('messenger.thread.empty')}</Body>
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {orderedMessages.map((msg) => {
+              const isMine = msg.senderKind === 'user' && Boolean(userId && msg.authorUserId === userId);
+              const isVy = msg.senderKind === 'vy';
+              const sender = resolveMessengerSenderLabel(msg, userId, senderLabels);
+              return (
+                <View
+                  key={msg.id}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: isMine ? palette.primary : palette.border,
+                    backgroundColor: isMine ? palette.badgeBg : palette.surface,
+                    borderRadius: 12,
+                    padding: 12,
+                    gap: 6,
+                  }}
+                >
+                  <View style={styles.row}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text
+                        style={[
+                          styles.meta,
+                          {
+                            color: isMine ? palette.badgeText : palette.text,
+                            fontWeight: '700',
+                          },
+                        ]}
+                      >
+                        {sender}
+                      </Text>
+                      {isVy ? <Badge label="AI" tone="info" /> : null}
+                    </View>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {formatDateTimeShort(msg.createdAt, locale)}
+                    </Text>
+                  </View>
+
+                  {msg.deletedAt !== null ? (
+                    <Text style={[styles.meta, { color: palette.muted, fontStyle: 'italic' }]}>
+                      {t('messenger.thread.deleted')}
+                    </Text>
+                  ) : (
+                    <Text selectable style={[styles.body, { color: palette.text }]}>
+                      {msg.body}
+                    </Text>
+                  )}
+
+                  {msg.approvalCard ? (
+                    <Badge
+                      label={t('messenger.thread.approvalCard', { title: msg.approvalCard.title })}
+                      tone="warn"
+                    />
+                  ) : null}
+
+                  {msg.editedAt !== null && msg.deletedAt === null ? (
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('messenger.thread.edited')}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {sendError ? (
+          <Banner tone="danger">
+            <Body tone="danger">{sendError}</Body>
+          </Banner>
+        ) : null}
+
+        <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+          <TextInput
+            accessibilityLabel={t('messenger.thread.composerA11y', { name: channel.name })}
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={t('messenger.thread.composerPlaceholder', { name: channel.name })}
+            placeholderTextColor={palette.muted}
+            multiline
+            editable={!isReadOnly && !sendMutation.isPending}
+            style={[
+              styles.input,
+              {
+                minHeight: 56,
+                maxHeight: 140,
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.background,
+                textAlignVertical: 'top',
+              },
+            ]}
+          />
+          <PrimaryButton
+            label={sendMutation.isPending ? t('messenger.thread.sending') : t('messenger.thread.send')}
+            accessibilityLabel={t('messenger.thread.sendA11y')}
+            busy={sendMutation.isPending}
+            disabled={isReadOnly || !draftCheck.ok}
+            onPress={handleSend}
+          />
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
