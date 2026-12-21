@@ -283,15 +283,15 @@ export interface BoardColumn {
   // More deals than the cards shown: the list view shows them all.
   truncated: boolean;
   // Count of deals in this stage denominated in a currency other than the board's base currency (#11193).
-  otherCurrencyCount?: number;
+  otherCurrencyCount?: number | undefined;
 }
 export interface Board {
   // Org base currency used for column totals (#11193); optional for backwards compatibility with legacy fixtures.
-  currency?: string;
+  currency?: string | undefined;
   columns: BoardColumn[];
   // Total count and distinct ISO codes of deals on the board outside `currency` (excluded from column sums).
-  otherCurrencyCount?: number;
-  otherCurrencies?: string[];
+  otherCurrencyCount?: number | undefined;
+  otherCurrencies?: string[] | undefined;
 }
 export const zBoardColumn = z.object({
   stage: zPipelineStage,

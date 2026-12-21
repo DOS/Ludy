@@ -162,16 +162,15 @@ async function loadCrossAppKpis(
   const wonAmounts: string[] = [];
   if (crmRes?.items) {
     for (const deal of crmRes.items) {
-      // Overview reports totals in DEFAULT_CURRENCY (VND); skip non-VND deals rather than mixing raw currencies (#11193).
+      // Deal counts are currency-independent; only monetary sums filter to DEFAULT_CURRENCY (VND) so currencies are never mixed (#11193).
       const dealCurrency = (deal.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
-      if (dealCurrency !== DEFAULT_CURRENCY) continue;
       const amount = deal.amount ?? '0';
       if (deal.stageKind === 'open') {
         openDealsCount += 1;
-        pipelineAmounts.push(amount);
+        if (dealCurrency === DEFAULT_CURRENCY) pipelineAmounts.push(amount);
       } else if (deal.stageKind === 'won') {
         wonDealsCount += 1;
-        wonAmounts.push(amount);
+        if (dealCurrency === DEFAULT_CURRENCY) wonAmounts.push(amount);
       }
     }
   }

@@ -5,7 +5,7 @@ import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { catalog } from '../src/i18n/runtime.ts';
+import { activeLocale, catalog } from '../src/i18n/runtime.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { formatMoney } from '../src/lib/format.ts';
@@ -202,8 +202,9 @@ describe('SalesTargetCard (#9551 Slice 2)', () => {
     });
 
     const html = renderCard();
-    expect(html).toContain(formatMoney('50000', 'vi', 'USD'));
-    expect(html).toContain(formatMoney('25000.5', 'vi', 'USD'));
+    const fmtLocale = activeLocale();
+    expect(html).toContain(formatMoney('50000', fmtLocale, 'USD'));
+    expect(html).toContain(formatMoney('25000.5', fmtLocale, 'USD'));
     expect(html).not.toContain('₫');
     expect(html).toContain('data-testid="sales-target-other-currency-notice"');
     expect(html).toContain('EUR, VND');
