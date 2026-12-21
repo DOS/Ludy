@@ -14,8 +14,13 @@ describe('MeetingsListScreen hardening (#10821)', () => {
     expect(effect.slice(0, 700)).toContain('setSelectedMeetingSummary(null)');
   });
 
+  it('applies a deep link once and drops it on later scope changes', () => {
+    expect(src).toContain('deepLinkAppliedRef.current ? null : initialMeetingIdRef.current');
+  });
+
   it('binds every session check to the userId and fences onKernelError', () => {
-    expect(src).toContain('cur.userId === userId');
+    expect(src).toContain('session.boundUserId() === userId');
+    expect(src).not.toContain('cur.userId');
     expect(src).not.toContain('void session.reportKernelError(err),');
     const fenced = src.match(/isSameTenantEpoch\(activeScope, startEpoch\)\) void session\.reportKernelError/g);
     expect(fenced?.length ?? 0).toBe(5);

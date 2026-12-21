@@ -217,6 +217,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const openingWebRef = useRef(false);
   const copyingQuoteRef = useRef(false);
   const initialMeetingIdRef = useRef(initialMeetingId);
+  // True once the reset effect has applied the current deep link, so later scope changes drop it.
+  const deepLinkAppliedRef = useRef(false);
   initialMeetingIdRef.current = initialMeetingId;
 
   useEffect(() => {
@@ -230,6 +232,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   useEffect(() => {
     if (isValidUuid(initialMeetingId)) {
+      deepLinkAppliedRef.current = false;
       setRecordingOpen(false);
       setRecordPrefill(null);
       setSelectedMeetingId(initialMeetingId);
@@ -246,7 +249,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncedQueryRef.current = '';
     setRawQuery('');
     setDebouncedQuery('');
-    const deepLinkId = initialMeetingIdRef.current;
+    const deepLinkId = deepLinkAppliedRef.current ? null : initialMeetingIdRef.current;
+    deepLinkAppliedRef.current = true;
     setSelectedMeetingId(isValidUuid(deepLinkId) ? deepLinkId : null);
     setSelectedMeetingSummary(null);
     setSelectedSegmentId(null);
@@ -408,7 +412,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      cur.userId === userId
+      session.boundUserId() === userId
     );
   }
 
