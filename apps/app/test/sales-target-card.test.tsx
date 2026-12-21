@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({
@@ -170,6 +171,42 @@ describe('SalesTargetCard (#9551 Slice 2)', () => {
     const viewerHtml = renderCard();
     expect(viewerHtml).not.toContain('data-testid="sales-target-edit-button"');
     expect(viewerHtml).not.toContain('data-testid="sales-target-org-delete"');
+  });
+
+  it('formats USD Global Mode targets in org base currency and shows non-base currency notice (#11193)', () => {
+    const start = currentTargetPeriodStart('month');
+    client.current.setQueryData(['org', 'get', null], { role: 'owner', baseCurrency: 'USD' });
+    client.current.setQueryData(['crm', 'targets', 'progress', { periodKind: 'month', periodStart: start }], {
+      periodKind: 'month',
+      periodStart: start,
+      periodEnd: start,
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR', 'VND'],
+      org: {
+        targetId: '00000000-0000-4000-8000-000000000001',
+        scopeKind: 'org',
+        userId: null,
+        memberName: null,
+        targetAmount: '50000',
+        actualWonAmount: '25000.5',
+        wonCount: 2,
+        openPipelineAmount: '10000',
+        openCount: 1,
+        remainingAmount: '24999.5',
+        attainmentPct: '50.0',
+        currency: 'USD',
+      },
+      members: [],
+      memberOptions: [],
+    });
+
+    const html = renderCard();
+    expect(html).toContain(formatMoney('50000', 'vi', 'USD'));
+    expect(html).toContain(formatMoney('25000.5', 'vi', 'USD'));
+    expect(html).not.toContain('₫');
+    expect(html).toContain('data-testid="sales-target-other-currency-notice"');
+    expect(html).toContain('EUR, VND');
   });
 
   it('keeps sales target i18n keys synchronized and accurate for MEMBER_REQUIRED (#9657)', () => {

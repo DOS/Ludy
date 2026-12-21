@@ -56,12 +56,11 @@ import { ErrorText, Field, MoneyText } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
-import { isDealOverdue } from '../lib/deal-board.ts';
+import { dealCurrencyScale, isDealOverdue, parseDealAmountInput } from '../lib/deal-board.ts';
 import { stageVisualStyleById } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { normalizeAmount } from '../lib/vouchers.ts';
 
 const NEXT_STEP_REASON_KEY = {
   no_activity: 'nextSteps.noActivity',
@@ -80,10 +79,12 @@ const LazyQuoteProjectKickoffDialog = lazy(() =>
 export function computeWeightedDealValue(
   amount: string,
   stage: Pick<PipelineStage, 'kind' | 'winProbability'> | undefined,
+  currency = 'VND',
 ): string {
   if (!stage || stage.kind === 'lost') return '0';
-  if (stage.kind === 'won') return money(amount).toDecimalPlaces(0).toFixed();
-  return money(amount).times(stage.winProbability).dividedBy(100).toDecimalPlaces(0).toFixed();
+  const scale = dealCurrencyScale(currency);
+  if (stage.kind === 'won') return money(amount).toDecimalPlaces(scale).toFixed();
+  return money(amount).times(stage.winProbability).dividedBy(100).toDecimalPlaces(scale).toFixed();
 }
 
 export interface DealNextStepSummary {
@@ -253,7 +254,7 @@ export function DealPropertyRail({
   const overdue = isDealOverdue(deal);
   const owner = members.find((m) => m.userId === deal.ownerUserId);
   const ownerLabel = owner ? (owner.displayName ?? owner.email) : t('detail.unassigned');
-  const weightedValue = computeWeightedDealValue(deal.amount, currentStage);
+  const weightedValue = computeWeightedDealValue(deal.amount, currentStage, deal.currency);
 
   // Matches DealActivityTimeline's TIMELINE_LIMIT (25) so React Query shares the cached `tasks` query key
   // while scanning up to 25 recent task-related items for the latest manual activity next step.
@@ -442,7 +443,7 @@ export function DealPropertyRail({
 
   const submitAmount = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const normalized = normalizeAmount(amountDraft || '0');
+    const normalized = parseDealAmountInput(amountDraft);
     if (!zDealAmount.safeParse(normalized).success) {
       setAmountError(t('form.amountInvalid'));
       return;
@@ -597,12 +598,13 @@ export function DealPropertyRail({
         <dl className="divide-y divide-border/60 text-sm" data-testid="deal-detail-kv">
           {/* Amount (click-to-edit) */}
           <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0" data-testid="deal-inline-amount">
-            <dt className="shrink-0 text-muted-foreground">{t('form.amount')}</dt>
+            <dt className="shrink-0 text-muted-foreground">{t('form.amountWithCurrency', { currency: deal.currency })}</dt>
             <dd className={cn('min-w-0', activeField === 'amount' && canEdit ? 'basis-full pt-1' : 'text-right')}>
               {activeField === 'amount' && canEdit ? (
                 <form onSubmit={submitAmount} noValidate className="space-y-2" data-testid="deal-inline-amount-form">
                   <AmountInput
-                    aria-label={t('form.amount')}
+                    aria-label={t('form.amountWithCurrency', { currency: deal.currency })}
+                    inputMode="decimal"
                     value={amountDraft}
                     onChange={(v) => {
                       setAmountDraft(v);

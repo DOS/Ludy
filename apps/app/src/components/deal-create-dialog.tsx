@@ -30,10 +30,10 @@ import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { PartyPicker, refreshDeals, type Member } from './deal-form.tsx';
 import { ErrorText, Field, focusFirstInvalid, useFieldErrors } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { stageVisualStyle } from '../lib/deal-stage-style.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { normalizeAmount } from '../lib/vouchers.ts';
 
 type FormField = 'title' | 'party' | 'referredBy' | 'amount';
 type SubmitMode = 'close' | 'another';
@@ -45,6 +45,7 @@ export interface CreateDealDialogProps {
   stages?: readonly PipelineStage[] | undefined;
   presetParty?: PartyChoice | null | undefined;
   initialStageId?: string | null | undefined;
+  baseCurrency?: string | undefined;
 }
 
 interface CreateDealMutationInput {
@@ -70,12 +71,14 @@ function CreateDealDialogBody({
   stages,
   presetParty,
   initialStageId,
+  baseCurrency,
   onClose,
 }: {
   members: readonly Member[];
   stages: readonly PipelineStage[];
   presetParty: PartyChoice | null;
   initialStageId: string | null;
+  baseCurrency: string;
   onClose: () => void;
 }) {
   const t = useTranslations('deals');
@@ -112,7 +115,7 @@ function CreateDealDialogBody({
     if (field === 'title') return title.trim() ? null : t('form.titleRequired');
     if (field === 'party') return party ? null : t('form.partyRequired');
     if (field === 'referredBy') return referredBy && party && referredBy.id === party.id ? t('form.referrerSameAsCustomer') : null;
-    return zDealAmount.safeParse(normalizeAmount(amount || '0')).success ? null : t('form.amountInvalid');
+    return zDealAmount.safeParse(parseDealAmountInput(amount)).success ? null : t('form.amountInvalid');
   });
 
   const createDeal = useMutation({
@@ -201,7 +204,7 @@ function CreateDealDialogBody({
       mode,
       partyId: party.id,
       title: title.trim(),
-      amount: normalizeAmount(amount || '0'),
+      amount: parseDealAmountInput(amount),
       expectedClose: expectedClose || null,
       referredByPartyId: referredBy?.id ?? null,
       stageId: selectedStageId || undefined,
@@ -280,10 +283,11 @@ function CreateDealDialogBody({
           )}
         </Field>
 
-        <Field label={t('form.amount')} hint={t('form.amountHint')} error={fields.of('amount')}>
+        <Field label={t('form.amountWithCurrency', { currency: baseCurrency })} hint={t('form.amountHint')} error={fields.of('amount')}>
           {(c) => (
             <AmountInput
               {...c}
+              inputMode="decimal"
               data-testid="deal-create-amount"
               value={amount}
               onChange={(v) => {
@@ -436,6 +440,7 @@ export function CreateDealDialog({
   stages: stagesProp,
   presetParty = null,
   initialStageId = null,
+  baseCurrency: baseCurrencyProp,
 }: CreateDealDialogProps) {
   const t = useTranslations('deals');
   const common = useTranslations('common');
@@ -443,7 +448,12 @@ export function CreateDealDialog({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: open && stagesProp === undefined,
   });
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: open && baseCurrencyProp === undefined,
+  });
   const stages = stagesProp ?? stagesQuery.data ?? [];
+  const baseCurrency = baseCurrencyProp ?? orgQuery.data?.baseCurrency ?? 'VND';
 
   return (
     <Dialog open={open} disablePointerDismissal onOpenChange={onOpenChange}>
@@ -463,6 +473,7 @@ export function CreateDealDialog({
             stages={stages}
             presetParty={presetParty}
             initialStageId={initialStageId}
+            baseCurrency={baseCurrency}
             onClose={() => onOpenChange(false)}
           />
         )}

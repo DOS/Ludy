@@ -13,6 +13,7 @@ import type { Board, DealAnalytics, DealForecast, PipelineInsightsResult, Pipeli
 import { money } from '@ludy/l10n-vn';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const OWNER_A = '00000000-0000-4000-8000-0000000000a1';
@@ -418,6 +419,65 @@ describe('DealsAnalyticsTab & DealsPage Analytics tab (#11029)', () => {
 
     expect(html).toContain('data-testid="deals-analytics-panel"');
     expect(html).not.toContain('data-testid="deals-analytics-insights"');
+  });
+
+  it('formats USD Global Mode forecast/analytics in org base currency and displays non-base currency exclusion notices (#11193)', () => {
+    setActiveLocale('en');
+    const usdForecast: DealForecast = {
+      ...sampleForecast,
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR'],
+      pipelineByStage: [
+        {
+          stageId: sampleStages[0]!.id,
+          name: 'New',
+          position: 1,
+          winProbability: 50,
+          count: 1,
+          rawValue: '1200.50',
+          weightedValue: '600.25',
+        },
+      ],
+      totals: {
+        ...sampleForecast.totals,
+        openCount: 1,
+        openValue: '1200.50',
+        weightedOpenValue: '600.25',
+        wonCount: 1,
+        wonValue: '2500.00',
+        overdueCount: 0,
+        overdueValue: '0',
+        avgOpenDealSize: '1200.50',
+      },
+    };
+    const usdAnalytics: DealAnalytics = {
+      ...sampleAnalytics,
+      currency: 'USD',
+      otherCurrencyCount: 1,
+      otherCurrencies: ['EUR'],
+      totalAmount: '3700.50',
+      openAmount: '1200.50',
+      wonAmount: '2500.00',
+      lostAmount: '0',
+    };
+    state.client.setQueryData(['crm', 'deals', 'forecast', { days: 90, ownerUserId: null }], usdForecast);
+    state.client.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], usdAnalytics);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <DealsAnalyticsTab members={sampleMembers} canUseInsights />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain(formatMoney('1200.50', 'en', 'USD'));
+    expect(html).toContain(formatMoney('600.25', 'en', 'USD'));
+    expect(html).not.toContain('₫');
+    expect(html).toContain('data-testid="deals-forecast-other-currency-notice"');
+    expect(html).toContain('data-testid="deals-analytics-other-currency-notice"');
+    expect(html).toContain('EUR');
   });
 
   it('re-queries forecast & analytics when period or owner filter changes, forwards active owner on KPI drill-downs, and handles AI off, budget, and ok states on opt-in Dy summary', async () => {

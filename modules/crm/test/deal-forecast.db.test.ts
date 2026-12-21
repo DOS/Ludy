@@ -147,9 +147,9 @@ suite('crm.deal.forecast on PostgreSQL (#11029)', () => {
       name: displayName,
     });
 
-  async function org() {
+  async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('owner', 'Owner Rep');
-    const { orgId } = await createOrg(rt, asUser(owner), `Forecast Org ${randomUUID().slice(0, 6)}`);
+    const { orgId } = await createOrg(rt, asUser(owner), `Forecast Org ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
     const member = await identity('member', 'Member Rep');
     const viewer = await identity('viewer', 'Viewer Rep');
     await adminPool.query(
@@ -454,5 +454,60 @@ suite('crm.deal.forecast on PostgreSQL (#11029)', () => {
     const fOrgB = await rt.query<DealForecast>('crm.deal.forecast', { days: 90 }, { actor: asUser(orgB.owner), orgId: orgB.orgId });
     expect(fOrgB.totals.openCount).toBe(1);
     expect(fOrgB.totals.openValue).toBe('999999999');
+  });
+
+  it('uses org base_currency for USD Global Mode orgs and excludes other-currency deals from sums (#11193)', async () => {
+    const usdOrg = await org({ localizationPack: 'global', countryCode: 'US', baseCurrency: 'USD' });
+    const todayVn = vietnamToday();
+    const stages = await exec<PipelineStage[]>(usdOrg, 'crm.pipeline.setup', {});
+    const openStage = stages.find((s) => s.kind === 'open')!; // 10%
+    const wonStage = stages.find((s) => s.kind === 'won')!;
+    const party = await exec<{ partyId: string }>(usdOrg, 'kernel.party.create', { kind: 'organization', name: 'Acme US Inc' });
+
+    const dUsdOpen = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'US Annual Plan',
+      amount: '1200.50',
+      expectedClose: todayVn,
+      stageId: openStage.id,
+      ownerUserId: usdOrg.owner,
+    });
+    expect(dUsdOpen.currency).toBe('USD');
+
+    const dUsdWon = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'US Onboarding',
+      amount: '500.25',
+      expectedClose: todayVn,
+      stageId: openStage.id,
+      ownerUserId: usdOrg.owner,
+    });
+    await exec<Deal>(usdOrg, 'crm.deal.move', { dealId: dUsdWon.id, version: dUsdWon.version, stageId: wonStage.id });
+
+    // Mixed-currency EUR deal must never be added into USD totals.
+    const dEurOpen = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'EU Expansion',
+      amount: '9000.00',
+      currency: 'EUR',
+      expectedClose: todayVn,
+      stageId: openStage.id,
+      ownerUserId: usdOrg.owner,
+    });
+    expect(dEurOpen.currency).toBe('EUR');
+
+    const forecast = await rt.query<DealForecast>('crm.deal.forecast', { days: 90 }, { actor: asUser(usdOrg.owner), orgId: usdOrg.orgId });
+    expect(forecast.currency).toBe('USD');
+    expect(forecast.otherCurrencyCount).toBe(1);
+    expect(forecast.otherCurrencies).toEqual(['EUR']);
+    expect(forecast.totals).toMatchObject({
+      openCount: 1,
+      openValue: '1200.5',
+      weightedOpenValue: '120.05',
+      wonCount: 1,
+      wonValue: '500.25',
+      lostCount: 0,
+      lostValue: '0',
+    });
   });
 });

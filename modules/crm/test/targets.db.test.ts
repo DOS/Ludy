@@ -44,9 +44,9 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
       name,
     });
 
-  async function org() {
+  async function org(locale?: { localizationPack?: 'vn' | 'global'; countryCode?: string; baseCurrency?: string }) {
     const owner = await identity('Owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Targets Org ${randomUUID().slice(0, 6)}`);
+    const { orgId } = await createOrg(rt, asUser(owner), `Targets Org ${randomUUID().slice(0, 6)}`, undefined, 'company', locale);
     const admin = await identity('Admin');
     const member = await identity('Member');
     const viewer = await identity('Viewer');
@@ -427,5 +427,75 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
       code: 'PARTY_NOT_FOUND',
       status: 404,
     } satisfies Partial<DomainError>);
+  });
+
+  it('stores USD sales targets for a Global Mode org and excludes non-base-currency deals from attainment (#11193)', async () => {
+    const usdOrg = await org({ localizationPack: 'global', countryCode: 'US', baseCurrency: 'USD' });
+    const target = await exec<SalesTarget>(usdOrg, 'crm.sales_target.upsert', {
+      periodKind: 'month',
+      periodStart: '2026-07-01',
+      scopeKind: 'org',
+      targetAmount: '10000.00',
+    });
+    expect(target.currency).toBe('USD');
+    expect(target.targetAmount).toBe('10000');
+
+    const stages = await exec<PipelineStage[]>(usdOrg, 'crm.pipeline.setup', {});
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const wonStage = stages.find((s) => s.kind === 'won')!;
+    const party = await exec<{ partyId: string }>(usdOrg, 'kernel.party.create', { kind: 'organization', name: 'Global Client LLC' });
+
+    const dUsdWon = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'US Q3 Contract',
+      stageId: openStage.id,
+      amount: '4500.50',
+      expectedClose: '2026-07-15',
+      ownerUserId: usdOrg.member,
+    });
+    await exec(usdOrg, 'crm.deal.move', { dealId: dUsdWon.id, stageId: wonStage.id, version: dUsdWon.version });
+
+    const dEurWon = await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'EU Contract',
+      stageId: openStage.id,
+      amount: '7000.00',
+      currency: 'EUR',
+      expectedClose: '2026-07-15',
+      ownerUserId: usdOrg.member,
+    });
+    await exec(usdOrg, 'crm.deal.move', { dealId: dEurWon.id, stageId: wonStage.id, version: dEurWon.version });
+
+    await exec<Deal>(usdOrg, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'US Open Pipeline',
+      stageId: openStage.id,
+      amount: '2500.25',
+      expectedClose: '2026-07-20',
+      ownerUserId: usdOrg.member,
+    });
+
+    await adminPool.query(
+      "UPDATE ludy_crm.deal SET closed_at = '2026-07-10T10:00:00Z'::timestamptz WHERE org_id = $1 AND id IN ($2, $3)",
+      [usdOrg.orgId, dUsdWon.id, dEurWon.id],
+    );
+
+    const progress = await query<SalesTargetProgress>(
+      usdOrg,
+      'crm.sales_target.progress',
+      { periodKind: 'month', periodStart: '2026-07-01' },
+      usdOrg.viewer,
+    );
+    expect(progress.currency).toBe('USD');
+    expect(progress.otherCurrencyCount).toBe(1);
+    expect(progress.otherCurrencies).toEqual(['EUR']);
+    expect(progress.org).toMatchObject({
+      currency: 'USD',
+      targetAmount: '10000',
+      actualWonAmount: '4500.5',
+      openPipelineAmount: '2500.25',
+      wonCount: 1,
+      openCount: 1,
+    });
   });
 });

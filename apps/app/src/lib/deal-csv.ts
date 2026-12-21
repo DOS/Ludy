@@ -59,12 +59,16 @@ const FIELD_ALIASES: Record<DealImportField, readonly string[]> = {
   amount: [
     'gia tri',
     'gia tri vnd',
+    'gia tri usd',
     'so tien',
     'doanh thu',
     'doanh thu du kien',
     'amount',
+    'amount usd',
+    'amount vnd',
     'deal amount',
     'value',
+    'value usd',
     'deal value',
     'revenue',
     'expected revenue',
@@ -173,16 +177,16 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-// Normalizes user-formatted VND/decimal strings ("15.000.000", "15,000,000", "15000000.50", "15.000.000 đ",
-// "15,000,000 VND") into canonical decimal strings matching zDealAmount. Returns '0' for blank, or null if invalid.
+// Normalizes user-formatted currency/decimal strings ("15.000.000", "15,000,000", "1,250.50", "$1,250.50",
+// "15.000.000 đ", "USD 1250") into canonical decimal strings matching zDealAmount. Returns '0' for blank, or null if invalid.
 export function normalizeDealAmount(raw: string): string | null {
   const trimmed = oneLine(raw);
   if (trimmed === '') return '0';
 
-  // Strip optional trailing/leading VND currency markers.
+  // Strip optional leading/trailing currency markers.
   let cleaned = trimmed
-    .replace(/^(?:vnd|vnđ|₫)\s*/i, '')
-    .replace(/\s*(?:vnd|vnđ|₫|đ)$/i, '')
+    .replace(/^(?:vnd|vnđ|usd|eur|gbp|sgd|aud|cad|jpy|krw|cny|thb|₫|\$|€|£|¥)\s*/i, '')
+    .replace(/\s*(?:vnd|vnđ|usd|eur|gbp|sgd|aud|cad|jpy|krw|cny|thb|₫|đ|\$|€|£|¥)$/i, '')
     .trim();
 
   if (cleaned === '' || cleaned.startsWith('-') || /[^0-9.,\s]/.test(cleaned)) return null;

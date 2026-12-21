@@ -12,6 +12,7 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import { stageVisualStyleById } from '../src/lib/deal-stage-style.ts';
 import { detailSectionKeyForPath } from '../src/lib/palette-recents.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -532,6 +533,8 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(computeWeightedDealValue('15000000.00', stages[2])).toBe('15000000');
     expect(computeWeightedDealValue('15000000.00', stages[3])).toBe('0');
     expect(computeWeightedDealValue('3333333.00', { kind: 'open', winProbability: 33 })).toBe('1100000');
+    expect(computeWeightedDealValue('1250.50', stages[1], 'USD')).toBe('625.25');
+    expect(computeWeightedDealValue('101.00', { kind: 'open', winProbability: 33 }, 'USD')).toBe('33.33');
     expect(latestActivityNextStep(sampleTimeline)).toEqual({
       activityId: 'act-task',
       canEdit: true,
@@ -578,6 +581,24 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('Lưu &amp; tạo tiếp');
     expect(html).toContain('data-testid="deal-create-submit"');
     expect(html).toContain('>Tạo deal<');
+
+    const usdHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <CreateDealDialog
+            open
+            onOpenChange={() => undefined}
+            members={[{ userId: USER_ID, displayName: 'Minh Sales', email: 'minh@example.com' }]}
+            stages={stages}
+            initialStageId="stage-quote"
+            baseCurrency="USD"
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(usdHtml).toContain('(USD)');
+    expect(usdHtml).toContain('inputmode="decimal"');
+    expect(usdHtml).not.toContain('(VND)');
   });
 
   it('always offers inline + Thêm "<query>" even when partial matches exist, and handles Lưu & tạo tiếp + non-fatal note errors', async () => {
@@ -746,6 +767,27 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
 
     expect(html).toContain('data-testid="stub-deal-quotes"');
     expect(html).toContain('data-initial-quote-id=""');
+  });
+
+  it('formats USD deal amount and weighted value in USD on DealDetailPage (#11193)', () => {
+    state.search = {};
+    state.client.setQueryData(['org', 'get'], { role: 'owner', baseCurrency: 'USD', members: [{ userId: USER_ID, displayName: 'Minh Sales', email: 'minh@example.com' }] });
+    state.client.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
+    state.client.setQueryData(['crm', 'deals', 'get', { dealId: DEAL_ID }], { ...sampleDeal, amount: '1250.50', currency: 'USD' });
+    state.client.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], sampleTimeline);
+    state.client.setQueryData(['crm', 'deals', 'conversations', { dealId: DEAL_ID }], []);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <DealDetailPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain(formatMoney('1250.50', 'vi', 'USD'));
+    expect(html).toContain(formatMoney('625.25', 'vi', 'USD'));
+    expect(html).not.toContain('₫');
   });
 
   it('queries server-side segmented timeline filter when clicking the Apollo Việc cần làm pill', async () => {

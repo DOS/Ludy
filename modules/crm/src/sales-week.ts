@@ -34,6 +34,7 @@ import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { staleDays } from './next-steps.ts';
+import { loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
@@ -301,10 +302,12 @@ export async function loadSalesWeekSummary(
     `.execute(ctx.trx)
   ).rows[0];
 
+  const baseCurrency = await loadOrgBaseCurrency(ctx);
+
   // Query 3: Confirmed sales orders in the week, count + decimal total grouped by currency.
   const orderRows = await sql<{ currency: string; n: number; total: string }>`
     SELECT
-      COALESCE(d.currency, 'VND') AS currency,
+      COALESCE(d.currency, ${baseCurrency}) AS currency,
       pg_catalog.count(*)::int AS n,
       COALESCE(pg_catalog.sum(o.total), 0)::text AS total
     FROM ludy_crm.sales_order o
@@ -315,7 +318,7 @@ export async function loadSalesWeekSummary(
       AND o.status = 'confirmed'
       AND o.order_date >= ${weekStart}::date
       AND o.order_date <= ${weekEnd}::date
-    GROUP BY COALESCE(d.currency, 'VND')
+    GROUP BY COALESCE(d.currency, ${baseCurrency})
     ORDER BY currency ASC
   `.execute(ctx.trx);
 
@@ -368,7 +371,7 @@ export async function loadSalesWeekSummary(
     }
     if (row.n > 0) {
       entry.count += row.n;
-      const cur = row.currency ?? 'VND';
+      const cur = row.currency ?? baseCurrency;
       const prev = entry.valueByCurrency[cur] !== undefined ? money(entry.valueByCurrency[cur]) : money('0');
       entry.valueByCurrency[cur] = canonicalMoney(prev.plus(money(row.total)).toFixed());
     }
@@ -390,7 +393,7 @@ export async function loadSalesWeekSummary(
       d.id AS deal_id,
       d.stage_id,
       d.amount::text AS amount,
-      COALESCE(d.currency, 'VND') AS currency,
+      COALESCE(d.currency, ${baseCurrency}) AS currency,
       d.expected_close,
       d.updated_at
     FROM ludy_crm.deal d
@@ -420,6 +423,7 @@ export async function loadSalesWeekSummary(
   const base: Omit<SalesWeekSummary, 'figures' | 'tainted'> = {
     weekStart,
     weekEnd,
+    baseCurrency,
     newContacts: { total: newContactsTotal, bySource },
     newDeals: activityRow?.new_deals ?? 0,
     quotes: {

@@ -3,7 +3,7 @@
 // Step 1: Upload CSV (drag-and-drop or file picker, <= 1 MB, <= 200 rows) + downloadable UTF-8 BOM sample template.
 // Step 2: Column mapping overrides, createMissingParties & skipDuplicates toggles, live Decimal pipeline totals & preview table.
 // Step 3: Summary stat tiles, per-row skipped/error reasons, formula-safe rejects CSV download, and close-and-refresh CTA.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -31,7 +31,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { refreshDeals } from './deal-form.tsx';
 import { ErrorText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { client, errorMessage } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 import {
   DEAL_IMPORT_FIELDS,
   DEAL_SAMPLE_FILENAME,
@@ -56,6 +56,7 @@ export interface DealImportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   stages: readonly PipelineStage[];
+  baseCurrency?: string | undefined;
 }
 
 interface CombinedSummary {
@@ -192,10 +193,12 @@ function combineSummary(
 
 function DealImportDialogBody({
   stages,
+  baseCurrency,
   onPendingChange,
   onClose,
 }: {
   stages: readonly PipelineStage[];
+  baseCurrency: string;
   onPendingChange: (pending: boolean) => void;
   onClose: () => void;
 }) {
@@ -560,7 +563,7 @@ function DealImportDialogBody({
                 </Badge>
               )}
               <Badge variant="brand" data-testid="deal-import-total-amount" className="tabular-nums">
-                {t('importCsv.map.totalPipelineBadge', { amount: formatMoney(preview.totalAmount, locale) })}
+                {t('importCsv.map.totalPipelineBadge', { amount: formatMoney(preview.totalAmount, locale, baseCurrency) })}
               </Badge>
             </div>
 
@@ -572,7 +575,7 @@ function DealImportDialogBody({
                     <TableHead className="px-2.5">{t('importCsv.fields.title')}</TableHead>
                     <TableHead className="px-2.5">{t('importCsv.preview.customer')}</TableHead>
                     <TableHead className="px-2.5">{t('importCsv.fields.stageName')}</TableHead>
-                    <TableHead className="px-2.5 text-right">{t('importCsv.fields.amount')}</TableHead>
+                    <TableHead className="px-2.5 text-right">{t('importCsv.fields.amountWithCurrency', { currency: baseCurrency })}</TableHead>
                     <TableHead className="px-2.5">{t('importCsv.fields.expectedClose')}</TableHead>
                     <TableHead className="px-2.5">{t('importCsv.preview.status')}</TableHead>
                   </TableRow>
@@ -598,7 +601,7 @@ function DealImportDialogBody({
                           )}
                         </TableCell>
                         <TableCell className="px-2.5 py-2 text-right tabular-nums text-foreground">
-                          {row.normalizedAmount !== null ? formatMoney(row.normalizedAmount, locale) : row.payload.amount || '-'}
+                          {row.normalizedAmount !== null ? formatMoney(row.normalizedAmount, locale, baseCurrency) : row.payload.amount || '-'}
                         </TableCell>
                         <TableCell className="px-2.5 py-2 tabular-nums text-muted-foreground">
                           {row.payload.expectedClose ?? '-'}
@@ -768,7 +771,12 @@ function DealImportDialogBody({
   );
 }
 
-export function DealImportDialog({ open, onOpenChange, stages }: DealImportDialogProps) {
+export function DealImportDialog({ open, onOpenChange, stages, baseCurrency: baseCurrencyProp }: DealImportDialogProps) {
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: open && baseCurrencyProp === undefined,
+  });
+  const baseCurrency = baseCurrencyProp ?? orgQuery.data?.baseCurrency ?? 'VND';
   const pendingRef = useRef(false);
   const handlePendingChange = useCallback((pending: boolean) => {
     pendingRef.current = pending;
@@ -785,6 +793,7 @@ export function DealImportDialog({ open, onOpenChange, stages }: DealImportDialo
       {open ? (
         <DealImportDialogBody
           stages={stages}
+          baseCurrency={baseCurrency}
           onPendingChange={handlePendingChange}
           onClose={() => handleOpenChange(false)}
         />

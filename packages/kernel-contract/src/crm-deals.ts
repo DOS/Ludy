@@ -4,7 +4,7 @@
 // stage's kind.
 import { z } from 'zod';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalDate } from './schemas.ts';
 
 export const DEAL_STAGE_KINDS = ['open', 'won', 'lost'] as const;
 export type DealStageKind = (typeof DEAL_STAGE_KINDS)[number];
@@ -30,9 +30,11 @@ export const DEFAULT_PIPELINE_STAGES: readonly { name: string; kind: DealStageKi
 export const STAGE_WIN_PROBABILITY_MAX = 100;
 export const zWinProbability = z.number().int().min(0).max(STAGE_WIN_PROBABILITY_MAX);
 
-// A VND amount with at most two decimals (the column is numeric(20,2)).
+// An ISO 4217 currency code stored on a deal or sales target (#11193).
+export const zDealCurrency = z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code');
+// A deal amount with at most two decimals (the column is numeric(20,2)).
 export const zDealAmount = z.string().regex(/^\d{1,18}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
-// Aggregated VND sums across multiple deals can exceed 18 integer digits.
+// Aggregated sums across multiple deals can exceed 18 integer digits.
 export const zDealAggregateAmount = z.string().regex(/^\d{1,30}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
 const zTitle = z.string().trim().min(1).max(DEAL_TITLE_MAX);
 
@@ -83,7 +85,7 @@ export interface Deal {
   partyName: string;
   title: string;
   amount: string;
-  currency: 'VND';
+  currency: string;
   stageId: string;
   stageKind: DealStageKind;
   expectedClose: string | null;
@@ -123,6 +125,8 @@ export const zDealCreate = z.strictObject({
   partyId: zId,
   title: zTitle,
   amount: zDealAmount,
+  // Optional ISO 4217 currency code (#11193); defaults to the org's base_currency.
+  currency: zBaseCurrency.optional(),
   expectedClose: zLocalDate.nullable(),
   // Defaults to the member who creates it.
   ownerUserId: zId.nullable().optional(),
@@ -231,7 +235,7 @@ export const zDeal = z.object({
   partyName: z.string(),
   title: z.string(),
   amount: zDealAmount,
-  currency: z.literal('VND'),
+  currency: zDealCurrency,
   stageId: zId,
   stageKind: z.enum(DEAL_STAGE_KINDS),
   expectedClose: z.string().nullable(),
@@ -273,17 +277,36 @@ export const BOARD_CLOSED_DAYS = 30;
 export interface BoardColumn {
   stage: PipelineStage;
   count: number;
-  // The sum of the amounts, a decimal string.
+  // The sum of amounts in the board's base currency, a decimal string (never mixing currencies).
   total: string;
   cards: Deal[];
   // More deals than the cards shown: the list view shows them all.
   truncated: boolean;
+  // Count of deals in this stage denominated in a currency other than the board's base currency (#11193).
+  otherCurrencyCount?: number;
 }
 export interface Board {
+  // Org base currency used for column totals (#11193); optional for backwards compatibility with legacy fixtures.
+  currency?: string;
   columns: BoardColumn[];
+  // Total count and distinct ISO codes of deals on the board outside `currency` (excluded from column sums).
+  otherCurrencyCount?: number;
+  otherCurrencies?: string[];
 }
-export const zBoardColumn = z.object({ stage: zPipelineStage, count: z.number().int(), total: zDealAmount, cards: z.array(zDeal), truncated: z.boolean() });
-export const zBoard = z.object({ columns: z.array(zBoardColumn) });
+export const zBoardColumn = z.object({
+  stage: zPipelineStage,
+  count: z.number().int(),
+  total: zDealAggregateAmount,
+  cards: z.array(zDeal),
+  truncated: z.boolean(),
+  otherCurrencyCount: z.number().int().min(0).optional(),
+});
+export const zBoard = z.object({
+  currency: zDealCurrency.optional(),
+  columns: z.array(zBoardColumn),
+  otherCurrencyCount: z.number().int().min(0).optional(),
+  otherCurrencies: z.array(zDealCurrency).optional(),
+});
 // The board of a saved view (K3, #2227): the same Filter AST of the `crm.deal` scope as the list takes, so one view shows the
 // same deals as cards and as rows. The counts and totals of each column are over the deals the filter leaves.
 export const zBoardQuery = z.strictObject({ filters: zFilterAstShape.optional() });
@@ -298,7 +321,7 @@ export interface NextStep {
   partyId: string;
   partyName: string;
   amount: string;
-  currency: 'VND';
+  currency: string;
   stageName: string;
   expectedClose: string | null;
   // Who it is for: the deal's owner when it was raised; null for an unowned deal, which owners and admins read as theirs.
@@ -333,7 +356,7 @@ export const zNextStep = z.object({
   partyId: zId,
   partyName: z.string(),
   amount: zDealAmount,
-  currency: z.literal('VND'),
+  currency: zDealCurrency,
   stageName: z.string(),
   expectedClose: z.string().nullable(),
   assigneeUserId: zId.nullable(),
@@ -359,8 +382,8 @@ export const zDealSetting = z.object({ staleDays: z.number().int().min(DEAL_STAL
 export type DealSetting = z.infer<typeof zDealSetting>;
 export const zDealSettingSet = z.strictObject({ staleDays: z.number().int().min(DEAL_STALE_DAYS_MIN).max(DEAL_STALE_DAYS_MAX) });
 
-// Pipeline conversion funnel and lost-reason analytics (#9084, plan docs/plan/crm.md section 6):
-// All counts/conversion rates/cycle days and decimal-string VND amounts are computed in SQL/decimal.js; the app never adds numbers.
+// Pipeline conversion funnel and lost-reason analytics (#9084, #11193, plan docs/plan/crm.md section 6):
+// All counts/conversion rates/cycle days and decimal-string base-currency amounts are computed in SQL/decimal.js; the app never adds numbers.
 export const DEAL_ANALYTICS_DAYS = [30, 90, 365] as const;
 export type DealAnalyticsDays = (typeof DEAL_ANALYTICS_DAYS)[number];
 export const DEAL_LOST_REASON_CATEGORIES = ['price', 'competitor', 'timing', 'budget', 'no_response', 'fit', 'unspecified', 'other'] as const;
@@ -377,9 +400,9 @@ export const zDealFunnelStage = z.strictObject({
   kind: z.enum(DEAL_STAGE_KINDS),
   position: z.number().int(),
   currentCount: z.number().int(),
-  currentAmount: zDealAmount,
+  currentAmount: zDealAggregateAmount,
   reachedCount: z.number().int(),
-  reachedAmount: zDealAmount,
+  reachedAmount: zDealAggregateAmount,
   conversionFromPrevPct: z.number().nullable(),
   conversionFromTopPct: z.number().nullable(),
 });
@@ -389,21 +412,24 @@ export const zDealLostReasonSummary = z.strictObject({
   reason: z.string().nullable(),
   category: z.enum(DEAL_LOST_REASON_CATEGORIES),
   count: z.number().int(),
-  amount: zDealAmount,
+  amount: zDealAggregateAmount,
   sharePct: z.number(),
 });
 export type DealLostReasonSummary = z.infer<typeof zDealLostReasonSummary>;
 
 export const zDealAnalytics = z.strictObject({
   days: z.number().int().nullable(),
+  currency: zDealCurrency.optional(),
+  otherCurrencyCount: z.number().int().min(0).optional(),
+  otherCurrencies: z.array(zDealCurrency).optional(),
   totalDeals: z.number().int(),
-  totalAmount: zDealAmount,
+  totalAmount: zDealAggregateAmount,
   openCount: z.number().int(),
-  openAmount: zDealAmount,
+  openAmount: zDealAggregateAmount,
   wonCount: z.number().int(),
-  wonAmount: zDealAmount,
+  wonAmount: zDealAggregateAmount,
   lostCount: z.number().int(),
-  lostAmount: zDealAmount,
+  lostAmount: zDealAggregateAmount,
   winRatePct: z.number().nullable(),
   avgCycleDays: z.number().nullable(),
   funnel: z.array(zDealFunnelStage),
@@ -490,7 +516,9 @@ export const zDealForecast = z.strictObject({
   days: z.number().int().nullable(),
   ownerUserId: zId.nullable(),
   asOfDate: zLocalDate,
-  currency: z.literal('VND'),
+  currency: zDealCurrency,
+  otherCurrencyCount: z.number().int().min(0).optional(),
+  otherCurrencies: z.array(zDealCurrency).optional(),
   pipelineByStage: z.array(zDealForecastStage),
   forecastByMonth: z.array(zDealForecastMonthBucket),
   ownerBreakdown: z.array(zDealForecastOwnerRow),

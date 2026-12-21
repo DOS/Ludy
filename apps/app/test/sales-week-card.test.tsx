@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SalesWeekSummary } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 
 const qcHolder = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -112,5 +113,27 @@ describe('SalesWeekCard (AI-off CRM "Tuần rồi" block, #8181)', () => {
     const html = renderCard(empty, 'vi');
     expect(html).toContain('chưa có hoạt động bán hàng mới');
     expect(html).not.toContain('data-testid="sales-week-contacts"');
+  });
+
+  it('uses org baseCurrency for zero-order fallback and USD stage totals in Global Mode (#11193)', () => {
+    const usdSummary: SalesWeekSummary = {
+      ...SEEDED_SUMMARY,
+      baseCurrency: 'USD',
+      orders: { count: 0, valueByCurrency: {} },
+      openDealsByStage: [
+        {
+          stageId: '00000000-0000-4000-8000-000000000001',
+          stageName: 'Proposal',
+          position: 2,
+          count: 2,
+          valueByCurrency: { USD: '12500.50' },
+        },
+      ],
+      staleDeals: [],
+    };
+    const html = renderCard(usdSummary, 'en');
+    expect(html).toContain(formatMoney('0', 'en', 'USD'));
+    expect(html).toContain(formatMoney('12500.50', 'en', 'USD'));
+    expect(html).not.toContain('₫');
   });
 });

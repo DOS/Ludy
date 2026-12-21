@@ -28,6 +28,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -52,7 +53,7 @@ interface SalesTargetRow {
   scope_kind: 'org' | 'member';
   user_id: string | null;
   target_amount: string;
-  currency: 'VND';
+  currency: string;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -181,7 +182,7 @@ function salesTargetView(row: SalesTargetRow): SalesTarget {
     scopeKind: row.scope_kind,
     userId: row.user_id,
     targetAmount: formatMoney(row.target_amount),
-    currency: 'VND',
+    currency: row.currency,
     createdAt: isoString(row.created_at),
     updatedAt: isoString(row.updated_at),
   };
@@ -208,11 +209,15 @@ export function computeSalesTargetProgress(params: {
   periodKind: SalesTargetPeriodKind;
   periodStart: string;
   periodEnd: string;
+  currency?: string;
+  otherCurrencyCount?: number;
+  otherCurrencies?: readonly string[];
   targets: readonly SalesTarget[];
   wonByOwner: readonly DealRevenueAggRow[];
   openByOwner: readonly DealRevenueAggRow[];
   memberOptions: readonly SalesTargetMemberOption[];
 }): SalesTargetProgress {
+  const currency = params.currency ?? params.targets[0]?.currency ?? DEFAULT_CRM_CURRENCY;
   const memberNameById = new Map<string, string>();
   for (const m of params.memberOptions) memberNameById.set(m.userId, m.name);
 
@@ -262,7 +267,7 @@ export function computeSalesTargetProgress(params: {
     openCount: orgOpenCount,
     remainingAmount: orgAttainment.remainingAmount,
     attainmentPct: orgAttainment.attainmentPct,
-    currency: 'VND',
+    currency,
   };
 
   const memberTargets = params.targets.filter((t) => t.scopeKind === 'member' && t.userId !== null);
@@ -286,7 +291,7 @@ export function computeSalesTargetProgress(params: {
         openCount: open.count,
         remainingAmount: att.remainingAmount,
         attainmentPct: att.attainmentPct,
-        currency: 'VND' as const,
+        currency,
       };
     })
     .sort((a, b) => (a.memberName ?? '').localeCompare(b.memberName ?? '', 'vi') || (a.userId ?? '').localeCompare(b.userId ?? ''));
@@ -295,7 +300,9 @@ export function computeSalesTargetProgress(params: {
     periodKind: params.periodKind,
     periodStart: params.periodStart,
     periodEnd: params.periodEnd,
-    currency: 'VND',
+    currency,
+    otherCurrencyCount: params.otherCurrencyCount ?? 0,
+    otherCurrencies: params.otherCurrencies ? [...params.otherCurrencies] : [],
     org: orgRow,
     members: memberRows,
     memberOptions: [...params.memberOptions],
@@ -430,13 +437,14 @@ export const salesTargetUpsert = defineCommand({
       FOR UPDATE
     `.execute(ctx.trx);
 
+    const baseCurrency = await loadOrgBaseCurrency(ctx);
     let saved: SalesTargetRow;
     if (existing.rows[0]) {
       const updated = await ctx.trx
         .updateTable('ludy_crm.sales_target')
         .set({
           target_amount: targetAmount,
-          currency: 'VND',
+          currency: baseCurrency,
           updated_by_user_id: actorUserId,
           updated_at: ctx.now,
         })
@@ -456,7 +464,7 @@ export const salesTargetUpsert = defineCommand({
           scope_kind: input.scopeKind,
           user_id: userId,
           target_amount: targetAmount,
-          currency: 'VND',
+          currency: baseCurrency,
           created_by_user_id: actorUserId,
           updated_by_user_id: actorUserId,
           created_at: ctx.now,
@@ -504,6 +512,7 @@ export const salesTargetProgress = defineQuery({
     const { fromIso, toExclusiveIso } = salesTargetUtcWindow(periodStart, periodEnd);
     const todayVn = vietnamToday(now);
     const includeUndatedOpen = periodStart <= todayVn && todayVn <= periodEnd;
+    const baseCurrency = await loadOrgBaseCurrency(ctx);
 
     const [targetsRes, dealsAggRes, membersRes] = await Promise.all([
       sql<SalesTargetRow>`
@@ -517,32 +526,59 @@ export const salesTargetProgress = defineQuery({
       `.execute(ctx.trx),
       // Single MVCC snapshot aggregating won deals and open pipeline together so a concurrent move never double-counts or drops a deal.
       // Undated open deals (expected_close IS NULL) count only in the period containing today so past/future periods are not inflated.
-      sql<{ user_id: string | null; won_count: number; won_amount: string; open_count: number; open_amount: string }>`
+      // Sums are strictly scoped to the org's base_currency; deals in other currencies in this period are counted separately (#11193).
+      sql<{
+        user_id: string | null;
+        won_count: number;
+        won_amount: string;
+        open_count: number;
+        open_amount: string;
+        other_currency_count: number;
+        other_currencies: string[] | null;
+      }>`
         SELECT d.owner_user_id AS user_id,
                pg_catalog.count(*) FILTER (
-                 WHERE s.kind = 'won'
+                 WHERE d.currency = ${baseCurrency}
+                   AND s.kind = 'won'
                    AND d.closed_at IS NOT NULL
                    AND d.closed_at >= ${fromIso}::timestamptz
                    AND d.closed_at < ${toExclusiveIso}::timestamptz
                )::int AS won_count,
                coalesce(pg_catalog.sum(d.amount) FILTER (
-                 WHERE s.kind = 'won'
+                 WHERE d.currency = ${baseCurrency}
+                   AND s.kind = 'won'
                    AND d.closed_at IS NOT NULL
                    AND d.closed_at >= ${fromIso}::timestamptz
                    AND d.closed_at < ${toExclusiveIso}::timestamptz
                ), 0)::text AS won_amount,
                pg_catalog.count(*) FILTER (
-                 WHERE s.kind = 'open'
+                 WHERE d.currency = ${baseCurrency}
+                   AND s.kind = 'open'
                    AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
                )::int AS open_count,
                coalesce(pg_catalog.sum(d.amount) FILTER (
-                 WHERE s.kind = 'open'
+                 WHERE d.currency = ${baseCurrency}
+                   AND s.kind = 'open'
                    AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
-               ), 0)::text AS open_amount
+               ), 0)::text AS open_amount,
+               pg_catalog.count(*) FILTER (
+                 WHERE d.currency <> ${baseCurrency}
+                   AND (
+                     (s.kind = 'won' AND d.closed_at IS NOT NULL AND d.closed_at >= ${fromIso}::timestamptz AND d.closed_at < ${toExclusiveIso}::timestamptz)
+                     OR (s.kind = 'open' AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date)))
+                   )
+               )::int AS other_currency_count,
+               pg_catalog.array_remove(pg_catalog.array_agg(DISTINCT CASE
+                 WHEN d.currency <> ${baseCurrency}
+                   AND (
+                     (s.kind = 'won' AND d.closed_at IS NOT NULL AND d.closed_at >= ${fromIso}::timestamptz AND d.closed_at < ${toExclusiveIso}::timestamptz)
+                     OR (s.kind = 'open' AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date)))
+                   )
+                 THEN d.currency
+               END), NULL) AS other_currencies
         FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
         WHERE d.org_id = ${ctx.orgId}::uuid
-          AND d.currency = 'VND'
           AND s.kind IN ('won', 'open')
         GROUP BY d.owner_user_id
       `.execute(ctx.trx),
@@ -561,6 +597,14 @@ export const salesTargetProgress = defineQuery({
     const openByOwner: DealRevenueAggRow[] = dealsAggRes.rows
       .filter((r) => r.open_count > 0)
       .map((r) => ({ user_id: r.user_id, deal_count: r.open_count, amount: r.open_amount }));
+    let otherCurrencyCount = 0;
+    const otherCurrencySet = new Set<string>();
+    for (const r of dealsAggRes.rows) {
+      otherCurrencyCount += r.other_currency_count;
+      if (r.other_currencies) {
+        for (const cur of r.other_currencies) otherCurrencySet.add(cur);
+      }
+    }
 
     const memberIds = membersRes.rows.map((m) => m.user_id);
     const profilesById = new Map<string, string>();
@@ -585,6 +629,9 @@ export const salesTargetProgress = defineQuery({
       periodKind,
       periodStart,
       periodEnd,
+      currency: baseCurrency,
+      otherCurrencyCount,
+      otherCurrencies: [...otherCurrencySet].sort(),
       targets: targetsRes.rows.map(salesTargetView),
       wonByOwner,
       openByOwner,

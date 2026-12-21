@@ -10,11 +10,13 @@ import {
   columnCalcValue,
   columnForecast,
   dealCloseDeltaDays,
+  dealCurrencyScale,
   dealTopTabOf,
   isDealOverdue,
   isEmptyBoard,
   moveCard,
   normalizeDealView,
+  parseDealAmountInput,
   readDealView,
   showAllClosed,
   sortBoardCards,
@@ -88,6 +90,19 @@ describe('moveCard', () => {
     const moved = moveCard(b, b.columns[0]!.cards[0]!, { stageId: 'quote', beforeDealId: null });
     expect(moved.columns.map((c) => [c.count, c.total])).toEqual([[3, '3000000.00'], [1, '1000000.00'], [0, '0']]);
     expect(moveCard(b, b.columns[0]!.cards[0]!, { stageId: 'gone', beforeDealId: null })).toBe(b);
+  });
+
+  it('preserves board currency and other-currency metadata on optimistic move (#11193)', () => {
+    const usdBoard: Board = {
+      ...board(),
+      currency: 'USD',
+      otherCurrencyCount: 2,
+      otherCurrencies: ['EUR'],
+    };
+    const moved = moveCard(usdBoard, usdBoard.columns[0]!.cards[0]!, { stageId: 'quote', beforeDealId: null });
+    expect(moved.currency).toBe('USD');
+    expect(moved.otherCurrencyCount).toBe(2);
+    expect(moved.otherCurrencies).toEqual(['EUR']);
   });
 });
 
@@ -222,6 +237,36 @@ describe('column Calculate modes via decimal.js (#11028)', () => {
     expect(columnCalcValue(emptyCol, 'weighted')).toBe('0');
     expect(columnCalcValue(emptyCol, 'count')).toBe('0');
     expect(columnCalcValue(emptyCol, 'average')).toBe('0');
+  });
+
+  it('uses currency minor units for USD forecast/average, excludes otherCurrencyCount from average denominator, and normalizes decimal deal input (#11193)', () => {
+    expect(dealCurrencyScale('VND')).toBe(0);
+    expect(dealCurrencyScale('USD')).toBe(2);
+    expect(dealCurrencyScale('JPY')).toBe(0);
+    expect(dealCurrencyScale('KWD')).toBe(3);
+
+    expect(columnForecast({ stage: openStage(33), total: '1000.00' }, 'USD')).toBe('330');
+    expect(columnForecast({ stage: openStage(33), total: '101.00' }, 'USD')).toBe('33.33');
+
+    const usdBoard: Board = {
+      currency: 'USD',
+      columns: [
+        { stage: openStage(50), count: 2, total: '1000.50', otherCurrencyCount: 1, truncated: false, cards: [] },
+        { stage: openStage(25), count: 1, total: '200.00', truncated: false, cards: [] },
+      ],
+    };
+    expect(boardForecast(usdBoard)).toBe('550.25');
+
+    // 3 total deals in column, 1 in EUR (excluded from total) -> divide by 2 USD deals only.
+    expect(columnAverage({ count: 3, total: '1000.50', otherCurrencyCount: 1 }, 'USD')).toBe('500.25');
+    // All deals in column are non-base currency -> base count is 0 -> return '0' safely.
+    expect(columnAverage({ count: 2, total: '0', otherCurrencyCount: 2 }, 'USD')).toBe('0');
+    expect(columnCalcValue({ stage: openStage(50), count: 3, total: '1000.50', otherCurrencyCount: 1 }, 'average', 'USD')).toBe('500.25');
+    expect(columnCalcValue({ stage: openStage(50), count: 3, total: '1000.50', otherCurrencyCount: 1 }, 'weighted', 'USD')).toBe('500.25');
+
+    expect(parseDealAmountInput('')).toBe('0');
+    expect(parseDealAmountInput('1,250.50')).toBe('1250.50');
+    expect(parseDealAmountInput('5.000.000')).toBe('5000000');
   });
 });
 

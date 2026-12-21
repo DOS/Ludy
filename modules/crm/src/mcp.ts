@@ -108,7 +108,7 @@ export interface McpDeal {
   partyName: string;
   title: string;
   amount: string;
-  currency: 'VND';
+  currency: string;
   stageId: string;
   stageKind: 'open' | 'won' | 'lost';
   expectedClose: string | null;
@@ -142,7 +142,7 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     partyName: plainLine(d.partyName, TEXT_MAX),
     title: plainLine(d.title, TEXT_MAX),
     amount: d.amount,
-    currency: 'VND',
+    currency: d.currency,
     stageId: d.stageId,
     stageKind: d.stageKind,
     expectedClose: d.expectedClose,
@@ -397,7 +397,7 @@ export interface McpSalesOrderSummary {
   subtotal: string;
   vatAmount: string;
   total: string;
-  currency: 'VND';
+  currency: string;
   lineCount: number;
   deliverableLineCount: number;
   deliveredLineCount: number;
@@ -458,6 +458,7 @@ interface SalesOrderBaseRow {
   created_at: Date | string;
   updated_at: Date | string;
   deal_title: string;
+  deal_currency: string;
   party_name: string;
 }
 
@@ -483,6 +484,7 @@ function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
       'o.created_at',
       'o.updated_at',
       'dl.title as deal_title',
+      'dl.currency as deal_currency',
       'p.name as party_name',
     ])
     .where('o.org_id', '=', ctx.orgId);
@@ -505,7 +507,7 @@ function salesOrderSummaryOf(
     subtotal: money(row.subtotal).toFixed(),
     vatAmount: money(row.vat_amount).toFixed(),
     total: money(row.total).toFixed(),
-    currency: 'VND',
+    currency: row.deal_currency,
     lineCount: counts.lineCount,
     deliverableLineCount: counts.deliverableLineCount,
     deliveredLineCount: counts.deliveredLineCount,
