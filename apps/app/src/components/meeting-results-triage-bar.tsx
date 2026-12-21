@@ -14,6 +14,26 @@ import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 const COPY_RESET_MS = 2000;
 
+// Whitespace, separators, controls, format characters (zero-width, bidi marks, soft hyphen) and the
+// Hangul fillers render nothing, so a payload made only of them has nothing worth copying (#11339).
+const VISIBLE_CHAR_RE = /[^\s\p{Z}\p{Cc}\p{Cf}\u034F\u115F\u1160\u3164\uFFA0]/u;
+
+/** True when `text` has at least one character a reader would see once pasted. */
+export function hasVisibleText(text: unknown): text is string {
+  return typeof text === 'string' && VISIBLE_CHAR_RE.test(text);
+}
+
+/** A count fit to show: a finite non-negative integer, else 0. */
+export function safeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/** A percentage fit for `aria-valuenow` and a bar width: a finite integer in 0..100, else 0. */
+export function safePercent(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
 export interface ResultsCopyButtonProps {
   text: string;
   label: string;
@@ -43,9 +63,11 @@ export function ResultsCopyButton({
   const mountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
+  const copyingRef = useRef(false);
 
   useEffect(() => {
     seqRef.current += 1;
+    copyingRef.current = false;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -58,6 +80,7 @@ export function ResultsCopyButton({
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      copyingRef.current = false;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -79,18 +102,29 @@ export function ResultsCopyButton({
         size="sm"
         variant="outline"
         className="max-md:min-h-11"
-        disabled={disabled || text === ''}
+        disabled={disabled || !hasVisibleText(text)}
         data-testid={testId}
         onClick={() => {
+          if (copyingRef.current || !hasVisibleText(text)) return;
+          copyingRef.current = true;
           const seq = ++seqRef.current;
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+          setStatus('idle');
           void (async () => {
-            const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-            const ok = await copyPlainText(text, clipboard);
-            if (!mountedRef.current || seqRef.current !== seq) return;
-            if (timerRef.current !== null) {
-              clearTimeout(timerRef.current);
-              timerRef.current = null;
+            let ok = false;
+            try {
+              const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+              ok = await copyPlainText(text, clipboard);
+            } catch {
+              ok = false;
+            } finally {
+              // Release only our own lock: a reset or unmount already released it and a newer copy may hold it.
+              if (seqRef.current === seq) copyingRef.current = false;
             }
+            if (!mountedRef.current || seqRef.current !== seq) return;
             if (ok) {
               setStatus('copied');
               timerRef.current = setTimeout(() => {
@@ -127,7 +161,7 @@ export function MeetingResultsCopyMinutesButton({
   minutesPlainText: string;
 }) {
   const t = useTranslations('meetings.results.triage');
-  if (minutesPlainText === '') return null;
+  if (!hasVisibleText(minutesPlainText)) return null;
   return (
     <ResultsCopyButton
       text={minutesPlainText}
@@ -163,14 +197,21 @@ export function MeetingResultsTriageBar({
   checklistItemCount,
 }: MeetingResultsTriageBarProps) {
   const t = useTranslations('meetings.results.triage');
+  const active = safeCount(counts.active);
+  const assigned = Math.min(safeCount(counts.assigned), active);
+  const all = safeCount(counts.all);
+  const pending = safeCount(counts.pending);
+  const overdue = safeCount(counts.overdue);
+  const assignedPercent = safePercent(counts.assignedPercent);
+  const itemCount = safeCount(checklistItemCount);
   const progressText =
-    counts.active > 0
-      ? t('progressLabel', { assigned: String(counts.assigned), total: String(counts.active) })
-      : t('progressAllDismissed', { total: counts.all });
+    active > 0
+      ? t('progressLabel', { assigned: String(assigned), total: String(active) })
+      : t('progressAllDismissed', { total: all });
   const progressAria =
-    counts.active > 0
-      ? t('progressAria', { assigned: String(counts.assigned), total: String(counts.active) })
-      : t('progressAllDismissed', { total: counts.all });
+    active > 0
+      ? t('progressAria', { assigned: String(assigned), total: String(active) })
+      : t('progressAllDismissed', { total: all });
 
   return (
     <div
@@ -183,14 +224,14 @@ export function MeetingResultsTriageBar({
             <span className="font-medium text-foreground tabular-nums" data-testid="action-items-progress-text">
               {progressText}
             </span>
-            {counts.pending > 0 && (
+            {pending > 0 && (
               <span className="text-muted-foreground tabular-nums">
-                {t('progressPendingNote', { count: String(counts.pending) })}
+                {t('progressPendingNote', { count: String(pending) })}
               </span>
             )}
-            {counts.overdue > 0 && (
+            {overdue > 0 && (
               <span className="font-medium text-destructive tabular-nums" data-testid="action-items-progress-overdue">
-                {t('progressOverdueNote', { count: String(counts.overdue) })}
+                {t('progressOverdueNote', { count: String(overdue) })}
               </span>
             )}
           </div>
@@ -199,13 +240,13 @@ export function MeetingResultsTriageBar({
             aria-label={progressAria}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={counts.assignedPercent}
+            aria-valuenow={assignedPercent}
             className="h-1.5 w-44 max-w-full overflow-hidden rounded-full bg-muted"
             data-testid="action-items-progress-bar"
           >
             <div
               className="h-full rounded-full bg-primary motion-safe:transition-[width]"
-              style={{ width: `${counts.assignedPercent}%` }}
+              style={{ width: `${assignedPercent}%` }}
             />
           </div>
         </div>
@@ -214,9 +255,9 @@ export function MeetingResultsTriageBar({
             text={checklistPlainText}
             label={t('copyChecklist')}
             copiedLabel={t('copiedChecklist')}
-            copiedAnnouncement={t('copiedChecklistStatus', { count: checklistItemCount })}
+            copiedAnnouncement={t('copiedChecklistStatus', { count: itemCount })}
             failedAnnouncement={t('copyFailed')}
-            disabled={checklistItemCount === 0 || checklistPlainText === ''}
+            disabled={itemCount === 0 || !hasVisibleText(checklistPlainText)}
             resetKey={meetingId}
             testId="results-copy-checklist"
           />
@@ -231,7 +272,7 @@ export function MeetingResultsTriageBar({
       >
         {ACTION_ITEM_TRIAGE_BUCKETS.map((bucket) => {
           const pressed = activeBucket === bucket;
-          const count = counts[bucket];
+          const count = safeCount(counts[bucket]);
           return (
             <Button
               key={bucket}
@@ -257,6 +298,8 @@ export function MeetingResultsTriageEmpty({ onReset }: { onReset: () => void }) 
   const t = useTranslations('meetings.results.triage');
   return (
     <div
+      role="status"
+      aria-live="polite"
       className="mt-2 space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
       data-testid="action-items-filter-empty"
     >
