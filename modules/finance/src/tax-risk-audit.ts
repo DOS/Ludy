@@ -18,7 +18,7 @@ import {
   zMonth,
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
@@ -837,7 +837,10 @@ async function resolveSupplierRiskCitRate(
   try {
     const est = await financeCitEstimate(ctx, { quarter, legalEntityId: entity }, b.last);
     return money(est.rate.percent).dividedBy(100).toFixed();
-  } catch {
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'CIT_TT58_PERCENTAGE_METHOD') {
+      return '0';
+    }
     return DEFAULT_CIT_EXPOSURE_RATE;
   }
 }
@@ -969,34 +972,53 @@ async function readSupplierRiskScan(
             AND d.legal_entity_id = ${entity}::uuid
             AND d.id = ANY(${docIds}::uuid[])
         ),
+        target_party_ids AS (
+          SELECT
+            p.id AS raw_party_id,
+            COALESCE(p.duplicate_of, p.id) AS party_group_id
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND (
+              p.id IN (SELECT party_group_id FROM target_docs WHERE party_group_id IS NOT NULL)
+              OR p.duplicate_of IN (SELECT party_group_id FROM target_docs WHERE party_group_id IS NOT NULL)
+            )
+        ),
         active_bank_vouchers AS (
           SELECT
+            cv.org_id,
             cv.id AS voucher_id,
-            COALESCE(pcv.duplicate_of, cv.party_id) AS party_group_id,
+            tp.party_group_id,
             cv.amount,
-            cv.proposal_id,
-            cv.fx_settlements
-          FROM ludy_finance.cash_voucher cv
-          LEFT JOIN ludy_kernel.party pcv
-            ON pcv.org_id = cv.org_id AND pcv.id = cv.party_id
-          WHERE cv.org_id = ${ctx.orgId}::uuid
-            AND cv.legal_entity_id = ${entity}::uuid
-            AND cv.voucher_type = 'bank_debit'
-            AND cv.supplier_payment_id IS NULL
-            AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+            cv.fx_settlements,
+            q.payload AS proposal_payload
+          FROM target_party_ids tp
+          JOIN ludy_finance.cash_voucher cv
+            ON cv.org_id = ${ctx.orgId}::uuid
+           AND cv.party_id = tp.raw_party_id
+           AND cv.party_id IS NOT NULL
+           AND cv.legal_entity_id = ${entity}::uuid
+           AND cv.voucher_type = 'bank_debit'
+           AND cv.supplier_payment_id IS NULL
+          LEFT JOIN ludy_kernel.proposal q
+            ON q.org_id = cv.org_id
+           AND q.id = cv.proposal_id
         ),
         per_voucher_doc AS (
           -- 1. Explicit per-invoice allocations (payload.invoiceAllocations)
           SELECT
             td.id AS document_id,
+            bv.org_id,
             bv.voucher_id,
             (elem ->> 'amount')::numeric AS applied
           FROM active_bank_vouchers bv
-          JOIN ludy_kernel.proposal q
-            ON q.org_id = ${ctx.orgId}::uuid
-           AND q.id = bv.proposal_id
-           AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
-          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
+          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
+            CASE
+              WHEN bv.proposal_payload IS NOT NULL
+                AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'invoiceAllocations') = 'array'
+              THEN bv.proposal_payload -> 'invoiceAllocations'
+              ELSE '[]'::jsonb
+            END
+          ) AS elem
           JOIN target_docs td
             ON td.party_group_id = bv.party_group_id
            AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
@@ -1005,46 +1027,47 @@ async function readSupplierRiskScan(
           -- 2. Net-of-fee bank settlements (payload.feeSettlement)
           SELECT
             td.id AS document_id,
+            bv.org_id,
             bv.voucher_id,
-            (q.payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric AS applied
+            (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric AS applied
           FROM active_bank_vouchers bv
-          JOIN ludy_kernel.proposal q
-            ON q.org_id = ${ctx.orgId}::uuid
-           AND q.id = bv.proposal_id
-           AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
-           AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
           JOIN target_docs td
             ON td.party_group_id = bv.party_group_id
-           AND td.id::text = pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}')
+           AND td.id::text = pg_catalog.lower(bv.proposal_payload #>> '{feeSettlement,documentId}')
+          WHERE bv.proposal_payload IS NOT NULL
+            AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') = 'object'
+            AND (bv.proposal_payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
           UNION ALL
           -- 3. FX settlements (cash_voucher.fx_settlements bookVnd)
           SELECT
             td.id AS document_id,
+            bv.org_id,
             bv.voucher_id,
             (elem ->> 'bookVnd')::numeric AS applied
           FROM active_bank_vouchers bv
-          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(bv.fx_settlements) AS elem
+          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
+            CASE
+              WHEN bv.fx_settlements IS NOT NULL
+                AND pg_catalog.jsonb_typeof(bv.fx_settlements) = 'array'
+              THEN bv.fx_settlements
+              ELSE '[]'::jsonb
+            END
+          ) AS elem
           JOIN target_docs td
             ON td.id::text = pg_catalog.lower(elem ->> 'documentId')
-          WHERE bv.fx_settlements IS NOT NULL
-            AND (elem ->> 'bookVnd') ~ '^[0-9]+(\\.[0-9]+)?$'
+          WHERE (elem ->> 'bookVnd') ~ '^[0-9]+(\\.[0-9]+)?$'
           UNION ALL
           -- 4. Single-invoice proposal matchedBy.invoice fallback (capped to actual 331 payable debit)
           SELECT
             td.id AS document_id,
+            bv.org_id,
             bv.voucher_id,
             GREATEST(0, LEAST(bv.amount::numeric, COALESCE(x.settled_331, 0))) AS applied
           FROM active_bank_vouchers bv
-          JOIN ludy_kernel.proposal q
-            ON q.org_id = ${ctx.orgId}::uuid
-           AND q.id = bv.proposal_id
-           AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
-           AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') IS DISTINCT FROM 'object'
-           AND q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
           JOIN target_docs td
             ON td.party_group_id = bv.party_group_id
-           AND td.invoice_series = q.payload #>> '{matchedBy,invoice,series}'
-           AND td.invoice_number = q.payload #>> '{matchedBy,invoice,number}'
+           AND td.invoice_series = bv.proposal_payload #>> '{matchedBy,invoice,series}'
+           AND td.invoice_number = bv.proposal_payload #>> '{matchedBy,invoice,number}'
           CROSS JOIN LATERAL (
             SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0) AS settled_331
             FROM ludy_finance.journal_entry e
@@ -1059,16 +1082,25 @@ async function readSupplierRiskScan(
               AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
           ) x
           WHERE bv.fx_settlements IS NULL
+            AND bv.proposal_payload IS NOT NULL
+            AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
+            AND pg_catalog.jsonb_typeof(bv.proposal_payload -> 'feeSettlement') IS DISTINCT FROM 'object'
+            AND bv.proposal_payload #>> '{matchedBy,invoice,number}' IS NOT NULL
         ),
         deduped AS (
-          SELECT document_id, voucher_id, pg_catalog.max(applied) AS applied
+          SELECT document_id, org_id, voucher_id AS id, pg_catalog.max(applied) AS applied
           FROM per_voucher_doc
-          GROUP BY document_id, voucher_id
+          GROUP BY document_id, org_id, voucher_id
+        ),
+        live_deduped AS (
+          SELECT d.document_id, d.applied
+          FROM deduped d
+          WHERE NOT ${reversedSource('d', VOUCHER_SOURCE)}
         )
         SELECT
           document_id::text AS document_id,
           COALESCE(pg_catalog.sum(applied), 0)::text AS voucher_amount
-        FROM deduped
+        FROM live_deduped
         GROUP BY document_id`.execute(ctx.trx),
       sql<{
         document_id: string;
@@ -1147,7 +1179,13 @@ async function readSupplierRiskScan(
         WHERE sm.org_id = ${ctx.orgId}::uuid
           AND sm.legal_entity_id = ${entity}::uuid
           AND sm.document_id = ANY(${docIds}::uuid[])
-          AND sm.reverses_move_id IS NULL`.execute(ctx.trx),
+          AND sm.reverses_move_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.stock_move rv
+            WHERE rv.org_id = sm.org_id
+              AND rv.legal_entity_id = sm.legal_entity_id
+              AND rv.reverses_move_id = sm.id
+          )`.execute(ctx.trx),
       sql<{ document_id: string }>`
         SELECT DISTINCT dri.matched_document_id::text AS document_id
         FROM ludy_finance.document_request_item dri
