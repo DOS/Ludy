@@ -2,7 +2,7 @@
 // Standalone TK 141 Employee Advances & Multi-line Expense Claims contracts (#10102, Wave 5C-B1; Refs #10099).
 // Zero ludy_hr dependency: employee/founder identity is ludy_kernel.party only.
 import { z } from 'zod';
-import { zAccountCode, zId, zLocalDate, zMoney } from './schemas.ts';
+import { zAccountCode, zBaseCurrency, zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const ADVANCE_REQUEST_COMMAND = 'finance.advance_request.approve';
 export const ADVANCE_REQUEST_KIND = 'finance.advance_request';
@@ -92,7 +92,7 @@ export const zAdvanceRequestProposalPayload = z.strictObject({
   dueDate: zLocalDate.nullable(),
   amount: zPositiveDecimal,
   total: zPositiveDecimal,
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().min(1).max(500),
   regime: z.string().min(1).max(40).optional(),
@@ -134,7 +134,7 @@ export const zEmployeeAdvanceView = z.strictObject({
   amount: zMoney,
   settledAmount: zMoney,
   remainingAmount: zMoney,
-  currency: z.literal('VND'),
+  currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().max(500),
   status: zEmployeeAdvanceStatus,

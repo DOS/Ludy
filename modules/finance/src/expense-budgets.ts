@@ -25,6 +25,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { buildExpenseBudgets, usableDefaultMonths } from './domain/expense-budgets.ts';
 import { monthBounds, type MonthAmounts } from './domain/expense-variance.ts';
 import { booksRows } from './expense-variance.ts';
@@ -70,7 +71,10 @@ async function operatingMonthlyAmounts(ctx: QueryContext, entity: string, months
 }
 
 export async function financeExpenseBudgetsGet(ctx: QueryContext, input: FinanceExpenseBudgetsGetInput): Promise<FinanceExpenseBudgets> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
   const today = await databaseToday(ctx.trx);
   const books = await booksRows(ctx, entity);
   const first = await ctx.trx
@@ -104,6 +108,7 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
     booksStart,
     monthlyAmounts,
     manualBudgets,
+    bookCurrency,
   });
 
   return zFinanceExpenseBudgets.parse({
@@ -132,7 +137,10 @@ export const financeExpenseBudgetSetCommand = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input: FinanceExpenseBudgetSetInput): Promise<FinanceExpenseBudgetSaved> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
-    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
     await lockEntity(ctx, entity);
 
     const existing = await ctx.trx
@@ -144,7 +152,7 @@ export const financeExpenseBudgetSetCommand = defineCommand({
       .where('category', '=', input.category)
       .executeTakeFirst();
 
-    const canonicalAmount = text(new Decimal(input.budgetAmount));
+    const canonicalAmount = assertBookAmount(input.budgetAmount, bookCurrency);
     let savedId: string;
     if (existing) {
       const updated = await ctx.trx

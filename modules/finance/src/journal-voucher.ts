@@ -28,8 +28,9 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { journalIsBalanced } from '@ludy/l10n-vn';
+import { journalIsBalanced, money } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { lockBooks } from './books.ts';
@@ -74,6 +75,12 @@ export async function checkJournalVoucherLines(
   lock: boolean,
   entry?: { legalEntityId: string | null | undefined; date: string },
 ) {
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < lines.length; i += 1) {
+    const l = lines[i]!;
+    assertBookAmount(l.debit, bookCurrency, { lineNo: i + 1, account: l.account });
+    assertBookAmount(l.credit, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
   const problems = journalVoucherProblems(lines);
   const first = problems[0];
   if (first) throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, PROBLEM_MESSAGES[first], { problems });
@@ -196,9 +203,10 @@ export const prepareJournalVoucher = defineCommand({
       });
     }
     const payload = parsed.data;
+    const bookCurrency = await orgBookCurrency(ctx);
     // The prior-year true-up tag is the form's alone: a voucher typed with it is refused now and again at the approval.
     await checkCitPriorVoucher(ctx, payload);
-    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -220,6 +228,12 @@ export async function postJournalVoucher(
   surplusCountId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  const bookCurrency = await orgBookCurrency(ctx);
+  for (let i = 0; i < payload.lines.length; i += 1) {
+    const l = payload.lines[i]!;
+    assertBookAmount(l.debit, bookCurrency, { lineNo: i + 1, account: l.account });
+    assertBookAmount(l.credit, bookCurrency, { lineNo: i + 1, account: l.account });
+  }
   const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
   // Posting: the books are locked, and a voucher prepared under other books than those on its date is refused (books-stamp.ts).
   await lockBooks(ctx, legalEntityId);
@@ -321,7 +335,7 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondFctEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkVatOffsetVoucher(ctx, payload);
     const fctChecked = await checkFctVoucher(ctx, payload);
-    if (journalVoucherTotal(lines) !== payload.total) {
+    if (!money(journalVoucherTotal(lines)).equals(money(payload.total))) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }
     // The resolution of a count's surplus (stock-surplus.ts): the amount is worked out again from the count and a proposal that is not exactly that voucher is refused.

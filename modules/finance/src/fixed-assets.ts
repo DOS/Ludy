@@ -35,6 +35,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
@@ -110,6 +111,11 @@ export const createFixedAsset = defineCommand({
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: async (ctx, input) => {
+    const bookCurrency = await orgBookCurrency(ctx);
+    assertBookAmount(input.cost, bookCurrency, { account: input.assetAccount });
+    if (input.broughtForward) {
+      assertBookAmount(input.broughtForward.amount, bookCurrency, { account: input.accumulatedAccount ?? input.assetAccount });
+    }
     const fixed = input.kind === 'fixed_asset';
     const accumulated = input.accumulatedAccount ?? null;
     const prefix = (code: string, ...p: string[]) => p.some((x) => code.startsWith(x));
@@ -504,11 +510,14 @@ export const unregisteredAssetsQuery = defineQuery({
 
 // The month's voucher from the register of one legal entity (#1280) as it reads now. Refuses a locked month, a month
 // with nothing to post, and a month already posted.
-async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId: string): Promise<DepreciationProposal> {
+async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId: string): Promise<{ payload: DepreciationProposal; bookCurrency: string }> {
   const date = lastDay(month);
   // The books are read under the entity's lock, so a switch of regime cannot commit between this read and the posting (commands only).
   await lockBooks(ctx, legalEntityId);
-  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  const [lockedThrough, bookCurrency] = await Promise.all([
+    periodLockedThrough(ctx, legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
   if (lockedThrough && date <= lockedThrough) {
     throw new DomainError('PERIOD_LOCKED', 409, `Sổ đã khóa đến hết ngày ${dateLabel(lockedThrough)}, nên không ghi được bút toán ngày ${dateLabel(date)}`, {
       lockedThrough,
@@ -516,7 +525,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     });
   }
   const assets = await assetRows(ctx, legalEntityId).where('start_month', '<=', firstDay(month)).orderBy('id').execute();
-  const due = assets.map((a) => ({ asset: a, amount: monthAmount(scheduled(a), firstDay(month)) })).filter((d) => !money(d.amount).isZero());
+  const due = assets.map((a) => ({ asset: a, amount: monthAmount(scheduled(a), firstDay(month), bookCurrency) })).filter((d) => !money(d.amount).isZero());
   if (due.length === 0) throw new DomainError('DEPRECIATION_EMPTY', 422, `Tháng ${monthLabel(month)} không có tài sản nào cần khấu hao hay phân bổ`);
   const done = await ctx.trx
     .selectFrom('ludy_finance.depreciation_line')
@@ -561,10 +570,11 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
       { month, assets: moved },
     );
   }
-  // Amounts are whole dong (zJournalAmount): a cost with a fraction of a dong is refused below.
+  // Amounts must fit the org's book currency minor-unit scale: a cost exceeding it is refused below.
   const debit = new Map<string, ReturnType<typeof money>>();
   const credit = new Map<string, ReturnType<typeof money>>();
   for (const { asset, amount } of open) {
+    assertBookAmount(amount, bookCurrency, { account: asset.expense_account });
     debit.set(asset.expense_account, (debit.get(asset.expense_account) ?? money(0)).plus(money(amount)));
     const against = asset.accumulated_account ?? asset.asset_account;
     credit.set(against, (credit.get(against) ?? money(0)).plus(money(amount)));
@@ -587,11 +597,11 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
   };
   const parsed = zDepreciationProposal.safeParse(built);
   if (!parsed.success) {
-    throw new DomainError('DEPRECIATION_UNSUPPORTED', 422, `Không lập được bút toán khấu hao tháng ${monthLabel(month)}: quá nhiều tài khoản hoặc có số tiền lẻ dưới 1 đồng`, {
+    throw new DomainError('DEPRECIATION_UNSUPPORTED', 422, `Không lập được bút toán khấu hao tháng ${monthLabel(month)}: quá nhiều tài khoản hoặc có số tiền lẻ vượt mức cho phép`, {
       fields: [...new Set(parsed.error.issues.map((i) => i.path.join('.')))],
     });
   }
-  return parsed.data;
+  return { payload: parsed.data, bookCurrency };
 }
 
 export const prepareDepreciation = defineCommand({
@@ -602,8 +612,8 @@ export const prepareDepreciation = defineCommand({
   access: REQUESTERS,
   handler: async (ctx, { month, legalEntityId: requested }) => {
     // The legal entity whose register is depreciated (#1280), stored with the proposal so the approver posts it there.
-    const payload = await buildDepreciation(ctx, month, await resolveLegalEntity(ctx, requested));
-    return { kind: JOURNAL_VOUCHER_KIND, command: DEPRECIATION_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
+    const { payload, bookCurrency } = await buildDepreciation(ctx, month, await resolveLegalEntity(ctx, requested));
+    return { kind: JOURNAL_VOUCHER_KIND, command: DEPRECIATION_COMMAND, title: journalVoucherTitle(payload, bookCurrency), payload: await stampBooks(ctx, payload) };
   },
 });
 
@@ -628,7 +638,7 @@ export const recordDepreciation = defineCommand({
     // One depreciation of the org and entity at a time: a second approval waits here, then finds the month posted.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.depreciation:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
     // The month is built again from the register; an entry added, changed or ended since makes the proposal stale.
-    const current = await buildDepreciation(ctx, month, legalEntityId);
+    const { payload: current } = await buildDepreciation(ctx, month, legalEntityId);
     if (!sameProposal(current, payload)) {
       throw new DomainError('DEPRECIATION_STALE', 409, `Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao tháng ${monthLabel(month)}; hãy từ chối đề xuất này và lập lại`);
     }

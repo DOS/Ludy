@@ -229,8 +229,33 @@ export function invoiceExchangeRate(invoice: Pick<ParsedInvoice, 'source' | 'cur
   return rate.greaterThan(0) && rate.decimalPlaces() <= 10 && rate.lessThan('1e13') ? rate.toFixed() : null;
 }
 
-// The first amount of a VND invoice that has a fraction of a dong (a line, the VAT breakdown or a total), or null.
-export function belowOneDong(invoice: Pick<ParsedInvoice, 'lines' | 'taxBreakdown' | 'subtotal' | 'vatTotal' | 'total'>): Money | null {
+// ISO 4217 minor units matching CURRENCY_MINOR_UNITS in @ludy/kernel-contract (#11182).
+const INVOICE_CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
+  VND: 0,
+  JPY: 0,
+  KRW: 0,
+  USD: 2,
+  EUR: 2,
+  GBP: 2,
+  CNY: 2,
+  SGD: 2,
+  THB: 2,
+  AUD: 2,
+  CAD: 2,
+  KWD: 3,
+  BHD: 3,
+  CLF: 4,
+};
+
+function currencyMinorUnits(currency: string): number {
+  return INVOICE_CURRENCY_MINOR_UNITS[currency.trim().toUpperCase()] ?? 0;
+}
+
+// The first amount of an invoice that exceeds the currency's minor-unit scale, or null.
+export function belowMinorUnit(
+  invoice: Pick<ParsedInvoice, 'lines' | 'taxBreakdown' | 'subtotal' | 'vatTotal' | 'total'>,
+  minorUnits = 0,
+): Money | null {
   const amounts = [
     ...invoice.lines.map((l) => l.amount),
     ...invoice.taxBreakdown.flatMap((t) => [t.taxableAmount, t.vatAmount]),
@@ -238,21 +263,26 @@ export function belowOneDong(invoice: Pick<ParsedInvoice, 'lines' | 'taxBreakdow
     invoice.vatTotal,
     invoice.total,
   ];
-  return amounts.find((a) => !money(a).isInteger()) ?? null;
+  return amounts.find((a) => money(a).decimalPlaces() > minorUnits) ?? null;
 }
 
-function wholeDong(amount: Money): Money {
-  const rounded = money(amount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+// The first amount of a VND invoice that has a fraction of a dong (a line, the VAT breakdown or a total), or null.
+export function belowOneDong(invoice: Pick<ParsedInvoice, 'lines' | 'taxBreakdown' | 'subtotal' | 'vatTotal' | 'total'>): Money | null {
+  return belowMinorUnit(invoice, 0);
+}
+
+function roundToMinorUnits(amount: Money, units: number): Money {
+  const rounded = money(amount).toDecimalPlaces(units, Decimal.ROUND_HALF_UP);
   // decimal.js keeps the sign of a negative amount rounded to zero ("-0").
   return rounded.isZero() ? '0' : rounded.toFixed();
 }
 
 export type DongRoundable = Pick<ParsedInvoice, 'currency' | 'lines' | 'taxBreakdown' | 'subtotal' | 'vatTotal' | 'total'>;
 
-// What rounding a VND invoice to whole dong did (#1308, option 2; ADR-0021 decision 1: round once, at the line).
-//   applied   set when the invoice had an amount below one dong and was rounded: firstFraction is the first such amount,
-//             difference the dong (signed) put on the line lineNo (null when the rounded lines already add up)
-//   refused   set when it had one and could not be rounded: the first amount below one dong, which keeps the blocking check
+// What rounding a book-currency invoice to its minor unit did (#1308, option 2; ADR-0021 decision 1: round once, at the line).
+//   applied   set when the invoice had an amount below one minor unit and was rounded: firstFraction is the first such amount,
+//             difference the signed adjustment put on the line lineNo (null when the rounded lines already add up)
+//   refused   set when it had one and could not be rounded: the first amount below one minor unit, which keeps the blocking check
 // `invoice` is the rounded invoice when applied, else the one given.
 export interface DongRounding<T extends DongRoundable> {
   invoice: T;
@@ -260,26 +290,37 @@ export interface DongRounding<T extends DongRoundable> {
   refused: Money | null;
 }
 
-// Rounds every amount of a VND invoice half up to the dong, then puts the difference between the rounded lines and the
-// invoice's own subtotal on its largest goods or service line (the first on a tie), so the lines add up to the subtotal
-// exactly. VAT is never adjusted: an invoice whose VAT has a fraction of a dong is refused, as is one whose rounded total
-// is not its rounded subtotal plus its VAT, one with a difference above 1 dong per goods or discount line (it is probably
-// wrong), and one with no goods line to carry the difference or whose largest line the difference would turn over.
-export function roundInvoiceToDong<T extends DongRoundable>(invoice: T): DongRounding<T> {
-  if (invoice.currency.trim().toUpperCase() !== 'VND') return { invoice, applied: null, refused: null };
-  const firstFraction = belowOneDong(invoice);
+// Rounds every amount of a book-currency invoice half up to its minor unit (whole dong for VND, cents for USD/EUR, etc.),
+// then puts the difference between the rounded lines and the invoice's own subtotal on its largest goods or service line
+// (the first on a tie), so the lines add up to the subtotal exactly. VAT is never adjusted: an invoice whose VAT exceeds
+// the currency's minor-unit scale is refused, as is one whose rounded total is not its rounded subtotal plus its VAT,
+// one with a difference above 1 minor unit per goods or discount line, and one with no goods line to carry the difference
+// or whose largest line the difference would turn over.
+export function roundInvoiceToBookCurrency<T extends DongRoundable>(
+  invoice: T,
+  bookCurrency = 'VND',
+  minorUnits?: number,
+): DongRounding<T> {
+  const book = bookCurrency.trim().toUpperCase();
+  if (invoice.currency.trim().toUpperCase() !== book) return { invoice, applied: null, refused: null };
+  const units = minorUnits ?? currencyMinorUnits(book);
+  const firstFraction = belowMinorUnit(invoice, units);
   if (firstFraction === null) return { invoice, applied: null, refused: null };
   const refused: DongRounding<T> = { invoice, applied: null, refused: firstFraction };
-  if (!money(invoice.vatTotal).isInteger() || invoice.taxBreakdown.some((t) => !money(t.vatAmount).isInteger())) return refused;
+  if (money(invoice.vatTotal).decimalPlaces() > units || invoice.taxBreakdown.some((t) => money(t.vatAmount).decimalPlaces() > units)) {
+    return refused;
+  }
 
-  const subtotal = wholeDong(invoice.subtotal);
+  const subtotal = roundToMinorUnits(invoice.subtotal, units);
   const total = money(subtotal).plus(money(invoice.vatTotal));
-  if (!total.equals(money(wholeDong(invoice.total)))) return refused;
+  if (!total.equals(money(roundToMinorUnits(invoice.total, units)))) return refused;
 
-  const lines = invoice.lines.map((l) => ({ ...l, amount: wholeDong(l.amount) }));
+  const lines = invoice.lines.map((l) => ({ ...l, amount: roundToMinorUnits(l.amount, units) }));
   const difference = money(subtotal).minus(sum(lines.map(lineContribution)));
-  // 1 dong per line that carries an amount: a note or a promotion line adds nothing to the subtotal, so it adds no allowance.
-  if (difference.abs().greaterThan(lines.filter((l) => l.nature === 'goods' || l.nature === 'discount').length)) return refused;
+  // 1 minor unit per line that carries an amount: a note or a promotion line adds nothing to the subtotal, so it adds no allowance.
+  const minorStep = new Decimal(10).pow(-units);
+  const goodsAndDiscountCount = lines.filter((l) => l.nature === 'goods' || l.nature === 'discount').length;
+  if (difference.abs().greaterThan(minorStep.times(goodsAndDiscountCount))) return refused;
   let lineNo: number | null = null;
   if (!difference.isZero()) {
     const largest = pickResidualIndex(lines.map((l) => ({ weight: money(l.amount), eligible: l.nature === 'goods' })));
@@ -295,13 +336,17 @@ export function roundInvoiceToDong<T extends DongRoundable>(invoice: T): DongRou
     invoice: {
       ...invoice,
       lines,
-      taxBreakdown: invoice.taxBreakdown.map((t) => ({ ...t, taxableAmount: wholeDong(t.taxableAmount) })),
+      taxBreakdown: invoice.taxBreakdown.map((t) => ({ ...t, taxableAmount: roundToMinorUnits(t.taxableAmount, units) })),
       subtotal,
       total: total.toFixed(),
     },
     applied: { firstFraction, difference: difference.toFixed(), lineNo },
     refused: null,
   };
+}
+
+export function roundInvoiceToDong<T extends DongRoundable>(invoice: T): DongRounding<T> {
+  return roundInvoiceToBookCurrency(invoice, 'VND', 0);
 }
 
 // Deterministic checks. Confidence comes from these, never from a model's self-assessment.
@@ -311,21 +356,22 @@ export function checkInvoice(
   baseCurrency = 'VND',
 ): InvoiceCheck[] {
   const checks: InvoiceCheck[] = [];
-  if (invoice.currency.toUpperCase() !== baseCurrency) {
+  const book = baseCurrency.trim().toUpperCase();
+  if (invoice.currency.trim().toUpperCase() !== book) {
     const rate = invoiceExchangeRate(invoice);
     if (rate) {
       // Booked in the base currency at the invoice's own rate (#918): a warning, so the approver sees the conversion.
-      const currency = invoice.currency.toUpperCase();
-      checks.push({ id: 'currency', status: 'warn', code: 'currency.converted', params: { currency, rate }, message: `Hóa đơn bằng ${currency}; ghi sổ bằng ${baseCurrency} theo tỷ giá ${rate} của hóa đơn` });
+      const currency = invoice.currency.trim().toUpperCase();
+      checks.push({ id: 'currency', status: 'warn', code: 'currency.converted', params: { currency, rate }, message: `Hóa đơn bằng ${currency}; ghi sổ bằng ${book} theo tỷ giá ${rate} của hóa đơn` });
     } else {
       // The code as read can be any text (an XML element, a model's answer): only its start is shown.
       const currency = Array.from(invoice.currency.trim()).slice(0, 20).join('');
       checks.push({ id: 'currency', status: 'fail', code: 'currency.unsupported', params: { currency }, message: `Hóa đơn bằng ${currency}, chưa có tỷ giá để ghi sổ; nhập tỷ giá khi sửa đề xuất` });
     }
   }
-  // A VND invoice with amounts below one dong is read as rounded to the dong (#2235): the lines, the subtotal and the
-  // total below are the rounded ones, and the amount_scale warning says what was moved.
-  const rounding = roundInvoiceToDong(invoice);
+  // A book-currency invoice with amounts below its minor unit is read as rounded (#2235, #11182): the lines, the
+  // subtotal and the total below are the rounded ones, and the amount_scale warning says what was moved.
+  const rounding = roundInvoiceToBookCurrency(invoice, book);
   const view = rounding.invoice;
   const linesTotal = sum(view.lines.map(lineContribution));
 

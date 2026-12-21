@@ -4,7 +4,7 @@
 // (source_kind = NULL) so accountants review and approve before issuing.
 import { z } from 'zod';
 import { BUYER_KINDS } from './einvoice.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import { zBaseCurrency, zId, zLocalDate } from './schemas.ts';
 
 export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
 export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
@@ -87,7 +87,7 @@ export const zRecurringSalesInvoiceCreateInput = z.strictObject({
   startDate: zLocalDate,
   endDate: zLocalDate.nullable().optional().default(null),
   seriesId: zId.nullable().optional().default(null),
-  currency: z.literal('VND').optional().default('VND'),
+  currency: zBaseCurrency.optional().default('VND'),
   buyer: zRecurringSalesBuyerInput,
   lines: z.array(zRecurringSalesLineInput).min(1).max(RECURRING_SALES_LINES_MAX),
   note: z.string().trim().max(500).nullable().optional().default(null),
@@ -103,7 +103,7 @@ export const zRecurringSalesInvoiceUpdateInput = z.strictObject({
   startDate: zLocalDate,
   endDate: zLocalDate.nullable().optional().default(null),
   seriesId: zId.nullable().optional().default(null),
-  currency: z.literal('VND').optional().default('VND'),
+  currency: zBaseCurrency.optional().default('VND'),
   buyer: zRecurringSalesBuyerInput,
   lines: z.array(zRecurringSalesLineInput).min(1).max(RECURRING_SALES_LINES_MAX),
   note: z.string().trim().max(500).nullable().optional().default(null),

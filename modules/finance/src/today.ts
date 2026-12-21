@@ -20,6 +20,7 @@ import { approvalPolicies, LEDGER_APPROVE_PERMISSION, liveApprovalCommands, ORIG
 import { type TodayItem, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
+import { orgBookCurrency } from './book-currency.ts';
 import { closingPeriod } from './notifications.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { databaseToday } from './period-lock.ts';
@@ -134,6 +135,7 @@ function waitingForCaller(ctx: QueryContext, userId: string) {
 // the invoice's own amounts, so it is a group of its own currency. Vouchers and other proposals have no invoice total
 // and show no amount. A group list is capped, and the rest is one more item that says how many.
 async function proposalTodayItems(ctx: QueryContext, userId: string, to: Link): Promise<TodayItem[]> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const check = (status: string) =>
     sql`EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(p.payload -> 'checks') = 'array' THEN p.payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'status' = ${status})`;
   const { rows } = await sql<ProposalTodayRow>`
@@ -175,8 +177,8 @@ async function proposalTodayItems(ctx: QueryContext, userId: string, to: Link): 
              CASE WHEN p.kind = 'finance.purchase'
                   THEN coalesce(nullif(pg_catalog.btrim(CASE WHEN p.payload ->> 'direction' = 'sale' THEN p.payload #>> '{buyer,name}' ELSE p.payload #>> '{seller,name}' END), ''), '')
                   ELSE '' END AS party,
-             CASE WHEN p.kind <> 'finance.purchase' OR (p.payload #> '{invoice,foreign}') IS NOT NULL THEN 'VND'
-                  ELSE coalesce(nullif(p.payload #>> '{invoice,currency}', ''), 'VND') END AS currency,
+             CASE WHEN p.kind <> 'finance.purchase' OR (p.payload #> '{invoice,foreign}') IS NOT NULL THEN ${bookCurrency}
+                  ELSE coalesce(nullif(p.payload #>> '{invoice,currency}', ''), ${bookCurrency}) END AS currency,
              CASE WHEN p.kind = 'finance.purchase' AND (p.payload #>> '{invoice,total}') ~ ${MONEY} THEN (p.payload #>> '{invoice,total}')::numeric END AS total,
              ${check('fail')} AS has_fail,
              ${check('warn')} AS has_warn

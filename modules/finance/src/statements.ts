@@ -35,6 +35,7 @@ import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts, mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -99,6 +100,7 @@ export interface StatementsBody {
   // under both until the TT99 B01-DN map exists (#5204).
   regime?: StatementsRegime;
   mixedCharts?: boolean;
+  currency?: string;
   unit?: BookExportUnit;
   b01: { asOf: string; lines: StatementLine[]; unmapped: UnmappedRow[]; balanced: boolean };
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
@@ -154,13 +156,13 @@ export interface BalanceRow {
 // When `touches_521` is set on a non-521 row (TT99 B02 closing entries Dr 511 / Cr 521), attach a
 // zero-amount 521 marker line so buildB02's skipEntriesTouching(['521']) rule excludes 511 debits
 // from 521-touching entries identically to finance.statement.line_drilldown.
-export function asEntries(rows: BalanceRow[], date: string, legalEntityId: string): ReportEntry[] {
+export function asEntries(rows: BalanceRow[], date: string, legalEntityId: string, bookCurrency = 'VND'): ReportEntry[] {
   return rows.map((r) => {
     const line = { accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' };
     return {
       legalEntityId,
       entryDate: date,
-      currency: 'VND',
+      currency: bookCurrency,
       reversal: r.reversal,
       lines:
         r.touches_521 && !r.account_code.startsWith('521')
@@ -625,9 +627,9 @@ async function statementSnapshot(
 
 const amountsOf = (lines: ReportLine[]): ColumnAmounts => Object.fromEntries(lines.map((line) => [line.code, line.amount]));
 
-function comparedPeriod(period: LedgerPeriod | null, rows: BalanceRow[], legalEntityId: string, regime: StatementsRegime): ComparedPeriod | null {
+function comparedPeriod(period: LedgerPeriod | null, rows: BalanceRow[], legalEntityId: string, regime: StatementsRegime, bookCurrency = 'VND'): ComparedPeriod | null {
   if (!period) return null;
-  const b02 = buildB02(asEntries(rows, period.from, legalEntityId), legalEntityId, period.from, period.to, 'VND', b02LinesFor(regime));
+  const b02 = buildB02(asEntries(rows, period.from, legalEntityId, bookCurrency), legalEntityId, period.from, period.to, bookCurrency, b02LinesFor(regime));
   return { period: period.period, from: period.from, to: period.to, amounts: amountsOf(b02.lines), unmapped: b02.unmapped.length };
 }
 
@@ -664,19 +666,22 @@ async function readStatements(
   // B01's start-of-year column is a balance at one day, so its span is that day (#5204).
   const spans = [period, ...(plan?.lastYear ? [plan.lastYear] : []), ...(plan?.previous ? [plan.previous] : [])].map((p) => ({ from: p.from, to: p.to }));
   if (plan?.startOfYear) spans.push({ from: plan.startOfYear, to: plan.startOfYear });
-  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  const [books, bookCurrency] = await Promise.all([
+    statementsBooks(ctx, legalEntityId, period.to, spans),
+    orgBookCurrency(ctx),
+  ]);
   const includeB03 = books.regime === 'tt133' && (options.includeCashFlow ?? withComparison);
   const includeB09 = books.regime === 'tt133' && (options.includeNotes ?? withComparison);
   const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09, regime: books.regime });
   const sums = snapshot.split;
   const defs = b02LinesFor(books.regime);
   const setup = b01For(books.regime);
-  const b01 = buildB01(asEntries(sums.b01, period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
-  const b02 = buildB02(asEntries(sums.b02, period.from, legalEntityId), legalEntityId, period.from, period.to, 'VND', defs);
+  const b01 = buildB01(asEntries(sums.b01, period.to, legalEntityId, bookCurrency), legalEntityId, period.to, bookCurrency, setup);
+  const b02 = buildB02(asEntries(sums.b02, period.from, legalEntityId, bookCurrency), legalEntityId, period.from, period.to, bookCurrency, defs);
   let b03: B03Statement | undefined;
   if (includeB03) {
-    const currentB03 = buildB03Direct(snapshot.cashOpening, groupCashEntries(snapshot.cashLines));
-    const lastB03 = plan?.lastYear ? buildB03Direct(snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines)) : null;
+    const currentB03 = buildB03Direct(snapshot.cashOpening, groupCashEntries(snapshot.cashLines), bookCurrency);
+    const lastB03 = plan?.lastYear ? buildB03Direct(snapshot.lastYearCashOpening, groupCashEntries(snapshot.lastYearCashLines), bookCurrency) : null;
     b03 = {
       ...currentB03,
       from: period.from,
@@ -690,12 +695,13 @@ async function readStatements(
     period,
     regime: books.regime,
     mixedCharts: books.mixedCharts,
+    currency: bookCurrency,
     b01: { asOf: period.to, lines: withTotals(b01.lines, setup.defs), unmapped: await unmappedRows(ctx, b01.unmapped), balanced: b01.balanced },
     b02: { from: period.from, to: period.to, lines: withTotals(b02.lines, defs), unmapped: await unmappedRows(ctx, b02.unmapped) },
     ...(b03 ? { b03 } : {}),
     ...(b09 ? { b09 } : {}),
   };
-  return { body, sums, plan, regime: books.regime, setup };
+  return { body, sums, plan, regime: books.regime, setup, bookCurrency };
 }
 
 export interface HtkkYearStatements {
@@ -734,7 +740,10 @@ export async function loadHtkkYearStatements(
     { from: plan.lastYear.from, to: plan.lastYear.to },
     { from: plan.startOfYear, to: plan.startOfYear },
   ];
-  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  const [books, bookCurrency] = await Promise.all([
+    statementsBooks(ctx, legalEntityId, period.to, spans),
+    orgBookCurrency(ctx),
+  ]);
   if (books.regime === 'tt99' || books.mixedCharts) {
     return { regime: books.regime, mixedCharts: books.mixedCharts };
   }
@@ -812,24 +821,25 @@ export async function loadHtkkYearStatements(
   const yearRows = row.year_turnover ?? [];
   const lastYearRows = row.last_year ?? [];
 
-  const previousB01 = buildB01(asEntries(startRows, plan.startOfYear, legalEntityId), legalEntityId, plan.startOfYear, 'VND', setup);
-  const currentB01 = buildB01(asEntries([...startRows, ...yearRows], period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
+  const previousB01 = buildB01(asEntries(startRows, plan.startOfYear, legalEntityId, bookCurrency), legalEntityId, plan.startOfYear, bookCurrency, setup);
+  const currentB01 = buildB01(asEntries([...startRows, ...yearRows], period.to, legalEntityId, bookCurrency), legalEntityId, period.to, bookCurrency, setup);
   const currentB02 = buildB02(
     asEntries(
       yearRows.filter((r) => !r.is_closing),
       period.from,
       legalEntityId,
+      bookCurrency,
     ),
     legalEntityId,
     period.from,
     period.to,
-    'VND',
+    bookCurrency,
     defs,
   );
-  const previousB02 = buildB02(asEntries(lastYearRows, plan.lastYear.from, legalEntityId), legalEntityId, plan.lastYear.from, plan.lastYear.to, 'VND', defs);
+  const previousB02 = buildB02(asEntries(lastYearRows, plan.lastYear.from, legalEntityId, bookCurrency), legalEntityId, plan.lastYear.from, plan.lastYear.to, bookCurrency, defs);
 
-  const currentB03 = includeB03 ? buildB03Direct(row.cash_opening ?? '0', groupCashEntries(row.cash_lines ?? [])) : undefined;
-  const previousB03 = includeB03 ? buildB03Direct(row.last_cash_opening ?? '0', groupCashEntries(row.last_cash_lines ?? [])) : undefined;
+  const currentB03 = includeB03 ? buildB03Direct(row.cash_opening ?? '0', groupCashEntries(row.cash_lines ?? []), bookCurrency) : undefined;
+  const previousB03 = includeB03 ? buildB03Direct(row.last_cash_opening ?? '0', groupCashEntries(row.last_cash_lines ?? []), bookCurrency) : undefined;
 
   const chart = [...mergeChart(row.tt133 ?? [], row.own ?? []).values()]
     .map((a) => ({ code: a.code, name: a.name, parentCode: a.parentCode }))
@@ -868,7 +878,7 @@ export async function loadHtkkYearStatements(
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
 export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<FinancialStatements> {
-  const [{ body, sums, plan, regime, setup }, entityRow] = await Promise.all([
+  const [{ body, sums, plan, regime, setup, bookCurrency }, entityRow] = await Promise.all([
     readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth),
     ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
@@ -878,12 +888,12 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
       .executeTakeFirst(),
   ]);
   const start = plan?.startOfYear ?? null;
-  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId), legalEntityId, start, 'VND', setup);
+  const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup);
   const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
   const comparison: StatementsComparison = {
     startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
-    lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime),
-    previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime),
+    lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
+    previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime, bookCurrency),
   };
   const variance = buildStatementsVariance({
     regime,
@@ -1395,7 +1405,10 @@ async function queryB03Drilldown(
   }
 
   const hasComparison = compareFromDate !== null && compareToDate !== null;
-  const chart = await chartAccounts(ctx, undefined, { legalEntityId, date: toDate });
+  const [chart, bookCurrency] = await Promise.all([
+    chartAccounts(ctx, undefined, { legalEntityId, date: toDate }),
+    orgBookCurrency(ctx),
+  ]);
 
   // Opening cash ('60') and Closing cash ('70') map directly to cash/bank accounts 111 and 112.
   if (lineCode === '60' || lineCode === '70') {
@@ -1515,7 +1528,7 @@ async function queryB03Drilldown(
   for (const entry of groupCashEntries(snap.current_lines ?? [])) {
     let entrySum = money(0);
     const acctSet = new Set<string>();
-    for (const c of classifyB03EntryContributions(entry)) {
+    for (const c of classifyB03EntryContributions(entry, bookCurrency)) {
       if (!targetCodes.has(c.code)) continue;
       entrySum = entrySum.plus(parseDecimal(c.amount));
       for (const ac of c.accountContributions) {
@@ -1531,7 +1544,7 @@ async function queryB03Drilldown(
   const priorMap = hasComparison ? new Map<string, DecimalValue>() : null;
   if (priorMap) {
     for (const entry of groupCashEntries(snap.prior_lines ?? [])) {
-      for (const c of classifyB03EntryContributions(entry)) {
+      for (const c of classifyB03EntryContributions(entry, bookCurrency)) {
         if (!targetCodes.has(c.code)) continue;
         for (const ac of c.accountContributions) {
           priorMap.set(ac.accountCode, (priorMap.get(ac.accountCode) ?? money(0)).plus(parseDecimal(ac.amount)));

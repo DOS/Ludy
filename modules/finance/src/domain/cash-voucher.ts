@@ -157,10 +157,17 @@ export function voucherEntryDescription(code: string, voucher: { description: st
   return `${code} ${voucher.description}${party}`.slice(0, 500);
 }
 
-// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". The amount is grouped by
-// dots, as Vietnamese amounts are written; no number yet (it is given when the proposal is approved).
-export function voucherTitle(voucher: Pick<CashVoucherProposal, 'type' | 'total' | 'description'> & { party: { name: string } | null }): string {
-  const amount = voucher.total.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+// The proposal title the Inbox shows: "Phiếu chi 1.500.000 đ: Trả tiền hàng (Công ty ABC)". The integer part is
+// grouped by dots; no number yet (it is given when the proposal is approved).
+export function voucherTitle(
+  voucher: Pick<CashVoucherProposal, 'type' | 'total' | 'description'> & { party: { name: string } | null },
+  bookCurrency = 'VND',
+): string {
+  const [intPart = '0', decPart] = voucher.total.split('.');
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
+  const currency = bookCurrency.trim().toUpperCase();
+  const unit = currency === 'VND' ? 'đ' : currency;
   const party = voucher.party ? ` (${voucher.party.name})` : '';
-  return `${VOUCHER_LABELS[voucher.type]} ${amount} đ: ${voucher.description}${party}`.slice(0, 300);
+  return `${VOUCHER_LABELS[voucher.type]} ${amount} ${unit}: ${voucher.description}${party}`.slice(0, 300);
 }

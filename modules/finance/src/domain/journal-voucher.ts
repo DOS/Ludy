@@ -60,7 +60,14 @@ export function journalVoucherEntryDescription(code: string, description: string
 
 // The proposal title the Inbox shows: "Phiếu kế toán 12.000.000 đ: Trích trước lương tháng 10". No number yet (it is
 // given when the proposal is approved).
-export function journalVoucherTitle(voucher: Pick<JournalVoucherProposal, 'total' | 'description'>): string {
-  const amount = voucher.total.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${JOURNAL_VOUCHER_LABEL} ${amount} đ: ${voucher.description}`.slice(0, 300);
+export function journalVoucherTitle(
+  voucher: Pick<JournalVoucherProposal, 'total' | 'description'>,
+  bookCurrency = 'VND',
+): string {
+  const [intPart = '0', decPart] = voucher.total.split('.');
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const amount = decPart !== undefined ? `${groupedInt}.${decPart}` : groupedInt;
+  const currency = bookCurrency.trim().toUpperCase();
+  const unit = currency === 'VND' ? 'đ' : currency;
+  return `${JOURNAL_VOUCHER_LABEL} ${amount} ${unit}: ${voucher.description}`.slice(0, 300);
 }
