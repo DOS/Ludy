@@ -545,11 +545,36 @@ function extractFirstAmountInSegment(segment: string): DecimalValue | null {
   return null;
 }
 
-function isDatedBalanceSummaryLine(folded: string, labels: readonly string[]): boolean {
+function isDatedBalanceSummaryLine(
+  line: string,
+  folded: string,
+  labels: readonly string[],
+  delimitedCols?: DelimitedColumnMap | null,
+): boolean {
   const afterDate = folded
     .replace(/^(?:\d{1,5}\s+)?(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?[\s|:-]+/, '')
     .trim();
-  return labels.some((label) => afterDate.startsWith(label));
+  if (labels.some((label) => afterDate.startsWith(label))) return true;
+  if (delimitedCols && line.includes(delimitedCols.delimiter)) {
+    const cells = line.split(delimitedCols.delimiter).map((c) => c.trim());
+    const hasLabelCell = cells.some((c) => {
+      const fc = foldAscii(c);
+      return labels.some((label) => fc.startsWith(label));
+    });
+    if (!hasLabelCell) return false;
+    const debitVal =
+      delimitedCols.debitCol !== null ? parseBankStatementTextAmount(cells[delimitedCols.debitCol] ?? '') : null;
+    const creditVal =
+      delimitedCols.creditCol !== null ? parseBankStatementTextAmount(cells[delimitedCols.creditCol] ?? '') : null;
+    const amountVal =
+      delimitedCols.amountCol !== null ? parseBankStatementTextAmount(cells[delimitedCols.amountCol] ?? '') : null;
+    const hasFlow =
+      (debitVal !== null && !debitVal.isZero()) ||
+      (creditVal !== null && !creditVal.isZero()) ||
+      (amountVal !== null && !amountVal.isZero());
+    return !hasFlow;
+  }
+  return false;
 }
 
 function extractLabeledBalance(
@@ -561,7 +586,11 @@ function extractLabeledBalance(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     const folded = foldAscii(line);
-    if (i >= tableStartIndex && hasTransactionDate(line, delimitedCols) && !isDatedBalanceSummaryLine(folded, labels)) {
+    if (
+      i >= tableStartIndex &&
+      hasTransactionDate(line, delimitedCols) &&
+      !isDatedBalanceSummaryLine(line, folded, labels, delimitedCols)
+    ) {
       continue;
     }
     const matches: Array<{ pos: number; len: number }> = [];
@@ -915,15 +944,8 @@ function parseSpaceSeparatedRow(
       }
     }
     if (work.length >= 2) {
-      const candidateDetached = layout.singleAmountColumn && work.length >= 3 && (work[0] === '-' || work[0] === '+');
-      let hasDetachedSign = candidateDetached;
-      if (candidateDetached && work[0] === '-' && prevBalance !== null) {
-        const plainAmt = parseBankStatementTextAmount(work[1] ?? '');
-        const plainBal = parseBankStatementTextAmount(work[2] ?? '');
-        if (plainAmt && plainBal && prevBalance.plus(plainAmt.abs()).equals(plainBal)) {
-          hasDetachedSign = false;
-        }
-      }
+      // In leading-amount layouts, a leading '-' or '+' right after date/ref is always a detached sign (never a description hyphen).
+      const hasDetachedSign = layout.singleAmountColumn && work.length >= 3 && (work[0] === '-' || work[0] === '+');
       const raw0 = hasDetachedSign ? `${work[0]}${work[1] ?? ''}` : (work[0] ?? '');
       const balTok = hasDetachedSign ? (work[2] ?? '') : (work[1] ?? '');
       const a0 = isLikelyAmountToken(raw0) ? parseBankStatementTextAmount(raw0) : null;
@@ -1352,8 +1374,15 @@ export function parseBankStatementText(
       continue;
     }
 
-    // Never swallow a malformed dated transaction row into the previous row's description.
+    // Never swallow a malformed dated transaction row into the previous row's description,
+    // while still ignoring genuine dated opening/closing balance summary rows (zero debit/credit flow).
     if (hasDate) {
+      if (
+        isDatedBalanceSummaryLine(line, folded, OPENING_LABELS, headerLayout?.delimitedColumns) ||
+        isDatedBalanceSummaryLine(line, folded, CLOSING_LABELS, headerLayout?.delimitedColumns)
+      ) {
+        continue;
+      }
       skippedRowCount += 1;
       if (skippedRowCount <= 20) {
         warnings.push(`Skipped malformed transaction row at line ${i + 1}`);

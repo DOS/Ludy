@@ -529,6 +529,39 @@ describe('pdf-bank-statement-parser', () => {
       '02/09/2026 | 200.000 | 0 | 1.300.000 | Chi tien',
     ].join('\n');
     expect(parseBankStatementText(dayPhraseHeader).openingBalance).toBeNull();
+
+    // Newest-first leading-amount layout with detached '-' must keep the minus sign on every row.
+    const newestFirstLeadingDetached = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Opening Balance: 1,000',
+      'Date  Amount  Balance  Details',
+      '02/09/2026 - 100 800 Fee 2',
+      '01/09/2026 - 100 900 Fee 1',
+      'Closing Balance: 800',
+    ].join('\n');
+    const leadRevRes = parseBankStatementText(newestFirstLeadingDetached);
+    expect(leadRevRes.rows).toHaveLength(2);
+    expect(leadRevRes.skippedRowCount).toBe(0);
+    expect(leadRevRes.rows[0]).toMatchObject({ date: '2026-09-02', debit: '100', balance: '800' });
+    expect(leadRevRes.rows[1]).toMatchObject({ date: '2026-09-01', debit: '100', balance: '900' });
+    expect(leadRevRes.balanceVerified).toBe(true);
+
+    // Dated balance summary row with non-leading delimited dateCol must be skipped without incrementing skippedRowCount.
+    const delimitedDatedSummary = [
+      'BANK STATEMENT',
+      'Account No: 7778889990',
+      'Reference | Date | Debit | Credit | Balance | Details',
+      'Opening balance | 01/09/2026 | - | - | 1,000 |',
+      'FT260001 | 02/09/2026 | 0 | 500 | 1,500 | Customer payment',
+      'Closing balance | 02/09/2026 | - | - | 1,500 |',
+    ].join('\n');
+    const delimSumRes = parseBankStatementText(delimitedDatedSummary);
+    expect(delimSumRes.openingBalance).toBe('1000');
+    expect(delimSumRes.closingBalance).toBe('1500');
+    expect(delimSumRes.rows).toHaveLength(1);
+    expect(delimSumRes.skippedRowCount).toBe(0);
+    expect(delimSumRes.balanceVerified).toBe(true);
   });
 
   it('gates balanceVerified strictly on non-truncated, zero skipped rows, non-null balances, and full transition coverage (#11043)', () => {

@@ -765,7 +765,7 @@ export const approveIntakeBatch = defineCommand({
         .executeTakeFirst();
       if (!updated) {
         throw new DomainError(
-          'INTAKE_ITEM_CONCURRENT_CHANGE',
+          'CONFLICT',
           409,
           'Trạng thái hoặc phân loại chứng từ đã thay đổi đồng thời; vui lòng tải lại đợt trước khi duyệt',
         );

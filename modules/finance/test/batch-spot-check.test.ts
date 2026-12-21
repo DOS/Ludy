@@ -98,7 +98,7 @@ function createFakeTrx(onQuery: (compiled: CompiledQuery) => unknown[]): {
   return { trx: db as unknown as Transaction<Database>, queries };
 }
 
-function makeApproveFixture(itemIds: string[], opts: { conflictOnItemId?: string } = {}) {
+function makeApproveFixture(itemIds: string[], opts: { conflictOnItemId?: string | undefined } = {}) {
   const audits: Array<Record<string, unknown>> = [];
   const rows = itemIds.map((id, idx) =>
     makeCleanItemRow(id, idx % 2 === 0 ? 'tier1_deterministic' : 'tier1_5_memory'),
@@ -433,9 +433,9 @@ describe('finance.intake.approve_batch spot-check enforcement and audit trail (#
     }
 
     // Concurrent status/target_kind mutation causing 0 updated rows must fail closed with HTTP 409.
-    const conflictFixture = makeApproveFixture(ids, { conflictOnItemId: ids[1] });
+    const conflictFixture = makeApproveFixture(ids, { conflictOnItemId: ids[1]! });
     await expect(approveIntakeBatch.handler(conflictFixture.ctx, parsed)).rejects.toMatchObject({
-      code: 'INTAKE_ITEM_CONCURRENT_CHANGE',
+      code: 'CONFLICT',
       status: 409,
     });
     expect(conflictFixture.audits).toHaveLength(0);
