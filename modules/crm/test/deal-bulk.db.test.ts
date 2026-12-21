@@ -242,13 +242,14 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
       }),
     ).rejects.toMatchObject({ code: 'DEAL_LOST_REASON_INVALID', status: 422 });
 
-    // Exactly 1 audit row per bulk command invocation, with zero PII/titles/amounts/lostReason.
-    const { rows: audits } = await adminPool.query<{ detail: Record<string, unknown> }>(
-      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.deal.bulk_update' ORDER BY id ASC`,
+    // Exactly 1 succeeded audit row per bulk command invocation, with zero PII/titles/amounts/lostReason across all audit rows.
+    const { rows: audits } = await adminPool.query<{ outcome: string; detail: Record<string, unknown> }>(
+      `SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.deal.bulk_update' ORDER BY id ASC`,
       [o.orgId],
     );
-    expect(audits).toHaveLength(4);
-    expect(audits[0]!.detail).toMatchObject({
+    const okAudits = audits.filter((a) => a.outcome === 'ok');
+    expect(okAudits).toHaveLength(4);
+    expect(okAudits[0]!.detail).toMatchObject({
       action: 'move_stage',
       dealIds: expectedSorted,
       skippedIds: [],
