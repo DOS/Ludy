@@ -371,6 +371,7 @@ export function DealsPage() {
       getNextPageParam: (page) => page.next ?? undefined,
       placeholderData: keepPreviousData,
     }),
+    enabled: view === 'list',
   });
   const rows = deals.data?.pages.flatMap((p) => p.items) ?? [];
   const dealPartyIds = useMemo(() => [...new Set(rows.map((d) => d.partyId))].slice(0, 100), [rows]);
@@ -396,16 +397,16 @@ export function DealsPage() {
     view === 'board'
       ? !filtered && !plainBoard.error && (!pipelineReady || isEmptyBoard(plainBoard.data))
       : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
-  const openStatusKpi = (status: 'open' | 'won' | 'lost') => {
-    setBar({ ...EMPTY_DEAL_FILTER, status });
+  const openStatusKpi = (status: 'open' | 'won' | 'lost', ownerUserId?: string | null) => {
+    setBar({ ...EMPTY_DEAL_FILTER, status, owner: ownerUserId ?? '' });
     setSort(null);
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
     setView(wideScreen() ? 'board' : 'list');
   };
-  const openOverdueKpi = () => {
-    setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue' });
+  const openOverdueKpi = (ownerUserId?: string | null) => {
+    setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue', owner: ownerUserId ?? '' });
     setSort(null);
     appliedViewRef.current = null;
     handleActiveViewChange(null);
@@ -485,6 +486,7 @@ export function DealsPage() {
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
+          key={slug}
           members={members}
           canUseInsights={canEdit}
           onOpenDeal={(dealId) => openDealDetail(dealId)}

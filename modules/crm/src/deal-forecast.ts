@@ -14,12 +14,13 @@ import {
   type DealForecastMonthBucket,
   type DealForecastOwnerRow,
   type DealForecastStage,
+  type DealStageKind,
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { loadStages } from './deals.ts';
+import { stageWinProbability } from './deals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DEFAULT_DAYS = 90;
@@ -307,43 +308,90 @@ export async function loadDealForecast(
   const nowIso = now.toISOString();
   const { lastMonthEnd } = forecastMonthSequence(todayVn);
 
-  const [stages, aggRes] = await Promise.all([
-    loadStages(ctx),
-    // Single MVCC snapshot aggregating open pipeline (by stage, owner, and close-month bucket)
-    // together with closed won/lost deals in the selected period.
-    sql<DealForecastAggRow>`
+  // Single MVCC snapshot reading pipeline stages together with open-pipeline and closed-period deal aggregates,
+  // avoiding cross-statement READ COMMITTED skew if a stage is created, retyped, or removed concurrently.
+  const snapshotRes = await sql<{
+    stage_id: string;
+    stage_name: string;
+    stage_kind: string;
+    stage_position: number;
+    stage_win_probability: number | null;
+    owner_user_id: string | null;
+    bucket_key: string | null;
+    deal_count: number;
+    raw_amount: string;
+  }>`
+    SELECT
+      s.id AS stage_id,
+      s.name AS stage_name,
+      s.kind AS stage_kind,
+      s.position AS stage_position,
+      s.win_probability AS stage_win_probability,
+      agg.owner_user_id,
+      agg.bucket_key,
+      coalesce(agg.deal_count, 0)::int AS deal_count,
+      coalesce(agg.raw_amount, 0)::text AS raw_amount
+    FROM ludy_crm.pipeline_stage s
+    LEFT JOIN (
       SELECT
-        s.kind AS stage_kind,
         d.stage_id,
         d.owner_user_id,
         CASE
-          WHEN s.kind <> 'open' THEN 'closed'
+          WHEN ps.kind <> 'open' THEN 'closed'
           WHEN d.expected_close IS NULL THEN 'unscheduled'
           WHEN d.expected_close < ${todayVn}::date THEN 'overdue'
           WHEN d.expected_close > ${lastMonthEnd}::date THEN 'later'
           ELSE pg_catalog.to_char(d.expected_close, 'YYYY-MM')
         END AS bucket_key,
         pg_catalog.count(*)::int AS deal_count,
-        coalesce(pg_catalog.sum(d.amount), 0)::text AS raw_amount
+        coalesce(pg_catalog.sum(d.amount), 0) AS raw_amount
       FROM ludy_crm.deal d
-      JOIN ludy_crm.pipeline_stage s
-        ON s.org_id = d.org_id
-       AND s.id = d.stage_id
+      JOIN ludy_crm.pipeline_stage ps
+        ON ps.org_id = d.org_id
+       AND ps.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
         AND d.currency = 'VND'
         AND (${ownerUserId}::uuid IS NULL OR d.owner_user_id = ${ownerUserId}::uuid)
         AND (
-          s.kind = 'open'
+          ps.kind = 'open'
           OR (
             ${days}::int IS NULL
             OR coalesce(d.closed_at, d.updated_at) >= ${nowIso}::timestamptz - pg_catalog.make_interval(days => ${days}::int)
           )
         )
-      GROUP BY s.kind, d.stage_id, d.owner_user_id, 4
-    `.execute(ctx.trx),
-  ]);
+      GROUP BY d.stage_id, d.owner_user_id, 3
+    ) agg ON agg.stage_id = s.id
+    WHERE s.org_id = ${ctx.orgId}::uuid
+    ORDER BY s.position ASC, s.id ASC
+  `.execute(ctx.trx);
 
-  const ownerIds = [...new Set(aggRes.rows.map((r) => r.owner_user_id).filter((id): id is string => id !== null))].slice(0, PROFILE_LOOKUP_LIMIT);
+  const stageMap = new Map<string, PipelineStage>();
+  const aggRows: DealForecastAggRow[] = [];
+  for (const row of snapshotRes.rows) {
+    if (!stageMap.has(row.stage_id)) {
+      const kind = row.stage_kind as DealStageKind;
+      stageMap.set(row.stage_id, {
+        id: row.stage_id,
+        name: row.stage_name,
+        kind,
+        position: row.stage_position,
+        winProbability: stageWinProbability(kind, row.stage_name, row.stage_win_probability),
+      });
+    }
+    if (row.deal_count > 0 && row.bucket_key !== null) {
+      aggRows.push({
+        stage_kind: row.stage_kind,
+        stage_id: row.stage_id,
+        owner_user_id: row.owner_user_id,
+        bucket_key: row.bucket_key,
+        deal_count: row.deal_count,
+        raw_amount: row.raw_amount,
+      });
+    }
+  }
+  const stages = [...stageMap.values()];
+
+  const ownerIds = [...new Set(aggRows.map((r) => r.owner_user_id).filter((id): id is string => id !== null))].slice(0, PROFILE_LOOKUP_LIMIT);
   const ownerNames = new Map<string, string>();
   if (ownerIds.length > 0) {
     const profilesRes = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
@@ -361,7 +409,7 @@ export async function loadDealForecast(
     ownerUserId,
     todayVn,
     stages,
-    rows: aggRes.rows,
+    rows: aggRows,
     ownerNames,
   });
 }

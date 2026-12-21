@@ -400,7 +400,7 @@ describe('DealsAnalyticsTab & DealsPage Analytics tab (#11029)', () => {
     expect(html).toContain('data-bucket="unscheduled"');
     expect(html).toContain('data-testid="deals-owner-breakdown"');
     expect(html).toContain('Lan Nguyen');
-    expect(html).toContain('Chưa phân công');
+    expect(html).toContain('Chưa giao ai');
     expect(html).toContain('data-testid="deals-analytics-funnel-section"');
     expect(html).toContain('data-testid="deals-funnel-row"');
     expect(html).toContain('data-testid="deals-lost-reason-row"');
@@ -429,17 +429,24 @@ describe('DealsAnalyticsTab & DealsPage Analytics tab (#11029)', () => {
     expect(html).not.toContain('data-testid="deals-analytics-insights"');
   });
 
-  it('re-queries forecast & analytics when period or owner filter changes, and handles AI off, budget, and ok states on opt-in Dy summary', async () => {
+  it('re-queries forecast & analytics when period or owner filter changes, forwards active owner on KPI drill-downs, and handles AI off, budget, and ok states on opt-in Dy summary', async () => {
     domHarness.installScopedDom();
     const container = document.createElement('div');
     document.body.appendChild(container);
     activeRoot = createRoot(container);
+    const statusClicks: Array<{ status: string; ownerUserId: string | null | undefined }> = [];
+    const overdueClicks: Array<string | null | undefined> = [];
 
     await act(async () => {
       activeRoot!.render(
         <QueryClientProvider client={state.client}>
           <I18nProvider>
-            <DealsAnalyticsTab members={sampleMembers} canUseInsights />
+            <DealsAnalyticsTab
+              members={sampleMembers}
+              canUseInsights
+              onOpenStatus={(status, owner) => statusClicks.push({ status, ownerUserId: owner })}
+              onOpenOverdue={(owner) => overdueClicks.push(owner)}
+            />
           </I18nProvider>
         </QueryClientProvider>,
       );
@@ -478,6 +485,16 @@ describe('DealsAnalyticsTab & DealsPage Analytics tab (#11029)', () => {
     });
     expect(state.forecastCalls).toContainEqual({ days: null, ownerUserId: OWNER_A });
     expect(findByTestId(rootNode, 'deals-funnel-org-scope-note')).not.toBeNull();
+
+    // Clicking KPI drill-down cards forwards the active ownerUserId filter
+    const openStat = findByTestId(rootNode, 'deals-stat-open')!;
+    const overdueStat = findByTestId(rootNode, 'deals-stat-overdue')!;
+    await act(async () => {
+      (reactProps(openStat).onClick as () => void)();
+      (reactProps(overdueStat).onClick as () => void)();
+    });
+    expect(statusClicks).toEqual([{ status: 'open', ownerUserId: OWNER_A }]);
+    expect(overdueClicks).toEqual([OWNER_A]);
 
     // Opt-in Dy insights: AI off
     state.insightsResult = { ai: 'off', days: null, summary: null, takeaways: [], tainted: true };

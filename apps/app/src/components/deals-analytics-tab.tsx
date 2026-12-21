@@ -32,8 +32,8 @@ export interface DealsAnalyticsTabProps {
   members: readonly Member[];
   canUseInsights?: boolean;
   onOpenDeal?: (dealId: string) => void;
-  onOpenStatus?: (status: 'open' | 'won' | 'lost') => void;
-  onOpenOverdue?: () => void;
+  onOpenStatus?: (status: 'open' | 'won' | 'lost', ownerUserId?: string | null) => void;
+  onOpenOverdue?: (ownerUserId?: string | null) => void;
 }
 
 function periodToDays(period: AnalyticsPeriod): 30 | 90 | 365 | null {
@@ -203,7 +203,7 @@ export function DealsAnalyticsTab({
               label={t('kpi.openPipeline')}
               value={<MoneyText>{fmtVnd(totals.openValue)}</MoneyText>}
               hint={t('kpi.openHint', { count: totals.openCount, avg: fmtVnd(totals.avgOpenDealSize) })}
-              onClick={onOpenStatus ? () => onOpenStatus('open') : undefined}
+              onClick={onOpenStatus ? () => onOpenStatus('open', activeOwnerId) : undefined}
             />
             <StatCard
               density="compact"
@@ -222,7 +222,7 @@ export function DealsAnalyticsTab({
                   ? t('kpi.wonHint', { won: totals.wonCount, rate: pct(totals.winRatePct) })
                   : t('kpi.wonHintNoRate', { won: totals.wonCount, lost: totals.lostCount })
               }
-              onClick={onOpenStatus ? () => onOpenStatus('won') : undefined}
+              onClick={onOpenStatus ? () => onOpenStatus('won', activeOwnerId) : undefined}
             />
             <StatCard
               density="compact"
@@ -234,7 +234,7 @@ export function DealsAnalyticsTab({
                   ? t('kpi.overdueHint', { amount: fmtVnd(totals.overdueValue) })
                   : t('kpi.overdueNoneHint', { lost: totals.lostCount })
               }
-              onClick={onOpenOverdue}
+              onClick={onOpenOverdue ? () => onOpenOverdue(activeOwnerId) : undefined}
             />
           </StatStrip>
 
@@ -359,14 +359,10 @@ export function DealsAnalyticsTab({
                       return (
                         <TableRow key={bucket.key} data-testid="deals-forecast-table-row" data-bucket={bucket.key}>
                           <TableCell className="text-sm">
-                            <span className={isOverdue ? 'font-medium text-destructive' : 'text-foreground'}>
-                              {bucketLabel(bucket)}
-                            </span>
-                            {isOverdue && (
-                              <>
-                                {' '}
-                                <Badge variant="destructive">{t('forecast.overdue')}</Badge>
-                              </>
+                            {isOverdue ? (
+                              <Badge variant="destructive">{bucketLabel(bucket)}</Badge>
+                            ) : (
+                              <span className="text-foreground">{bucketLabel(bucket)}</span>
                             )}
                           </TableCell>
                           <TableCell className="text-right text-sm tabular-nums">{f.number(bucket.count)}</TableCell>
@@ -451,8 +447,8 @@ export function DealsAnalyticsTab({
           )}
         </div>
 
-        {analytics.error ? (
-          <ErrorText>{errorMessage(analytics.error)}</ErrorText>
+        {analytics.error && !analytics.data ? (
+          <LoadError error={analytics.error} refetch={() => analytics.refetch()} isFetching={analytics.isFetching} />
         ) : analytics.isPending && !analytics.data ? (
           <TableSkeleton columns={4} />
         ) : !analytics.data || analytics.data.totalDeals === 0 ? (

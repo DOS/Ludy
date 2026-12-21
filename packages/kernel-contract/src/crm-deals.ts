@@ -32,6 +32,8 @@ export const zWinProbability = z.number().int().min(0).max(STAGE_WIN_PROBABILITY
 
 // A VND amount with at most two decimals (the column is numeric(20,2)).
 export const zDealAmount = z.string().regex(/^\d{1,18}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
+// Aggregated VND sums across multiple deals can exceed 18 integer digits.
+export const zDealAggregateAmount = z.string().regex(/^\d{1,30}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
 const zTitle = z.string().trim().min(1).max(DEAL_TITLE_MAX);
 
 export interface PipelineStage {
@@ -437,8 +439,8 @@ export const zDealForecastStage = z.strictObject({
   position: z.number().int(),
   winProbability: zWinProbability,
   count: z.number().int().min(0),
-  rawValue: zDealAmount,
-  weightedValue: zDealAmount,
+  rawValue: zDealAggregateAmount,
+  weightedValue: zDealAggregateAmount,
 });
 export type DealForecastStage = z.infer<typeof zDealForecastStage>;
 
@@ -450,8 +452,8 @@ export const zDealForecastMonthBucket = z.strictObject({
     .regex(/^\d{4}-\d{2}$/)
     .nullable(),
   count: z.number().int().min(0),
-  rawValue: zDealAmount,
-  weightedValue: zDealAmount,
+  rawValue: zDealAggregateAmount,
+  weightedValue: zDealAggregateAmount,
 });
 export type DealForecastMonthBucket = z.infer<typeof zDealForecastMonthBucket>;
 
@@ -459,28 +461,28 @@ export const zDealForecastOwnerRow = z.strictObject({
   ownerUserId: zId.nullable(),
   ownerName: z.string().nullable(),
   openCount: z.number().int().min(0),
-  openValue: zDealAmount,
-  weightedForecast: zDealAmount,
+  openValue: zDealAggregateAmount,
+  weightedForecast: zDealAggregateAmount,
   wonCount: z.number().int().min(0),
-  wonValue: zDealAmount,
+  wonValue: zDealAggregateAmount,
   lostCount: z.number().int().min(0),
-  lostValue: zDealAmount,
+  lostValue: zDealAggregateAmount,
   winRatePct: z.number().nullable(),
 });
 export type DealForecastOwnerRow = z.infer<typeof zDealForecastOwnerRow>;
 
 export const zDealForecastTotals = z.strictObject({
   openCount: z.number().int().min(0),
-  openValue: zDealAmount,
-  weightedOpenValue: zDealAmount,
+  openValue: zDealAggregateAmount,
+  weightedOpenValue: zDealAggregateAmount,
   overdueCount: z.number().int().min(0),
-  overdueValue: zDealAmount,
+  overdueValue: zDealAggregateAmount,
   wonCount: z.number().int().min(0),
-  wonValue: zDealAmount,
+  wonValue: zDealAggregateAmount,
   lostCount: z.number().int().min(0),
-  lostValue: zDealAmount,
+  lostValue: zDealAggregateAmount,
   winRatePct: z.number().nullable(),
-  avgOpenDealSize: zDealAmount,
+  avgOpenDealSize: zDealAggregateAmount,
 });
 export type DealForecastTotals = z.infer<typeof zDealForecastTotals>;
 
