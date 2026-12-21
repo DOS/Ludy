@@ -1209,7 +1209,11 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
                     {openApiUrl}
                   </code>
                 </p>
-                {!canDownloadActiveOpenApi && (
+                {canDownloadActiveOpenApi ? (
+                  <p className="text-xs text-muted-foreground" data-testid="email-api-playground-openapi-session-hint">
+                    {t('openApiSessionHint')}
+                  </p>
+                ) : (
                   <p className="text-xs text-muted-foreground" data-testid="email-api-playground-openapi-custom-hint">
                     {t('openApiCustomOriginHint', { origin: defaultOrigin })}
                   </p>

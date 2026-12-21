@@ -84,10 +84,12 @@ export function apiUrl(path: string, origin: string = resolveApiBase()): string 
 }
 
 // The canonical origin of what the kernel itself serves to external callers and long-lived links: webhooks (Tingee,
-// bank feeds, social listening), link-in-bio pages, calendar feeds, signup embeds, API snippets, handover verification
-// links, and the status page. Always resolves to VITE_API_URL (PUBLIC_URL), never a per-domain alias, so rollback of an
-// alias domain never breaks registered webhooks or distributed links (#11158).
-// Pass `useAlias = true` only for live browser API/RPC/auth calls that should route through VITE_API_URL_ALIASES.
+// bank feeds, social listening), link-in-bio pages, calendar feeds, signup embeds, general API keys quickstart,
+// handover verification links, and the status page. Always resolves to VITE_API_URL (PUBLIC_URL) by default, never a
+// per-domain alias, so rollback of an alias domain never breaks registered webhooks or distributed links (#11158).
+// Pass `useAlias = true` for live browser API/RPC/auth calls and for host-aware Email API Playground snippets & OpenAPI
+// guidance (#11196) where Global (`app.ludy.so` -> `api.ludy.so`) and Vietnam (`app.ludy.vn` -> `api.ludy.vn`) users
+// copy ready-to-run commands for their active cloud domain (covered by the deprecation notice window in deploy.md).
 export function serverOrigin(useAlias = false): string {
   return (useAlias ? resolveApiBase() : base) || window.location.origin;
 }

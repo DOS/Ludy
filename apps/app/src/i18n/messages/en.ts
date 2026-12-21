@@ -24063,6 +24063,7 @@ export const en = {
       openApiDownloadedToast: 'Downloaded host-aware OpenAPI 3.1 JSON.',
       openApiDownloadFailedToast: 'Could not download OpenAPI 3.1 JSON.',
       openApiCustomOriginHint: 'Download only fetches from the signed-in API server ({origin}); copy the URL for custom hosts.',
+      openApiSessionHint: 'Requires a signed-in Ludy session (not an org API key); download the JSON here for Postman or codegen.',
       verifierTitle: 'Interactive HMAC verifier (client-side)',
       verifierSubtitle: 'Computes HMAC-SHA256 locally via Web Crypto with zero network requests. Your secret never leaves this browser.',
       verifierPayloadLabel: 'Raw JSON payload',

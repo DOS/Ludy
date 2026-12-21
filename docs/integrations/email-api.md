@@ -2,7 +2,7 @@
 
 Integrate transactional email sending, delivery status tracking, template/domain discovery, contact consent management, audience membership, sequence enrollment, and HMAC-signed delivery webhooks against any Ludy deployment (cloud or self-hosted).
 
-Machine-readable contract: [email-api-v1.openapi.yaml](./email-api-v1.openapi.yaml) (OpenAPI 3.1.0), or fetch the host-aware runtime spec from `GET /api/email/openapi.json` with a signed-in session (its `servers` list automatically reflects the validated active API origin).
+Machine-readable contract: [email-api-v1.openapi.yaml](./email-api-v1.openapi.yaml) (OpenAPI 3.1.0), or download the host-aware runtime spec from `GET /api/email/openapi.json` using a signed-in Ludy session bearer token (its `servers` list automatically reflects the validated active API origin; `ludy_ak_` org API keys are not accepted on this session-authenticated metadata route, so external tools and codegen should download the JSON from the Playground or use `email-api-v1.openapi.yaml`).
 
 ## 1. Quickstart (under 5 minutes)
 

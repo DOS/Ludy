@@ -7944,8 +7944,10 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind bearer check.
+  // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind session bearer auth.
   // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
+  // Intentionally skips `resolveOrg` / org membership checks (and ignores `x-ludy-org`) because the OpenAPI document
+  // is static, tenant-free API contract metadata and leaks zero organization data.
   const allowedApiOrigins = apiOrigins(config);
   app.get('/api/email/openapi.json', (c) => {
     c.header('cache-control', 'no-store');
