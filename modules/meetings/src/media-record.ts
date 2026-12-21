@@ -20,13 +20,24 @@ const MEDIA_EXTENSIONS: Record<string, string> = {
 };
 
 /** File extension for a sniffed container (detectMediaContainer), so the stored name matches the bytes (#2703). */
+// Only the table's own keys count: a content type such as `toString` or `__proto__` must not reach Object.prototype (#11048).
 export function mediaExtension(contentType: string, kind: 'audio' | 'video'): string {
-  return MEDIA_EXTENSIONS[contentType] ?? (kind === 'audio' ? 'bin' : 'mp4');
+  return Object.hasOwn(MEDIA_EXTENSIONS, contentType) ? (MEDIA_EXTENSIONS[contentType] as string) : kind === 'audio' ? 'bin' : 'mp4';
+}
+
+/** A uuid in its one canonical (lower-case) spelling: Postgres compares uuids case-insensitively, text keys and names do not (#11048). */
+export function normalizeUuid(id: string): string {
+  return id.trim().toLowerCase();
+}
+
+/** The text of the per-meeting media lock key: one spelling per meeting whatever case the caller sent its ids in (#11048). */
+export function meetingMediaLockKey(orgId: string, meetingId: string): string {
+  return `meetings.live:${normalizeUuid(orgId)}:${normalizeUuid(meetingId)}`;
 }
 
 /** The advisory lock every writer of a meeting's live pieces and of its final media takes first (#3118): a piece, an upload and an assembly never run side by side. */
 export async function lockMeetingMedia(ctx: Pick<CommandContext, 'trx' | 'orgId'>, meetingId: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${meetingId}`}, 0))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${meetingMediaLockKey(ctx.orgId, meetingId)}, 0))`.execute(ctx.trx);
 }
 
 /**
@@ -115,7 +126,7 @@ export async function recordSealedMedia(ctx: CommandContext, p: RecordSealedMedi
     .values({
       org_id: ctx.orgId,
       id: fileId,
-      filename: `meeting-${meetingId}.${mediaExtension(input.contentType, input.kind)}`,
+      filename: `meeting-${normalizeUuid(meetingId)}.${mediaExtension(input.contentType, input.kind)}`,
       content_type: input.contentType,
       size_bytes: String(input.sizeBytes),
       sha256: input.sha256,

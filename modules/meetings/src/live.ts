@@ -19,6 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, fileKey, type CommandContext } from '@ludy/kernel-runtime';
 import type { MemberRole } from '@ludy/db';
+import { lockMeetingMedia, normalizeUuid } from './media-record.ts';
 import { vnDay } from './retention.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -29,16 +30,11 @@ export interface LivePieceMeeting {
   extension_token_id: string | null;
 }
 
-// A piece of a live-notes recording: what every sender shares (the recorder, the opt-in, the consent record, the retention date, the window and the caps), the sealing rows and the audit.
-// `check` is the sender's own gate (an extension token reaches the meetings it created; a bot reaches its own), run once the meeting is read and its recorder is the user. `before` runs right after the
-// per-meeting lock and before anything is stored (the bot renews its capture's heartbeat there, in the same transaction as the piece). `beforeStore` runs once the piece is known not to be kept already, and
-// before it is stored.
-export async function recordLivePiece(
-  ctx: CommandContext,
-  input: MeetingLiveChunk,
-  userId: string,
-  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; beforeStore?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
-): Promise<MeetingLiveChunkRecorded> {
+type LivePieceGate = { check?: (meeting: LivePieceMeeting) => void; allowWithoutLiveNotes?: boolean };
+
+// The meeting a piece is for, with every check a piece must pass that the meeting row decides (the recorder, the sender's own gate, the opt-in, the consent record, the
+// retention dates).
+async function readLivePieceMeeting(ctx: CommandContext, meetingId: string, userId: string, gate: LivePieceGate) {
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select([
@@ -53,7 +49,7 @@ export async function recordLivePiece(
       sql<string | null>`text_retention_date::text`.as('text_day'),
     ])
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', input.meetingId)
+    .where('id', '=', meetingId)
     .executeTakeFirst();
   if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
@@ -68,10 +64,29 @@ export async function recordLivePiece(
     throw new DomainError('CONSENT_MISSING', 409, 'The meeting has no consent record');
   }
   if (meeting.audio_day <= vnDay(ctx.now)) throw new DomainError('MEDIA_RETENTION_PASSED', 409, 'The retention period of this meeting has ended');
-  const startedAt = meeting.started_at === null ? null : new Date(meeting.started_at).getTime();
+  return meeting;
+}
+
+// A piece of a live-notes recording: what every sender shares (the recorder, the opt-in, the consent record, the retention date, the window and the caps), the sealing rows and the audit.
+// `check` is the sender's own gate (an extension token reaches the meetings it created; a bot reaches its own), run once the meeting is read and its recorder is the user. `before` runs right after the
+// per-meeting lock and before anything is stored (the bot renews its capture's heartbeat there, in the same transaction as the piece). `beforeStore` runs once the piece is known not to be kept already, and
+// before it is stored.
+export async function recordLivePiece(
+  ctx: CommandContext,
+  input: MeetingLiveChunk,
+  userId: string,
+  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; beforeStore?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
+): Promise<MeetingLiveChunkRecorded> {
+  // Read and checked once before the lock (so a caller the meeting refuses never waits on, or holds, its media lock) and again under it, so a final upload, a
+  // deletion or a retention shred that committed meanwhile is seen (#11048).
+  await readLivePieceMeeting(ctx, input.meetingId, userId, gate);
   // One lock per meeting, shared with meetings.media.record: a piece and the final recording of the same meeting never run side by side, so a piece cannot
   // commit after the recording discarded the pieces and stay beside it.
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.live:${ctx.orgId}:${input.meetingId}`}, 0))`.execute(ctx.trx);
+  await lockMeetingMedia(ctx, input.meetingId);
+  const meeting = await readLivePieceMeeting(ctx, input.meetingId, userId, gate);
+  const startedAt = meeting.started_at === null ? null : new Date(meeting.started_at).getTime();
+  // A start time that is not a real instant would make the window check below always false: fail closed (#11048).
+  if (startedAt !== null && !Number.isFinite(startedAt)) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
   await gate.before?.();
   const ended = await sql<{ done: boolean }>`
     SELECT (EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid)
@@ -108,7 +123,9 @@ export async function recordLivePiece(
 
   const { rows: total } = await sql<{ bytes: string }>`
     SELECT COALESCE(SUM(size_bytes), 0)::text AS bytes FROM ludy_meetings.live_chunk WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid`.execute(ctx.trx);
-  if (Number(total[0]?.bytes ?? '0') + input.sizeBytes > LIVE_CHUNK_MAX_TOTAL_BYTES) {
+  // A sum that is not a finite non-negative number is refused as over the limit, never compared as NaN (#11048).
+  const keptBytes = Number(total[0]?.bytes ?? '0');
+  if (!Number.isFinite(keptBytes) || keptBytes < 0 || !Number.isFinite(input.sizeBytes) || input.sizeBytes < 0 || keptBytes + input.sizeBytes > LIVE_CHUNK_MAX_TOTAL_BYTES) {
     throw new DomainError('FILE_TOO_LARGE', 413, 'The live notes audio of this meeting is at its size limit');
   }
 
@@ -126,7 +143,7 @@ export async function recordLivePiece(
     .values({
       org_id: ctx.orgId,
       id: fileId,
-      filename: `meeting-${input.meetingId}-live-${input.seq}.bin`,
+      filename: `meeting-${normalizeUuid(input.meetingId)}-live-${input.seq}.bin`,
       content_type: input.contentType,
       size_bytes: String(input.sizeBytes),
       sha256: input.sha256,
@@ -169,7 +186,7 @@ export const meetingLiveChunk = defineCommand({
     return recordLivePiece(ctx, input, actor.userId, {
       // An extension token reaches only the meetings it created: any other is answered as one that does not exist.
       check: (meeting) => {
-        if (actor.extension && meeting.extension_token_id !== actor.extension.tokenId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+        if (actor.extension && (meeting.extension_token_id === null || normalizeUuid(meeting.extension_token_id) !== normalizeUuid(actor.extension.tokenId))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
       },
     });
   },
