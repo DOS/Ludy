@@ -54,7 +54,7 @@ export interface DraftFormatters {
   date: (value: string) => string;
 }
 
-const STRICT_SIGNED_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const STRICT_SIGNED_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 
 export function isNonZeroDecimal(value: string): boolean {
   if (typeof value !== 'string' || !STRICT_SIGNED_DECIMAL_RE.test(value)) {
@@ -241,15 +241,15 @@ function ContactFactItem({
   }, [targetIdentity]);
 
   const runResearch = useMutation({
-    mutationFn: async (confirmWebsite: boolean): Promise<MeetingResearchOutput> =>
+    mutationFn: async (vars: { confirmWebsite: boolean; token: number }): Promise<MeetingResearchOutput> =>
       orpc.crm.contacts.meetingResearch.call({
         targetKind,
         targetId,
         partyId: contact.partyId,
-        readWebsite: confirmWebsite,
-        ...(confirmWebsite && contact.websiteUrl ? { expectedWebsiteUrl: contact.websiteUrl } : {}),
+        readWebsite: vars.confirmWebsite,
+        ...(vars.confirmWebsite && contact.websiteUrl ? { expectedWebsiteUrl: contact.websiteUrl } : {}),
       }),
-    onMutate: () => ({ reqTargetKey: activeTargetKeyRef.current, token: researchInFlightRef.current }),
+    onMutate: () => ({ reqTargetKey: activeTargetKeyRef.current }),
     onSuccess: (data, _vars, context) => {
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearch(data);
@@ -260,8 +260,8 @@ function ContactFactItem({
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearchError(t('researchAiFailed'));
     },
-    onSettled: (_data, _err, _vars, context) => {
-      if (context === undefined || researchInFlightRef.current === context.token) {
+    onSettled: (_data, _err, vars) => {
+      if (researchInFlightRef.current === vars.token) {
         researchInFlightRef.current = null;
       }
     },
@@ -279,7 +279,7 @@ function ContactFactItem({
     researchInFlightRef.current = token;
     setLocalAiOff(false);
     setResearchError(null);
-    runResearch.mutate(Boolean(contact.websiteUrl && readWebsite));
+    runResearch.mutate({ confirmWebsite: Boolean(contact.websiteUrl && readWebsite), token });
   };
 
   const invalidateDrafts = (kind: MeetingBriefTargetKind, id: string) =>
@@ -295,18 +295,18 @@ function ContactFactItem({
   };
 
   const saveDraft = useMutation({
-    mutationFn: (body: string) =>
+    mutationFn: (vars: { body: string; token: number }) =>
       orpc.meetings.briefDraft.save.call({
         targetKind: draft?.targetKind ?? targetKind,
         targetId: draft?.targetId ?? targetId,
         partyId: contact.partyId,
-        body,
+        body: vars.body,
         // The draft this text was written over (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
         basedOn: editBaseRef.current === undefined ? (draft?.updatedAt ?? null) : editBaseRef.current,
       }),
     onMutate: () => {
       clearFeedback('save');
-      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current };
     },
     onSuccess: (res, _vars, context) => {
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
@@ -321,23 +321,23 @@ function ContactFactItem({
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setMutationError({ targetKey: context.reqTargetKey, error: err });
     },
-    onSettled: (_data, _err, _vars, context) => {
-      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+    onSettled: (_data, _err, vars) => {
+      if (draftMutationInFlightRef.current === vars.token) {
         draftMutationInFlightRef.current = null;
       }
     },
   });
 
   const removeDraft = useMutation({
-    mutationFn: (d: { targetKind: MeetingBriefTargetKind; targetId: string }) =>
+    mutationFn: (vars: { targetKind: MeetingBriefTargetKind; targetId: string; token: number }) =>
       orpc.meetings.briefDraft.remove.call({
-        targetKind: d.targetKind,
-        targetId: d.targetId,
+        targetKind: vars.targetKind,
+        targetId: vars.targetId,
         partyId: contact.partyId,
       }),
     onMutate: () => {
       clearFeedback('remove');
-      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current };
     },
     onSuccess: (_res, vars, context) => {
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
@@ -352,15 +352,15 @@ function ContactFactItem({
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setMutationError({ targetKey: context.reqTargetKey, error: err });
     },
-    onSettled: (_data, _err, _vars, context) => {
-      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+    onSettled: (_data, _err, vars) => {
+      if (draftMutationInFlightRef.current === vars.token) {
         draftMutationInFlightRef.current = null;
       }
     },
   });
 
   const putToNotes = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (_vars: { token: number }) => {
       if (!linkedMeetingId) return null;
       const reqTargetKey = activeTargetKeyRef.current;
       const sourceKind = draft?.targetKind ?? targetKind;
@@ -399,7 +399,7 @@ function ContactFactItem({
     },
     onMutate: () => {
       clearFeedback('put');
-      return { reqTargetKey: activeTargetKeyRef.current, token: draftMutationInFlightRef.current };
+      return { reqTargetKey: activeTargetKeyRef.current };
     },
     onSuccess: (data, _vars, context) => {
       if (!data) return;
@@ -421,8 +421,8 @@ function ContactFactItem({
       if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setMutationError({ targetKey: context.reqTargetKey, error: err });
     },
-    onSettled: (_data, _err, _vars, context) => {
-      if (context === undefined || draftMutationInFlightRef.current === context.token) {
+    onSettled: (_data, _err, vars) => {
+      if (draftMutationInFlightRef.current === vars.token) {
         draftMutationInFlightRef.current = null;
       }
     },
@@ -535,7 +535,7 @@ function ContactFactItem({
     const token = mutationTokenRef.current + 1;
     mutationTokenRef.current = token;
     draftMutationInFlightRef.current = token;
-    saveDraft.mutate(body);
+    saveDraft.mutate({ body, token });
   };
 
   const triggerRemoveDraft = (d: { targetKind: MeetingBriefTargetKind; targetId: string }) => {
@@ -543,7 +543,7 @@ function ContactFactItem({
     const token = mutationTokenRef.current + 1;
     mutationTokenRef.current = token;
     draftMutationInFlightRef.current = token;
-    removeDraft.mutate(d);
+    removeDraft.mutate({ ...d, token });
   };
 
   const triggerPutToNotes = () => {
@@ -551,7 +551,7 @@ function ContactFactItem({
     const token = mutationTokenRef.current + 1;
     mutationTokenRef.current = token;
     draftMutationInFlightRef.current = token;
-    putToNotes.mutate();
+    putToNotes.mutate({ token });
   };
 
   const handleCopyBrief = async () => {

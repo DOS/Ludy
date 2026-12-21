@@ -395,6 +395,8 @@ describe('ContactMeetingFacts hardening (#11238)', () => {
     setActiveLocale('vi');
     if (originalClipboard) {
       Object.defineProperty(globalThis.navigator, 'clipboard', originalClipboard);
+    } else {
+      delete (globalThis.navigator as unknown as Record<string, unknown>).clipboard;
     }
     await domHarness.teardownScopedDom();
   });
@@ -630,6 +632,7 @@ describe('ContactMeetingFacts hardening (#11238)', () => {
     });
 
     // Same-tick double Ctrl+Enter on an edited draft fires only 1 save call.
+    testState.saveCalls = [];
     seedCache({ drafts: [makeDraft({ body: 'Bản nháp cũ' })] });
     await host.render(
       <ContactMeetingFacts
@@ -671,7 +674,7 @@ describe('ContactMeetingFacts hardening (#11238)', () => {
         cancelable: true,
       });
     });
-    expect(testState.saveCalls).toHaveLength(2);
+    expect(testState.saveCalls).toHaveLength(1);
     await act(async () => {
       shortcutDeferred.resolve({ draft: makeDraft({ body: 'Bản nháp bấm nhanh hai lần' }) });
       await Promise.resolve();
