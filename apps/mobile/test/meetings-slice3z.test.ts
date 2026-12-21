@@ -47,7 +47,10 @@ describe('Actions.ts logic', () => {
       }
     };
     
-    const res = await createOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', name: 'Mẫu', sections: [] });
+    const res = await createOrgTemplate(
+      { client: mockClient as any, isOffline: false, onKernelError: () => {} },
+      { role: 'admin', name: 'Mẫu', sections: [{ title: 'Nội dung', hint: '' }] },
+    );
     expect(res.ok).toBe(false);
     expect((res as any).reason).toBe('minutes-template-name-taken');
   });
@@ -108,24 +111,25 @@ describe('Happy paths for all Slice 3z actions', () => {
   it('creates, updates and archives template', async () => {
     const { createOrgTemplate, updateOrgTemplate, archiveOrgTemplate } = await import('../src/screens/meetings/actions.ts');
     
+    const templateId = '11111111-1111-4111-8111-111111111111';
     let called = 0;
     const mockClient = {
       meetings: {
         template: {
-          create: async () => { called++; return { templateId: '123' }; },
-          update: async () => { called++; return {}; },
-          archive: async () => { called++; return {}; }
+          create: async () => { called++; return { templateId, archived: false }; },
+          update: async () => { called++; return { templateId, archived: false }; },
+          archive: async () => { called++; return { templateId, archived: true }; }
         }
       }
     };
     
-    const resCreate = await createOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', name: 'Test', sections: [] });
+    const resCreate = await createOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', name: 'Test', sections: [{ title: 'Mục 1', hint: '' }] });
     expect(resCreate.ok).toBe(true);
     
-    const resUpdate = await updateOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId: '123', name: 'Test', sections: [] });
+    const resUpdate = await updateOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId, name: 'Test', sections: [{ key: 's1', title: 'Mục 1', hint: '' }] });
     expect(resUpdate.ok).toBe(true);
     
-    const resArchive = await archiveOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId: '123' });
+    const resArchive = await archiveOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId });
     expect(resArchive.ok).toBe(true);
     
     expect(called).toBe(3);
@@ -174,17 +178,31 @@ describe('Slice 3z actions tests', () => {
 
   it('loadOrgAdminTemplates returns expected templates', async () => {
     const { loadOrgAdminTemplates } = await import('../src/screens/meetings/actions.ts');
+    const templateId = '11111111-1111-4111-8111-111111111111';
     const mockClient = {
       meetings: {
-        template: { list: async () => ({ templates: [{ id: '1', name: 'Tpl', sections: [], archived: false }] }) }
-      }
+        template: {
+          list: async () => ({
+            templates: [
+              {
+                id: templateId,
+                name: 'Tpl',
+                sections: [{ key: 's1', title: 'Mục 1', hint: '' }],
+                archived: false,
+                createdAt: '2026-12-20T00:00:00.000Z',
+                updatedAt: '2026-12-20T00:00:00.000Z',
+              },
+            ],
+          }),
+        },
+      },
     };
     const res = await loadOrgAdminTemplates({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin' });
     if (!res.ok) console.error((res as any).reason);
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.templates.length).toBe(1);
-      expect(res.value.templates[0]?.id).toBe('1');
+      expect(res.value.templates[0]?.id).toBe(templateId);
     }
   });
 });
