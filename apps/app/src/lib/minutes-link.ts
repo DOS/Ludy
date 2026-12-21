@@ -45,8 +45,10 @@ export async function loadMinutesPage(
   try {
     raw = await res.json();
   } catch (err) {
-    if (signal?.aborted) throw err;
-    return null;
+    if (err instanceof SyntaxError && !signal?.aborted) {
+      return null;
+    }
+    throw err;
   }
   const parsed = zMinutesPage.safeParse(raw);
   return parsed.success ? parsed.data : null;
@@ -106,6 +108,7 @@ export function addNoindexMeta(doc: RobotsDocument | null | undefined): () => vo
 }
 
 // The address a person sends: where the app is served plus the root-relative path the command answered (it holds the token after the #).
+// Intentionally throws RangeError on invalid origins or paths (#10983) so malformed or authority-spoofing links are never built or shared.
 export function minutesShareUrl(origin: string, path: string): string {
   if (typeof origin !== 'string' || typeof path !== 'string') {
     throw new RangeError('Minutes share URL origin and path must be strings');

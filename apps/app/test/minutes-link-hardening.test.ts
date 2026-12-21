@@ -209,6 +209,19 @@ describe('loadMinutesPage hardening (#10983)', () => {
     await expect(
       loadMinutesPage(VALID_TOKEN, bodyAbortFetch as unknown as typeof fetch, bodyController.signal),
     ).rejects.toBe(bodyAbortError);
+
+    // Mid-body network read errors (non-SyntaxError) propagate as retryable errors instead of null.
+    const bodyReadError = new TypeError('terminated');
+    const bodyReadFailFetch = vi.fn(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => {
+        throw bodyReadError;
+      },
+    }));
+    await expect(
+      loadMinutesPage(VALID_TOKEN, bodyReadFailFetch as unknown as typeof fetch),
+    ).rejects.toBe(bodyReadError);
   });
 
   it('returns null on 200 invalid JSON or schema mismatch instead of throwing or poisoning render', async () => {
