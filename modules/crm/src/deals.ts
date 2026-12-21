@@ -280,6 +280,30 @@ export async function assertOwner(ctx: CommandContext, userId: string | null): P
   if (!member) throw new DomainError('DEAL_OWNER_INVALID', 422, 'Người phụ trách phải là thành viên của tổ chức');
 }
 
+// Once a deal has a confirmed sales order, only an owner or admin may change its owner_user_id (#11017, #11073).
+export async function assertDealOwnersNotLockedByOrder(ctx: CommandContext, dealIds: readonly string[]): Promise<void> {
+  if (dealIds.length === 0) return;
+  if (ctx.role === 'owner' || ctx.role === 'admin') return;
+  let q = ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'confirmed');
+  if (dealIds.length === 1) {
+    q = q.where('deal_id', '=', dealIds[0]!);
+  } else {
+    q = q.where(sql<boolean>`deal_id = ANY(${[...dealIds]}::uuid[])`);
+  }
+  const confirmedOrder = await q.limit(1).executeTakeFirst();
+  if (confirmedOrder) {
+    throw new DomainError(
+      'DEAL_OWNER_LOCKED_BY_ORDER',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới được đổi người phụ trách sau khi cơ hội đã có đơn hàng xác nhận',
+    );
+  }
+}
+
 // The stage's keys in order, for placing a deal between two others.
 async function stageKeys(ctx: CommandContext, stageId: string, except: string | null): Promise<{ id: string; sort_key: string }[]> {
   let q = ctx.trx.selectFrom('ludy_crm.deal').select(['id', 'sort_key']).where('org_id', '=', ctx.orgId).where('stage_id', '=', stageId);
@@ -414,23 +438,7 @@ export const dealUpdate = defineCommand({
       await assertReferrer(ctx, input.partyId, nextReferrer);
     }
     if (input.ownerUserId !== before.owner_user_id) {
-      if (ctx.role !== 'owner' && ctx.role !== 'admin') {
-        const confirmedOrder = await ctx.trx
-          .selectFrom('ludy_crm.sales_order')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('deal_id', '=', input.dealId)
-          .where('status', '=', 'confirmed')
-          .limit(1)
-          .executeTakeFirst();
-        if (confirmedOrder) {
-          throw new DomainError(
-            'DEAL_OWNER_LOCKED_BY_ORDER',
-            403,
-            'Chỉ chủ sở hữu hoặc quản trị viên mới được đổi người phụ trách sau khi cơ hội đã có đơn hàng xác nhận',
-          );
-        }
-      }
+      await assertDealOwnersNotLockedByOrder(ctx, [input.dealId]);
       await assertOwner(ctx, input.ownerUserId);
     }
     const titleChanged = title !== before.title;
