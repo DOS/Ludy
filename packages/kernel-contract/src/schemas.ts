@@ -1310,6 +1310,10 @@ export const zSkippedStatementRow = z.object({
 });
 export type SkippedStatementRow = z.infer<typeof zSkippedStatementRow>;
 
+export const PDF_BANK_CODE_VALUES = ['VCB', 'TCB', 'ACB', 'MB', 'GENERIC'] as const;
+export const zPdfBankCode = z.enum(PDF_BANK_CODE_VALUES);
+export type PdfBankCodeContract = z.infer<typeof zPdfBankCode>;
+
 // What the Inbox shows of a bank statement read from a file (#2142): the bank account its account number is mapped to, the
 // lines it holds (newLines and duplicateLines as checked against the account when it was read, then as stored when a member
 // imported it), its period and its totals. state: staged (waiting for a member), imported, rejected (skipped).
@@ -1334,6 +1338,10 @@ export const zStatementSummary = z.object({
   // lack a date; dated lines are still staged and imported.
   skippedRows: z.array(zSkippedStatementRow).max(BANK_STATEMENT_SKIPPED_MAX).default([]),
   skippedRowCount: z.number().int().nonnegative().default(0),
+  // Detected bank code and running-balance verification metadata for PDF bank statements (#10904, #10905).
+  bankCode: zPdfBankCode.optional(),
+  balanceVerified: z.boolean().optional(),
+  balanceMismatchCount: z.number().int().nonnegative().optional(),
   from: zLocalDate.nullable(),
   to: zLocalDate.nullable(),
   totalIn: zMoney,
