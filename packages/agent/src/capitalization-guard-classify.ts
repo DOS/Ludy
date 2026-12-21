@@ -97,7 +97,7 @@ const ENGLISH_COMPANY_START_RE =
 const ENGLISH_COMPANY_PREP_RE =
   /(?<![\p{L}\p{N}])(?:from|by|vendor|supplier|ncc|từ|tu|của|cua)\s+[^,;|\n():/-]{1,80}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])/giu;
 const ENGLISH_COMPANY_SEGMENT_RE =
-  /[,;|\n(:-]\s*[^,;|\n():/-]{1,80}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])\s*\)?/giu;
+  /[,;|\n(:-]\s*[^\s,;|\n():/-][^,;|\n():/-]{0,79}?(?:,\s*)?(?<![\p{L}\p{N}])(?:co\.?\s*,?\s*ltd\.?|ltd\.?|l\.?l\.?c\.?|j\.?s\.?c\.?|corp\.?|inc\.?)(?![\p{L}\p{N}])\s*\)?/giu;
 const ENGLISH_COMPANY_TITLE_RE =
   /(?<![\p{L}\p{N}])(?:[\p{Lu}][\p{L}\p{N}&.'-]{0,30}(?:,\s*|\s+)){1,4}(?:[Cc][Oo]\.?\s*,?\s*[Ll][Tt][Dd]\.?|[Ll][Tt][Dd]\.?|[Ll]\.?[Ll]\.?[Cc]\.?|[Jj]\.?[Ss]\.?[Cc]\.?|[Cc][Oo][Rr][Pp]\.?|[Ii][Nn][Cc]\.?)(?![\p{L}\p{N}])/gu;
 const ENGLISH_COMPANY_SUFFIX_RE =
