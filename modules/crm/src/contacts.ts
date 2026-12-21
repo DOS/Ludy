@@ -152,6 +152,7 @@ interface ContactRow {
   open_deals: number;
   actor_origin: 'ui' | 'mcp';
   tainted: boolean;
+  erased_at: Date | null;
   profile_id: string | null;
   profile_lifecycle_stage: PartyLifecycleStage | null;
   profile_target_tier: TargetAccountTier | null;
@@ -167,7 +168,7 @@ interface Row extends ContactRow {
 }
 
 const CONTACT_DETAILS_SELECT = sql`
-  p.id, p.kind, p.name, p.tax_code, p.address, p.email, p.phone, p.job_title, p.website, p.version, p.created_at, p.actor_origin, p.tainted,
+  p.id, p.kind, p.name, p.tax_code, p.address, p.email, p.phone, p.job_title, p.website, p.version, p.created_at, p.actor_origin, p.tainted, p.erased_at,
   -- The company of a person, through a merge to the one kept (#2438).
   c.id AS company_id, c.name AS company_name,
   -- The people who work at a company (the lists' columns, excluding archived people), and the open deals of the party.
@@ -200,6 +201,7 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
   referrals,
   actorOrigin: r.actor_origin,
   tainted: r.tainted,
+  ...(r.erased_at !== null ? { erasedAt: r.erased_at.toISOString() } : {}),
   ...(r.profile_id !== null && r.profile_lifecycle_stage !== null && r.profile_updated_at !== null
     ? {
         profile: {

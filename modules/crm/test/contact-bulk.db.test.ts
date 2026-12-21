@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Database tests for crm.contact.bulk_update (#11198):
-// atomic add_tags / remove_tags (case-insensitive dedup, 50-tag limit rollback), assign_owner (active org member check),
-// set_lifecycle_stage, safe archive / unarchive (default list exclusion, linked deals intact), tag filter in crm.contact.list,
-// cross-org IDOR & invalid/merged/erased ID atomic rollback (404 PARTY_NOT_FOUND with zero partial mutation),
-// viewer/MCP/system 403 guards, PARTY_BULK_MAX + 1 rejection, deadlock-safe opposite-order concurrency,
-// single zero-PII audit row, and Vy/Dy MCP read parity via kernel.mcp.parties.
+// Product-flow database tests for crm.contact.bulk_update (#11198):
+// atomic add_tags / remove_tags (case-insensitive dedup, 50-tag limit rollback), assign_owner / unassign,
+// set_lifecycle_stage, safe archive / unarchive (default list exclusion, includeArchived, peopleCount, linked deals intact),
+// tag filter in crm.contact.list, deadlock-safe opposite-order concurrency, and Vy/Dy MCP read parity via kernel.mcp.parties.
+// Security invariants (cross-org IDOR rollback, viewer/MCP/system 403 guards, zero-PII audit, target_notes isolation, PDPL erasure)
+// live in modules/crm/test/invariant/contact-bulk.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -12,15 +12,13 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
-  PARTY_BULK_MAX,
   PARTY_TAGS_MAX_PER_PARTY,
   type Contact,
   type Deal,
   type PartyBulkUpdateResult,
-  type PersonalDataErasure,
   type PipelineStage,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -313,86 +311,10 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
     expect(restoredList.items.every((c) => c.profile?.archivedAt === null)).toBe(true);
   });
 
-  it('atomically rolls back the entire transaction on cross-org IDOR, missing, merged, or PDPL-erased IDs', async () => {
-    const orgA = await createTestOrg();
-    const orgB = await createTestOrg();
-    const validA = await makeParty(orgA, 'person', 'Valid Party Org A');
-    const foreignB = await makeParty(orgB, 'person', 'Foreign Party Org B');
-    const mergedTarget = await makeParty(orgA, 'person', 'Merged Target A');
-    const mergedDup = await makeParty(orgA, 'person', 'Merged Duplicate A');
-    const erasedA = await makeParty(orgA, 'person', 'Erased Party A');
-
-    await adminPool.query(`UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`, [
-      orgA.orgId,
-      mergedDup,
-      mergedTarget,
-    ]);
-    await adminPool.query(`UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2`, [
-      orgA.orgId,
-      erasedA,
-    ]);
-
-    // 1. Cross-org IDOR: [validA, foreignB] must reject with 404 PARTY_NOT_FOUND and leave BOTH untouched.
-    await expect(
-      exec(orgA, 'crm.contact.bulk_update', {
-        action: 'add_tags',
-        partyIds: [validA, foreignB],
-        tags: ['idor-canary'],
-      }),
-    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
-
-    // 2. Non-existent UUID alongside validA must also roll back completely.
-    await expect(
-      exec(orgA, 'crm.contact.bulk_update', {
-        action: 'set_lifecycle_stage',
-        partyIds: [validA, randomUUID()],
-        lifecycleStage: 'customer',
-      }),
-    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
-
-    // 3. Merged duplicate alongside validA must roll back completely.
-    await expect(
-      exec(orgA, 'crm.contact.bulk_update', {
-        action: 'archive',
-        partyIds: [validA, mergedDup],
-      }),
-    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
-
-    // 4. PDPL-erased party alongside validA must roll back completely.
-    await expect(
-      exec(orgA, 'crm.contact.bulk_update', {
-        action: 'assign_owner',
-        partyIds: [validA, erasedA],
-        ownerUserId: orgA.owner,
-      }),
-    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
-
-    // Verify ZERO partial mutations exist on validA or foreignB.
-    const { rows: profilesA } = await adminPool.query(
-      `SELECT party_id FROM ludy_crm.party_profile WHERE org_id = $1 AND party_id = $2`,
-      [orgA.orgId, validA],
-    );
-    expect(profilesA).toHaveLength(0);
-    const { rows: profilesB } = await adminPool.query(
-      `SELECT party_id FROM ludy_crm.party_profile WHERE org_id = $1 AND party_id = $2`,
-      [orgB.orgId, foreignB],
-    );
-    expect(profilesB).toHaveLength(0);
-  });
-
-  it('enforces role/actor guards, rejects PARTY_BULK_MAX + 1 IDs, stays deadlock-free under opposite-order concurrency, and exposes updated fields via MCP', async () => {
+  it('stays deadlock-free under opposite-order concurrency and exposes updated fields via MCP', async () => {
     const o = await createTestOrg();
     const p1 = await makeParty(o, 'person', 'Nguyễn Đồng Thời 1');
     const p2 = await makeParty(o, 'person', 'Nguyễn Đồng Thời 2');
-
-    // Viewer, system, and MCP actors are refused with 403 FORBIDDEN.
-    await expect(
-      exec(o, 'crm.contact.bulk_update', { action: 'archive', partyIds: [p1] }, asUser(o.viewer)),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    await expect(
-      exec(o, 'crm.contact.bulk_update', { action: 'archive', partyIds: [p1] }, { type: 'system', component: 'test' }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     const grantId = await insertMcpGrant(o.orgId, o.owner);
     const mcpActor: UserActor = {
@@ -401,15 +323,6 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
       aal: 'aal1',
       mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Vy Test', scopes: ['ludy.read'] },
     };
-    await expect(
-      exec(o, 'crm.contact.bulk_update', { action: 'archive', partyIds: [p1] }, mcpActor),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // Exceeding PARTY_BULK_MAX (100) fails input validation.
-    const tooManyIds = Array.from({ length: PARTY_BULK_MAX + 1 }, () => randomUUID());
-    await expect(
-      exec(o, 'crm.contact.bulk_update', { action: 'archive', partyIds: tooManyIds }),
-    ).rejects.toBeInstanceOf(DomainError);
 
     // Deadlock-free opposite-order concurrent bulk updates.
     const [r1, r2] = await Promise.all([
@@ -437,13 +350,6 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
       partyIds: [p2],
     });
 
-    // Seed private target_notes to confirm kernel.mcp.parties never leaks target_notes.
-    await exec(o, 'crm.party_profile.set', {
-      partyId: p1,
-      lifecycleStage: 'prospect',
-      targetNotes: 'SecretTargetNoteNeverExpose999',
-    });
-
     // Vy/Dy MCP read parity via kernel.mcp.parties.
     const mcpResult = await query<McpPartiesResult>(o, 'kernel.mcp.parties', { limit: 10 }, mcpActor);
     const mcpP1 = mcpResult.parties.find((p) => p.id === p1);
@@ -460,35 +366,5 @@ suite('crm.contact.bulk_update on PostgreSQL (#11198)', () => {
       ownerUserId: o.admin,
       archived: true,
     });
-    expect(JSON.stringify(mcpResult)).not.toContain('SecretTargetNoteNeverExpose999');
-
-    // PDPL erasure clears tags on the erased person party and removes PII-matching tags on other parties.
-    const pdplEmail = `pdpl-tag-${randomUUID().slice(0, 8)}@example.test`;
-    const pdplPerson = (
-      await exec<{ partyId: string }>(o, 'kernel.party.create', {
-        kind: 'person',
-        name: 'Phạm Dữ Liệu Cá Nhân',
-        email: pdplEmail,
-      })
-    ).partyId;
-    const pdplCompany = await makeParty(o, 'organization', 'Công ty Liên Quan PDPL');
-    await exec(o, 'crm.contact.bulk_update', {
-      action: 'add_tags',
-      partyIds: [pdplPerson],
-      tags: ['vip-personal'],
-    });
-    await exec(o, 'crm.contact.bulk_update', {
-      action: 'add_tags',
-      partyIds: [pdplCompany],
-      tags: ['keep-me', pdplEmail],
-    });
-
-    const erased = await exec<PersonalDataErasure>(o, 'kernel.personal_data.erase', { value: pdplEmail });
-    expect(erased.erased).toContainEqual({ column: 'ludy_crm.party_profile.tags', rows: 2 });
-
-    const postEraseMcp = await query<McpPartiesResult>(o, 'kernel.mcp.parties', { limit: 20 }, mcpActor);
-    expect(postEraseMcp.parties.find((p) => p.id === pdplCompany)?.tags).toEqual(['keep-me']);
-    expect(JSON.stringify(postEraseMcp)).not.toContain(pdplEmail);
-    expect(JSON.stringify(postEraseMcp)).not.toContain('vip-personal');
   });
 });

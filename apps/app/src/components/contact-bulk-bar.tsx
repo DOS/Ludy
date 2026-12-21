@@ -605,7 +605,9 @@ export function ContactBulkBar({
               )}
 
               {tagOverflow && (
-                <ErrorText>{t('bulk.tagsLimitError', { maxCount: PARTY_BULK_TAGS_MAX, maxLength: PARTY_TAG_MAX_LENGTH })}</ErrorText>
+                <ErrorText>
+                  {t('bulk.tagsLimitError', { maxCount: String(PARTY_BULK_TAGS_MAX), maxLength: String(PARTY_TAG_MAX_LENGTH) })}
+                </ErrorText>
               )}
 
               {canConfirm && (

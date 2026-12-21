@@ -248,14 +248,15 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
   const tagTerm = useDebounced((bar.tag ?? '').trim(), SEARCH_PAUSE_MS);
   const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm, tag: tagTerm });
+  // Screen-implicit `kind` counts toward FILTER_MAX_CONDITIONS: never silently drop user filters when the limit is hit.
+  const maxUserFilters = FILTER_MAX_CONDITIONS - 1;
+  const tooManyFilters = filters.all.length > maxUserFilters;
+  const appliedTooManyFilters = applied.all.length > maxUserFilters;
   // What is asked of the server: the bar's conditions and the screen's kind, which a picked view cannot change.
-  const withKindFilter = (ast: FilterAst): FilterAst => ({
-    ...ast,
-    all: [...ast.all.slice(0, FILTER_MAX_CONDITIONS - 1), { field: 'kind', op: 'is', value: kind }],
-  });
-  const asked: FilterAst = withKindFilter(applied);
-  const liveAsked: FilterAst = withKindFilter(filters);
-  const filterResetKey = JSON.stringify({ scopeKey, asked, sort });
+  const asked: FilterAst = appliedTooManyFilters
+    ? { v: 1, all: [{ field: 'kind', op: 'is', value: kind }] }
+    : { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
+  const filterResetKey = JSON.stringify({ scopeKey, asked, sort, appliedTooManyFilters });
   const prevFilterResetKeyRef = useRef(filterResetKey);
   useEffect(() => {
     if (prevFilterResetKeyRef.current === filterResetKey) return;
@@ -275,6 +276,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const contacts = useInfiniteQuery({
     ...listOptions,
     queryKey: [...listOptions.queryKey, slug],
+    enabled: !appliedTooManyFilters,
     // Keep the current org's list mounted while a debounced search or filter refetches without leaking rows across org switches (#9125).
     placeholderData: (previousData, previousQuery) =>
       typeof slug === 'string' && slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
@@ -284,31 +286,41 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const baseCurrency = org.data?.baseCurrency ?? 'VND';
   const showingArchived = bar.archived === true;
   const filterPending = contacts.isPlaceholderData || bar.search.trim() !== searchTerm || (bar.tag ?? '').trim() !== tagTerm;
-  const selectedContacts = useMemo(() => rows.filter((c) => selectedIds.has(c.id)).slice(0, PARTY_BULK_MAX), [rows, selectedIds]);
+  const actionsDisabled = filterPending || tooManyFilters;
+  const isBulkSelectable = (c: Contact) => !c.erasedAt;
+  const selectedContacts = useMemo(
+    () => rows.filter((c) => isBulkSelectable(c) && selectedIds.has(c.id)).slice(0, PARTY_BULK_MAX),
+    [rows, selectedIds],
+  );
   const selectedIdSet = useMemo(() => new Set(selectedContacts.map((c) => c.id)), [selectedContacts]);
-  const selectableIds = useMemo(() => rows.slice(0, PARTY_BULK_MAX).map((c) => c.id), [rows]);
+  const selectableIds = useMemo(
+    () => rows.filter(isBulkSelectable).slice(0, PARTY_BULK_MAX).map((c) => c.id),
+    [rows],
+  );
   const allSelectableChecked = selectableIds.length > 0 && selectableIds.every((id) => selectedIdSet.has(id));
   const someSelected = selectedIdSet.size > 0 && !allSelectableChecked;
   const cappedAtMax = selectedIdSet.size >= PARTY_BULK_MAX && (rows.length > PARTY_BULK_MAX || Boolean(contacts.hasNextPage));
   const toggleSelectAll = (checked: boolean) => {
-    if (filterPending) return;
+    if (actionsDisabled) return;
     setSelectedIds(checked ? new Set(selectableIds) : new Set());
   };
   const toggleSelectContact = (contactId: string, checked: boolean) => {
-    if (filterPending) return;
+    if (actionsDisabled) return;
+    const target = rows.find((r) => r.id === contactId);
+    if (checked && (!target || !isBulkSelectable(target))) return;
     setSelectedIds((prev) => {
-      const next = new Set(rows.filter((r) => prev.has(r.id)).map((r) => r.id));
+      const next = new Set(rows.filter((r) => isBulkSelectable(r) && prev.has(r.id)).map((r) => r.id));
       if (!checked) next.delete(contactId);
       else if (next.size < PARTY_BULK_MAX) next.add(contactId);
       return next;
     });
   };
   const handleExportFilteredCsv = async () => {
-    if (exportingCsv) return;
+    if (exportingCsv || actionsDisabled) return;
     const runId = exportRunIdRef.current + 1;
     exportRunIdRef.current = runId;
     const orgClient = clientForOrg(slug);
-    const exportFilters = liveAsked;
+    const exportFilters = asked;
     setExportingCsv(true);
     setExportNotice(null);
     setExportError(null);
@@ -398,7 +410,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     <Checkbox
       checked={allSelectableChecked}
       indeterminate={someSelected}
-      disabled={filterPending || selectableIds.length === 0}
+      disabled={actionsDisabled || selectableIds.length === 0}
       aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
       data-testid="contacts-select-all-checkbox"
       onCheckedChange={(on) => toggleSelectAll(on === true)}
@@ -473,7 +485,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                 className={`shrink-0 ${PHONE_TARGET}`}
                 data-testid="contacts-export-filtered-csv-btn"
                 loading={exportingCsv}
-                disabled={exportingCsv || (contacts.isPending && rows.length === 0)}
+                disabled={exportingCsv || actionsDisabled || (contacts.isPending && rows.length === 0)}
                 onClick={() => void handleExportFilteredCsv()}
               >
                 {exportingCsv ? t('exportingCsv') : t('exportFilteredCsv')}
@@ -698,6 +710,11 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               );
             })}
           </div>
+          {tooManyFilters && (
+            <div className="mb-2.5" data-testid="contacts-filter-limit-error">
+              <ErrorText>{t('filters.tooMany', { max: String(maxUserFilters) })}</ErrorText>
+            </div>
+          )}
           {exportNotice !== null && (
             <div
               ref={exportNoticeRef}
@@ -731,7 +748,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             cappedAtMax={cappedAtMax}
             canEdit={canEdit}
             showingArchived={showingArchived}
-            disabled={filterPending}
+            disabled={actionsDisabled}
             members={members}
             orgSlug={slug}
             baseCurrency={baseCurrency}
@@ -776,7 +793,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                   <Checkbox
                     checked={allSelectableChecked}
                     indeterminate={someSelected}
-                    disabled={filterPending || selectableIds.length === 0}
+                    disabled={actionsDisabled || selectableIds.length === 0}
                     aria-label={rows.length > PARTY_BULK_MAX || contacts.hasNextPage ? t('bulk.selectAllCapped', { max: PARTY_BULK_MAX }) : t('bulk.selectAll')}
                     onCheckedChange={(on) => toggleSelectAll(on === true)}
                   />
@@ -786,6 +803,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               <DataTable head={head} stacked>
                 {rows.map((c) => {
                   const isSelected = selectedIdSet.has(c.id);
+                  const selectable = isBulkSelectable(c);
                   return (
                     <ContactRows
                       key={c.id}
@@ -793,7 +811,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                       contact={c}
                       hygiene={hygieneByParty.get(c.id) ?? null}
                       selected={isSelected}
-                      selectDisabled={filterPending || (!isSelected && selectedIdSet.size >= PARTY_BULK_MAX)}
+                      selectDisabled={actionsDisabled || !selectable || (!isSelected && selectedIdSet.size >= PARTY_BULK_MAX)}
                       onSelect={(checked) => toggleSelectContact(c.id, checked)}
                       onToggle={() => openPartyDetail(c.id)}
                     />

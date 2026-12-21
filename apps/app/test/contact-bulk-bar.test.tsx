@@ -327,18 +327,14 @@ describe('ContactBulkBar & Contacts/Companies list bulk actions (#11198)', () =>
     state.bulkResponse = null;
     state.downloadedCsv = [];
     state.client.clear();
-    container = new FakeDomNode('div');
+    container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
   });
 
   afterEach(async () => {
-    if (root) {
-      await act(async () => {
-        root!.unmount();
-      });
-      root = null;
-    }
+    root = null;
     await harness.teardownScopedDom();
   });
 
@@ -519,6 +515,19 @@ describe('ContactBulkBar & Contacts/Companies list bulk actions (#11198)', () =>
     });
     expect(findByTestId(container, 'contact-bulk-archive-btn')).toBeNull();
     expect(findByTestId(container, 'contact-bulk-unarchive-btn')).not.toBeNull();
+  });
+
+  it('excludes PDPL-erased contacts from select-all and disables their row checkboxes', async () => {
+    const activeContact = makeContact(1, 'person');
+    const erasedContact = makeContact(2, 'person', { erasedAt: '2026-12-12T00:00:00.000Z' });
+    state.contacts = [activeContact, erasedContact];
+    await mountPage(<ContactsPage />);
+
+    expect(findByTestId(container, `contact-select-${erasedContact.id}`)?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(findByTestId(container, 'contacts-select-all-checkbox'));
+    });
+    expect(findByTestId(container, 'contact-bulk-selected-count')?.textContent).toContain('1');
   });
 
   it('has complete VI and EN i18n key parity for bulk actions, tag/archived filters, and filter chips', () => {

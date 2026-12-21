@@ -125,7 +125,7 @@ export const contactBulkUpdate = defineCommand({
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.id = ANY(${uniqueIds}::uuid[])
       ORDER BY p.id ASC
-      FOR UPDATE
+      FOR NO KEY UPDATE
     `.execute(ctx.trx);
 
     if (
