@@ -126,7 +126,12 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     const { orgId, ownerId, memberId } = await seedOrg();
     const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const ownerNoMfa = { type: 'user' as const, userId: ownerId };
-    const ownerFreshMfa = { type: 'user' as const, userId: ownerId, mfaAt: new Date().toISOString() };
+    const ownerFreshMfa = {
+      type: 'user' as const,
+      userId: ownerId,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
     const memberActor = { type: 'user' as const, userId: memberId };
 
     // Default state: $0 self-signed, disabled.

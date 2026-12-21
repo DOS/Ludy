@@ -329,6 +329,14 @@ const signSealConfigUpsert = defineCommand({
   handler: async (ctx, input): Promise<SignSealConfigView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
 
+    if (!hasFreshMfa(ctx.actor)) {
+      throw new DomainError(
+        'STEP_UP_REQUIRED',
+        403,
+        'Cần xác thực lại MFA để tắt hoặc xóa cấu hình chứng thư niêm phong PDF',
+      );
+    }
+
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended(${`ludy_sign.org_seal_config:${ctx.orgId}`}, 0)
@@ -455,7 +463,7 @@ const signSealConfigUpsert = defineCommand({
       nextCscCredentialId !== (existing?.csc_credential_id ?? null) ||
       modeChanged;
 
-    if (requiresStepUp && !hasFreshMfa(ctx)) {
+    if (requiresStepUp && !hasFreshMfa(ctx.actor)) {
       throw new DomainError(
         'STEP_UP_REQUIRED',
         403,
@@ -534,6 +542,14 @@ const signSealConfigDisable = defineCommand({
   writes: [SIGN_SEAL_CONFIG_WRITE],
   handler: async (ctx, input): Promise<SignSealConfigView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
+
+    if (!hasFreshMfa(ctx.actor)) {
+      throw new DomainError(
+        'STEP_UP_REQUIRED',
+        403,
+        'Cần xác thực lại MFA để tắt hoặc xóa cấu hình chứng thư niêm phong PDF',
+      );
+    }
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(

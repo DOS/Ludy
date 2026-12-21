@@ -172,11 +172,11 @@ export function validatePkcs12Bundle(input: {
     }
   }
 
-  if (!pfxBytes && !input.privateKeyPem) {
+  if (!certMeta || !input.privateKeyPem) {
     throw new DomainError(
       'SIGN_SEAL_CREDENTIAL_REQUIRED',
       422,
-      'Cần cung cấp tệp PKCS#12 (.p12/.pfx) hoặc cặp khóa riêng + chứng thư PEM',
+      'Cần cung cấp chuỗi chứng thư X.509 PEM và khóa riêng PEM (kèm tệp PKCS#12 .p12/.pfx nếu có) để kiểm tra hạn dùng và ký niêm phong PDF',
     );
   }
 
@@ -184,15 +184,11 @@ export function validatePkcs12Bundle(input: {
     mode: 'pkcs12',
     ...(input.pkcs12Base64 ? { pkcs12Base64: input.pkcs12Base64.replace(/\s+/g, '') } : {}),
     ...(input.pkcs12Passphrase !== undefined ? { pkcs12Passphrase: input.pkcs12Passphrase } : {}),
-    ...(input.certPem ? { certPem: input.certPem.trim() } : {}),
-    ...(input.privateKeyPem ? { privateKeyPem: input.privateKeyPem.trim() } : {}),
+    certPem: input.certPem!.trim(),
+    privateKeyPem: input.privateKeyPem.trim(),
   };
 
-  const hintSuffix = certMeta?.serial
-    ? certMeta.serial.slice(-4)
-    : pfxBytes
-      ? `${pfxBytes.byteLength}B`
-      : 'pem';
+  const hintSuffix = certMeta.serial.slice(-4);
 
   return { certMeta, secretPayload, hintSuffix };
 }

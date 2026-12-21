@@ -76,7 +76,11 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
   const [cscCredIdDraft, setCscCredIdDraft] = useState<string | undefined>(undefined);
   const [cscApiSecret, setCscApiSecret] = useState<string>('');
   const [clearCredential, setClearCredential] = useState<boolean>(false);
-  const [pendingStepUpInput, setPendingStepUpInput] = useState<SignSealConfigUpsertInput | null>(null);
+  const [pendingStepUpAction, setPendingStepUpAction] = useState<
+    | { kind: 'upsert'; input: SignSealConfigUpsertInput }
+    | { kind: 'disable'; input: { clearCredential?: boolean } }
+    | null
+  >(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [explanation, setExplanation] = useState<SignSealConfigExplainResult | null>(null);
 
@@ -100,14 +104,14 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
       setCscCredIdDraft(undefined);
       setCscApiSecret('');
       setClearCredential(false);
-      setPendingStepUpInput(null);
+      setPendingStepUpAction(null);
       setValidationError(null);
       invalidateConfig();
       toast(t('savedToast'));
     },
     onError: (err, variables) => {
       if (isStepUpRequired(err)) {
-        setPendingStepUpInput(variables);
+        setPendingStepUpAction({ kind: 'upsert', input: variables });
       }
     },
   });
@@ -123,10 +127,15 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
     onSuccess: () => {
       setModeDraft(undefined);
       setEnabledDraft(undefined);
-      setPendingStepUpInput(null);
+      setPendingStepUpAction(null);
       setValidationError(null);
       invalidateConfig();
       toast(t('disabledToast'));
+    },
+    onError: (err, variables) => {
+      if (isStepUpRequired(err)) {
+        setPendingStepUpAction({ kind: 'disable', input: variables });
+      }
     },
   });
   const disableMutation = useMutation(
@@ -362,15 +371,19 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
           </div>
         ) : null}
 
-        {pendingStepUpInput ? (
+        {pendingStepUpAction ? (
           <StepUpPrompt
             action={t('stepUpReason')}
             onVerified={() => {
-              const retry = pendingStepUpInput;
-              setPendingStepUpInput(null);
-              if (retry) upsertMutation.mutate(retry);
+              const retry = pendingStepUpAction;
+              setPendingStepUpAction(null);
+              if (retry.kind === 'upsert') {
+                upsertMutation.mutate(retry.input);
+              } else {
+                disableMutation.mutate(retry.input);
+              }
             }}
-            onCancel={() => setPendingStepUpInput(null)}
+            onCancel={() => setPendingStepUpAction(null)}
           />
         ) : null}
 
@@ -559,7 +572,9 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
           {upsertMutation.error && !isStepUpRequired(upsertMutation.error) ? (
             <ErrorText>{errorMessage(upsertMutation.error)}</ErrorText>
           ) : null}
-          {disableMutation.error ? <ErrorText>{errorMessage(disableMutation.error)}</ErrorText> : null}
+          {disableMutation.error && !isStepUpRequired(disableMutation.error) ? (
+            <ErrorText>{errorMessage(disableMutation.error)}</ErrorText>
+          ) : null}
 
           {canEdit ? (
             <div className="flex flex-wrap gap-2">

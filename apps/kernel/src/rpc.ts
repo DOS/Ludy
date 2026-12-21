@@ -36,6 +36,7 @@ import {
   renderStarterContractPdf,
   validateSignaturePngBase64,
   type SealedCaConnectionSecret,
+  type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createMisaWeSignAdapter, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
@@ -67,6 +68,7 @@ import { makeEmailWebhookSecret } from './email-hook.ts';
 import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
 import {
   assertSafeCscBaseUrl,
+  openOrgSealCredential,
   parseAndValidateSealCertPem,
   sealOrgSealCredential,
   validatePkcs12Bundle,
@@ -16977,7 +16979,7 @@ export function createRpcHandler(
                   certValidUntil: certMeta.validUntilIso,
                 };
               }
-              if (cscApiSecret) {
+              if (cscApiSecret || certPem) {
                 const broker = channels?.broker;
                 if (!broker || broker.id === 'none') {
                   throw new DomainError(
@@ -16986,22 +16988,44 @@ export function createRpcHandler(
                     'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
                   );
                 }
-                const sealed = sealOrgSealCredential(
-                  broker,
-                  orgId,
-                  'csc',
-                  {
-                    mode: 'csc',
-                    cscApiSecret,
-                    ...(certPem ? { certPem: certPem.trim() } : {}),
-                  },
-                  cscApiSecret.slice(-4),
+                const existingSys = await runtime.query<SignSealConfigSystemRecord | null>(
+                  'sign.seal_config.system_get',
+                  {},
+                  { actor: { type: 'system', component: 'sign.seal_config.merge_csc' }, orgId },
                 );
-                sealedPatch = {
-                  credentialKeyId: sealed.keyId,
-                  credentialEnvelopeBase64: sealed.envelopeBase64,
-                  credentialHint: sealed.hint,
-                };
+                const existingCscPayload =
+                  existingSys &&
+                  existingSys.mode === 'csc' &&
+                  existingSys.credentialKeyId &&
+                  existingSys.credentialEnvelopeBase64 &&
+                  !rest.clearCredential
+                    ? openOrgSealCredential(
+                        broker,
+                        orgId,
+                        existingSys.credentialKeyId,
+                        existingSys.credentialEnvelopeBase64,
+                      )
+                    : null;
+                const mergedSecret = cscApiSecret ?? existingCscPayload?.cscApiSecret;
+                const mergedCertPem = certPem ? certPem.trim() : existingCscPayload?.certPem;
+                if (mergedSecret) {
+                  const sealed = sealOrgSealCredential(
+                    broker,
+                    orgId,
+                    'csc',
+                    {
+                      mode: 'csc',
+                      cscApiSecret: mergedSecret,
+                      ...(mergedCertPem ? { certPem: mergedCertPem } : {}),
+                    },
+                    mergedSecret.slice(-4),
+                  );
+                  sealedPatch = {
+                    credentialKeyId: sealed.keyId,
+                    credentialEnvelopeBase64: sealed.envelopeBase64,
+                    credentialHint: sealed.hint,
+                  };
+                }
               }
             }
 
