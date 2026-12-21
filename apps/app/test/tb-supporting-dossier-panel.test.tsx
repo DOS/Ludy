@@ -611,8 +611,15 @@ describe('TbSupportingDossierPanel pure helpers (#11097)', () => {
       ...SAMPLE_PREVIEW_MONTH,
       folderCounts: { ...SAMPLE_PREVIEW_MONTH.folderCounts, taxFilings: 4 },
     });
+    const d4 = computeTaxAuditDossierPreviewDigest({
+      ...SAMPLE_PREVIEW_MONTH,
+      periodStatuses: [
+        { ...SAMPLE_PREVIEW_MONTH.periodStatuses[0]!, bankMismatchedCount: 2 },
+      ],
+    });
     expect(d1).toBe(d2);
     expect(d1).not.toBe(d3);
+    expect(d1).not.toBe(d4);
 
     const kpis = computeTbRollForwardKpis(SAMPLE_ROLL_FORWARD);
     expect(kpis.accountsWithBalance).toBe(7);
@@ -627,7 +634,7 @@ describe('TbSupportingDossierPanel pure helpers (#11097)', () => {
     expect(formatSignedVndDelta('0', 'vi')).not.toMatch(/^[+-]/);
 
     expect(sanitizeDossierDisplayText(`doc:${RAW_LEAK_UUID}`, '#')).toBe('#');
-    expect(sanitizeDossierDisplayText(`Công ty ABC (${RAW_LEAK_UUID})`, '#')).toBe('Công ty ABC ()');
+    expect(sanitizeDossierDisplayText(`Công ty ABC (${RAW_LEAK_UUID})`, '#')).toBe('Công ty ABC');
     expect(sanitizeDossierDisplayText('   ', '#')).toBe('#');
   });
 
@@ -669,7 +676,8 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
 
     // Card 1: KPI StatStrip + all 7 balance-sheet accounts + MoneyText + keyboard-focusable scroll table
     expect(html).toContain('data-testid="tb-rollforward-stat-strip"');
-    expect(html).toContain('data-testid="tb-rollforward-table-region"');
+    expect(html).toContain('data-slot="table-container"');
+    expect(html).toContain('data-testid="tb-rollforward-table"');
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('role="region"');
     for (const code of ['131', '141', '242', '244', '331', '335', '341']) {
@@ -737,7 +745,6 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
     const body = domHarness.installScopedDom();
     const copiedTexts: string[] = [];
     const createdUrls: string[] = [];
-    const revokedUrls: string[] = [];
     const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const originalCreateObjectURL = URL.createObjectURL;
     const originalRevokeObjectURL = URL.revokeObjectURL;
@@ -758,9 +765,7 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
       createdUrls.push(url);
       return url;
     });
-    URL.revokeObjectURL = vi.fn((url: string) => {
-      revokedUrls.push(url);
-    });
+    URL.revokeObjectURL = vi.fn();
 
     try {
       testState.aiStatus = 'ready';
@@ -876,7 +881,6 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
       });
 
       expect(createdUrls).toHaveLength(1);
-      expect(revokedUrls).toEqual(createdUrls);
       expect(body.querySelector('[data-testid="dossier-export-result"]')).not.toBeNull();
       expect(body.querySelector('[data-testid="dossier-export-originals-summary"]')?.textContent).toContain('3');
       expect(body.querySelector('[data-testid="dossier-export-originals-summary"]')?.textContent).toContain('1');
@@ -884,6 +888,12 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
       expect(body.querySelector('[data-testid="dossier-manifest-sha256"]')?.getAttribute('title')).toBe(
         MANIFEST_SHA256,
       );
+      expect(body.querySelector('[data-testid="dossier-copy-zip-sha256"]')?.getAttribute('aria-label')).toContain(
+        'ZIP SHA-256',
+      );
+      expect(
+        body.querySelector('[data-testid="dossier-copy-manifest-sha256"]')?.getAttribute('aria-label'),
+      ).toContain('MANIFEST SHA-256');
 
       // Copy both SHA-256 digests and verify polite status live region
       await act(async () => {
@@ -977,5 +987,56 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
     expect(body.querySelector('[data-testid="dossier-export-btn"]')?.disabled).toBe(true);
     expect(body.querySelector('[data-testid="dossier-export-viewer-readonly"]')).not.toBeNull();
     expect(testState.exportCalls).toHaveLength(0);
+  });
+
+  it('preserves non-December fiscalYearEndMonth per entity without clobbering on cached entity switch', async () => {
+    const ENTITY_B = '0190a000-0000-7000-8000-000000000002';
+    const body = domHarness.installScopedDom();
+    testState.cache.setQueryData(['org', 'get'], { role: 'owner' });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      SAMPLE_ROLL_FORWARD,
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_B }],
+      { ...SAMPLE_ROLL_FORWARD, legalEntityId: ENTITY_B },
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      { ...SAMPLE_PREVIEW_MONTH, fiscalYearEndMonth: 3 },
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_B }],
+      { ...SAMPLE_PREVIEW_MONTH, legalEntityId: ENTITY_B, fiscalYearEndMonth: 3 },
+    );
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const mountEntity = (entityId: string) => (
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <TbSupportingDossierPanel
+            slug="demo"
+            month="2026-10"
+            legalEntityId={entityId}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root.render(mountEntity(ENTITY_ID));
+    });
+    expect(body.querySelector('[data-testid="dossier-scope-fiscal_year"]')?.textContent).toContain('FY 2027');
+
+    // Switch to Entity B (which also has cached fiscalYearEndMonth = 3) -> must retain FY 2027, not fall back to FY 2026
+    await act(async () => {
+      root.render(mountEntity(ENTITY_B));
+    });
+    expect(body.querySelector('[data-testid="dossier-scope-fiscal_year"]')?.textContent).toContain('FY 2027');
   });
 });

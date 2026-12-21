@@ -66,7 +66,8 @@ const SCOPE_PILL_BASE =
   'inline-flex h-auto min-h-11 max-w-full items-center justify-center rounded-lg border px-3.5 py-2 text-left text-xs font-medium whitespace-normal break-words transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
 const RAW_UUID_RE = /^(?:(?:party|doc|file|entry):)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INLINE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const INLINE_UUID_RE =
+  /(?:\(\s*(?:(?:party|doc|file|entry):)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*\)|(?:(?:party|doc|file|entry):)?\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)/gi;
 
 /** Fail-closed RBAC check matching finance.tax_audit_dossier.export (owner, admin, member only). */
 export function canExportTaxAuditDossier(
@@ -97,6 +98,7 @@ export function computeTaxAuditDossierPreviewDigest(
     | 'periods'
     | 'folderCounts'
     | 'tbAccountStatuses'
+    | 'periodStatuses'
     | 'missingSourcePeriods'
     | 'missingSourceFindings'
     | 'originalFileCandidateCount'
@@ -106,6 +108,10 @@ export function computeTaxAuditDossierPreviewDigest(
   const tbPart = preview.tbAccountStatuses
     .map((row) => `${row.accountCode}:${row.folderStatus}:${row.balanceChange}:${row.evidenceCount}`)
     .join(',');
+  const bankMismatchedCount = preview.periodStatuses.reduce(
+    (sum, row) => sum + row.bankMismatchedCount,
+    0,
+  );
   const findingsPart = preview.missingSourceFindings
     .map((f) => `${f.code}:${f.folder}:${f.periodYm ?? ''}:${f.severity}`)
     .join(',');
@@ -120,6 +126,7 @@ export function computeTaxAuditDossierPreviewDigest(
     fc.citExpenseEvidence,
     fc.taxFilings,
     tbPart,
+    bankMismatchedCount,
     preview.missingSourcePeriods.join(','),
     findingsPart,
     preview.originalFileCandidateCount,
@@ -263,7 +270,8 @@ function triggerZipDownload(res: Pick<TaxAuditDossierExportOut, 'contentBase64' 
       anchor.parentNode?.removeChild(anchor);
     }
   } finally {
-    URL.revokeObjectURL(url);
+    // Defer object URL revocation briefly so Safari/WebKit finishes reading large (up to 20 MB) ZIP blobs.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 }
 
@@ -385,9 +393,14 @@ export function TbSupportingDossierPanel({
   const tbTableCaptionId = `${baseId}-tb-rollforward-caption`;
   const includeOriginalsId = `${baseId}-include-originals`;
 
+  const entityKey = legalEntityId ?? '__default__';
   const [scope, setScope] = useState<TaxAuditDossierScopeContract>('month');
   const [includeOriginalFiles, setIncludeOriginalFiles] = useState(false);
-  const [fiscalYearEndMonth, setFiscalYearEndMonth] = useState(12);
+  const [fyEndState, setFyEndState] = useState<{ entityKey: string; endMonth: number }>({
+    entityKey,
+    endMonth: 12,
+  });
+  const effectiveFiscalYearEndMonth = fyEndState.entityKey === entityKey ? fyEndState.endMonth : 12;
   const [expandedAccounts, setExpandedAccounts] = useState<ReadonlySet<TbSupportingAccountCodeContract>>(
     () => new Set(),
   );
@@ -402,10 +415,11 @@ export function TbSupportingDossierPanel({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackRef = useRef<HTMLParagraphElement | null>(null);
 
-  // Reset fiscal year end month when switching legal entities.
-  useEffect(() => {
-    setFiscalYearEndMonth(12);
-  }, [legalEntityId]);
+  const fiscalYearLabel = useMemo(
+    () => resolveDossierPeriod('fiscal_year', month, effectiveFiscalYearEndMonth),
+    [month, effectiveFiscalYearEndMonth],
+  );
+  const dossierPeriod = scope === 'month' ? month : fiscalYearLabel;
 
   // Reset transient expanded rows, export result, stale export guards, and copy timers on scope/period/entity change.
   useEffect(() => {
@@ -421,7 +435,7 @@ export function TbSupportingDossierPanel({
     setIsExporting(false);
     setCopiedChecksum(null);
     setStatusFeedback(null);
-  }, [month, legalEntityId, scope]);
+  }, [month, legalEntityId, scope, dossierPeriod]);
 
   // Clear locale-bound copy feedback when switching display language.
   useEffect(() => {
@@ -463,12 +477,6 @@ export function TbSupportingDossierPanel({
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
-  const fiscalYearLabel = useMemo(
-    () => resolveDossierPeriod('fiscal_year', month, fiscalYearEndMonth),
-    [month, fiscalYearEndMonth],
-  );
-  const dossierPeriod = scope === 'month' ? month : fiscalYearLabel;
-
   const previewInput = useMemo(
     () => ({
       scope,
@@ -487,10 +495,13 @@ export function TbSupportingDossierPanel({
   const preview = previewQuery.data;
   const previewFiscalYearEndMonth = preview?.fiscalYearEndMonth;
   useEffect(() => {
-    if (previewFiscalYearEndMonth !== undefined) {
-      setFiscalYearEndMonth(previewFiscalYearEndMonth);
-    }
-  }, [previewFiscalYearEndMonth]);
+    if (previewFiscalYearEndMonth === undefined) return;
+    setFyEndState((prev) =>
+      prev.entityKey === entityKey && prev.endMonth === previewFiscalYearEndMonth
+        ? prev
+        : { entityKey, endMonth: previewFiscalYearEndMonth },
+    );
+  }, [entityKey, previewFiscalYearEndMonth]);
 
   const previewDigest = useMemo(
     () => (preview ? computeTaxAuditDossierPreviewDigest(preview) : null),
@@ -578,9 +589,11 @@ export function TbSupportingDossierPanel({
     value: string,
     label: string,
   ) => {
+    const reqId = exportRequestIdRef.current;
     const ok = await copyText(value, {
       clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
     });
+    if (reqId !== exportRequestIdRef.current) return;
     if (ok) {
       setCopiedChecksum(field);
       setStatusFeedback(t('exportCard.copyChecksumSuccess', { label }));
@@ -997,7 +1010,6 @@ export function TbSupportingDossierPanel({
                   tabIndex: 0,
                   role: 'region',
                   'aria-labelledby': tbTableCaptionId,
-                  'data-testid': 'tb-rollforward-table-region',
                 }}
                 data-testid="tb-rollforward-table"
               >
@@ -1376,6 +1388,7 @@ export function TbSupportingDossierPanel({
                         type="button"
                         variant="outline"
                         size="sm"
+                        aria-label={`${t('exportCard.copyChecksum')} ${t('exportCard.zipSha256Label')}`}
                         className="h-auto min-h-11 shrink-0 whitespace-normal py-2"
                         onClick={() =>
                           void handleCopyDigest(
@@ -1416,6 +1429,7 @@ export function TbSupportingDossierPanel({
                         type="button"
                         variant="outline"
                         size="sm"
+                        aria-label={`${t('exportCard.copyChecksum')} ${t('exportCard.manifestSha256Label')}`}
                         className="h-auto min-h-11 shrink-0 whitespace-normal py-2"
                         onClick={() =>
                           void handleCopyDigest(
