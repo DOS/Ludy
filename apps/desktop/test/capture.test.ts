@@ -455,6 +455,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
     const prevWindow = g.window;
     const prevAudioCtx = g.AudioContext;
     const prevMediaRecorder = g.MediaRecorder;
+    const prevNavigator = g.navigator;
 
     try {
       let resumeCalls = 0;
@@ -472,7 +473,21 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
         createMediaStreamDestination() {
           return { stream: {} };
         }
+        createMediaStreamSource() {
+          return { connect() {} };
+        }
+        createAnalyser() {
+          return { fftSize: 1024, getFloatTimeDomainData() {} };
+        }
         async close() {}
+      };
+      g.navigator = {
+        mediaDevices: {
+          getUserMedia: async () => ({
+            getAudioTracks: () => [],
+            getTracks: () => [],
+          }),
+        },
       };
       g.MediaRecorder = class {
         state = 'recording';
@@ -503,7 +518,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
       };
 
       bootCaptureWorker();
-      await startHandler!({ source: 'system-audio', mode: 'mic-only', liveNotes: false });
+      await startHandler!({ source: 'microphone', mode: 'mic-only', liveNotes: false });
       expect(resumeCalls).toBe(1);
       expect(readyResults).toEqual([{ ok: true, micMissing: false, mimeType: 'audio/webm' }]);
       recorderErrorRef.cb?.();
@@ -512,6 +527,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
       g.window = prevWindow;
       g.AudioContext = prevAudioCtx;
       g.MediaRecorder = prevMediaRecorder;
+      g.navigator = prevNavigator;
     }
   });
 

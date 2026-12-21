@@ -354,8 +354,8 @@ describe('worker.ts chunk emit ordering and stop flush (#9976)', () => {
     await h.triggerStop();
 
     expect(h.chunks).toEqual([
-      { kind: 'main', seq: 1, firstByte: 55 },
-      { kind: 'live', seq: 1, firstByte: 66 },
+      { kind: 'main', seq: 0, firstByte: 55 },
+      { kind: 'live', seq: 0, firstByte: 66 },
     ]);
     expect(h.stoppedCount()).toBe(1);
   });
