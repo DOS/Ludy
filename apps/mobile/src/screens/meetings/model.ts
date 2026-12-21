@@ -329,7 +329,718 @@ export const SUMMARY_TEMPLATE_SECTIONS: Readonly<Record<BuiltInSummaryTemplate, 
   ],
 };
 
+// Hermes-safe Unicode classification and scrubbing helpers (#11131):
+// React Native Hermes rejects ES2018 Unicode property escapes and regex lookbehinds.
+// All helpers below use explicit UTF-16 code-unit loops and sorted code-point tables instead.
+
+const UNICODE_DECIMAL_DIGIT_RANGES: readonly (readonly [number, number])[] = [
+  [0x0030, 0x0039],
+  [0x0660, 0x0669],
+  [0x06f0, 0x06f9],
+  [0x07c0, 0x07c9],
+  [0x0966, 0x096f],
+  [0x09e6, 0x09ef],
+  [0x0a66, 0x0a6f],
+  [0x0ae6, 0x0aef],
+  [0x0b66, 0x0b6f],
+  [0x0be6, 0x0bef],
+  [0x0c66, 0x0c6f],
+  [0x0ce6, 0x0cef],
+  [0x0d66, 0x0d6f],
+  [0x0de6, 0x0def],
+  [0x0e50, 0x0e59],
+  [0x0ed0, 0x0ed9],
+  [0x0f20, 0x0f29],
+  [0x1040, 0x1049],
+  [0x1090, 0x1099],
+  [0x17e0, 0x17e9],
+  [0x1810, 0x1819],
+  [0x1946, 0x194f],
+  [0x19d0, 0x19d9],
+  [0x1a80, 0x1a89],
+  [0x1a90, 0x1a99],
+  [0x1b50, 0x1b59],
+  [0x1bb0, 0x1bb9],
+  [0x1c40, 0x1c49],
+  [0x1c50, 0x1c59],
+  [0xa620, 0xa629],
+  [0xa8d0, 0xa8d9],
+  [0xa900, 0xa909],
+  [0xa9d0, 0xa9d9],
+  [0xa9f0, 0xa9f9],
+  [0xaa50, 0xaa59],
+  [0xabf0, 0xabf9],
+  [0xff10, 0xff19],
+  [0x104a0, 0x104a9],
+  [0x10d30, 0x10d39],
+  [0x10d40, 0x10d49],
+  [0x11066, 0x1106f],
+  [0x110f0, 0x110f9],
+  [0x11136, 0x1113f],
+  [0x111d0, 0x111d9],
+  [0x112f0, 0x112f9],
+  [0x11450, 0x11459],
+  [0x114d0, 0x114d9],
+  [0x11650, 0x11659],
+  [0x116c0, 0x116c9],
+  [0x116d0, 0x116e3],
+  [0x11730, 0x11739],
+  [0x118e0, 0x118e9],
+  [0x11950, 0x11959],
+  [0x11bf0, 0x11bf9],
+  [0x11c50, 0x11c59],
+  [0x11d50, 0x11d59],
+  [0x11da0, 0x11da9],
+  [0x11de0, 0x11de9],
+  [0x11f50, 0x11f59],
+  [0x16130, 0x16139],
+  [0x16a60, 0x16a69],
+  [0x16ac0, 0x16ac9],
+  [0x16b50, 0x16b59],
+  [0x16d70, 0x16d79],
+  [0x1ccf0, 0x1ccf9],
+  [0x1d7ce, 0x1d7ff],
+  [0x1e140, 0x1e149],
+  [0x1e2f0, 0x1e2f9],
+  [0x1e4f0, 0x1e4f9],
+  [0x1e5f1, 0x1e5fa],
+  [0x1e950, 0x1e959],
+  [0x1fbf0, 0x1fbf9],
+];
+
+const UNICODE_LETTER_RANGES: readonly (readonly [number, number])[] = [
+  [0x0041, 0x005a],
+  [0x0061, 0x007a],
+  [0x00aa, 0x00aa],
+  [0x00b5, 0x00b5],
+  [0x00ba, 0x00ba],
+  [0x00c0, 0x00d6],
+  [0x00d8, 0x00f6],
+  [0x00f8, 0x02c1],
+  [0x02c6, 0x02d1],
+  [0x02e0, 0x02e4],
+  [0x02ec, 0x02ec],
+  [0x02ee, 0x02ee],
+  [0x0370, 0x0374],
+  [0x0376, 0x0377],
+  [0x037a, 0x037d],
+  [0x037f, 0x037f],
+  [0x0386, 0x0386],
+  [0x0388, 0x038a],
+  [0x038c, 0x038c],
+  [0x038e, 0x03a1],
+  [0x03a3, 0x0481],
+  [0x048a, 0x052f],
+  [0x05d0, 0x05ea],
+  [0x05ef, 0x05f2],
+  [0x0620, 0x064a],
+  [0x066e, 0x066f],
+  [0x0671, 0x06d3],
+  [0x06d5, 0x06d5],
+  [0x06e5, 0x06e6],
+  [0x06ee, 0x06ef],
+  [0x06fa, 0x06fc],
+  [0x06ff, 0x06ff],
+  [0x0904, 0x0939],
+  [0x093d, 0x093d],
+  [0x0950, 0x0950],
+  [0x0958, 0x0961],
+  [0x0971, 0x0980],
+  [0x0e01, 0x0e30],
+  [0x0e32, 0x0e33],
+  [0x0e40, 0x0e46],
+  [0x0e81, 0x0eb0],
+  [0x0eb2, 0x0eb3],
+  [0x0ebd, 0x0ebd],
+  [0x0ec0, 0x0ec6],
+  [0x1100, 0x115e],
+  [0x1161, 0x11ff],
+  [0x1780, 0x17b3],
+  [0x17d7, 0x17d7],
+  [0x17dc, 0x17dc],
+  [0x1e00, 0x1eff],
+  [0x2c60, 0x2c7f],
+  [0x3041, 0x3096],
+  [0x309d, 0x309f],
+  [0x30a1, 0x30fa],
+  [0x30fc, 0x30ff],
+  [0x3131, 0x3163],
+  [0x3165, 0x318e],
+  [0x31f0, 0x31ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xa720, 0xa7ff],
+  [0xab30, 0xab6b],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xff21, 0xff3a],
+  [0xff41, 0xff5a],
+  [0xff66, 0xff9d],
+  [0x20000, 0x2ebe0],
+];
+
+const UNICODE_COMBINING_MARK_RANGES: readonly (readonly [number, number])[] = [
+  [0x0300, 0x036f],
+  [0x0483, 0x0489],
+  [0x0591, 0x05bd],
+  [0x05bf, 0x05bf],
+  [0x05c1, 0x05c2],
+  [0x05c4, 0x05c5],
+  [0x05c7, 0x05c7],
+  [0x0610, 0x061a],
+  [0x064b, 0x065f],
+  [0x0670, 0x0670],
+  [0x06d6, 0x06dc],
+  [0x06df, 0x06e4],
+  [0x06e7, 0x06e8],
+  [0x06ea, 0x06ed],
+  [0x0e31, 0x0e31],
+  [0x0e34, 0x0e3a],
+  [0x0e47, 0x0e4e],
+  [0x1ab0, 0x1aff],
+  [0x1dc0, 0x1dff],
+  [0x20d0, 0x20ff],
+  [0x302a, 0x302f],
+  [0x3099, 0x309a],
+  [0xfe00, 0xfe0f],
+  [0xfe20, 0xfe2f],
+  [0xe0100, 0xe01ef],
+];
+
+function inCodePointRanges(
+  cp: number,
+  ranges: readonly (readonly [number, number])[],
+): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const range = ranges[mid];
+    if (!range) return false;
+    if (cp < range[0]) {
+      hi = mid - 1;
+    } else if (cp > range[1]) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isControlCodePoint(cp: number): boolean {
+  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
+}
+
+function isFormatCodePoint(cp: number): boolean {
+  return (
+    cp === 0x00ad ||
+    (cp >= 0x0600 && cp <= 0x0605) ||
+    cp === 0x061c ||
+    cp === 0x06dd ||
+    cp === 0x070f ||
+    cp === 0x0890 ||
+    cp === 0x0891 ||
+    cp === 0x08e2 ||
+    cp === 0x180e ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0x2066 && cp <= 0x206f) ||
+    cp === 0xfeff ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    cp === 0xe0001 ||
+    (cp >= 0xe0020 && cp <= 0xe007f)
+  );
+}
+
+function isPrivateUseCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0xe000 && cp <= 0xf8ff) ||
+    (cp >= 0xf0000 && cp <= 0xffffd) ||
+    (cp >= 0x100000 && cp <= 0x10fffd)
+  );
+}
+
+function isWhitespaceCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x09 && cp <= 0x0d) ||
+    cp === 0x20 ||
+    cp === 0xa0 ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000 ||
+    cp === 0xfeff
+  );
+}
+
+function isInvisibleNonFormatCodePoint(cp: number): boolean {
+  return (
+    cp === 0x034f ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180d) ||
+    cp === 0x2065 ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    cp === 0xffa0 ||
+    cp === 0xe0000 ||
+    (cp >= 0xe0002 && cp <= 0xe001f)
+  );
+}
+
+// Exact code-point predicate matching `packages/kernel-contract/src/invisible-chars.ts` `INVISIBLE_PATTERN`.
+function isSpeakerInvisibleCodePoint(cp: number): boolean {
+  return (
+    cp <= 0x1f ||
+    (cp >= 0x7f && cp <= 0x9f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180e) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    cp === 0xffa0 ||
+    cp === 0xfeff ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f)
+  );
+}
+
+function isUnicodeDecimalDigitCodePoint(cp: number): boolean {
+  if (cp >= 0x30 && cp <= 0x39) return true;
+  if (cp < 0x0660) return false;
+  return inCodePointRanges(cp, UNICODE_DECIMAL_DIGIT_RANGES);
+}
+
+function isUnicodeNumberCodePoint(cp: number): boolean {
+  if (isUnicodeDecimalDigitCodePoint(cp)) return true;
+  return (
+    cp === 0x00b2 ||
+    cp === 0x00b3 ||
+    cp === 0x00b9 ||
+    (cp >= 0x00bc && cp <= 0x00be) ||
+    cp === 0x2070 ||
+    (cp >= 0x2074 && cp <= 0x2079) ||
+    (cp >= 0x2080 && cp <= 0x2089) ||
+    (cp >= 0x2150 && cp <= 0x2189)
+  );
+}
+
+function isUnicodeLetterCodePoint(cp: number): boolean {
+  if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a)) return true;
+  if (cp < 0xaa) return false;
+  return inCodePointRanges(cp, UNICODE_LETTER_RANGES);
+}
+
+function isCombiningMarkCodePoint(cp: number): boolean {
+  if (cp < 0x0300) return false;
+  if (cp <= 0x036f) return true;
+  return inCodePointRanges(cp, UNICODE_COMBINING_MARK_RANGES);
+}
+
+function stripCombiningMarks(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (!isCombiningMarkCodePoint(cp)) {
+      out += step === 2 ? value.slice(i, i + 2) : value.charAt(i);
+    }
+    i += step;
+  }
+  return out;
+}
+
+function stripFormatChars(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (!isFormatCodePoint(cp)) {
+      out += step === 2 ? value.slice(i, i + 2) : value.charAt(i);
+    }
+    i += step;
+  }
+  return out;
+}
+
+function replaceControlChars(value: string, replacement: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  let inRun = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (isControlCodePoint(code)) {
+      if (!inRun) {
+        out += replacement;
+        inRun = true;
+      }
+    } else {
+      inRun = false;
+      out += value.charAt(i);
+    }
+  }
+  return out;
+}
+
+function stripControlsAndFormatExceptNewline(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (cp === 0x0a || (!isControlCodePoint(cp) && !isFormatCodePoint(cp))) {
+      out += step === 2 ? value.slice(i, i + 2) : value.charAt(i);
+    }
+    i += step;
+  }
+  return out;
+}
+
+function stripControlsAndInvisible(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isFormatCodePoint(cp) && !isInvisibleNonFormatCodePoint(cp)) {
+            out += value.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (
+      isControlCodePoint(code) ||
+      isFormatCodePoint(code) ||
+      isInvisibleNonFormatCodePoint(code) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out;
+}
+
+function collapseControlsAndWhitespace(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  let pendingSpace = false;
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (
+      isControlCodePoint(cp) ||
+      isFormatCodePoint(cp) ||
+      cp === 0x2028 ||
+      cp === 0x2029 ||
+      isWhitespaceCodePoint(cp)
+    ) {
+      if (out.length > 0) pendingSpace = true;
+    } else {
+      if (pendingSpace) {
+        out += ' ';
+        pendingSpace = false;
+      }
+      out += step === 2 ? value.slice(i, i + 2) : value.charAt(i);
+    }
+    i += step;
+  }
+  return out;
+}
+
+function replaceLoneSurrogatesAndInvisible(
+  value: string,
+  includeExtraControlAndFormat: boolean,
+): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (
+            isSpeakerInvisibleCodePoint(cp) ||
+            (includeExtraControlAndFormat && isFormatCodePoint(cp))
+          ) {
+            out += ' ';
+          } else {
+            out += value.slice(i, i + 2);
+          }
+          i += 1;
+          continue;
+        }
+      }
+      out += ' ';
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += ' ';
+      continue;
+    }
+    if (
+      isSpeakerInvisibleCodePoint(code) ||
+      (includeExtraControlAndFormat && (isControlCodePoint(code) || isFormatCodePoint(code)))
+    ) {
+      out += ' ';
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function hasChapterControlOrLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      if (isSpeakerInvisibleCodePoint(cp)) return true;
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+    if (isSpeakerInvisibleCodePoint(code)) return true;
+  }
+  return false;
+}
+
+function isMinutesVersionHiddenCodePoint(cp: number): boolean {
+  if (cp === 0x09 || cp === 0x0a || cp === 0x0d) return false;
+  return isSpeakerInvisibleCodePoint(cp);
+}
+
+function hasMinutesVersionHiddenCodePoint(value: string): boolean {
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (isMinutesVersionHiddenCodePoint(cp)) return true;
+    i += step;
+  }
+  return false;
+}
+
+function stripMinutesVersionHiddenAndLoneSurrogates(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isMinutesVersionHiddenCodePoint(cp)) {
+            out += value.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (!isMinutesVersionHiddenCodePoint(code)) {
+      out += value.charAt(i);
+    }
+  }
+  return out;
+}
+
+function extractSearchWordRuns(
+  value: string,
+): Array<{ start: number; end: number; text: string }> {
+  const runs: Array<{ start: number; end: number; text: string }> = [];
+  let runStart = -1;
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    let loneSurrogate = false;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          step = 2;
+        } else {
+          loneSurrogate = true;
+        }
+      } else {
+        loneSurrogate = true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      loneSurrogate = true;
+    }
+    const isWordStart =
+      !loneSurrogate && (isUnicodeLetterCodePoint(cp) || isUnicodeNumberCodePoint(cp));
+    const isWordPart = isWordStart || (!loneSurrogate && runStart >= 0 && isCombiningMarkCodePoint(cp));
+    if (isWordPart) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      runs.push({ start: runStart, end: i, text: value.slice(runStart, i) });
+      runStart = -1;
+    }
+    i += step;
+  }
+  if (runStart >= 0) {
+    runs.push({ start: runStart, end: value.length, text: value.slice(runStart) });
+  }
+  return runs;
+}
+
+function isLabelDigitSeparator(cp: number): boolean {
+  return (
+    isWhitespaceCodePoint(cp) ||
+    cp === 0x2e ||
+    cp === 0x2d ||
+    cp === 0x2f ||
+    cp === 0x28 ||
+    cp === 0x29 ||
+    cp === 0x2b
+  );
+}
+
+function hasLabelDigitRun(value: string, minDigits: number): boolean {
+  let count = 0;
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (isUnicodeDecimalDigitCodePoint(cp)) {
+      count += 1;
+      if (count >= minDigits) return true;
+    } else if (count > 0 && isLabelDigitSeparator(cp)) {
+      // Keep counting digits across separator characters.
+    } else {
+      count = 0;
+    }
+    i += step;
+  }
+  return false;
+}
+
+function containsUnicodeLetter(value: string): boolean {
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (isUnicodeLetterCodePoint(cp)) return true;
+    i += step;
+  }
+  return false;
+}
+
+function countUnicodeDecimalDigits(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        step = 2;
+      }
+    }
+    if (isUnicodeDecimalDigitCodePoint(cp)) count += 1;
+    i += step;
+  }
+  return count;
+}
+
 function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
   if (value.length <= maxLength) return value;
   let end = maxLength;
   if (end > 0) {
@@ -340,7 +1051,43 @@ function sliceUtf16Safe(value: string, maxLength: number): string {
 }
 
 export function normalizeMeetingSearchQuery(raw: string): string {
-  return sliceUtf16Safe(raw.replaceAll('\u0000', '').trim(), MEETING_SEARCH_MAX).trim();
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let scrubbed = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isFormatCodePoint(cp) && !isInvisibleNonFormatCodePoint(cp)) {
+            scrubbed += raw.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (
+      isFormatCodePoint(code) ||
+      isInvisibleNonFormatCodePoint(code)
+    ) {
+      continue;
+    }
+    if (isWhitespaceCodePoint(code) || code === 0x85) {
+      scrubbed += ' ';
+      continue;
+    }
+    if (isControlCodePoint(code)) {
+      continue;
+    }
+    scrubbed += raw.charAt(i);
+  }
+  const normalized = scrubbed.normalize('NFC').replace(/ +/g, ' ').trim();
+  return sliceUtf16Safe(normalized, MEETING_SEARCH_MAX).trim();
 }
 
 export interface MeetingDebounceTimerPort {
@@ -356,6 +1103,7 @@ export interface MeetingSearchDebouncer {
 }
 
 export const MEETING_SEARCH_DEBOUNCE_MS = 300;
+const MEETING_SEARCH_DEBOUNCE_MAX_MS = 60_000;
 
 /**
  * Debouncer for meeting title and transcript search preserving the full 200-char server limit.
@@ -364,6 +1112,10 @@ export function createMeetingSearchDebouncer(
   delayMs: number = MEETING_SEARCH_DEBOUNCE_MS,
   timers?: MeetingDebounceTimerPort,
 ): MeetingSearchDebouncer {
+  const safeDelayMs =
+    typeof delayMs === 'number' && Number.isFinite(delayMs)
+      ? Math.min(Math.max(0, Math.trunc(delayMs)), MEETING_SEARCH_DEBOUNCE_MAX_MS)
+      : MEETING_SEARCH_DEBOUNCE_MS;
   const setTimer = timers?.setTimeout ?? ((fn: () => void, ms: number) => globalThis.setTimeout(fn, ms));
   const clearTimer = timers?.clearTimeout ?? ((id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id));
   let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -382,11 +1134,11 @@ export function createMeetingSearchDebouncer(
         onFire(normalized);
       };
       latestCallback = run;
-      if (delayMs <= 0) {
+      if (safeDelayMs <= 0) {
         run();
         return;
       }
-      timerId = setTimer(run, delayMs);
+      timerId = setTimer(run, safeDelayMs);
     },
     flush() {
       if (timerId !== null) {
@@ -421,8 +1173,16 @@ export function buildTranscriptSearchInput(options: {
 }): MeetingSearchInput | null {
   const q = normalizeMeetingSearchQuery(options.q);
   if (q.length < MEETING_SEARCH_MIN) return null;
-  const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? MEETING_SEARCH_PAGE_LIMIT)), MEETING_SEARCH_PAGE_MAX);
-  const offset = Math.min(Math.max(0, Math.trunc(options.offset ?? 0)), MEETING_SEARCH_HITS_MAX);
+  const rawLimit =
+    typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.trunc(options.limit)
+      : MEETING_SEARCH_PAGE_LIMIT;
+  const limit = Math.min(Math.max(1, rawLimit), MEETING_SEARCH_PAGE_MAX);
+  const rawOffset =
+    typeof options.offset === 'number' && Number.isFinite(options.offset)
+      ? Math.trunc(options.offset)
+      : 0;
+  const offset = Math.min(Math.max(0, rawOffset), MEETING_SEARCH_HITS_MAX);
   return { q, limit, offset };
 }
 
@@ -431,7 +1191,9 @@ export function nextTranscriptSearchOffset(
   lastPage: Pick<MeetingSearchResult, 'hits' | 'hasMore' | 'capped'>,
 ): number | undefined {
   if (!lastPage.hasMore || lastPage.capped || lastPage.hits.length === 0) return undefined;
-  const next = currentOffset + lastPage.hits.length;
+  if (typeof currentOffset !== 'number' || !Number.isFinite(currentOffset)) return undefined;
+  const safeOffset = Math.max(0, Math.trunc(currentOffset));
+  const next = safeOffset + lastPage.hits.length;
   if (next >= MEETING_SEARCH_HITS_MAX) return undefined;
   return next;
 }
@@ -449,17 +1211,14 @@ export function mergeSearchHitPages(pages: readonly (readonly MeetingSearchHit[]
   return merged;
 }
 
-const SEARCH_WORD_RE = /[\p{L}\p{N}]+/gu;
-
 export interface HighlightedTextPart {
   text: string;
   mark: boolean;
 }
 
 export function foldSearchWord(word: string): string {
-  return word
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
+  if (typeof word !== 'string' || word.length === 0) return '';
+  return stripCombiningMarks(word.normalize('NFD'))
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')
     .toLowerCase();
@@ -470,19 +1229,23 @@ export function foldSearchWord(word: string): string {
  * diacritic folding as server search (`ludy_kernel.search_fold`). Display-only helper.
  */
 export function splitMatchedSnippetParts(line: string, typed: string): HighlightedTextPart[] {
-  const wanted = (typed.match(SEARCH_WORD_RE) ?? []).slice(0, 8).map(foldSearchWord).filter((w) => w !== '');
-  if (wanted.length === 0 || line.length === 0) return [{ text: line, mark: false }];
+  const safeLine = typeof line === 'string' ? line : '';
+  const safeTyped = typeof typed === 'string' ? typed : '';
+  const wanted = extractSearchWordRuns(safeTyped)
+    .slice(0, 8)
+    .map((run) => foldSearchWord(run.text))
+    .filter((w) => w !== '');
+  if (wanted.length === 0 || safeLine.length === 0) return [{ text: safeLine, mark: false }];
   const parts: HighlightedTextPart[] = [];
   let at = 0;
-  for (const match of line.matchAll(SEARCH_WORD_RE)) {
-    const start = match.index ?? 0;
-    const folded = foldSearchWord(match[0]);
+  for (const run of extractSearchWordRuns(safeLine)) {
+    const folded = foldSearchWord(run.text);
     if (!wanted.some((w) => folded.startsWith(w))) continue;
-    if (start > at) parts.push({ text: line.slice(at, start), mark: false });
-    parts.push({ text: match[0], mark: true });
-    at = start + match[0].length;
+    if (run.start > at) parts.push({ text: safeLine.slice(at, run.start), mark: false });
+    parts.push({ text: run.text, mark: true });
+    at = run.end;
   }
-  if (at < line.length) parts.push({ text: line.slice(at), mark: false });
+  if (at < safeLine.length) parts.push({ text: safeLine.slice(at), mark: false });
   return parts;
 }
 
@@ -573,7 +1336,11 @@ export function buildMeetingListInput(options?: {
   limit?: number;
 }): Parameters<LudyClient['meetings']['list']>[0] {
   const search = options?.search ? normalizeMeetingSearchQuery(options.search) : '';
-  const limit = Math.min(Math.max(1, Math.trunc(options?.limit ?? MEETINGS_PAGE_LIMIT)), 200);
+  const rawLimit =
+    typeof options?.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.trunc(options.limit)
+      : MEETINGS_PAGE_LIMIT;
+  const limit = Math.min(Math.max(1, rawLimit), 200);
   const hasCursor = Boolean(options?.afterStartedAt && options?.afterId);
   return {
     limit,
@@ -1316,6 +2083,57 @@ export function sanitizeAgendaPrep(raw: unknown): AgendaPrepResult | null {
   return { enabled: obj['enabled'], items };
 }
 
+const STRICT_ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+function daysInGregorianMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30;
+  return 31;
+}
+
+function parseStrictIsoTimestamp(raw: unknown): { ms: number; subMsNanos: number } | null {
+  if (typeof raw !== 'string') return null;
+  const match = STRICT_ISO_TIMESTAMP_RE.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInGregorianMonth(year, month)
+  ) {
+    return null;
+  }
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const sign = match[8];
+  const tzHourStr = match[9];
+  const tzMinuteStr = match[10];
+  let offsetMinutes = 0;
+  if (sign && tzHourStr && tzMinuteStr) {
+    const tzHour = Number(tzHourStr);
+    const tzMinute = Number(tzMinuteStr);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    offsetMinutes = (sign === '+' ? -1 : 1) * (tzHour * 60 + tzMinute);
+  }
+  const frac = match[7] ?? '';
+  const millis = frac.length > 0 ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+  const subMsNanos = frac.length > 3 ? Number(frac.slice(3, 9).padEnd(6, '0')) : 0;
+  const utc = new Date(0);
+  utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(hour, minute, second, millis);
+  const ms = utc.getTime() + offsetMinutes * 60_000;
+  return Number.isFinite(ms) ? { ms, subMsNanos } : null;
+}
+
 export function sanitizeAgendaNext(raw: unknown): AgendaNextResult | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -1327,18 +2145,32 @@ export function sanitizeAgendaNext(raw: unknown): AgendaNextResult | null {
     const rec = entry as Record<string, unknown>;
     const id = typeof rec['id'] === 'string' && isValidUuid(rec['id']) ? rec['id'].toLowerCase() : undefined;
     if (typeof rec['title'] !== 'string') continue;
-    if (typeof rec['startsAt'] !== 'string' || Number.isNaN(Date.parse(rec['startsAt']))) continue;
-    if (typeof rec['endsAt'] !== 'string' || Number.isNaN(Date.parse(rec['endsAt']))) continue;
+    const startsAt = rec['startsAt'];
+    const endsAt = rec['endsAt'];
+    const startParsed = parseStrictIsoTimestamp(startsAt);
+    const endParsed = parseStrictIsoTimestamp(endsAt);
+    if (
+      typeof startsAt !== 'string' ||
+      typeof endsAt !== 'string' ||
+      startParsed === null ||
+      endParsed === null ||
+      endParsed.ms < startParsed.ms ||
+      (endParsed.ms === startParsed.ms && endParsed.subMsNanos < startParsed.subMsNanos)
+    ) {
+      continue;
+    }
     const title = cleanPrepText(rec['title'], MEETING_SEARCH_MAX);
+    const cleanedJoinHost =
+      typeof rec['joinHost'] === 'string'
+        ? stripControlsAndInvisible(rec['joinHost']).trim()
+        : '';
     const joinHost =
-      typeof rec['joinHost'] === 'string' && rec['joinHost'].trim().length > 0
-        ? rec['joinHost'].replace(PREP_CONTROL_CHAR_RE, '').trim().slice(0, 100)
-        : null;
+      cleanedJoinHost.length > 0 ? sliceUtf16Safe(cleanedJoinHost, 100).trim() || null : null;
     events.push({
       ...(id ? { id } : {}),
       title,
-      startsAt: rec['startsAt'],
-      endsAt: rec['endsAt'],
+      startsAt,
+      endsAt,
       joinHost,
     });
   }
@@ -3212,18 +4044,8 @@ export function canRenameMeetingSpeaker(options: {
   return stage === 'draft';
 }
 
-const SPEAKER_INVISIBLE_PATTERN =
-  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
-const SPEAKER_INVISIBLE_RE = new RegExp(SPEAKER_INVISIBLE_PATTERN, 'gu');
-const SPEAKER_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-
 export function normalizeSpeakerDisplayText(raw: string | null | undefined): string {
-  return (raw ?? '')
-    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
-    .replace(SPEAKER_INVISIBLE_RE, ' ')
-    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return replaceLoneSurrogatesAndInvisible(raw ?? '', true);
 }
 
 export function cleanSpeakerDisplayName(raw: string | null | undefined): string {
@@ -3232,9 +4054,7 @@ export function cleanSpeakerDisplayName(raw: string | null | undefined): string 
 }
 
 export function foldSpeakerName(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
+  return stripCombiningMarks(text.normalize('NFD'))
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')
     .toLowerCase()
@@ -3375,11 +4195,7 @@ const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
  * strips lone surrogates and invisible/control/bidi characters, collapses whitespace, and trims.
  */
 export function cleanMeetingTitleText(raw: string | null | undefined): string {
-  return (raw ?? '')
-    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
-    .replace(SPEAKER_INVISIBLE_RE, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return replaceLoneSurrogatesAndInvisible(raw ?? '', false);
 }
 
 export type MeetingRenameValidationError = 'empty' | 'too-long';
@@ -4605,7 +5421,7 @@ export function validateMeetingLabel(text: string): MeetingLabelProblem | null {
     }
   }
   if (clean.includes('@')) return 'address';
-  if (/\p{Nd}(?:[\s.\-/()+]*\p{Nd}){6,}/u.test(clean.normalize('NFKC'))) return 'digits';
+  if (hasLabelDigitRun(clean.normalize('NFKC'), 7)) return 'digits';
   return null;
 }
 
@@ -5151,14 +5967,6 @@ export const CONTEXT_HISTORY_MEETINGS_MAX = 5;
 export const CONTEXT_HISTORY_DECISIONS_MAX = 5;
 export const SERIES_ITEMS_MAX = 100;
 
-// Mirrors `packages/kernel-contract/src/invisible-chars.ts` + lone UTF-16 surrogates from `meeting-chapters.ts`.
-const CHAPTER_INVISIBLE_PATTERN =
-  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
-const CHAPTER_CONTROL_RE = new RegExp(
-  `${CHAPTER_INVISIBLE_PATTERN}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`,
-  'u',
-);
-
 export type ChapterTitleProblem = 'empty' | 'too_long' | 'multiline' | 'control' | 'contact';
 
 /**
@@ -5195,7 +6003,7 @@ export function validateChapterTitle(rawTitle: unknown): ChapterTitleProblem | n
   if (title.length === 0) return 'empty';
   if (title.length > CHAPTER_TITLE_MAX) return 'too_long';
   if (/[\r\n\u2028\u2029]/.test(title)) return 'multiline';
-  if (CHAPTER_CONTROL_RE.test(title)) return 'control';
+  if (hasChapterControlOrLoneSurrogate(title)) return 'control';
   if (title.includes('@') || /(?:\d[\s.()+-]*){8,}/.test(title)) return 'contact';
   return null;
 }
@@ -6775,7 +7583,7 @@ export function vnDateOfInstant(iso: unknown): string {
 
 function flattenDigestText(value: unknown, maxCodePoints: number): string {
   if (typeof value !== 'string') return '';
-  const collapsed = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
+  const collapsed = collapseControlsAndWhitespace(value);
   return Array.from(collapsed).slice(0, maxCodePoints).join('');
 }
 
@@ -7141,61 +7949,60 @@ const LOOKALIKE_STATUS_REASON_SET: ReadonlySet<string> = new Set([
   'too_long',
 ]);
 
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE =
-  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
-const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
-const REDACTION_BRACKET_LOOKALIKES: readonly string[] = [
-  '\uff3b',
-  '\u3010',
-  '\u3014',
-  '\u3016',
-  '\u3018',
-  '\u301a',
-  '\u2045',
-  '\u27e6',
-  '\u27ec',
-  '\u2772',
-  '\u2e22',
-  '\u2e24',
-  '\u298b',
-  '\u298d',
-  '\u298f',
-  '\ufe47',
-  '\ufe5d',
-  '\uff62',
-  '\u300c',
-  '\uff3d',
-  '\u3011',
-  '\u3015',
-  '\u3017',
-  '\u3019',
-  '\u301b',
-  '\u2046',
-  '\u27e7',
-  '\u27ed',
-  '\u2773',
-  '\u2e23',
-  '\u2e25',
-  '\u298c',
-  '\u298e',
-  '\u2990',
-  '\ufe48',
-  '\ufe5e',
-  '\uff63',
-  '\u300d',
-];
-const BRACKET_LOOKALIKE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES.join('')}]`, 'u');
+const REDACTION_BRACKET_LOOKALIKE_CODEPOINTS: ReadonlySet<number> = new Set([
+  0xff3b, 0x3010, 0x3014, 0x3016, 0x3018, 0x301a, 0x2045, 0x27e6, 0x27ec, 0x2772, 0x2e22, 0x2e24,
+  0x298b, 0x298d, 0x298f, 0xfe47, 0xfe5d, 0xff62, 0x300c, 0xff3d, 0x3011, 0x3015, 0x3017, 0x3019,
+  0x301b, 0x2046, 0x27e7, 0x27ed, 0x2773, 0x2e23, 0x2e25, 0x298c, 0x298e, 0x2990, 0xfe48, 0xfe5e,
+  0xff63, 0x300d,
+]);
+
+function hasDisallowedTranscriptWordCharInForm(form: string): boolean {
+  for (let i = 0; i < form.length; i += 1) {
+    const code = form.charCodeAt(i);
+    let cp = code;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= form.length) return true;
+      const next = form.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+    if (
+      isControlCodePoint(cp) ||
+      isFormatCodePoint(cp) ||
+      isPrivateUseCodePoint(cp) ||
+      cp === 0x2028 ||
+      cp === 0x2029 ||
+      cp === 0x115f ||
+      cp === 0x1160 ||
+      cp === 0x3164 ||
+      cp === 0xffa0 ||
+      cp === 0x2800 ||
+      cp === 0x3c ||
+      cp === 0x3e ||
+      cp === 0x5b ||
+      cp === 0x5d ||
+      cp === 0x034f ||
+      (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0xe0100 && cp <= 0xe01ef) ||
+      REDACTION_BRACKET_LOOKALIKE_CODEPOINTS.has(cp)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Mirrors kernel contract `hasDisallowedTranscriptWordChars` so invalid bracket/control
  * characters are rejected before calling `wordMatches`, `replaceWord`, or `wordLookalikes`.
  */
 export function hasDisallowedTranscriptWordChars(word: string): boolean {
-  return [word, word.normalize('NFKC')].some(
-    (form) =>
-      TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(form) ||
-      TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(form) ||
-      BRACKET_LOOKALIKE_RE.test(form),
+  return (
+    hasDisallowedTranscriptWordCharInForm(word) ||
+    hasDisallowedTranscriptWordCharInForm(word.normalize('NFKC'))
   );
 }
 
@@ -7889,9 +8696,7 @@ export interface DeterministicChatRecapResult {
 }
 
 function collapseRecapLine(text: string): string {
-  return text
-    .replace(/\p{Cf}+/gu, '')
-    .replace(/\p{Cc}+/gu, ' ')
+  return replaceControlChars(stripFormatChars(text), ' ')
     .replace(/[\u2010-\u2015\u2212]/gu, '-')
     .replace(/\s+/gu, ' ')
     .trim();
@@ -7958,7 +8763,17 @@ function isRecapCurrencyAmount(text: string, start: number, last: number): boole
     return false;
   }
   const after = text.slice(last + 1, last + 10);
-  const hasCurrency = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu.test(after);
+  const currencyMatch = /^ {0,2}(?:đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|€)/i.exec(after);
+  let hasCurrency = false;
+  if (currencyMatch) {
+    const nextIndex = currencyMatch[0].length;
+    if (nextIndex >= after.length) {
+      hasCurrency = true;
+    } else {
+      const nextCp = after.codePointAt(nextIndex) ?? 0;
+      hasCurrency = !isUnicodeLetterCodePoint(nextCp) && !isUnicodeNumberCodePoint(nextCp);
+    }
+  }
   if (digits.length > 12) return false;
   if (digits.length >= 9) return run.includes('.') && (digits.endsWith('000000') || hasCurrency);
   if (digits.length >= 7) return run.includes('.') && (hasCurrency || digits.endsWith('000'));
@@ -7966,8 +8781,7 @@ function isRecapCurrencyAmount(text: string, start: number, last: number): boole
 }
 
 function hasRecapPhone(text: string): boolean {
-  const normalized = text
-    .replace(/\p{Cf}+/gu, '')
+  const normalized = stripFormatChars(text)
     .normalize('NFKC')
     .replace(/[\u2010-\u2015\u2212]/gu, '-')
     .replace(/[()[\]]/g, ' ');
@@ -9033,8 +9847,7 @@ export function buildFollowupSendPayload(input: {
 }
 
 function sanitizeEmailBlockText(text: string): string {
-  return text
-    .replace(/\p{Cf}+/gu, '')
+  return stripFormatChars(text)
     .replace(/\r\n?/g, '\n')
     .replace(/[\u2014]/gu, '-')
     .replace(CHAT_RECAP_UUID_RE, '')
@@ -9743,20 +10556,19 @@ function isRealIsoCalendarDay(day: string): boolean {
 }
 
 function cleanSlice3uInline(value: string): string {
-  return value
-    .replace(CHAT_RECAP_UUID_RE, '')
-    .replaceAll('\u2014', '-')
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ')
-    .trim();
+  return collapseControlsAndWhitespace(
+    value.replace(CHAT_RECAP_UUID_RE, '').replaceAll('\u2014', '-'),
+  );
 }
 
 function cleanSlice3uMultiline(value: string): string {
-  return value
-    .replace(CHAT_RECAP_UUID_RE, '')
-    .replaceAll('\u2014', '-')
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\p{Zl}\p{Zp}]/gu, '\n')
-    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+  return stripControlsAndFormatExceptNewline(
+    value
+      .replace(CHAT_RECAP_UUID_RE, '')
+      .replaceAll('\u2014', '-')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u2028\u2029]/g, '\n'),
+  )
     .trim()
     .replaceAll('\n', '\n  ');
 }
@@ -11508,12 +12320,12 @@ export function validateTrackerTermInput(
   const term = cleanTrackerTermText(raw);
   if (term === '') return { ok: false, reason: 'empty' };
   if (Array.from(term).length > TRACKER_TERM_MAX_LENGTH) return { ok: false, reason: 'too-long' };
-  if (!/\p{L}/u.test(term)) return { ok: false, reason: 'no-letter' };
+  if (!containsUnicodeLetter(term)) return { ok: false, reason: 'no-letter' };
   const folded = term.normalize('NFKC');
   if (folded.includes('@') || /:\/\/|www\./i.test(folded)) {
     return { ok: false, reason: 'contact-or-url' };
   }
-  if ((term.match(/\p{Nd}/gu) ?? []).length > TRACKER_TERM_DIGITS_MAX) {
+  if (countUnicodeDecimalDigits(term) > TRACKER_TERM_DIGITS_MAX) {
     return { ok: false, reason: 'too-many-digits' };
   }
   if (existingTerms) {
@@ -12556,10 +13368,6 @@ const TRANSLATION_KEY_RE =
 const TRANSLATION_HASH_RE = /^[0-9a-f]{64}$/;
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const COST_STR_RE = /^\d+(?:\.\d+)?$/;
-const MINUTES_VERSION_HIDDEN_RE = new RegExp(
-  SPEAKER_INVISIBLE_PATTERN.replace('\\u0000-\\u001f', '\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f'),
-  'u',
-);
 
 export interface MeetingPlaceSetResult {
   meetingId: string;
@@ -12710,11 +13518,7 @@ export interface MinutesVersionUnpublishedResult {
 
 /** Cleans a meeting place identically to server cleanTemplateText (one line, no invisible/control chars). */
 export function cleanMeetingPlaceText(raw: string | null | undefined): string {
-  return (raw ?? '')
-    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
-    .replace(SPEAKER_INVISIBLE_RE, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return replaceLoneSurrogatesAndInvisible(raw ?? '', false);
 }
 
 /** Validates a meeting place string by Unicode code points (null / whitespace clears the place). */
@@ -13193,7 +13997,7 @@ export function isTranslationHash(value: unknown): value is string {
 
 /** Matches server zMinutesVersionSegment hidden character check (allows tab/CR/LF). */
 export function hasMinutesVersionHiddenChars(text: string): boolean {
-  return MINUTES_VERSION_HIDDEN_RE.test(text);
+  return hasMinutesVersionHiddenCodePoint(text);
 }
 
 export function defaultTranslationTargetFor(from: 'vi' | 'en'): TranslationTarget {
@@ -13315,10 +14119,10 @@ export function sanitizeTranslationStatus(
 
 function sanitizeMultilineSegmentText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
-    .replace(SPEAKER_LONE_SURROGATE_RE, '')
-    .replace(new RegExp(MINUTES_VERSION_HIDDEN_RE.source, 'gu'), '')
-    .slice(0, TRANSLATION_SEGMENT_TEXT_MAX);
+  return sliceUtf16Safe(
+    stripMinutesVersionHiddenAndLoneSurrogates(raw),
+    TRANSLATION_SEGMENT_TEXT_MAX,
+  );
 }
 
 /** Sanitizes private translation list RPC responses strictly. */
