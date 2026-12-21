@@ -941,7 +941,7 @@ describe('transcript hardening (#11006)', () => {
       ).toMatchObject({ code: 'TRANSCRIPT_SEGMENT_NOT_FOUND', status: 404 });
 
       // Uppercase UUID inputs normalize cleanly for duplicate check, canonical lock order, and row matching.
-      const hUpper = createHarness({
+      const hUpperDup = createHarness({
         segments: [
           defaultSegment(SEG_A, '1.000', '3.000', 'Một', 'An'),
           defaultSegment(SEG_B, '3.000', '6.000', 'Hai', 'An'),
@@ -949,14 +949,20 @@ describe('transcript hardening (#11006)', () => {
       });
       expect(
         await catchDomainError(() =>
-          transcriptMergeLines.handler(hUpper.commandCtx, {
+          transcriptMergeLines.handler(hUpperDup.commandCtx, {
             meetingId: MEETING_ID,
             firstSegmentId: SEG_A.toUpperCase(),
             secondSegmentId: SEG_A,
           }),
         ),
       ).toMatchObject({ code: 'TRANSCRIPT_MERGE_NOT_ADJACENT', status: 409 });
-      const upperMerged = await transcriptMergeLines.handler(hUpper.commandCtx, {
+      const hUpperMerge = createHarness({
+        segments: [
+          defaultSegment(SEG_A, '1.000', '3.000', 'Một', 'An'),
+          defaultSegment(SEG_B, '3.000', '6.000', 'Hai', 'An'),
+        ],
+      });
+      const upperMerged = await transcriptMergeLines.handler(hUpperMerge.commandCtx, {
         meetingId: MEETING_ID,
         firstSegmentId: SEG_A.toUpperCase(),
         secondSegmentId: SEG_B.toUpperCase(),
