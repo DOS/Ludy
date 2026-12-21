@@ -3,5 +3,10 @@ import { headers } from 'next/headers';
 import { editionFromHeaders, type Edition } from './edition';
 
 export async function getRequestEdition(): Promise<Edition> {
-  return editionFromHeaders(await headers());
+  try {
+    return editionFromHeaders(await headers());
+  } catch {
+    // Unit tests or contexts outside a Next.js request scope default to `vn`.
+    return 'vn';
+  }
 }

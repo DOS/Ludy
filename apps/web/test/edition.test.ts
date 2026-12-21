@@ -23,6 +23,7 @@ import {
   VN_SITE_URL,
 } from '../src/lib/edition';
 import { chooseLanguage } from '../src/lib/language';
+import { buildRobots, buildSitemap } from '../src/lib/site-routes';
 
 describe('host and edition resolution (#11157)', () => {
   it('normalizes hosts with ports, trailing dots, uppercase and proxy chains', () => {
@@ -94,6 +95,20 @@ describe('edition URLs and metadata origins (#11157)', () => {
     expect(appPageMetadata(accountingEn, 'en', '/ke-toan', 'vn').metadataBase?.origin).toBe(VN_SITE_URL);
     expect(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'global').metadataBase?.origin).toBe(GLOBAL_SITE_URL);
     expect(legalPageMetadata(privacyEn.meta, 'en', '/privacy', 'vn').metadataBase?.origin).toBe(VN_SITE_URL);
+  });
+
+  it('generates host-aware sitemap and robots URLs for both global and vn editions', () => {
+    const globalSitemap = buildSitemap('global');
+    const vnSitemap = buildSitemap('vn');
+    expect(globalSitemap.length).toBe(vnSitemap.length);
+    for (const entry of globalSitemap) expect(entry.url.startsWith(`${GLOBAL_SITE_URL}/`), entry.url).toBe(true);
+    for (const entry of vnSitemap) expect(entry.url.startsWith(`${VN_SITE_URL}/`), entry.url).toBe(true);
+    expect(globalSitemap.map((entry) => entry.url)).toContain(`${GLOBAL_SITE_URL}/privacy`);
+    expect(globalSitemap.map((entry) => entry.url)).toContain(`${GLOBAL_SITE_URL}/terms`);
+    expect(globalSitemap.map((entry) => entry.url)).toContain(`${GLOBAL_SITE_URL}/support`);
+
+    expect(buildRobots('global').sitemap).toBe(`${GLOBAL_SITE_URL}/sitemap.xml`);
+    expect(buildRobots('vn').sitemap).toBe(`${VN_SITE_URL}/sitemap.xml`);
   });
 });
 
