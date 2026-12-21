@@ -21,7 +21,7 @@ const doc = (over: Partial<MinutesDoc> = {}): MinutesDoc => ({
 
 describe('dates', () => {
   it('rejects impossible calendar days and keeps real ones', () => {
-    for (const bad of ['2026-02-31', '2026-00-00', '2026-13-01', '2026-04-31', '2025-02-29', '2026-1-01', ' 2026-01-01', '2026-01-01T00:00']) expect(dueText(bad), bad).toBeNull();
+    for (const bad of ['2026-02-31', '2026-00-00', '2026-13-01', '2026-04-31', '2025-02-29', '2026-1-01', '0000-01-01', ' 2026-01-01', '2026-01-01T00:00']) expect(dueText(bad), bad).toBeNull();
     expect(dueText('2024-02-29')).toBe('29/02/2024');
     expect(dueText('2026-12-31')).toBe('31/12/2026');
     expect(gregorianDay('0096-02-29')).toEqual({ year: '0096', month: '02', day: '29' });

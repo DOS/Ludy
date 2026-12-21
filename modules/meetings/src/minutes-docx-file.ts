@@ -32,7 +32,7 @@ export function gregorianDay(day: unknown): { year: string; month: string; day: 
   // A UTC round trip: an impossible day rolls over to the next month, so the parts no longer match (setUTCFullYear, unlike Date.UTC, keeps years 0..99 as written).
   const at = new Date(0);
   at.setUTCFullYear(y, mo - 1, d);
-  if (!Number.isFinite(at.getTime()) || at.getUTCFullYear() !== y || at.getUTCMonth() !== mo - 1 || at.getUTCDate() !== d) return null;
+  if (y < 1 || !Number.isFinite(at.getTime()) || at.getUTCFullYear() !== y || at.getUTCMonth() !== mo - 1 || at.getUTCDate() !== d) return null;
   return { year: m[1] as string, month: m[2] as string, day: m[3] as string };
 }
 
@@ -119,9 +119,10 @@ export function zipFiles(entries: readonly ZipEntry[]): Uint8Array {
     if (name.length > U16_MAX) throw new RangeError('zipFiles: entry name too long');
     // A view over the caller's bytes, not a copy.
     const data = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+    if (data.length > U32_MAX || offset > U32_MAX) throw new RangeError('zipFiles: entry too large for a zip without zip64');
     const packed = deflateRawSync(data);
     const crc = crc32(data);
-    if (data.length > U32_MAX || packed.length > U32_MAX || offset > U32_MAX) throw new RangeError('zipFiles: entry too large for a zip without zip64');
+    if (packed.length > U32_MAX) throw new RangeError('zipFiles: entry too large for a zip without zip64');
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
