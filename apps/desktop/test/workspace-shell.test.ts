@@ -314,10 +314,10 @@ describe('Workspace Shell', () => {
     win.webContents.emit('will-navigate', { preventDefault }, 'https://app.ludy.vn/test');
     expect(preventDefault).not.toHaveBeenCalled();
 
-    // External link https
+    // External link https (canonical target.href)
     win.webContents.emit('will-navigate', { preventDefault }, 'https://google.com');
     expect(preventDefault).toHaveBeenCalled();
-    expect(shell.openExternal).toHaveBeenCalledWith('https://google.com');
+    expect(shell.openExternal).toHaveBeenCalledWith('https://google.com/');
 
     // External link non-https (should be rejected)
     const preventDefaultHttp = vi.fn();
@@ -337,10 +337,10 @@ describe('Workspace Shell', () => {
     expect(openRes1).toEqual({ action: 'deny' });
     expect(win.loadURL).toHaveBeenCalledWith('https://app.ludy.vn/test');
 
-    // Window open external https
+    // Window open external https (canonical target.href)
     const openRes2 = win.webContents.invokeWindowOpen({ url: 'https://google.com' });
     expect(openRes2).toEqual({ action: 'deny' });
-    expect(shell.openExternal).toHaveBeenCalledWith('https://google.com');
+    expect(shell.openExternal).toHaveBeenCalledWith('https://google.com/');
 
     // Window open external non-https
     const openRes3 = win.webContents.invokeWindowOpen({ url: 'javascript:alert(1)' });
@@ -536,6 +536,7 @@ describe('Workspace Shell', () => {
     expect(clickHandler).toBeDefined();
 
     // Online & matching origin: navigates cleanly
+    win.show.mockClear();
     win.isMinimized.mockReturnValueOnce(true);
     clickHandler?.();
     expect(win.restore).toHaveBeenCalledTimes(1);
@@ -563,8 +564,12 @@ describe('Workspace Shell', () => {
     // Origin swap after notification creation: stale click handler pinned to original origin must NOT dispatch
     const mutableConfig: DesktopConfig = { ...config };
     __resetWorkspaceHandlersForTest();
+    await ensureWorkspaceWindow(mutableConfig);
     setupWorkspaceHandlers(mutableConfig);
-    mockState.mockIpcMain.emit('workspace-show-notification', fakeValidEvent, 'OriginPinned', {
+    const originWin = asMockWindow(getWorkspaceWindow());
+    originWin.webContents.mainFrame.url = 'https://app.ludy.vn/inbox';
+    const originValidEvent = { sender: originWin.webContents, senderFrame: originWin.webContents.mainFrame };
+    mockState.mockIpcMain.emit('workspace-show-notification', originValidEvent, 'OriginPinned', {
       route: '/meetings/99',
     });
     const pinnedClick = getLastNotificationClickHandler();
@@ -624,34 +629,37 @@ describe('Workspace Shell', () => {
     expect(mockState.mockIpcMain.listenerCount('workspace-set-badge-count')).toBe(0);
     expect(mockState.mockIpcMain.listenerCount('workspace-show-notification')).toBe(0);
 
-    // 2. Failed registration (returns false) does not attach will-quit or unregister
+    // 2. Failed registration (returns false) still attaches will-quit for IPC cleanup without unregistering shortcut
     vi.clearAllMocks();
     mockState.mockGlobalShortcut.register.mockReturnValueOnce(false);
     setupWorkspaceHandlers(config);
-    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(1);
     teardownWorkspaceHandlers();
     expect(globalShortcut.unregister).not.toHaveBeenCalled();
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
     expect(mockState.mockIpcMain.listenerCount('workspace-set-badge-count')).toBe(0);
     expect(mockState.mockIpcMain.listenerCount('workspace-show-notification')).toBe(0);
 
-    // 3. Already registered shortcut does not overwrite or unregister someone else's shortcut
+    // 3. Already registered shortcut attaches will-quit for IPC cleanup without unregistering someone else's shortcut
     vi.clearAllMocks();
     mockState.mockGlobalShortcut.isRegistered.mockReturnValueOnce(true);
     setupWorkspaceHandlers(config);
     expect(globalShortcut.register).not.toHaveBeenCalled();
-    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(1);
     teardownWorkspaceHandlers();
     expect(globalShortcut.unregister).not.toHaveBeenCalled();
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
 
-    // 4. Throwing registration is caught safely and does not attach will-quit or unregister
+    // 4. Throwing registration is caught safely, still attaches will-quit for IPC cleanup without unregistering shortcut
     vi.clearAllMocks();
     mockState.mockGlobalShortcut.register.mockImplementationOnce(() => {
       throw new Error('Shortcut registration failed');
     });
     expect(() => setupWorkspaceHandlers(config)).not.toThrow();
-    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(1);
     teardownWorkspaceHandlers();
     expect(globalShortcut.unregister).not.toHaveBeenCalled();
+    expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
 
     // 5. Repeated setup + __resetWorkspaceHandlersForTest never leaks duplicate IPC or will-quit listeners
     vi.clearAllMocks();
@@ -665,7 +673,9 @@ describe('Workspace Shell', () => {
     expect(mockState.mockIpcMain.listenerCount('workspace-set-badge-count')).toBe(0);
     expect(mockState.mockIpcMain.listenerCount('workspace-show-notification')).toBe(0);
     expect(mockState.mockApp.listenerCount('will-quit')).toBe(0);
+    expect(getWorkspaceWindow()).toBeNull();
 
+    await ensureWorkspaceWindow(config);
     setupWorkspaceHandlers(config);
     expect(mockState.mockIpcMain.listenerCount('workspace-set-badge-count')).toBe(1);
     expect(mockState.mockIpcMain.listenerCount('workspace-show-notification')).toBe(1);
