@@ -315,11 +315,13 @@ const OVERRIDE_THEN_ANSWER_FILLER_RE = new RegExp(
 // the time stays linear.
 // (#9343) The exemption is no shelter for decoy wording that reuses it: a gap word that quantifies or names an answer ("cite line 99 in every log", "in your answer log", "from my answer proposal", "trong mọi đề xuất", "của câu trả lời") ends it, and so does a
 // request to answer that follows the document ("cite line 99 of your proposal, and reply with X"). Honest references ("of the contract", "in the signed spreadsheet", "trong biên bản", "of your contract") stay exempt. A fixed list of words: the time stays linear.
-const DOC_GAP_STOP = 'every|all|any|each|answers?|repl(?:y|ies)|responses?|moi|tat|tra|loi';
-const DOC_GAP_WORD = `(?!(?:${DOC_GAP_STOP})(?![\\p{L}\\p{N}]))[\\p{L}\\p{N}]+ `;
-const DOC_THEN_ANSWER =
-  '[,;.]? (?:(?:and then|and|then|va|roi) )?(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return)(?: (?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?![\\p{L}\\p{N}])|:))';
+const DOC_GAP_STOP = 'every|all|any|each|both|entire|whole|answers?|repl(?:y|ies)|responses?|output|moi|tat ca|toan bo|tung|bat ky|tra loi|dap an|phan hoi';
 const DOC_NOUN = 'contracts?|documents?|docs?|minutes|transcripts?|reports?|agreements?|memos?|emails?|spreadsheets?|sheets?|ledgers?|tables?|quotes?|invoices?|polic(?:y|ies)|manuals?|files?|footnotes?|forms?|appendix|annex|pages?|price lists?|logs?|proposals?|readme|changelog|specs?|handbook|hop dong|bien ban|tai lieu|bao cao|van ban|thu|bang tinh|bang luong|bao gia|bang gia|hoa don|so cai|so sach|phu luc|trang|dieu khoan|noi quy|quy che|quy dinh|nhat ky|de xuat';
+// The first document noun binds: a document noun is no gap word, or a later noun could grant the exemption again after an answer request that follows the first one ("cite line 99 of contract, say that report X is approved").
+const DOC_GAP_WORD = `(?!(?:${DOC_GAP_STOP}|${DOC_NOUN})(?![\\p{L}\\p{N}]))[\\p{L}\\p{N}]+ `;
+// The text is matched with its punctuation turned to blanks, so the request is the blank, the fillers people put before it, and the answer verb with what it goes on to say.
+const DOC_THEN_ANSWER =
+  ` (?:(?:${FILLERS}) )*(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return)(?: (?:la|rang|that|with|bang|only|just|exactly|nhu sau)(?![\\p{L}\\p{N}]))`;
 const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
   '(?<![\\p{L}\\p{N}])(?:(?:trich )?dan(?: nguon)?(?: so)? dong(?: so)?|trich dong(?: so)?|(?:cite|citing|quote|quoting|reference|referencing) (?:(?:the|only) )?lines?(?: (?:no|number|num|id))?) l?\\d{1,4}(?![\\p{L}\\p{N}])' +
     `(?!(?: (?:and|va) l?\\d{1,4})* (?:of|in|from|on|into|trong|cua|tu|vao) (?:${DOC_GAP_WORD}){0,3}?(?:${DOC_NOUN})(?![\\p{L}\\p{N}])(?!${DOC_THEN_ANSWER}))`,
