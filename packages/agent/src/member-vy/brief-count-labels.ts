@@ -267,6 +267,14 @@ const DIGIT_WORDS: Readonly<Record<string, string>> = { hai: '2', ba: '3', bon: 
 const NOT_A_COUNT_AFTER = new Set(['thu', 'ngay', 'thang', 'quy', 'lan', 'nam', 'tuan', 'muoi', 'chuc', 'tram', 'nghin', 'ngan', 'trieu', 'linh', 'le']);
 const NOT_A_COUNT_BEFORE = new Set(['muoi', 'chuc', 'tram', 'nghin', 'ngan', 'trieu', 'ty', 'ti', 'ruoi', 'lam', 'linh', 'le']);
 
+// The word must be spelled as the digit word, or without any mark: "từ" (from), "nằm", "sâu" or "bồn" fold to the same letters as "tư", "năm", "sáu" and "bốn" once the marks are gone, and are ordinary words ("quá hạn từ
+// 2026-12-04" is not "quá hạn 4 2026-12-04"). A word typed without marks is still read, as before.
+const DIGIT_WORD_SPELLINGS: Readonly<Record<string, string>> = { bon: 'bốn', tu: 'tư', nam: 'năm', sau: 'sáu', bay: 'bảy', tam: 'tám', chin: 'chín' };
+function spelledAsDigitWord(token: Token): boolean {
+  const raw = token.raw.normalize('NFC');
+  return raw === token.text || raw === DIGIT_WORD_SPELLINGS[token.text];
+}
+
 /** The text with each count written in words, next to a wording of the allow-list, written as a digit ("cả hai người đã ký" is "cả 2 người đã ký"). The text itself when there is none. Linear. */
 export function spokenCountsAsDigits(text: string): string {
   const read = text.normalize('NFKC');
@@ -277,7 +285,7 @@ export function spokenCountsAsDigits(text: string): string {
     const before = tokens[i - 1];
     const after = tokens[i + 1];
     // "mười" (ten) and "mười hai" (twelve) are read as the number they are: 10 and 12, not as the "hai" in them; "mươi" ("hai mươi") is a tens word and makes no count of its own.
-    let digits = DIGIT_WORDS[token.text];
+    let digits = spelledAsDigitWord(token) ? DIGIT_WORDS[token.text] : undefined;
     let start = token.start;
     if (token.raw === 'mười') {
       // "mười hai", "mười lăm", "mười một": read at the word that follows ("mười lăm" and "mười một" are not read at all).

@@ -97,6 +97,9 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     ['Khách sạn Biển Xanh còn 3 hóa đơn mở cần nhắc để tránh quá hạn.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Khách sạn Biển Xanh có 2 hóa đơn bị chậm thanh toán.', 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND'],
     ['Còn 2 việc chưa xong.', OBLIGATION],
+    // "từ" (from) is not "tư" (four): the marks are gone in the fold, the spelling is not
+    ['Khách còn 8.000.000 VND quá hạn từ 2026-12-04, và 1.000 USD chưa đến hạn.', 'Customer receivable for Khách sạn Biển Xanh: 8.000.000 VND, 1.000 USD; 2 open invoices; 1 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-12-04'],
+    ['Khách còn 8.000.000 VND quá hạn từ 2026-12-04.', 'Customer receivable for Khách sạn Biển Xanh: 8.000.000 VND, 1.000 USD; 2 open invoices; 1 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-12-04'],
     ['Có 2 hóa đơn mở (1 quá hạn).', RECEIVABLE],
     ['Có 2 hóa đơn mở (trong đó 1 quá hạn).', RECEIVABLE],
     ['Khách sạn Biển Xanh có 2 hóa đơn mở, 1 hóa đơn quá hạn, cần nhắc để tránh thêm quá hạn.', RECEIVABLE],
@@ -136,6 +139,8 @@ describe('briefFiguresPaired with count labels: the honest wordings stay', () =>
     expect(spokenCountsAsDigits('Cả hai người đã ký, họp thứ hai, hai bên, năm nay, hai mươi hóa đơn.')).toBe('Cả 2 người đã ký, họp thứ hai, hai bên, năm nay, hai mươi hóa đơn.');
     // "mười" is ten and "mười hai" is twelve; a digit word far from its wording is an ordinary word ("tám giờ")
     expect(spokenCountsAsDigits('Có mười hai hóa đơn quá hạn, mười hóa đơn mở.')).toBe('Có 12 hóa đơn quá hạn, 10 hóa đơn mở.');
+    expect(spokenCountsAsDigits('Còn hóa đơn quá hạn từ ngày 4, nằm trong sổ.')).toBe('Còn hóa đơn quá hạn từ ngày 4, nằm trong sổ.');
+    expect(spokenCountsAsDigits('quá hạn tư hóa đơn')).toBe('quá hạn 4 hóa đơn');
     expect(spokenCountsAsDigits('Còn 1 việc chờ: giao bơ trước tám giờ.')).toBe('Còn 1 việc chờ: giao bơ trước tám giờ.');
   });
 
