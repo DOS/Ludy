@@ -594,7 +594,7 @@ describe('tax-audit-dossier-zip domain (#11096)', () => {
     }
 
     // Extreme dirLen near MAX_PATH_CHARS still preserves unique -N suffixes cleanly
-    const deepMaxLenPath = `${'d'.repeat(60)}/${'e'.repeat(60)}/${'g'.repeat(53)}/a.xml`;
+    const deepMaxLenPath = `${'d'.repeat(60)}/${'e'.repeat(60)}/${'g'.repeat(52)}/a.xml`;
     expect(Array.from(deepMaxLenPath).length).toBe(180);
     const deepCollidingZip = buildDeterministicZip([
       { path: deepMaxLenPath, data: Buffer.from('1', 'utf8') },

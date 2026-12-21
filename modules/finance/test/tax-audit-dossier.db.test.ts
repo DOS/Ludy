@@ -896,17 +896,17 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       ],
     });
 
-    // 2. TK 244 purchase_document (no source_file_id) + document_request_item with TWO received_file_ids => both unnested!
+    // 2. TK 3411 (rolls up to TK 341) purchase_document (no source_file_id) + document_request_item with TWO received_file_ids => both unnested!
     const depositDocId = await seedPurchaseDoc(org, org.entity, {
       partyId: suppKept,
       series: '1C26TDC',
-      number: '0000244',
+      number: '0000341',
       invoiceDate: '2026-07-10',
       subtotal: '30000000',
       vatAmount: '0',
       total: '30000000',
-      debitAccount: '244',
-      lineDescription: 'Ky quy thue van phong',
+      debitAccount: '3411',
+      lineDescription: 'Hoan tra goc vay ngan han',
     });
     // Settle the 331 leg of depositDocId so 331 stays 0 for the duplicate-party test
     await seedBalancedEntry(org, org.entity, {
@@ -977,10 +977,10 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(byCode.get('131')?.folderStatus).toBe('needs_evidence');
     // Canonical duplicate_of folded 331 => no_balance
     expect(byCode.get('331')?.folderStatus).toBe('no_balance');
-    // Unnested DRI files on TK 244 => both files harvested
-    expect(byCode.get('244')?.folderStatus).toBe('complete');
-    expect(byCode.get('244')?.totalEvidenceCount).toBe(2);
-    expect(byCode.get('244')?.evidence.map((e) => e.filename).sort()).toEqual([
+    // Unnested DRI files on TK 341 => both files harvested
+    expect(byCode.get('341')?.folderStatus).toBe('complete');
+    expect(byCode.get('341')?.totalEvidenceCount).toBe(2);
+    expect(byCode.get('341')?.evidence.map((e) => e.filename).sort()).toEqual([
       'hop-dong-dat-coc-1.pdf',
       'phu-luc-dat-coc-2.pdf',
     ]);
@@ -1093,7 +1093,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       );
       await saleClient.query(
         `INSERT INTO ludy_finance.purchase_line
-           (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
+           (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, credit_account, legal_entity_id)
          VALUES ($1::uuid, $2::uuid, 1, 'Hang hoa thue suat khac', 'goi', 1, 10000000, 10000000, 700000, '5111', $3::uuid)`,
         [org.orgId, saleDocId, otherRateEntity],
       );
