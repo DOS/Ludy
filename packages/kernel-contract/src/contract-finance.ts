@@ -470,6 +470,12 @@ import {
   zCarryForwardResolveOut,
 } from './finance-month-end.ts';
 import {
+  zCitEvidenceChecklistAsk,
+  zCitEvidenceChecklistOut,
+  zCitEvidenceSummaryAsk,
+  zCitEvidenceSummaryOut,
+} from './finance-cit-evidence.ts';
+import {
   zFinanceWorkingCapitalAsk,
   zFinanceWorkingCapitalCommentaryAsk,
   zFinanceWorkingCapitalCommentaryOut,
@@ -1479,6 +1485,8 @@ export const financeContractParts = {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
     supplierRisk: oc.input(zSupplierRiskScanAsk).output(zSupplierRiskScanOut),
     supplierRiskSummary: oc.input(zSupplierRiskSummaryAsk).output(zSupplierRiskSummaryOut),
+    citEvidenceChecklist: oc.input(zCitEvidenceChecklistAsk).output(zCitEvidenceChecklistOut),
+    citEvidenceSummary: oc.input(zCitEvidenceSummaryAsk).output(zCitEvidenceSummaryOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),

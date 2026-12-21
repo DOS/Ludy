@@ -102,6 +102,12 @@ import {
   financeSupplierRiskScanQuery,
   financeTaxRiskAuditQuery,
 } from './tax-risk-audit.ts';
+import {
+  evaluateCitExpenseEvidencePeriod,
+  financeCitEvidencePeriodQuery,
+  zCitEvidencePeriodInput,
+  type CitEvidencePeriodInput,
+} from './cit-expense-evidence.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
@@ -641,6 +647,13 @@ export {
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
 export * from './domain/supplier-risk.ts';
+export * from './domain/cit-expense-evidence.ts';
+export {
+  evaluateCitExpenseEvidencePeriod,
+  financeCitEvidencePeriodQuery,
+  zCitEvidencePeriodInput,
+  type CitEvidencePeriodInput,
+};
 export {
   financeWorkingCapitalWorkbench,
   financeWorkingCapitalWorkbenchQuery,
@@ -757,6 +770,7 @@ export const financeQueries: FinanceQueryList = [
   financeMonthCloseQuery,
   financeTaxRiskAuditQuery,
   financeSupplierRiskScanQuery,
+  financeCitEvidencePeriodQuery,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,

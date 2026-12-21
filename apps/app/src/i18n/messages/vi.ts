@@ -30447,6 +30447,7 @@ export const vi = {
       finance_tax_risk_explanation_draft: 'Gợi ý giải trình rủi ro thuế và danh mục hồ sơ chứng minh',
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
+      finance_cit_evidence_summary: 'Tóm tắt hồ sơ chứng từ chi phí được trừ thuế TNDN',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
       finance_inventory_health_commentary: 'Nhận định sức khỏe vốn tồn kho, hàng chậm luân chuyển, giá vốn TK 632 và gợi ý dự phòng TK 2294',
       finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',

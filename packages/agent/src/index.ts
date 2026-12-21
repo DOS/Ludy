@@ -61,6 +61,7 @@ export * from './capitalization-guard-classify.ts';
 export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
+export * from './cit-evidence-summary.ts';
 export * from './working-capital-commentary.ts';
 export * from './inventory-health-commentary.ts';
 export * from './statement-variance-commentary.ts';
