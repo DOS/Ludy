@@ -112,7 +112,11 @@ import {
   SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX,
   SOP_PLAYBOOK_STEP_DESCRIPTION_MAX,
   SOP_PLAYBOOK_STEP_TITLE_MAX,
+  PORTAL_NOTIFICATION_BODY_MAX,
+  PORTAL_NOTIFICATION_MAIL_SOURCE,
+  PORTAL_NOTIFICATION_SUBJECT_MAX,
   PORTAL_OTP_MAIL_SOURCE,
+  normalizeVietnamZnsPhone,
   PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES,
   PROJECT_SAVED_VIEW_NAME_MAX,
   PROJECT_TASK_TITLE_MAX,
@@ -141,6 +145,7 @@ import {
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 import { mailAddressHash } from './mail.ts';
+import { znsPhoneHashInput } from './zns-consent.ts';
 import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
 export { personalDataProbe, type Probe };
@@ -1818,6 +1823,41 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Client portal status update Markdown body; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_notification.recipient_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed HMAC-SHA256 hash of normalized portal notification recipient email or Zalo ZNS mobile number for cooldown and audit deduplication without storing raw contact details',
+  },
+  'ludy_projects.portal_notification.recipient_masked': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Masked display label of a client portal notification recipient (such as a***@domain.vn or ***123); redacted on erasure for the matched person',
+  },
+  'ludy_projects.portal_notification.subject': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal notification email subject line; redacted for the matched recipient and mention-redacted when naming a person',
+  },
+  'ludy_projects.portal_notification.body_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal notification message body or manual Zalo share script; redacted for the matched recipient and mention-redacted when naming a person',
+  },
+  'ludy_projects.portal_notification.zns_params_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Server-derived Zalo ZNS template parameter payload on a client portal notification; cleared on erasure for the matched recipient or when referencing a person',
+  },
+  'ludy_projects.portal_zns_consent.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed HMAC-SHA256 hash of normalized Vietnam mobile number binding portal ZNS consent without storing the raw phone number',
+  },
+  'ludy_projects.portal_zns_consent.phone_last3': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Last three digits of a client mobile number shown in portal ZNS consent badges; scrubbed to *** and consent revoked on erasure',
   },
   'ludy_projects.portal_otp.email': {
     kind: 'email',
@@ -4298,7 +4338,8 @@ async function findPersonalData(
                     key === 'ludy_projects.project_handover_pack.snapshot_json' ||
                     key === 'ludy_projects.project_handover_pack.retro_action_items' ||
                     key === 'ludy_projects.project_work_order_submission.deliverable_links' ||
-                    key === 'ludy_projects.project_work_order_submission.bank_info'
+                    key === 'ludy_projects.project_work_order_submission.bank_info' ||
+                    key === 'ludy_projects.portal_notification.zns_params_json'
                   ? projectSavedViewFiltersMatch(probe, ref)
                   : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
@@ -4532,7 +4573,7 @@ async function findPersonalData(
     SELECT m.id, m.org_id, m.source, m.source_id, m.status, m.subject, m.created_at
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${orgId}::uuid
-       AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE})
+       AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE}, ${PORTAL_NOTIFICATION_MAIL_SOURCE})
        AND (m.payload IS NOT NULL OR m.subject IS NOT NULL)
        AND (${freeTextMatch(probe, sql.ref('m.subject'))} OR ${freeTextMatch(probe, sql.ref('m.payload'))})
      ORDER BY m.created_at DESC, m.id
@@ -5153,6 +5194,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_feedback.resolution_note',
   'ludy_projects.portal_update.title',
   'ludy_projects.portal_update.body_md',
+  'ludy_projects.portal_notification.subject',
+  'ludy_projects.portal_notification.body_text',
+  'ludy_projects.portal_notification.zns_params_json',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
   'ludy_finance.recurring_sales_invoice.name',
@@ -7150,6 +7194,92 @@ export const personalDataErase = defineCommand({
     // Activity lines that quote the person (#1948): the mention is replaced inside the line, through the owner-only
     // definer (tenant roles may not update activity rows). Comments and the books' descriptions are append-only and
     // stay; the finder's answer below lists them with their reasons.
+    // Structured Client Portal ZNS consent & notification party/hash erasure (#11180, Wave 36B Slice 1):
+    // runs unconditionally (even when shortNumber is true) because it matches structured party_id / HMAC hashes.
+    const resolvedPortalZnsPhoneHash =
+      probe.kind === 'digits'
+        ? await (() => {
+            const norm = normalizeVietnamZnsPhone(probe.digits);
+            return norm ? mailAddressHash(ctx, znsPhoneHashInput(ctx.orgId, norm)) : Promise.resolve(null);
+          })()
+        : null;
+    const portalEmailHash = probe.kind === 'email' ? await mailAddressHash(ctx, probe.email) : null;
+    const portalRecipientHashes: string[] = [];
+    if (resolvedPortalZnsPhoneHash) portalRecipientHashes.push(resolvedPortalZnsPhoneHash);
+    if (portalEmailHash) portalRecipientHashes.push(portalEmailHash);
+    for (const h of suppressionHashes.values()) {
+      if (!portalRecipientHashes.includes(h)) portalRecipientHashes.push(h);
+    }
+
+    if (partyIdList.length > 0 || resolvedPortalZnsPhoneHash !== null) {
+      const { rows: portalConsentRows } = await sql<{ had_last3: boolean }>`
+        UPDATE ludy_projects.portal_zns_consent pzc
+           SET phone_last3 = '***',
+               revoked_at = COALESCE(pzc.revoked_at, ${ctx.now}),
+               revoked_by = COALESCE(pzc.revoked_by, ${actorUserId}::uuid),
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_zns_consent o
+         WHERE o.org_id = pzc.org_id
+           AND o.id = pzc.id
+           AND pzc.org_id = ${ctx.orgId}::uuid
+           AND (
+             (${partyIdList.length > 0} AND pzc.party_id = ANY(${partyIdList}::uuid[]))
+             OR (${resolvedPortalZnsPhoneHash !== null} AND pzc.phone_hash = ${resolvedPortalZnsPhoneHash ?? ''})
+           )
+           AND (pzc.phone_last3 <> '***' OR pzc.revoked_at IS NULL)
+         RETURNING (o.phone_last3 <> '***') AS had_last3`.execute(ctx.trx);
+      add('ludy_projects.portal_zns_consent.phone_last3', portalConsentRows.filter((r) => r.had_last3).length);
+    }
+
+    if (partyIdList.length > 0 || portalRecipientHashes.length > 0) {
+      const { rows: portalNotifStructuredRows } = await sql<{
+        recipient_masked: boolean;
+        subject: boolean;
+        body_text: boolean;
+        zns_params_json: boolean;
+      }>`
+        UPDATE ludy_projects.portal_notification pn
+           SET recipient_masked = CASE
+                                    WHEN pn.recipient_masked <> ${REDACTED_MARK} THEN ${REDACTED_MARK}
+                                    ELSE pn.recipient_masked
+                                  END,
+               subject = CASE
+                           WHEN pn.subject IS NOT NULL AND pn.subject <> ${REDACTED_MARK} THEN ${REDACTED_MARK}
+                           ELSE pn.subject
+                         END,
+               body_text = CASE
+                             WHEN pn.body_text IS NOT NULL AND pn.body_text <> ${REDACTED_MARK} THEN ${REDACTED_MARK}
+                             ELSE pn.body_text
+                           END,
+               zns_params_json = NULL,
+               status = CASE WHEN pn.status = 'pending_approval' THEN 'dismissed' ELSE pn.status END,
+               settled_at = CASE WHEN pn.status = 'pending_approval' THEN COALESCE(pn.settled_at, ${ctx.now}) ELSE pn.settled_at END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_notification o
+         WHERE o.org_id = pn.org_id
+           AND o.id = pn.id
+           AND pn.org_id = ${ctx.orgId}::uuid
+           AND (
+             (${partyIdList.length > 0} AND pn.party_id = ANY(${partyIdList}::uuid[]))
+             OR (${portalRecipientHashes.length > 0} AND pn.recipient_hash = ANY(${portalRecipientHashes}::text[]))
+           )
+           AND (
+             pn.recipient_masked <> ${REDACTED_MARK}
+             OR (pn.subject IS NOT NULL AND pn.subject <> ${REDACTED_MARK})
+             OR (pn.body_text IS NOT NULL AND pn.body_text <> ${REDACTED_MARK})
+             OR pn.zns_params_json IS NOT NULL
+             OR pn.status = 'pending_approval'
+           )
+         RETURNING (o.recipient_masked <> ${REDACTED_MARK}) AS recipient_masked,
+                   (o.subject IS NOT NULL AND o.subject <> ${REDACTED_MARK}) AS subject,
+                   (o.body_text IS NOT NULL AND o.body_text <> ${REDACTED_MARK}) AS body_text,
+                   (o.zns_params_json IS NOT NULL) AS zns_params_json`.execute(ctx.trx);
+      add('ludy_projects.portal_notification.recipient_masked', portalNotifStructuredRows.filter((r) => r.recipient_masked).length);
+      add('ludy_projects.portal_notification.subject', portalNotifStructuredRows.filter((r) => r.subject).length);
+      add('ludy_projects.portal_notification.body_text', portalNotifStructuredRows.filter((r) => r.body_text).length);
+      add('ludy_projects.portal_notification.zns_params_json', portalNotifStructuredRows.filter((r) => r.zns_params_json).length);
+    }
+
     // A number of 8 or 9 digits may as well be an amount or a voucher number in a line, and a redaction cannot be
     // undone: those lines are left as they are and listed with ACTIVITY_SHORT_NUMBER_REASON (the definer refuses them
     // too).
@@ -7300,7 +7430,7 @@ export const personalDataErase = defineCommand({
         UPDATE ludy_kernel.mail_message m
            SET payload = NULL, subject = NULL
          WHERE m.org_id = ${ctx.orgId}::uuid
-           AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE})
+           AND m.source IN (${PROJECT_WEEKLY_STATUS_MAIL_SOURCE}, ${ROADMAP_SHIPPED_MAIL_SOURCE}, ${PORTAL_OTP_MAIL_SOURCE}, ${PORTAL_NOTIFICATION_MAIL_SOURCE})
            AND (m.payload IS NOT NULL OR m.subject IS NOT NULL)
            AND (
              ${freeTextMatch(probe, sql.ref('m.subject'))}
@@ -7374,6 +7504,54 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title, coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false) AS description`.execute(ctx.trx);
       add('ludy_projects.roadmap_board.title', roadmapBoards.filter((r) => r.title).length);
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
+
+      // Client portal notification free-text mention redaction (#11180, Wave 36B Slice 1) BEFORE portal_csat_rating, portal_link, and project.
+      const portalNotifSubjectMatch = freeTextMatch(probe, sql.ref('pn.subject'));
+      const portalNotifBodyMatch = freeTextMatch(probe, sql.ref('pn.body_text'));
+      const portalNotifZnsParamsMatch = freeTextMatch(probe, sql`pn.zns_params_json::text`);
+      const { rows: portalNotifMentionRows } = await sql<{
+        subject: boolean;
+        body_text: boolean;
+        zns_params_json: boolean;
+      }>`
+        UPDATE ludy_projects.portal_notification pn
+           SET subject = CASE
+                           WHEN pn.subject IS NOT NULL AND ${portalNotifSubjectMatch}
+                             THEN COALESCE(
+                               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pn.subject'), REDACTED_MARK)}, ${PORTAL_NOTIFICATION_SUBJECT_MAX}::int)), ''),
+                               ${REDACTED_MARK}
+                             )
+                           ELSE pn.subject
+                         END,
+               body_text = CASE
+                             WHEN pn.body_text IS NOT NULL AND ${portalNotifBodyMatch}
+                               THEN COALESCE(
+                                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pn.body_text'), REDACTED_MARK)}, ${PORTAL_NOTIFICATION_BODY_MAX}::int)), ''),
+                                 ${REDACTED_MARK}
+                               )
+                             ELSE pn.body_text
+                           END,
+               zns_params_json = CASE
+                                   WHEN pn.zns_params_json IS NOT NULL AND coalesce(${portalNotifZnsParamsMatch}, false)
+                                     THEN NULL
+                                   ELSE pn.zns_params_json
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_notification o
+         WHERE o.org_id = pn.org_id
+           AND o.id = pn.id
+           AND pn.org_id = ${ctx.orgId}::uuid
+           AND (
+             (pn.subject IS NOT NULL AND coalesce(${portalNotifSubjectMatch}, false))
+             OR (pn.body_text IS NOT NULL AND coalesce(${portalNotifBodyMatch}, false))
+             OR (pn.zns_params_json IS NOT NULL AND coalesce(${portalNotifZnsParamsMatch}, false))
+           )
+         RETURNING (o.subject IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.subject'))}, false)) AS subject,
+                   (o.body_text IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.body_text'))}, false)) AS body_text,
+                   (o.zns_params_json IS NOT NULL AND coalesce(${freeTextMatch(probe, sql`o.zns_params_json::text`)}, false)) AS zns_params_json`.execute(ctx.trx);
+      add('ludy_projects.portal_notification.subject', portalNotifMentionRows.filter((r) => r.subject).length);
+      add('ludy_projects.portal_notification.body_text', portalNotifMentionRows.filter((r) => r.body_text).length);
+      add('ludy_projects.portal_notification.zns_params_json', portalNotifMentionRows.filter((r) => r.zns_params_json).length);
 
       // Client portal document requests, feedback, updates, tasks, and links (#5893, #5894, #10250, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
       // Client portal CSAT ratings (#10803, Wave 35A Slice 1) BEFORE portal_link and project: preserves child-before-parent lock order.

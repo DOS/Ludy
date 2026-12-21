@@ -15107,6 +15107,29 @@ export function createRpcHandler(
           list: os.projects.portal.csat.list.handler(projectsQuery('projects.portal.csat.list')),
           resolve: os.projects.portal.csat.resolve.handler(projectsCommand('projects.portal.csat.resolve')),
         },
+        messagingSettings: {
+          get: os.projects.portal.messagingSettings.get.handler(projectsQuery('projects.portal.messaging_settings.get')),
+          set: os.projects.portal.messagingSettings.set.handler(projectsCommand('projects.portal.messaging_settings.set')),
+        },
+        znsConsent: {
+          confirm: os.projects.portal.znsConsent.confirm.handler(projectsCommand('projects.portal.zns_consent.confirm')),
+          revoke: os.projects.portal.znsConsent.revoke.handler(projectsCommand('projects.portal.zns_consent.revoke')),
+        },
+        notifications: {
+          recipients: os.projects.portal.notifications.recipients.handler(
+            projectsQuery('projects.portal.notification.recipients'),
+          ),
+          list: os.projects.portal.notifications.list.handler(projectsQuery('projects.portal.notification.list')),
+          createAndSend: os.projects.portal.notifications.createAndSend.handler(
+            projectsCommand('projects.portal.notification.create_and_send'),
+          ),
+          approveSend: os.projects.portal.notifications.approveSend.handler(
+            projectsCommand('projects.portal.notification.approve_send'),
+          ),
+          dismiss: os.projects.portal.notifications.dismiss.handler(
+            projectsCommand('projects.portal.notification.dismiss'),
+          ),
+        },
         vyCashCsatDraft: os.projects.portal.vyCashCsatDraft.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectPortalCashCsatVySource>(

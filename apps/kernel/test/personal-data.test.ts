@@ -274,11 +274,16 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.portal_link.label',
         'ludy_projects.portal_link.brand_name',
         'ludy_projects.portal_link.allowed_emails',
+        'ludy_projects.portal_notification.recipient_masked',
+        'ludy_projects.portal_notification.subject',
+        'ludy_projects.portal_notification.body_text',
+        'ludy_projects.portal_notification.zns_params_json',
         'ludy_projects.portal_otp.email',
         'ludy_projects.portal_task.client_title',
         'ludy_projects.portal_task.client_summary',
         'ludy_projects.portal_update.title',
         'ludy_projects.portal_update.body_md',
+        'ludy_projects.portal_zns_consent.phone_last3',
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
@@ -368,7 +373,11 @@ describe('personal-data registry: projects (#2591)', () => {
         expect(entries[key]).toMatchObject({ kind: 'email', handling: 'erase', machinery: true });
       } else if (key === 'ludy_projects.portal_link.allowed_emails') {
         expect(entries[key]).toMatchObject({ kind: 'email_list', handling: 'erase' });
-      } else if (key === 'ludy_projects.project_comms_message.search') {
+      } else if (
+        key === 'ludy_projects.project_comms_message.search' ||
+        key === 'ludy_projects.portal_notification.recipient_masked' ||
+        key === 'ludy_projects.portal_zns_consent.phone_last3'
+      ) {
         expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
@@ -376,6 +385,8 @@ describe('personal-data registry: projects (#2591)', () => {
     }
     expect(entries['ludy_projects.portal_csat_rating.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_feedback.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.portal_notification.recipient_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.portal_zns_consent.phone_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_otp.email_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.roadmap_vote.voter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.roadmap_subscriber.mail_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });

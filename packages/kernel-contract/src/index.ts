@@ -130,6 +130,7 @@ export * from './projects-work-orders.ts';
 export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
+export * from './projects-portal-notifications.ts';
 export * from './projects-schedule.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
