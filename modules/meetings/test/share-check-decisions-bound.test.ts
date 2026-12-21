@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The decisions of a meeting result are bounded before the share check's guard reads them (#11293), as the action items are: below SHARE_CHECK_DECISIONS_LIMIT nothing changes, from the limit on the decisions past the
-// bound and the last one inside it are held back, counted in `skipped` (never above SHARE_CHECK_SKIPPED_MAX) and `more` is true. A result holds at most 50 decisions (the CHECK on the column), so this is defense in depth.
+// The decisions of a meeting result are bounded before the share check's guard reads them (#11293), as the action items are: below SHARE_CHECK_DECISIONS_LIMIT (the write cap, RESULT_DECISIONS_MAX, plus one) nothing
+// changes; from the limit on the decisions past the bound are never lines, the ones that are not blank are counted in `skipped` (never above SHARE_CHECK_SKIPPED_MAX) and `more` is true. A result holds at most
+// RESULT_DECISIONS_MAX decisions (the CHECK on the column), so this is defense in depth.
 import { describe, expect, it } from 'vitest';
-import { SHARE_CHECK_LINES_MAX, SHARE_CHECK_SKIPPED_MAX, shareCheckLines } from '@ludy/kernel-contract';
+import { RESULT_DECISIONS_MAX, SHARE_CHECK_LINES_MAX, SHARE_CHECK_SKIPPED_MAX, shareCheckLines } from '@ludy/kernel-contract';
 import { SHARE_CHECK_DECISIONS_LIMIT, buildShareCheckPayload } from '../src/share-check.ts';
 
+const BLANK = '\u200b';
 const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `Quyết định số ${i + 1} của cuộc họp.`);
+// Blank decisions up to the last one that can be shown, so that what follows is a line if it is read and shown at all.
+const afterBlanks = (rest: readonly string[]): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK).concat(rest);
 
 describe('buildShareCheckPayload: the decisions bound', () => {
-  it('is the same bound as the action items', () => {
-    expect(SHARE_CHECK_DECISIONS_LIMIT).toBe(SHARE_CHECK_LINES_MAX + SHARE_CHECK_SKIPPED_MAX + 1);
+  it('is the write cap of the decisions plus one', () => {
+    expect(SHARE_CHECK_DECISIONS_LIMIT).toBe(RESULT_DECISIONS_MAX + 1);
   });
 
-  it('changes nothing below the bound: the payload is the unbounded guard\'s, flagged items counted as before', () => {
-    for (const n of [0, 3, 50, SHARE_CHECK_DECISIONS_LIMIT - 1]) {
+  it("changes nothing below the bound: the payload is the unbounded guard's, flagged items counted as before", () => {
+    for (const n of [0, 3, SHARE_CHECK_DECISIONS_LIMIT - 1]) {
       const decisions = many(n);
       const rows = [
         { title: 'Gọi 0901234567', flagged: true },
@@ -27,25 +31,27 @@ describe('buildShareCheckPayload: the decisions bound', () => {
     }
   });
 
-  it('holds back the decisions from the bound on, counts them in skipped (saturated) and says there was more', () => {
-    const atBound = buildShareCheckPayload('', many(SHARE_CHECK_DECISIONS_LIMIT), []);
-    expect(atBound.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
-    expect(atBound.skipped).toBe(2);
-    expect(atBound.more).toBe(true);
-
-    const huge = buildShareCheckPayload('', many(5000), []);
-    expect(huge.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
-    expect(huge.skipped).toBe(SHARE_CHECK_SKIPPED_MAX);
-    expect(huge.more).toBe(true);
+  it('makes no line of a decision past the bound, counts the ones that are not blank in skipped and says there was more', () => {
+    // Every decision up to the bound is blank, so any line of a decision comes from past it: there is none.
+    const past = buildShareCheckPayload('', afterBlanks(['Quyết định cuối trong giới hạn.', ...many(10)]), []);
+    expect(past.lines.map((line) => line.text)).toEqual(['Quyết định cuối trong giới hạn.']);
+    expect(past.skipped).toBe(10);
+    expect(past.more).toBe(true);
   });
 
-  it('never gives a decision past the bound as a line, and a held-back one is not counted twice with a flagged item', () => {
-    const decisions = many(SHARE_CHECK_DECISIONS_LIMIT + 10);
-    decisions[0] = 'Chốt giá gói tiêu chuẩn.';
-    decisions[SHARE_CHECK_DECISIONS_LIMIT + 5] = 'Quyết định cuối cùng ngoài giới hạn.';
-    const payload = buildShareCheckPayload('', decisions, [{ title: 'Gọi 0901234567', flagged: true }]);
-    expect(payload.lines.some((line) => line.text.includes('ngoài giới hạn'))).toBe(false);
-    expect(payload.skipped).toBe(Math.min(SHARE_CHECK_DECISIONS_LIMIT + 10 - (SHARE_CHECK_DECISIONS_LIMIT - 2) + 1, SHARE_CHECK_SKIPPED_MAX));
+  it('counts only the decisions past the bound that are not blank, saturated at SHARE_CHECK_SKIPPED_MAX', () => {
+    const blankPast = buildShareCheckPayload('', afterBlanks(['Quyết định cuối trong giới hạn.', BLANK, '   ', BLANK]), []);
+    expect(blankPast.skipped).toBe(0);
+    expect(blankPast.more).toBe(true);
+    const huge = buildShareCheckPayload('', afterBlanks(['Quyết định cuối trong giới hạn.', ...many(5000)]), []);
+    expect(huge.skipped).toBe(SHARE_CHECK_SKIPPED_MAX);
+    expect(huge.lines).toHaveLength(1);
+    expect(huge.lines.length).toBeLessThanOrEqual(SHARE_CHECK_LINES_MAX);
+  });
+
+  it('keeps a contact detail broken over the cut out of every line, with a flagged item counted as before', () => {
+    const payload = buildShareCheckPayload('', afterBlanks(['Gọi anh Nam số 0901 234', '567 để chốt giá.', ...many(5)]), [{ title: 'Gọi 0901234567', flagged: true }]);
+    for (const line of payload.lines) expect(line.text).not.toMatch(/0901|567/u);
     expect(payload.more).toBe(true);
   });
 });

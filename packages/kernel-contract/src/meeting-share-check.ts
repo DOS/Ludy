@@ -9,6 +9,7 @@
 import { z } from 'zod';
 import { factFlat, factsHeldBack } from './meeting-fact-guard.ts';
 import { zBriefStatus } from './meeting-brief.ts';
+import { RESULT_DECISIONS_MAX } from './meetings.ts';
 import { zId } from './schemas.ts';
 
 // What the model reads at most: the first lines of the published minutes, so one call stays small. `more` says the minutes were longer.
@@ -18,9 +19,12 @@ export const SHARE_CHECK_FLAGS_MAX = 8;
 // The most lines kept out that a count says; a larger number is shown as this (a count that is never allowed to make an answer fail to parse).
 export const SHARE_CHECK_SKIPPED_MAX = 1000;
 export const SHARE_CHECK_ESTIMATE = { inputTokens: 2_000, outputTokens: 120 } as const;
-// The most published decisions the check reads and guards: the lines cap, the skipped cap and one more as the sentinel that says the minutes held more (the bound of the action items, #11293). A meeting result holds at most 50
-// decisions already (the CHECK on `meeting_result.decisions`, RESULT_DECISIONS_MAX of the write contract), so this is defense in depth.
-export const SHARE_CHECK_DECISIONS_LIMIT = SHARE_CHECK_LINES_MAX + SHARE_CHECK_SKIPPED_MAX + 1;
+// The most published decisions the check reads and guards: what the write contract allows (RESULT_DECISIONS_MAX, which the CHECK on `meeting_result.decisions` repeats) and one more as the sentinel that says the minutes
+// held more (#11293, the precedent of the pay promise's read). One source of truth: if the write cap moves, the read bound follows, and what is past it is still held back. A real result never reaches it, so this is defense
+// in depth.
+export const SHARE_CHECK_DECISIONS_LIMIT = RESULT_DECISIONS_MAX + 1;
+// Past the bound the guard still READS this many decisions it never shows: the neighbours of the last decision shown (a pair, a triple), so a number or an address broken over the cut is found.
+export const SHARE_CHECK_NEIGHBOURS_READ = 2;
 
 // The categories a line can be flagged with. The names are code's; the words the recorder reads are the labels of the screen (fixed text in the message catalogs), and the label names the line, never a judgment of a person.
 export const SHARE_CHECK_CATEGORIES = ['internal_price', 'people_hr', 'about_person', 'internal_plan', 'other'] as const;
@@ -126,14 +130,17 @@ export function shareCheckSentences(summary: string): string[] {
 }
 
 /**
- * The decisions the guard may read: all of them below SHARE_CHECK_DECISIONS_LIMIT, unchanged. From the bound on (the sentinel included) the minutes held more than the check reads, so the decisions past the bound are held
- * back, and so is the last one inside it, which the guard cannot read together with its neighbour (a number or an address broken over two decisions); `heldBack` counts them, `cut` says it happened. Fails closed: nothing
- * past the bound reaches the guard or the model. Linear: a slice. Pure.
+ * The decisions the check may show and the guard may read. Below SHARE_CHECK_DECISIONS_LIMIT all of them, unchanged. From the bound on the minutes held more than the check reads: the first
+ * SHARE_CHECK_DECISIONS_LIMIT - 1 are shown, the next SHARE_CHECK_NEIGHBOURS_READ are READ by the guard and never shown (`beyond`: the neighbours of the last decision shown, so a contact detail broken over the cut is found),
+ * and the rest is not read at all. `heldBack` counts the decisions that are not shown and are not blank (a blank one is no line, as everywhere); `cut` says it happened. Fails closed: nothing past the bound reaches a
+ * line. Linear. Pure.
  */
-export function shareCheckBoundDecisions(decisions: readonly string[]): { given: readonly string[]; heldBack: number; cut: boolean } {
-  if (decisions.length < SHARE_CHECK_DECISIONS_LIMIT) return { given: decisions, heldBack: 0, cut: false };
-  const given = decisions.slice(0, SHARE_CHECK_DECISIONS_LIMIT - 2);
-  return { given, heldBack: decisions.length - given.length, cut: true };
+export function shareCheckBoundDecisions(decisions: readonly string[]): { given: readonly string[]; beyond: readonly string[]; heldBack: number; cut: boolean } {
+  if (decisions.length < SHARE_CHECK_DECISIONS_LIMIT) return { given: decisions, beyond: [], heldBack: 0, cut: false };
+  const shown = SHARE_CHECK_DECISIONS_LIMIT - 1;
+  let heldBack = 0;
+  for (let i = shown; i < decisions.length; i += 1) if (shareCheckFlat(decisions[i] as string) !== '') heldBack += 1;
+  return { given: decisions.slice(0, shown), beyond: decisions.slice(shown, shown + SHARE_CHECK_NEIGHBOURS_READ), heldBack, cut: true };
 }
 
 /**
@@ -142,12 +149,14 @@ export function shareCheckBoundDecisions(decisions: readonly string[]): { given:
  * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
  * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
-export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
-  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number }> = [];
+export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[]; beyond?: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
+  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number; neighbour?: true }> = [];
   source.summary.split(/\r?\n/u).forEach((paragraph, index) => {
     for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index });
   });
   for (const raw of source.decisions) entries.push({ kind: 'decision', raw, paragraph: -1 });
+  // The decisions right after the last one shown (`beyond`) are read as its neighbours and are never a line, nor counted.
+  for (const raw of source.beyond ?? []) entries.push({ kind: 'decision', raw, paragraph: -1, neighbour: true });
   for (const raw of source.items) entries.push({ kind: 'item', raw, paragraph: -1 });
   const written = entries.map((entry) => ({ ...entry, flat: shareCheckFlat(entry.raw) })).filter((entry) => entry.flat !== '');
   const held = factsHeldBack(
@@ -155,10 +164,19 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
+  // The last decision shown is held back too when the guard held one of its neighbours past the cut: what lies beyond that neighbour is not read, and a contact detail could run on through it.
+  let lastShown = -1;
+  let neighbourHeld = false;
+  written.forEach((entry, index) => {
+    if (entry.neighbour === true) neighbourHeld = neighbourHeld || held[index] === true;
+    else if (entry.kind === 'decision') lastShown = index;
+  });
+  if (neighbourHeld && lastShown >= 0) held[lastShown] = true;
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = false;
   written.forEach((entry, index) => {
+    if (entry.neighbour === true) return;
     if (held[index] === true) {
       skipped += 1;
     } else if (lines.length >= SHARE_CHECK_LINES_MAX) {

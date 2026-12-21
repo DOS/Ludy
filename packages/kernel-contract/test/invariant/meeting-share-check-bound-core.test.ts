@@ -1,38 +1,52 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The security cases of the bound on the decisions the share check reads (#11293), kept where the invariant suite runs them from the base branch (#9103): from SHARE_CHECK_DECISIONS_LIMIT decisions on, nothing past the
-// bound reaches the guard or the model (it is held back and counted, never passed), the last decision inside the bound is held back too (the guard cannot read it with its neighbour past the bound), and the guard's
-// work stays bounded on a result of any size. Self-contained: it imports only the code under test.
+// The security cases of the bound on the decisions the share check reads (#11293), kept where the invariant suite runs them from the base branch (#9103). The properties, not the shape of the cut: from
+// SHARE_CHECK_DECISIONS_LIMIT decisions on, no decision past the bound reaches a line, a contact detail broken over the cut (a pair or a triple, every decision before it blank so that it can reach the lines) reaches no
+// line, and the guard's work stays bounded on a result of any size. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { SHARE_CHECK_DECISIONS_LIMIT, SHARE_CHECK_LINES_MAX, shareCheckBoundDecisions, shareCheckLines } from '../../src/meeting-share-check.ts';
+import { SHARE_CHECK_DECISIONS_LIMIT, shareCheckBoundDecisions, shareCheckLines } from '../../src/meeting-share-check.ts';
 
-const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `Quyết định số ${i + 1} của cuộc họp.`);
+const BLANK = '\u200b';
+const ordinary = (n: number): string[] => Array.from({ length: n }, (_, i) => `Quyết định ngoài giới hạn số ${i + 1}.`);
+// Blank decisions up to the last one that can be shown (so that what follows is a line if it is read at all), then the given ones.
+const afterBlanks = (...rest: Array<string | string[]>): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK).concat(...rest);
+const linesOf = (decisions: readonly string[]): string[] => {
+  const bounded = shareCheckBoundDecisions(decisions);
+  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, items: [] }).lines.map((line) => line.text);
+};
 
 describe('the decisions the share check reads are bounded and fail closed', () => {
-  it('holds back every decision past the bound and the last one inside it, whatever the size of the result', () => {
-    for (const n of [SHARE_CHECK_DECISIONS_LIMIT, SHARE_CHECK_DECISIONS_LIMIT + 1, 5000, 200000]) {
-      const decisions = many(n);
-      const bounded = shareCheckBoundDecisions(decisions);
-      expect(bounded.cut, String(n)).toBe(true);
-      expect(bounded.given.length, String(n)).toBe(SHARE_CHECK_DECISIONS_LIMIT - 2);
-      expect(bounded.heldBack, String(n)).toBe(n - bounded.given.length);
-      // Not one decision of the inside last and the past is given.
-      for (let i = SHARE_CHECK_DECISIONS_LIMIT - 2; i < Math.min(n, SHARE_CHECK_DECISIONS_LIMIT + 3); i++) expect(bounded.given.includes(decisions[i]!), `${n}: ${i}`).toBe(false);
+  it('makes a line of no decision past the bound, whatever the size of the result', () => {
+    for (const past of [3, 50, 5000, 200000]) {
+      const lines = linesOf(afterBlanks('Quyết định cuối cùng trong giới hạn.', ordinary(past)));
+      expect(lines.some((line) => line.includes('ngoài giới hạn')), String(past)).toBe(false);
     }
   });
 
-  it('keeps a contact detail broken over the last decision inside the bound and the one past it out of every line', () => {
-    const decisions = many(SHARE_CHECK_DECISIONS_LIMIT + 5);
-    decisions[SHARE_CHECK_DECISIONS_LIMIT - 2] = 'Gọi anh Nam số 0901 234';
-    decisions[SHARE_CHECK_DECISIONS_LIMIT - 1] = '567 để chốt giá.';
-    const built = shareCheckLines({ summary: '', decisions: shareCheckBoundDecisions(decisions).given, items: [] });
-    for (const line of built.lines) expect(line.text).not.toMatch(/0901|567/u);
+  it('keeps a contact detail broken over the cut out of every line: a pair, and a triple', () => {
+    for (const parts of [
+      ['Gọi anh Nam số 0901 234', '567 để chốt giá.'],
+      ['Gọi anh Nam số 0901', '234', '567 để chốt giá.'],
+      ['Gửi bản cuối tới nam@', 'example.com xem.'],
+    ]) {
+      const lines = linesOf(afterBlanks(parts, ordinary(5)));
+      for (const line of lines) expect(line, parts.join(' | ')).not.toMatch(/0901|234|567|nam@|example\.com/u);
+    }
   });
 
-  it('gives the guard the same bounded work on a result of 200000 decisions as on one of the bound', () => {
+  it('keeps a contact detail whose neighbour past the cut is a blank or a held one out of every line', () => {
+    for (const parts of [
+      ['Gọi anh Nam số 0901 234', BLANK, '567 để chốt giá.'],
+      ['Gọi anh Nam số 0901 234', 'Gọi 0912 345 678.', '567 để chốt giá.'],
+    ]) {
+      const lines = linesOf(afterBlanks(parts, ordinary(5)));
+      for (const line of lines) expect(line, parts.join(' | ')).not.toMatch(/0901|0912|567/u);
+    }
+  });
+
+  it('gives the guard bounded work on a result of 200000 decisions', () => {
     const started = Date.now();
-    const built = shareCheckLines({ summary: 'Họp chốt kế hoạch.', decisions: shareCheckBoundDecisions(many(200000)).given, items: ['Gửi báo giá'] });
+    const lines = linesOf(afterBlanks(ordinary(200000)));
     expect(Date.now() - started).toBeLessThan(6000);
-    expect(built.lines).toHaveLength(SHARE_CHECK_LINES_MAX);
-    expect(built.more).toBe(true);
+    expect(lines.some((line) => line.includes('ngoài giới hạn số 2.'))).toBe(false);
   });
 });

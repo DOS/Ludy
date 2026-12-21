@@ -77,7 +77,8 @@ export function buildShareCheckPayload(
   rows: readonly ShareCheckActionItemRow[],
 ): Pick<ShareCheckFacts, 'lines' | 'skipped' | 'more'> {
   const truncated = rows.length >= SHARE_CHECK_ACTION_ITEMS_LIMIT;
-  // The decisions are cut the same way before the guard reads them (#11293): below the bound they are given as they are; from the bound on, the ones past it and the last one inside it are held back and counted.
+  // The decisions are cut the same way before the guard reads them (#11293): below the bound they are given as they are; from the bound on, the ones past it are not shown (the first two are read by the guard as neighbours of
+  // the last one shown, so a number or an address broken over the cut is found), the ones that are not blank are counted in `skipped`, and `more` is true.
   const bounded = shareCheckBoundDecisions(decisions);
   // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
   let flagged = 0;
@@ -89,7 +90,7 @@ export function buildShareCheckPayload(
       items.push(row.title);
     }
   }
-  const built = shareCheckLines({ summary, decisions: bounded.given, items });
+  const built = shareCheckLines({ summary, decisions: bounded.given, beyond: bounded.beyond, items });
   return {
     lines: built.lines,
     skipped: Math.min(built.skipped + flagged + bounded.heldBack, SHARE_CHECK_SKIPPED_MAX),
