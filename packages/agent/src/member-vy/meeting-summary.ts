@@ -639,8 +639,10 @@ export function checkEnhanced(
     const { covering, extra } = linesAround(second);
     const dev = textAt(second);
     // (#11344) Several lines cover the second: dev joins them with a space, so two negations of two different lines are one clause and cancel (a line that reverses the first, "Khách đồng ý mức 120 triệu" against "Khách không đồng ý mức
-    // 120 triệu" and "Em không gửi báo giá", was kept). A reading in which each covering line ends its own clause is added; it only adds drops, and a faithful line still matches the clause it repeats.
-    const alone = covering.length > 1 ? covering.map((line) => line.text).join('\n') : null;
+    // 120 triệu" and "Em không gửi báo giá", was kept). A reading in which each covering line ends its own clause is added; it only adds drops. It counts a line as covering the second only while the second is before its end (half open): a
+    // turn the transcriber split at that second ("Khách không" | "đồng ý mức 120 triệu.", cited where the second half starts) is one clause for dev's reading and stays one for this one, so an honest line is not dropped by it. Dev's readings are unchanged.
+    const open = covering.filter((line) => second < Math.ceil(line.endSeconds));
+    const alone = open.length > 1 ? open.map((line) => line.text).join('\n') : null;
     const own = alone === null ? [dev] : [dev, alone];
     if (extra.length === 0) return own;
     const slot = (line: SummarySegment): number => segmentIndex.get(line) ?? 0;

@@ -31,17 +31,24 @@ describe('two negations in two lines that cover the cited second do not cancel',
     }
   });
 
-  it('drops the reversed line with a third covering line, and when the second only starts there', () => {
-    expect(kept([FIRST, SECOND, THIRD], [{ text: 'Khách đồng ý mức 120 triệu.', seconds: 25 }])).toEqual([]);
-    expect(kept([THIRD, SECOND, FIRST], [{ text: 'Em gửi báo giá.', seconds: 25 }])).toEqual([]);
-    expect(kept([FIRST, SECOND], [{ text: 'Khách đồng ý mức 120 triệu.', seconds: 20 }])).toEqual([]);
+  it('drops the line that reverses a covering line that carries no negation, next to a negated one, cited where the second line starts, whichever comes first', () => {
+    // Dev keeps "Em gửi báo giá" here (the merged reading has one negation and the line none: it is dropped only by the reading that ends each covering line's clause).
+    for (const segments of [[FIRST, SECOND], [SECOND, FIRST]]) expect(kept(segments, [{ text: 'Em gửi báo giá.', seconds: 20 }])).toEqual([]);
   });
 
-  it('stays linear on a long transcript where many lines cover the cited seconds', () => {
-    const segments = Array.from({ length: 2_000 }, (_, i) => seg(0, 10_000, `Người nói ${i % 3}`, i % 2 === 0 ? `Em không gửi báo giá ${i % 50} triệu cho anh Khôi.` : `Khách đồng ý mức ${i % 50} triệu.`));
-    const lines = Array.from({ length: 100 }, (_, i) => ({ text: `Em gửi báo giá ${(i * 7) % 50} triệu cho anh Khôi.`, seconds: (i * 90) % 10_000 }));
+  it('drops the reversed line with a third covering line', () => {
+    expect(kept([FIRST, SECOND, THIRD], [{ text: 'Khách đồng ý mức 120 triệu.', seconds: 25 }])).toEqual([]);
+    expect(kept([THIRD, SECOND, FIRST], [{ text: 'Em gửi báo giá.', seconds: 25 }])).toEqual([]);
+  });
+
+  it('stays linear on a long transcript where many lines cover the cited seconds, every reading is read (a plain supporting line last, an extra scope line at each cited second)', () => {
+    // 300 unpunctuated lines cover every cited second; the plain lines come last so that no reading refuses a faithful line early; a short turn of its own speaker starts at each cited second and is followed by its contiguous neighbour.
+    const covering = Array.from({ length: 300 }, (_, i) => seg(0, 100_000, `Người nói ${i % 3}`, i < 250 ? `Em không gửi báo giá ${i % 40} triệu cho anh Khôi` : 'Gửi báo giá 3 triệu cho anh Khôi'));
+    const seconds = Array.from({ length: 50 }, (_, i) => 100 + i * 1_000);
+    const own = seconds.flatMap((second, i) => [seg(second, second + 1, `Tổ ${i}`, 'Gửi báo giá 3 triệu cho anh Khôi'), seg(second + 1, second + 2, `Tổ ${i}`, 'anh Khôi nhận trong tuần')]);
+    const lines = seconds.map((second) => ({ text: 'Gửi báo giá 3 triệu cho anh Khôi.', seconds: second }));
     const started = Date.now();
-    kept(segments, lines, ['ghi chú báo giá']);
-    expect(Date.now() - started).toBeLessThan(6000);
+    kept([...covering, ...own], lines, ['ghi chú báo giá']);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 });
