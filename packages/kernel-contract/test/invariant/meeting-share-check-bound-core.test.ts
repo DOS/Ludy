@@ -11,7 +11,7 @@ const ordinary = (n: number): string[] => Array.from({ length: n }, (_, i) => `Q
 const afterBlanks = (...rest: Array<string | string[]>): string[] => Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK).concat(...rest);
 const linesOf = (decisions: readonly string[], items: readonly string[] = []): string[] => {
   const bounded = shareCheckBoundDecisions(decisions);
-  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, cut: bounded.cut, items }).lines.map((line) => line.text);
+  return shareCheckLines({ summary: '', decisions: bounded.given, beyond: bounded.beyond, items }).lines.map((line) => line.text);
 };
 
 describe('the decisions the share check reads are bounded and fail closed', () => {
@@ -54,6 +54,21 @@ describe('the decisions the share check reads are bounded and fail closed', () =
   it('keeps a contact detail running from the last decision of the cut minutes into the first action item out of every line', () => {
     const decisions = afterBlanks('Quyết định cuối trong giới hạn.', ordinary(3), 'Gọi anh Nam số 0901 234');
     const lines = linesOf(decisions, ['567 gửi báo giá', 'Gửi báo giá khác']);
+    for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
+  });
+
+  it('keeps a contact detail out of every line when the guard holds the first action item and the second would join the last decision (the reviewer case)', () => {
+    // The last decision is "Gọi Nam 0901 234", item 1 is held by the guard (an address), so item 2 ("567 xong") is its next live neighbour on the whole minutes: "0901 234 567".
+    for (const last of [['Gọi Nam 0901 234'], ['Gọi Nam 0901 234', 'Quyết định kế tiếp.']]) {
+      const lines = linesOf(afterBlanks('Quyết định trong giới hạn.', ordinary(3), last), ['mail a@b.com', '567 xong', 'Gửi báo giá khác']);
+      for (const line of lines) expect(line, last.join(' | ')).not.toMatch(/0901|234|567|a@b/u);
+    }
+    const shownLast = linesOf([...Array.from({ length: SHARE_CHECK_DECISIONS_LIMIT - 2 }, () => BLANK), 'Gọi Nam 0901 234', ...ordinary(3)], ['mail a@b.com', '567 xong', 'Gửi báo giá khác']);
+    for (const line of shownLast) expect(line).not.toMatch(/0901|234|567|a@b/u);
+  });
+
+  it('keeps a number broken over the last decision (never read) and two action items out of every line', () => {
+    const lines = linesOf(afterBlanks('Quyết định trong giới hạn.', ordinary(2), 'Gọi Nam 0901'), ['234 xong', '567 gửi báo giá', 'Gửi báo giá khác']);
     for (const line of lines) expect(line).not.toMatch(/0901|234|567/u);
   });
 

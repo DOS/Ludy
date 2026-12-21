@@ -158,39 +158,46 @@ export function shareCheckBoundDecisions(decisions: readonly string[]): { given:
  * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
  * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
-export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[]; beyond?: readonly string[]; cut?: boolean }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
-  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number; neighbour?: true }> = [];
+export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[]; beyond?: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
+  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number }> = [];
   source.summary.split(/\r?\n/u).forEach((paragraph, index) => {
     for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index });
   });
   for (const raw of source.decisions) entries.push({ kind: 'decision', raw, paragraph: -1 });
-  // The decisions right after the last one shown (`beyond`) are read as its neighbours and are never a line, nor counted.
-  for (const raw of source.beyond ?? []) entries.push({ kind: 'decision', raw, paragraph: -1, neighbour: true });
   for (const raw of source.items) entries.push({ kind: 'item', raw, paragraph: -1 });
   const written = entries.map((entry) => ({ ...entry, flat: shareCheckFlat(entry.raw) })).filter((entry) => entry.flat !== '');
+  // The guard runs once over the lines in the order of the minutes (summary, decisions, items), so below the bound every neighbour, and every chain through a held line, is as it always was.
   const held = factsHeldBack(
     written.map((entry) => entry.raw),
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
-  // The last decision shown is held back too when the guard held one of its neighbours past the cut: what lies beyond that neighbour is not read, and a contact detail could run on through it.
-  let lastShown = -1;
-  let neighbourHeld = false;
-  written.forEach((entry, index) => {
-    if (entry.neighbour === true) neighbourHeld = neighbourHeld || held[index] === true;
-    else if (entry.kind === 'decision') lastShown = index;
-  });
-  if (neighbourHeld && lastShown >= 0) held[lastShown] = true;
-  // When the decisions were cut the first item is held back too: its real left neighbour is the last decision of the minutes, which is not read, so a contact detail running from it into the item could not be found (#11293).
-  if (source.cut === true) {
-    const firstItem = written.findIndex((entry) => entry.kind === 'item');
-    if (firstItem >= 0) held[firstItem] = true;
+  // The decisions were cut (`beyond` is not empty): what the guard cannot see is read as follows (#11293). The last decision shown and its read-ahead (the next non-blank decisions, never lines, never counted) are
+  // guarded on their own, and the last decision shown is held back when it, or any of them, is held: what lies beyond them is not read, and a contact detail could run on through it. The action items then follow
+  // a decision that is not read, so the first two items the guard left are held back as well (a pair or a triple with that decision would be held on the whole minutes).
+  const beyond = (source.beyond ?? []).filter((raw) => shareCheckFlat(raw) !== '');
+  if (beyond.length > 0) {
+    let lastShown = -1;
+    written.forEach((entry, index) => {
+      if (entry.kind === 'decision') lastShown = index;
+    });
+    if (lastShown >= 0) {
+      const near = [(written[lastShown] as { raw: string }).raw, ...beyond];
+      const nearHeld = factsHeldBack(near, {}, { paragraphs: near.map(() => -1), failClosedNeighbours: near.map(() => false), shown: shareCheckFlat });
+      if (nearHeld.some((flag) => flag === true)) held[lastShown] = true;
+    }
+    let itemsHeld = 0;
+    written.forEach((entry, index) => {
+      if (entry.kind === 'item' && held[index] !== true && itemsHeld < 2) {
+        held[index] = true;
+        itemsHeld += 1;
+      }
+    });
   }
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = false;
   written.forEach((entry, index) => {
-    if (entry.neighbour === true) return;
     if (held[index] === true) {
       skipped += 1;
     } else if (lines.length >= SHARE_CHECK_LINES_MAX) {

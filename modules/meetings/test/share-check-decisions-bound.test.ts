@@ -55,11 +55,11 @@ describe('buildShareCheckPayload: the decisions bound', () => {
     expect(payload.more).toBe(true);
   });
 
-  it('holds back the first action item when the decisions were cut (its real left neighbour is not read) and keeps the flagged ones counted', () => {
-    const rows = [{ title: 'Gửi báo giá', flagged: false }, { title: 'Chốt lịch họp', flagged: false }];
+  it('holds back the first two action items the guard left when the decisions were cut (their real left neighbour is not read), and counts them', () => {
+    const rows = ['Gửi báo giá', 'Chốt lịch họp', 'Soạn hợp đồng'].map((title) => ({ title, flagged: false }));
     const cut = buildShareCheckPayload('', afterBlanks(['Quyết định cuối trong giới hạn.', ...many(3)]), rows);
-    expect(cut.lines.map((line) => line.text)).toEqual(['Quyết định cuối trong giới hạn.', 'Chốt lịch họp']);
-    expect(cut.skipped).toBe(3 + 1);
+    expect(cut.lines.map((line) => line.text)).toEqual(['Quyết định cuối trong giới hạn.', 'Soạn hợp đồng']);
+    expect(cut.skipped).toBe(3 + 2);
     const uncut = buildShareCheckPayload('', many(3), rows);
     expect(uncut.lines.map((line) => line.text)).toContain('Gửi báo giá');
   });

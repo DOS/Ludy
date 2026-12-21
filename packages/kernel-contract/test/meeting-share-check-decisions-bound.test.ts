@@ -54,12 +54,15 @@ describe('shareCheckBoundDecisions', () => {
     expect(bounded.heldBack).toBe(3);
   });
 
-  it('holds back the first action item when the decisions were cut, and never when they were not', () => {
-    const items = ['Gửi báo giá', 'Chốt lịch họp'];
+  it('holds back the first two action items the guard left when the decisions were cut, and none when they were not', () => {
+    const items = ['Gửi báo giá', 'Chốt lịch họp', 'Soạn hợp đồng'];
     const cutDecisions = shareCheckBoundDecisions(many(SHARE_CHECK_DECISIONS_LIMIT + 2));
-    const cut = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, cut: true, items });
-    expect(cut.lines.map((line) => line.text)).toEqual(['Chốt lịch họp']);
-    expect(cut.skipped).toBe(1);
+    const cut = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, items });
+    expect(cut.lines.map((line) => line.text)).toEqual(['Soạn hợp đồng']);
+    expect(cut.skipped).toBe(2);
+    // An item the guard held itself does not use up the two: the next live ones are held.
+    const chain = shareCheckLines({ summary: '', decisions: [], beyond: cutDecisions.beyond, items: ['mail a@b.com', '234 567', 'Chốt lịch họp', 'Soạn hợp đồng'] });
+    expect(chain.lines.map((line) => line.text)).toEqual(['Soạn hợp đồng']);
     const uncut = shareCheckLines({ summary: '', decisions: [], items });
     expect(uncut.lines.map((line) => line.text)).toEqual(items);
     expect(uncut.skipped).toBe(0);
