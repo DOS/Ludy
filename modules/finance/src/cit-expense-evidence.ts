@@ -69,10 +69,11 @@ async function resolveCitRate(
     const est = await financeCitEstimate(ctx, { quarter, legalEntityId: entity }, b.last);
     return money(est.rate.percent).dividedBy(100).toFixed();
   } catch (err) {
-    if (err instanceof DomainError && err.code === 'CIT_TT58_PERCENTAGE_METHOD') {
-      return '0';
+    if (err instanceof DomainError) {
+      if (err.code === 'CIT_TT58_PERCENTAGE_METHOD') return '0';
+      return DEFAULT_CIT_EXPOSURE_RATE;
     }
-    return DEFAULT_CIT_EXPOSURE_RATE;
+    throw err;
   }
 }
 
@@ -706,7 +707,9 @@ export async function evaluateCitExpenseEvidencePeriod(
             AND i.created_at < (${b.next}::date + 35)
           )
         )
-      ORDER BY i.created_at DESC
+      ORDER BY
+        CASE WHEN i.routed_entity_id = ANY(${docIds}::uuid[]) THEN 0 ELSE 1 END ASC,
+        i.created_at DESC
       LIMIT ${SUPPORT_ROWS_CAP}`.execute(ctx.trx),
     sql<{
       file_id: string;
@@ -1046,8 +1049,14 @@ export async function evaluateCitExpenseEvidencePeriod(
     const bankLineMatchKind: 'matched' | 'candidate' | 'none' =
       matchedLineId !== null ? 'matched' : candidateLineId !== null ? 'candidate' : 'none';
 
-    const docReqRow =
-      matchedByDocReq ?? (effectiveBankLineId ? docReqByBankLine.get(effectiveBankLineId) : undefined);
+    const bankLineDocReq = effectiveBankLineId ? docReqByBankLine.get(effectiveBankLineId) : undefined;
+    // Never inherit a document_request_item already matched to a DIFFERENT invoice.
+    const eligibleBankLineDocReq =
+      bankLineDocReq &&
+      (bankLineDocReq.matched_document_id === null || bankLineDocReq.matched_document_id === d.id)
+        ? bankLineDocReq
+        : undefined;
+    const docReqRow = matchedByDocReq ?? eligibleBankLineDocReq;
 
     const documentRequest: CitEvidenceDocumentRequest | null = docReqRow
       ? {
@@ -1072,8 +1081,11 @@ export async function evaluateCitExpenseEvidencePeriod(
     };
 
     // 1. Wave 6A document_request_item received_file_ids (+ general_file_ids)
+    //    For heuristic candidate bank lines, never mark files verified (cap at received_pending_review).
     if (docReqRow) {
-      const isVerified = docReqRow.item_status === 'matched';
+      const isVerified =
+        docReqRow.item_status === 'matched' &&
+        (bankLineMatchKind === 'matched' || docReqRow.matched_document_id === d.id);
       const fileIds = [...(docReqRow.received_file_ids ?? []), ...(docReqRow.general_file_ids ?? [])];
       for (const fid of fileIds) {
         const fname = fileNameById.get(fid.toLowerCase());
