@@ -160,6 +160,10 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
+function activeElement(): unknown {
+  return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
+}
+
 function clickNode(node: FakeDomNode | null | undefined): void {
   if (!node) throw new Error('Expected DOM node to click');
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -592,7 +596,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
     expect(disconnectBtnInD !== undefined).toBe(true);
-    expect(globalThis.document.activeElement === disconnectBtnInD).toBe(false);
+    expect(activeElement() === disconnectBtnInD).toBe(false);
   });
 
   it('locks row Refresh and Disconnect synchronously on rapid double-clicks and fences row mutations across org switches', async () => {
@@ -677,7 +681,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
     // Initial mount must not steal focus.
     expect(initialDisconnectBtn !== undefined).toBe(true);
-    expect(globalThis.document.activeElement === initialDisconnectBtn).toBe(false);
+    expect(activeElement() === initialDisconnectBtn).toBe(false);
 
     // Open confirm -> focus genuinely transitions onto a distinct Cancel button inside alertdialog.
     await act(async () => {
@@ -695,7 +699,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     expect(yesBtn?.className).toContain('max-md:min-h-11');
     expect(noBtn?.className).toContain('max-md:min-h-11');
     expect(noBtn !== initialDisconnectBtn).toBe(true);
-    expect(globalThis.document.activeElement === noBtn).toBe(true);
+    expect(activeElement() === noBtn).toBe(true);
 
     // Dismiss via Cancel button -> focus genuinely restores onto the remounted Disconnect trigger button.
     await act(async () => {
@@ -708,7 +712,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
     expect(restoredAfterCancel !== undefined).toBe(true);
     expect(restoredAfterCancel !== noBtn).toBe(true);
-    expect(globalThis.document.activeElement === restoredAfterCancel).toBe(true);
+    expect(activeElement() === restoredAfterCancel).toBe(true);
 
     // Re-open confirm -> IME composing Escape does not dismiss; plain Escape dismisses and restores focus.
     await act(async () => {
@@ -718,7 +722,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     const reopenedBox = container.querySelector('[data-testid="meeting-platform-confirm"]');
     const reopenedCancel = reopenedBox?.querySelectorAll('button')[1];
     expect(reopenedCancel !== restoredAfterCancel).toBe(true);
-    expect(globalThis.document.activeElement === reopenedCancel).toBe(true);
+    expect(activeElement() === reopenedCancel).toBe(true);
 
     await act(async () => {
       keyDownNode(reopenedBox, 'Escape', { isComposing: true });
@@ -736,7 +740,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
     expect(restoredAfterEscape !== undefined).toBe(true);
     expect(restoredAfterEscape !== reopenedCancel).toBe(true);
-    expect(globalThis.document.activeElement === restoredAfterEscape).toBe(true);
+    expect(activeElement() === restoredAfterEscape).toBe(true);
   });
 
   it('degrades malformed or throwing lastSyncedAt timestamps to neverListed without crashing the card', async () => {
