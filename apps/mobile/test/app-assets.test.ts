@@ -34,6 +34,9 @@ function parsePngInfo(bytes: Buffer): PngInfo {
   let offset = 8;
   while (offset + 12 <= bytes.length) {
     const chunkLength = bytes.readUInt32BE(offset);
+    if (offset + 12 + chunkLength > bytes.length) {
+      break;
+    }
     const chunkType = bytes.subarray(offset + 4, offset + 8).toString('ascii');
     if (chunkType === 'tRNS') {
       hasTrnsChunk = true;
@@ -51,16 +54,16 @@ function parsePngInfo(bytes: Buffer): PngInfo {
 describe('mobile store app assets', () => {
   it('wires all four brand assets in app.config.ts with light background defaults', () => {
     expect(appConfig.icon).toBe('./assets/icon.png');
-    expect(appConfig.splash).toEqual({
-      image: './assets/splash-icon.png',
-      resizeMode: 'contain',
-      backgroundColor: '#ffffff',
-    });
     expect(appConfig.android?.adaptiveIcon).toEqual({
       foregroundImage: './assets/adaptive-icon.png',
       backgroundColor: '#ffffff',
     });
     expect(appConfig.web?.favicon).toBe('./assets/favicon.png');
+    expect(appConfig.web?.splash).toEqual({
+      image: './assets/splash-icon.png',
+      resizeMode: 'contain',
+      backgroundColor: '#ffffff',
+    });
   });
 
   it('ships valid PNG files with exact expected dimensions and opaque iOS app icon', () => {
@@ -86,7 +89,7 @@ describe('mobile store app assets', () => {
         requireOpaqueRgb: false,
       },
       {
-        configPath: appConfig.splash?.image,
+        configPath: appConfig.web?.splash?.image,
         expectedPath: './assets/splash-icon.png',
         width: 512,
         height: 512,

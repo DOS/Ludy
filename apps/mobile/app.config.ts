@@ -25,11 +25,6 @@ const config: ExpoConfig = {
   orientation: 'portrait',
   userInterfaceStyle: 'automatic',
   icon: './assets/icon.png',
-  splash: {
-    image: './assets/splash-icon.png',
-    resizeMode: 'contain',
-    backgroundColor: '#ffffff',
-  },
   // The private-use URI scheme the sign-in returns to (RFC 8252): src/config.ts REDIRECT_URI, registered on the OAuth App.
   scheme: 'vn.ludy.app',
   runtimeVersion: {
@@ -73,6 +68,13 @@ const config: ExpoConfig = {
   },
   web: {
     favicon: './assets/favicon.png',
+    // Expo 58 removed top-level `splash` from ExpoConfig; PWA splash lives under `web.splash`,
+    // and `./assets/splash-icon.png` is ready for the `expo-splash-screen` plugin when added.
+    splash: {
+      image: './assets/splash-icon.png',
+      resizeMode: 'contain',
+      backgroundColor: '#ffffff',
+    },
   },
   plugins: [
     'expo-secure-store',
