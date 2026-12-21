@@ -360,6 +360,43 @@ export function isClawbackScanValidForPeriod(
   return scanMonth !== null && scanMonth === trimmed;
 }
 
+interface ClawbackDraftItemInput {
+  sourceLineId: string;
+  refundRatioPct: string;
+  note: string | null;
+}
+
+type ClawbackDraftParseResult =
+  | { ok: true; items: ClawbackDraftItemInput[] }
+  | { ok: false; errorCode: 'invalidRefundRatio'; invalidSourceLineId: string };
+
+/**
+ * Validates every selected clawback candidate's refund ratio strictly against (0, 100].
+ * Never silently falls back to the scan suggestion when a user types an invalid ratio.
+ */
+export function parseClawbackDraftItems(
+  candidates: readonly HrCommissionClawbackCandidate[],
+  selected: Readonly<Record<string, boolean>>,
+  ratios: Readonly<Record<string, string>>,
+  notes: Readonly<Record<string, string>>,
+): ClawbackDraftParseResult {
+  const items: ClawbackDraftItemInput[] = [];
+  for (const c of candidates) {
+    if (c.hasExistingClawback || !selected[c.sourceLineId]) continue;
+    const rawRatio = ratios[c.sourceLineId] ?? c.suggestedRefundRatioPct;
+    const normalized = normalizeCommissionPctInput(rawRatio);
+    if (!normalized || !RATE_PCT_RE.test(normalized) || money(normalized).lessThanOrEqualTo(0)) {
+      return { ok: false, errorCode: 'invalidRefundRatio', invalidSourceLineId: c.sourceLineId };
+    }
+    items.push({
+      sourceLineId: c.sourceLineId,
+      refundRatioPct: normalized,
+      note: notes[c.sourceLineId]?.trim() || null,
+    });
+  }
+  return { ok: true, items };
+}
+
 function downloadBase64Xlsx(filename: string, mimeType: string, base64: string): void {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -620,6 +657,7 @@ export function HrSalesCommissionWorkbench({
   const [selectedClawbacks, setSelectedClawbacks] = useState<Record<string, boolean>>({});
   const [clawbackRatios, setClawbackRatios] = useState<Record<string, string>>({});
   const [clawbackNotes, setClawbackNotes] = useState<Record<string, string>>({});
+  const [clawbackFormError, setClawbackFormError] = useState<string | null>(null);
   const [clawbackCreateResult, setClawbackCreateResult] =
     useState<HrCommissionClawbackCreateResult | null>(null);
 
@@ -662,6 +700,7 @@ export function HrSalesCommissionWorkbench({
     setSelectedClawbacks({});
     setClawbackRatios({});
     setClawbackNotes({});
+    setClawbackFormError(null);
     setClawbackCreateResult(null);
     setSyncConfirmOpen(false);
     setSyncResult(null);
@@ -686,6 +725,7 @@ export function HrSalesCommissionWorkbench({
     setSelectedClawbacks({});
     setClawbackRatios({});
     setClawbackNotes({});
+    setClawbackFormError(null);
     setClawbackCreateResult(null);
     setExportNotice(null);
     setLyBrief(null);
@@ -757,6 +797,7 @@ export function HrSalesCommissionWorkbench({
   });
 
   const listData = listOverride ?? statementListQuery.data;
+  const isStaleListData = listOverride === undefined && statementListQuery.isPlaceholderData;
   const plansData = plansOverride ?? plansQuery.data;
 
   const lockedRunMonths = useMemo<ReadonlySet<string>>(() => {
@@ -947,54 +988,23 @@ export function HrSalesCommissionWorkbench({
     },
   });
 
-  const createManualMut = useMutation({
-    mutationFn: () => {
-      const targetEmpId = manualEmployeeId || scopedEmployees[0]?.id || '';
-      const grossRev = manualGrossRevenue.trim()
-        ? normalizeCommissionDecimalInput(manualGrossRevenue, locale)
-        : undefined;
-      const splitVal = normalizeCommissionPctInput(manualSplitPct || '100') || '100';
-      const priorRev = manualPriorRevenue.trim()
-        ? normalizeCommissionDecimalInput(manualPriorRevenue, locale)
-        : undefined;
-      const quotaVal = manualQuotaTarget.trim()
-        ? normalizeCommissionDecimalInput(manualQuotaTarget, locale)
-        : null;
-      const adjustmentAmt =
-        manualLineKind === 'adjustment' && manualCommissionAmount.trim()
-          ? normalizeCommissionDecimalInput(manualCommissionAmount, locale, false)
-          : undefined;
-      const refundVal = normalizeCommissionPctInput(manualRefundRatioPct || '100') || '100';
+  type ManualCreateInput = Parameters<typeof client.hr.commission.statement.createManual>[0];
 
-      return client.hr.commission.statement.createManual({
-        ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
-        periodMonth: trimmedMonth,
-        employeeId: targetEmpId,
-        planId: manualPlanId || null,
-        lineKind: manualLineKind,
-        sourceOrderNumber: manualOrderNumber.trim() || null,
-        orderDate: manualOrderDate.trim() || null,
-        ...(manualLineKind === 'commission' && grossRev ? { grossRevenueVnd: grossRev } : {}),
-        splitPct: splitVal,
-        ...(manualLineKind === 'commission' && priorRev ? { priorCumulativeRevenueVnd: priorRev } : {}),
-        ...(manualLineKind === 'commission' ? { quotaTargetVnd: quotaVal } : {}),
-        ...(manualLineKind === 'clawback'
-          ? {
-              clawbackOfLineId: manualClawbackOfLineId || null,
-              refundRatioPct: refundVal,
-            }
-          : {}),
-        ...(adjustmentAmt !== undefined ? { commissionAmountVnd: adjustmentAmt } : {}),
-        note: manualNote.trim() || null,
-      });
+  const createManualMut = useMutation({
+    mutationFn: async (payload: ManualCreateInput) => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.createManual(payload);
+      return { result, scopeAtRequest };
     },
-    onSuccess: async () => {
-      setManualFormError(null);
-      setManualSavedNotice(true);
-      setManualOrderNumber('');
-      setManualGrossRevenue('');
-      setManualCommissionAmount('');
-      setManualNote('');
+    onSuccess: async ({ scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setManualFormError(null);
+        setManualSavedNotice(true);
+        setManualOrderNumber('');
+        setManualGrossRevenue('');
+        setManualCommissionAmount('');
+        setManualNote('');
+      }
       await invalidateHr();
     },
   });
@@ -1015,6 +1025,7 @@ export function HrSalesCommissionWorkbench({
       setClawbackScanResult(result);
       setClawbackScanMonth(monthAtRequest);
       setClawbackPanelOpen(true);
+      setClawbackFormError(null);
       setClawbackCreateResult(null);
       const nextSelected: Record<string, boolean> = {};
       const nextRatios: Record<string, string> = {};
@@ -1031,66 +1042,94 @@ export function HrSalesCommissionWorkbench({
   });
 
   const createClawbacksMut = useMutation({
-    mutationFn: (itemsToCreate: { sourceLineId: string; refundRatioPct: string; note: string | null }[]) =>
-      client.hr.commission.clawback.create({
+    mutationFn: async (itemsToCreate: ClawbackDraftItemInput[]) => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.clawback.create({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
         items: itemsToCreate,
-      }),
-    onSuccess: async (res) => {
-      setClawbackCreateResult(res);
-      setSelectedClawbacks({});
+      });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ result, scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setClawbackFormError(null);
+        setClawbackCreateResult(result);
+        setSelectedClawbacks({});
+      }
       await invalidateHr();
     },
   });
 
   const approveMut = useMutation({
-    mutationFn: ({ lineId, decisionNote }: { lineId: string; decisionNote?: string }) =>
-      client.hr.commission.statement.approve({
+    mutationFn: async ({ lineId, decisionNote }: { lineId: string; decisionNote?: string }) => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.approve({
         lineId,
         ...(decisionNote ? { decisionNote } : {}),
-      }),
-    onSuccess: async (res) => {
-      setActionFeedback(
-        res.selfApproved ? t('approvedSoleOwnerNotice') : t('approvedNotice'),
-      );
+      });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ result, scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setActionFeedback(
+          result.selfApproved ? t('approvedSoleOwnerNotice') : t('approvedNotice'),
+        );
+      }
       await invalidateHr();
     },
   });
 
   const rejectMut = useMutation({
-    mutationFn: ({ lineId, decisionNote }: { lineId: string; decisionNote: string }) =>
-      client.hr.commission.statement.reject({ lineId, decisionNote }),
-    onSuccess: async () => {
-      setActionFeedback(t('rejectedNotice'));
+    mutationFn: async ({ lineId, decisionNote }: { lineId: string; decisionNote: string }) => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.reject({ lineId, decisionNote });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setActionFeedback(t('rejectedNotice'));
+      }
       await invalidateHr();
     },
   });
 
   const cancelMut = useMutation({
-    mutationFn: (lineId: string) => client.hr.commission.statement.cancel({ lineId }),
-    onSuccess: async () => {
-      setActionFeedback(t('cancelledNotice'));
+    mutationFn: async (lineId: string) => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.statement.cancel({ lineId });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setActionFeedback(t('cancelledNotice'));
+      }
       await invalidateHr();
     },
   });
 
   const syncPayrollMut = useMutation({
-    mutationFn: () =>
-      client.hr.commission.syncPayroll({
+    mutationFn: async () => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.syncPayroll({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
-      }),
-    onSuccess: async (res) => {
-      setSyncResult(res);
-      setSyncConfirmOpen(false);
+      });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: async ({ result, scopeAtRequest }) => {
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setSyncResult(result);
+        setSyncConfirmOpen(false);
+      }
       await invalidateHr();
     },
   });
 
   const exportXlsxMut = useMutation({
-    mutationFn: () =>
-      client.hr.commission.exportXlsx({
+    mutationFn: async () => {
+      const scopeAtRequest = periodScopeKeyRef.current;
+      const result = await client.hr.commission.exportXlsx({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         ...(validMonth ? { periodMonth: trimmedMonth } : {}),
         ...(departmentFilter ? { departmentId: departmentFilter } : {}),
@@ -1098,15 +1137,19 @@ export function HrSalesCommissionWorkbench({
         ...(statusFilter ? { status: statusFilter as HrCommissionLineStatusValue } : {}),
         ...(lineKindFilter ? { lineKind: lineKindFilter as HrCommissionLineKindValue } : {}),
         lang: locale,
-      }),
-    onSuccess: (res) => {
-      downloadBase64Xlsx(res.filename, res.mimeType, res.base64);
-      setExportNotice({
-        filename: res.filename,
-        lineCount: res.lineCount,
-        employeeCount: res.employeeCount,
-        payableCommissionVnd: res.payableCommissionVnd,
       });
+      return { result, scopeAtRequest };
+    },
+    onSuccess: ({ result, scopeAtRequest }) => {
+      downloadBase64Xlsx(result.filename, result.mimeType, result.base64);
+      if (scopeAtRequest === periodScopeKeyRef.current) {
+        setExportNotice({
+          filename: result.filename,
+          lineCount: result.lineCount,
+          employeeCount: result.employeeCount,
+          payableCommissionVnd: result.payableCommissionVnd,
+        });
+      }
     },
   });
 
@@ -1219,6 +1262,13 @@ export function HrSalesCommissionWorkbench({
       setManualFormError(t('manualValidation.invalidSplit'));
       return;
     }
+
+    let grossRev: string | undefined;
+    let priorRev: string | undefined;
+    let quotaVal: string | null = null;
+    let refundVal: string | undefined;
+    let adjustmentAmt: string | undefined;
+
     if (manualLineKind === 'commission') {
       if (!manualGrossRevenue.trim()) {
         setManualFormError(t('manualValidation.grossRevenueRequired'));
@@ -1229,12 +1279,14 @@ export function HrSalesCommissionWorkbench({
         setManualFormError(t('manualValidation.invalidAmount'));
         return;
       }
+      grossRev = cleanedGross;
       if (manualPriorRevenue.trim()) {
         const cleanedPrior = normalizeCommissionDecimalInput(manualPriorRevenue, locale);
         if (!cleanedPrior || !NON_NEGATIVE_MONEY_RE.test(cleanedPrior)) {
           setManualFormError(t('manualValidation.invalidAmount'));
           return;
         }
+        priorRev = cleanedPrior;
       }
       if (manualQuotaTarget.trim()) {
         const cleanedQuota = normalizeCommissionDecimalInput(manualQuotaTarget, locale);
@@ -1242,6 +1294,7 @@ export function HrSalesCommissionWorkbench({
           setManualFormError(t('manualValidation.invalidAmount'));
           return;
         }
+        quotaVal = cleanedQuota;
       }
     } else if (manualLineKind === 'clawback') {
       if (!manualClawbackOfLineId) {
@@ -1253,43 +1306,60 @@ export function HrSalesCommissionWorkbench({
         setManualFormError(t('manualValidation.invalidRefundRatio'));
         return;
       }
+      refundVal = ratioVal;
     } else {
       const cleaned = normalizeCommissionDecimalInput(manualCommissionAmount, locale, false);
       if (!cleaned || !NON_NEGATIVE_MONEY_RE.test(cleaned)) {
         setManualFormError(t('manualValidation.invalidAmount'));
         return;
       }
+      adjustmentAmt = cleaned;
     }
     if (manualOrderDate.trim() && !DATE_RE.test(manualOrderDate.trim())) {
       setManualFormError(t('manualValidation.invalidDate'));
       return;
     }
 
-    createManualMut.mutate();
+    createManualMut.mutate({
+      ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+      periodMonth: trimmedMonth,
+      employeeId: targetEmpId,
+      planId: manualPlanId || null,
+      lineKind: manualLineKind,
+      sourceOrderNumber: manualOrderNumber.trim() || null,
+      orderDate: manualOrderDate.trim() || null,
+      ...(manualLineKind === 'commission' && grossRev ? { grossRevenueVnd: grossRev } : {}),
+      splitPct: splitVal,
+      ...(manualLineKind === 'commission' && priorRev ? { priorCumulativeRevenueVnd: priorRev } : {}),
+      ...(manualLineKind === 'commission' ? { quotaTargetVnd: quotaVal } : {}),
+      ...(manualLineKind === 'clawback' && refundVal
+        ? {
+            clawbackOfLineId: manualClawbackOfLineId || null,
+            refundRatioPct: refundVal,
+          }
+        : {}),
+      ...(adjustmentAmt !== undefined ? { commissionAmountVnd: adjustmentAmt } : {}),
+      note: manualNote.trim() || null,
+    });
   };
 
   const handleCreateSelectedClawbacks = () => {
-    if (!clawbackScanResult || !isClawbackScanValidForPeriod(clawbackScanMonth, trimmedMonth)) return;
-    const picked = clawbackScanResult.candidates
-      .filter((c) => !c.hasExistingClawback && selectedClawbacks[c.sourceLineId])
-      .map((c) => {
-        const rawRatio = clawbackRatios[c.sourceLineId] ?? c.suggestedRefundRatioPct;
-        const normalizedRatio = normalizeCommissionPctInput(rawRatio);
-        const validRatio =
-          normalizedRatio &&
-          RATE_PCT_RE.test(normalizedRatio) &&
-          money(normalizedRatio).greaterThan(0)
-            ? normalizedRatio
-            : c.suggestedRefundRatioPct;
-        const noteText = clawbackNotes[c.sourceLineId]?.trim() || null;
-        return {
-          sourceLineId: c.sourceLineId,
-          refundRatioPct: validRatio,
-          note: noteText,
-        };
-      });
-    if (picked.length === 0) return;
-    createClawbacksMut.mutate(picked);
+    if (!clawbackScanResult || isStaleListData || !isClawbackScanValidForPeriod(clawbackScanMonth, trimmedMonth)) {
+      return;
+    }
+    setClawbackFormError(null);
+    const parsed = parseClawbackDraftItems(
+      clawbackScanResult.candidates,
+      selectedClawbacks,
+      clawbackRatios,
+      clawbackNotes,
+    );
+    if (!parsed.ok) {
+      setClawbackFormError(t('manualValidation.invalidRefundRatio'));
+      return;
+    }
+    if (parsed.items.length === 0) return;
+    createClawbacksMut.mutate(parsed.items);
   };
 
   const jumpToOriginalLine = (originalLineId: string) => {
@@ -1320,11 +1390,11 @@ export function HrSalesCommissionWorkbench({
     }
   }
 
-  const summary = listData?.summary;
+  const summary = isStaleListData ? undefined : listData?.summary;
   const hasCarryover =
     summary !== undefined &&
     (summary.art102FloorApplied || money(summary.carryoverClawbackVnd).greaterThan(0));
-  const rowBusy = approveMut.isPending || rejectMut.isPending || cancelMut.isPending;
+  const rowBusy = isStaleListData || approveMut.isPending || rejectMut.isPending || cancelMut.isPending;
 
   const selectedClawbackCount = (clawbackScanResult?.candidates ?? []).filter(
     (c) => !c.hasExistingClawback && selectedClawbacks[c.sourceLineId],
@@ -1622,7 +1692,13 @@ export function HrSalesCommissionWorkbench({
               size="sm"
               className={PHONE_TARGET}
               loading={generateMut.isPending}
-              disabled={!validMonth || activePeriodLocked || generateMut.isPending || previewMut.isPending}
+              disabled={
+                !validMonth ||
+                activePeriodLocked ||
+                isStaleListData ||
+                generateMut.isPending ||
+                previewMut.isPending
+              }
               onClick={() => generateMut.mutate()}
               data-testid="hr-commission-generate-btn"
             >
@@ -2601,6 +2677,11 @@ export function HrSalesCommissionWorkbench({
           {scanClawbacksMut.error && (
             <ErrorText>{renderDomainError(scanClawbacksMut.error)}</ErrorText>
           )}
+          {clawbackFormError && (
+            <ErrorText data-testid="hr-commission-clawback-form-error">
+              {clawbackFormError}
+            </ErrorText>
+          )}
           {createClawbacksMut.error && (
             <ErrorText>{renderDomainError(createClawbacksMut.error)}</ErrorText>
           )}
@@ -2644,12 +2725,13 @@ export function HrSalesCommissionWorkbench({
                         <Checkbox
                           checked={Boolean(selectedClawbacks[cand.sourceLineId])}
                           disabled={cand.hasExistingClawback}
-                          onCheckedChange={(checked) =>
+                          onCheckedChange={(checked) => {
+                            setClawbackFormError(null);
                             setSelectedClawbacks((cur) => ({
                               ...cur,
                               [cand.sourceLineId]: Boolean(checked),
-                            }))
-                          }
+                            }));
+                          }}
                           aria-label={cand.sourceOrderNumber ?? cand.sourceLineId}
                         />
                         <div className="space-y-0.5">
@@ -2681,12 +2763,13 @@ export function HrSalesCommissionWorkbench({
                         <div className="flex flex-wrap items-center gap-2">
                           <Input
                             value={clawbackRatios[cand.sourceLineId] ?? cand.suggestedRefundRatioPct}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setClawbackFormError(null);
                               setClawbackRatios((cur) => ({
                                 ...cur,
                                 [cand.sourceLineId]: e.target.value,
-                              }))
-                            }
+                              }));
+                            }}
                             aria-label={t('manualRefundRatioLabel')}
                             className={`w-20 ${PHONE_TARGET}`}
                           />
@@ -2715,6 +2798,7 @@ export function HrSalesCommissionWorkbench({
                       loading={createClawbacksMut.isPending}
                       disabled={
                         selectedClawbackCount === 0 ||
+                        isStaleListData ||
                         !isClawbackScanValidForPeriod(clawbackScanMonth, trimmedMonth) ||
                         activePeriodLocked ||
                         createClawbacksMut.isPending
@@ -2834,6 +2918,11 @@ export function HrSalesCommissionWorkbench({
       )}
 
       {/* Summary Metrics & Single-Shot Draft Payroll Sync Bar */}
+      {isStaleListData && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="hr-commission-loading-scope">
+          {t('loading')}
+        </p>
+      )}
       {summary && (
         <div className="space-y-3">
           <dl
@@ -2941,6 +3030,7 @@ export function HrSalesCommissionWorkbench({
                     disabled={
                       !validMonth ||
                       activePeriodLocked ||
+                      isStaleListData ||
                       hasSubEntityFilters ||
                       summary.unsyncedApprovedCount === 0 ||
                       syncPayrollMut.isPending
@@ -2966,7 +3056,7 @@ export function HrSalesCommissionWorkbench({
                       size="sm"
                       className={PHONE_TARGET}
                       loading={syncPayrollMut.isPending}
-                      disabled={syncPayrollMut.isPending}
+                      disabled={isStaleListData || syncPayrollMut.isPending}
                       onClick={() => syncPayrollMut.mutate()}
                       data-testid="hr-commission-sync-confirm-btn"
                     >
@@ -3040,7 +3130,7 @@ export function HrSalesCommissionWorkbench({
         <p className="text-xs text-warning" role="status" data-testid="hr-commission-invalid-month-hint">
           {t('manualValidation.monthRequired')}
         </p>
-      ) : statementListQuery.isLoading && !listData && listOverride === undefined ? (
+      ) : (statementListQuery.isLoading && !listData && listOverride === undefined) || isStaleListData ? (
         <p className="text-xs text-muted-foreground">{t('loading')}</p>
       ) : statementListQuery.error && listOverride === undefined ? (
         <LoadError

@@ -103,6 +103,7 @@ const {
   isClawbackScanValidForPeriod,
   normalizeCommissionDecimalInput,
   normalizeCommissionPctInput,
+  parseClawbackDraftItems,
 } = await import('../src/components/hr-sales-commission-workbench.tsx');
 const {
   readsCommissionsSection,
@@ -755,13 +756,54 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
     expect(resolveHrMyTabParam('?tab=commissions')).toBe('pay');
   });
 
-  it('guards clawback candidate submission against stale period-month mismatches', () => {
+  it('guards clawback candidate submission against stale period-month mismatches and invalid refund ratios', () => {
     expect(isClawbackScanValidForPeriod('2026-12', '2026-12')).toBe(true);
     expect(isClawbackScanValidForPeriod('2026-12', ' 2026-12 ')).toBe(true);
     expect(isClawbackScanValidForPeriod('2026-11', '2026-12')).toBe(false);
     expect(isClawbackScanValidForPeriod(null, '2026-12')).toBe(false);
     expect(isClawbackScanValidForPeriod('2026-12', '2026-1')).toBe(false);
     expect(isClawbackScanValidForPeriod('2026-12', '')).toBe(false);
+
+    const candidates: HrCommissionClawbackScanResult['candidates'] = [
+      {
+        sourceLineId: LINE_1,
+        originalPeriodMonth: '2026-11',
+        employeeId: EMP_REP_A,
+        employeeName: 'Nguyen Van A',
+        departmentId: DEPT_SALES,
+        sourceOrderId: ORDER_1,
+        sourceOrderNumber: 'SO-2026-001',
+        originalCommissionAmountVnd: '6000000',
+        reason: 'order_cancelled',
+        currentOrderStatus: 'cancelled',
+        currentSettlementState: 'cancelled',
+        suggestedRefundRatioPct: '100',
+        suggestedClawbackAmountVnd: '-6000000',
+        hasExistingClawback: false,
+      },
+    ];
+
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: true }, { [LINE_1]: '50.5' }, { [LINE_1]: ' Partial refund ' }),
+    ).toEqual({
+      ok: true,
+      items: [{ sourceLineId: LINE_1, refundRatioPct: '50.5', note: 'Partial refund' }],
+    });
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: true }, { [LINE_1]: '150' }, {}),
+    ).toEqual({ ok: false, errorCode: 'invalidRefundRatio', invalidSourceLineId: LINE_1 });
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: true }, { [LINE_1]: 'abc' }, {}),
+    ).toEqual({ ok: false, errorCode: 'invalidRefundRatio', invalidSourceLineId: LINE_1 });
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: true }, { [LINE_1]: '0' }, {}),
+    ).toEqual({ ok: false, errorCode: 'invalidRefundRatio', invalidSourceLineId: LINE_1 });
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: true }, { [LINE_1]: '-10' }, {}),
+    ).toEqual({ ok: false, errorCode: 'invalidRefundRatio', invalidSourceLineId: LINE_1 });
+    expect(
+      parseClawbackDraftItems(candidates, { [LINE_1]: false }, { [LINE_1]: 'invalid' }, {}),
+    ).toEqual({ ok: true, items: [] });
   });
 
   it('maintains strict VI/EN i18n key & placeholder parity, zero em/en dashes, and #1210 Vy-only compliance', () => {
