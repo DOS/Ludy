@@ -37,7 +37,7 @@ import {
   type HrEmployeeSummary,
   type LegalEntity,
 } from '@ludy/kernel-contract';
-import { money, VN_SME_COMMISSION_PRESETS } from '@ludy/l10n-vn';
+import { money, toMoney, VN_SME_COMMISSION_PRESETS } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -284,7 +284,8 @@ export function computeDeterministicCommissionFlags(
 ): DeterministicCommissionFlags {
   const unpaidLineIds = new Set<string>();
   const clawbackOrDuplicateLineIds = new Set<string>();
-  const orderBuckets = new Map<string, string[]>();
+  const empOrderBuckets = new Map<string, string[]>();
+  const orderSplitBuckets = new Map<string, { ids: string[]; totalSplit: ReturnType<typeof money> }>();
 
   let totalPositiveCommission = money('0');
   let totalEligibleRevenue = money('0');
@@ -295,9 +296,11 @@ export function computeDeterministicCommissionFlags(
 
     let amount = money('0');
     let revenue = money('0');
+    let split = money('0');
     try {
       amount = money(line.commissionAmountVnd);
       revenue = money(line.eligibleRevenueVnd);
+      split = money(line.splitPct);
     } catch {
       continue;
     }
@@ -311,10 +314,18 @@ export function computeDeterministicCommissionFlags(
         unpaidLineIds.add(line.id);
       }
       if (line.sourceOrderId) {
-        const key = `${line.employeeId}:${line.sourceOrderId}`;
-        const list = orderBuckets.get(key) ?? [];
-        list.push(line.id);
-        orderBuckets.set(key, list);
+        const empKey = `${line.employeeId}:${line.sourceOrderId}`;
+        const empList = empOrderBuckets.get(empKey) ?? [];
+        empList.push(line.id);
+        empOrderBuckets.set(empKey, empList);
+
+        const orderBucket = orderSplitBuckets.get(line.sourceOrderId) ?? {
+          ids: [],
+          totalSplit: money('0'),
+        };
+        orderBucket.ids.push(line.id);
+        orderBucket.totalSplit = orderBucket.totalSplit.plus(split);
+        orderSplitBuckets.set(line.sourceOrderId, orderBucket);
       }
     }
 
@@ -323,9 +334,15 @@ export function computeDeterministicCommissionFlags(
     }
   }
 
-  for (const ids of orderBuckets.values()) {
+  for (const ids of empOrderBuckets.values()) {
     if (ids.length > 1) {
       for (const id of ids) clawbackOrDuplicateLineIds.add(id);
+    }
+  }
+
+  for (const bucket of orderSplitBuckets.values()) {
+    if (bucket.totalSplit.greaterThan(money('100'))) {
+      for (const id of bucket.ids) clawbackOrDuplicateLineIds.add(id);
     }
   }
 
@@ -664,6 +681,7 @@ export function HrSalesCommissionWorkbench({
   // Per-row decision notes, sync/export/brief state, and highlighted original line
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [highlightedLineId, setHighlightedLineId] = useState<string | null>(null);
+  const [pendingJumpLineId, setPendingJumpLineId] = useState<string | null>(null);
   const [syncResult, setSyncResult] = useState<HrCommissionSyncPayrollResult | null>(null);
   const [exportNotice, setExportNotice] = useState<{
     filename: string;
@@ -677,6 +695,7 @@ export function HrSalesCommissionWorkbench({
   const prevEntityRef = useRef<string>(effectiveLegalEntityId);
   const prevMonthRef = useRef<string>(periodMonth);
   const prevDepartmentRef = useRef<string>(departmentFilter);
+  const prevAttrScopeRef = useRef<string>(`${attrPlanId}|${attrBasisOverride}`);
   const scrolledOnReadyRef = useRef<boolean>(false);
 
   // Reset transient state cleanly when switching legal entity.
@@ -693,6 +712,7 @@ export function HrSalesCommissionWorkbench({
     setManualClawbackOfLineId('');
     setManualFormError(null);
     setHighlightedLineId(null);
+    setPendingJumpLineId(null);
     setPreviewResult(null);
     setGenerateResult(null);
     setClawbackScanResult(null);
@@ -743,6 +763,15 @@ export function HrSalesCommissionWorkbench({
   useEffect(() => {
     setSyncConfirmOpen(false);
   }, [departmentFilter, employeeFilter, statusFilter, lineKindFilter]);
+
+  // Clear attribution preview/generate output when the selected plan or recognition basis changes.
+  useEffect(() => {
+    const nextAttrScope = `${attrPlanId}|${attrBasisOverride}`;
+    if (prevAttrScopeRef.current === nextAttrScope) return;
+    prevAttrScopeRef.current = nextAttrScope;
+    setPreviewResult(null);
+    setGenerateResult(null);
+  }, [attrPlanId, attrBasisOverride]);
 
   const trimmedMonth = periodMonth.trim();
   const validMonth = MONTH_RE.test(trimmedMonth);
@@ -824,6 +853,10 @@ export function HrSalesCommissionWorkbench({
   const periodScopeKey = `${effectiveLegalEntityId}|${trimmedMonth}`;
   const periodScopeKeyRef = useRef<string>(periodScopeKey);
   periodScopeKeyRef.current = periodScopeKey;
+
+  const attributionScopeKey = `${effectiveLegalEntityId}|${trimmedMonth}|${attrPlanId}|${attrBasisOverride}`;
+  const attributionScopeKeyRef = useRef<string>(attributionScopeKey);
+  attributionScopeKeyRef.current = attributionScopeKey;
 
   const briefScopeKey = `${activeLegalEntityIdForLock}|${validMonth ? trimmedMonth : ''}|${departmentFilter}|${locale}`;
   const briefScopeKeyRef = useRef<string>(briefScopeKey);
@@ -983,7 +1016,7 @@ export function HrSalesCommissionWorkbench({
 
   const previewMut = useMutation({
     mutationFn: async () => {
-      const scopeAtRequest = periodScopeKeyRef.current;
+      const scopeAtRequest = attributionScopeKeyRef.current;
       const result = await client.hr.commission.statement.preview({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
@@ -996,7 +1029,7 @@ export function HrSalesCommissionWorkbench({
       return { result, scopeAtRequest };
     },
     onSuccess: ({ result, scopeAtRequest }) => {
-      if (scopeAtRequest !== periodScopeKeyRef.current) return;
+      if (scopeAtRequest !== attributionScopeKeyRef.current) return;
       setPreviewResult(result);
       setGenerateResult(null);
     },
@@ -1004,7 +1037,7 @@ export function HrSalesCommissionWorkbench({
 
   const generateMut = useMutation({
     mutationFn: async () => {
-      const scopeAtRequest = periodScopeKeyRef.current;
+      const scopeAtRequest = attributionScopeKeyRef.current;
       const result = await client.hr.commission.statement.generate({
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         periodMonth: trimmedMonth,
@@ -1016,7 +1049,7 @@ export function HrSalesCommissionWorkbench({
       return { result, scopeAtRequest };
     },
     onSuccess: async ({ result, scopeAtRequest }) => {
-      if (scopeAtRequest === periodScopeKeyRef.current) {
+      if (scopeAtRequest === attributionScopeKeyRef.current) {
         setGenerateResult(result);
         setPreviewResult(null);
       }
@@ -1075,16 +1108,41 @@ export function HrSalesCommissionWorkbench({
       setClawbackRatios(nextRatios);
       setClawbackNotes({});
     },
+    onError: () => {
+      setClawbackPanelOpen(true);
+    },
   });
 
   const createClawbacksMut = useMutation({
     mutationFn: async (itemsToCreate: ClawbackDraftItemInput[]) => {
       const scopeAtRequest = periodScopeKeyRef.current;
-      const result = await client.hr.commission.clawback.create({
-        ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+      const CHUNK_SIZE = 100;
+      let createdCount = 0;
+      let skippedDuplicateCount = 0;
+      const createdLineIds: string[] = [];
+      let totalClawback = money('0');
+      let lastLegalEntityId = effectiveLegalEntityId;
+      for (let i = 0; i < itemsToCreate.length; i += CHUNK_SIZE) {
+        const chunk = itemsToCreate.slice(i, i + CHUNK_SIZE);
+        const batchRes = await client.hr.commission.clawback.create({
+          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+          periodMonth: trimmedMonth,
+          items: chunk,
+        });
+        lastLegalEntityId = batchRes.legalEntityId;
+        createdCount += batchRes.createdCount;
+        skippedDuplicateCount += batchRes.skippedDuplicateCount;
+        createdLineIds.push(...batchRes.createdLineIds);
+        totalClawback = totalClawback.plus(money(batchRes.totalClawbackVnd));
+      }
+      const result: HrCommissionClawbackCreateResult = {
+        legalEntityId: lastLegalEntityId,
         periodMonth: trimmedMonth,
-        items: itemsToCreate,
-      });
+        createdCount,
+        skippedDuplicateCount,
+        createdLineIds,
+        totalClawbackVnd: toMoney(totalClawback),
+      };
       return { result, scopeAtRequest };
     },
     onSuccess: async ({ result, scopeAtRequest }) => {
@@ -1400,11 +1458,10 @@ export function HrSalesCommissionWorkbench({
     createClawbacksMut.mutate(parsed.items);
   };
 
-  const jumpToOriginalLine = (originalLineId: string) => {
-    setHighlightedLineId(originalLineId);
-    if (typeof document === 'undefined') return;
-    const rowEl = document.getElementById(`hr-commission-line-${originalLineId}`);
-    if (!rowEl) return;
+  const focusLineElement = (lineId: string): boolean => {
+    if (typeof document === 'undefined') return false;
+    const rowEl = document.getElementById(`hr-commission-line-${lineId}`);
+    if (!rowEl) return false;
     const reduced =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -1415,6 +1472,28 @@ export function HrSalesCommissionWorkbench({
     if (typeof rowEl.focus === 'function') {
       rowEl.focus({ preventScroll: true });
     }
+    return true;
+  };
+
+  useEffect(() => {
+    if (!pendingJumpLineId || isStaleListData) return;
+    if (!items.some((l) => l.id === pendingJumpLineId)) return;
+    if (focusLineElement(pendingJumpLineId)) {
+      setPendingJumpLineId(null);
+    }
+  }, [pendingJumpLineId, isStaleListData, items]);
+
+  const jumpToOriginalLine = (originalLineId: string) => {
+    setHighlightedLineId(originalLineId);
+    if (focusLineElement(originalLineId)) {
+      setPendingJumpLineId(null);
+      return;
+    }
+    // Original line is likely in a prior month or hidden by status/kind filters: widen filters and jump once loaded.
+    setPendingJumpLineId(originalLineId);
+    setPeriodMonth('');
+    setStatusFilter('');
+    setLineKindFilter('');
   };
 
   // In department_self mode, silently hide if caller is not a department manager (403)

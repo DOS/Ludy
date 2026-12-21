@@ -378,6 +378,13 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
     expect(flags.marginSpikeFlagged).toBe(true); // 6,000,000 / 20,000,000 = 30.0% > 25%
     expect(flags.commissionMarginPct).toBe('30.0');
 
+    // Cross-rep order split > 100% (60% + 50% = 110% on ORDER_1) must be flagged as duplicate/over-split
+    const splitOverFlags = computeDeterministicCommissionFlags([
+      makeLine({ id: LINE_1, employeeId: EMP_REP_A, sourceOrderId: ORDER_1, splitPct: '60' }),
+      makeLine({ id: LINE_2, employeeId: EMP_REP_B, sourceOrderId: ORDER_1, splitPct: '50' }),
+    ]);
+    expect(splitOverFlags.clawbackOrDuplicateCount).toBe(2);
+
     // Self-service helpers
     expect(sumSelfEligibleRevenueVnd([unpaidLine, dupLine, clawbackDraft])).toBe('20000000');
     expect(
@@ -630,7 +637,6 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
     expect(html).toContain('data-testid="hr-commission-clawback-panel"');
     expect(html).toContain('SO-2026-1109');
     expect(html).toContain('data-testid="hr-commission-clawback-origin-link"');
-    expect(html).toContain('data-testid="hr-commission-self-approval-blocked-hint"');
     expect(html).toContain('data-testid="hr-commission-sync-frozen-hint"');
     expect(html).toContain('data-testid="hr-commission-export-xlsx-btn"');
     expect(html).toContain('data-testid="hr-commission-ly-checks-strip"');
@@ -641,6 +647,25 @@ describe('HR Stage 39C Slice 3 (#10857): Sales Commission Web UI', () => {
     expect(html).toContain('max-md:min-h-11');
     // #1210 Vy-only compliance
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly|trợ lý|assistant/i);
+
+    // When the payroll month is NOT frozen, the self-approval guard hint surfaces on the actor's own draft line.
+    const unlockedHtml = wrap(
+      <HrSalesCommissionWorkbench
+        mode="admin"
+        entities={[makeEntity(LE_A, 'Công ty TNHH A', true)]}
+        departments={[makeDepartment(DEPT_SALES, 'Kinh doanh B2B')]}
+        employees={[makeEmployee(EMP_REP_A, 'Nguyễn Minh Anh'), makeEmployee(EMP_REP_B, 'Trần Thu Hà')]}
+        currentUserId={USER_ADMIN}
+        currentEmployeeId={EMP_REP_A}
+        isSoleOwnerOpc={false}
+        initialMonth="2026-12"
+        listOverride={listData}
+        plansOverride={plansData}
+        lockedRunMonthsOverride={new Set()}
+      />,
+      'vi',
+    );
+    expect(unlockedHtml).toContain('data-testid="hr-commission-self-approval-blocked-hint"');
   });
 
   it('enforces strict L1 department-manager isolation in department_self mode on /hr/my', () => {
