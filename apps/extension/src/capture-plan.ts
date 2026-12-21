@@ -19,31 +19,62 @@ const VIDEO_MIME_CANDIDATES = [
   'video/mp4',
 ] as const;
 
-function hasAsciiControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
+const STREAM_ID_MAX = 512;
+const MIME_MAX = 128;
+
+// C0 and C1 controls, DEL, line and paragraph separators, format characters (bidi, zero-width) and lone surrogates.
+const UNSAFE_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029]|\p{Cs}/u;
+const WHITESPACE_RE = /\s/u;
+
+function hasUnsafeChar(value: string): boolean {
+  return UNSAFE_CHAR_RE.test(value);
 }
 
 function assertValidStreamId(streamId: unknown): string {
-  if (typeof streamId !== 'string' || streamId.trim().length === 0 || hasAsciiControlChar(streamId)) {
-    throw new RangeError('Invalid tab capture streamId: expected a non-empty string without ASCII control characters');
+  if (
+    typeof streamId !== 'string' ||
+    streamId.length === 0 ||
+    streamId.length > STREAM_ID_MAX ||
+    streamId.trim() !== streamId ||
+    hasUnsafeChar(streamId)
+  ) {
+    throw new RangeError(
+      `Invalid tab capture streamId: expected a non-empty string of at most ${STREAM_ID_MAX} characters without control, format or edge whitespace characters`,
+    );
   }
   return streamId;
 }
 
 function isSafeMimeForKind(candidate: unknown, expectedPrefix: `${RecordingKind}/`): candidate is string {
-  if (typeof candidate !== 'string' || !candidate.startsWith(expectedPrefix) || hasAsciiControlChar(candidate)) {
+  if (
+    typeof candidate !== 'string' ||
+    candidate.length > MIME_MAX ||
+    !candidate.startsWith(expectedPrefix) ||
+    hasUnsafeChar(candidate)
+  ) {
     return false;
   }
-  const subtype = (candidate.slice(expectedPrefix.length).split(';', 1)[0] ?? '').trim();
-  return subtype.length > 0;
+  const subtype = candidate.slice(expectedPrefix.length).split(';', 1)[0] ?? '';
+  // The subtype is a bare token: no whitespace anywhere in it.
+  return subtype.length > 0 && !WHITESPACE_RE.test(subtype);
+}
+
+function isObjectInput(value: unknown): value is Record<string, unknown> {
+  try {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  } catch {
+    // A revoked Proxy throws from Array.isArray.
+    return false;
+  }
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    // A throwing own getter or Proxy trap reads as missing: no streamId (RangeError) and no video.
+    return undefined;
+  }
 }
 
 function makeTabSource(streamId: string): { mandatory: { chromeMediaSource: 'tab'; chromeMediaSourceId: string } } {
@@ -111,11 +142,10 @@ export interface CapturePlan {
 }
 
 export function capturePlan(input: { streamId: string; keepVideo: boolean; isTypeSupported: (type: string) => boolean }): CapturePlan {
-  const rawInput: unknown = input;
-  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+  const record: unknown = input;
+  if (!isObjectInput(record)) {
     throw new RangeError('Invalid capturePlan input: expected an object with a valid streamId');
   }
-  const record = rawInput as Record<string, unknown>;
   const streamId = assertValidStreamId(readOwn(record, 'streamId'));
   const keepVideo = readOwn(record, 'keepVideo') === true;
   const kind: RecordingKind = keepVideo ? 'video' : 'audio';
