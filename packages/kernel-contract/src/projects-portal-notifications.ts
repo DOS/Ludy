@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client Portal omnichannel notifications, approval-reminder queue, and opt-in BYO Zalo ZNS contracts (#11180).
 import { z } from 'zod';
-import { zId } from './common.ts';
+import { zId } from './schemas.ts';
 
 export const PORTAL_NOTIFICATION_MAIL_TEMPLATE = 'projects.portal_notification' as const;
 export const PORTAL_NOTIFICATION_MAIL_SOURCE = 'projects.portal_notification' as const;
