@@ -24,6 +24,7 @@ import {
   publishMeetingMinutesVersion,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import { hasVisibleHermesText } from './hermes-unicode.ts';
 import {
   buildMinutesVersionPublishPayload,
   prefillMinutesVersionDraft,
@@ -84,13 +85,8 @@ function segmentTitleLabel(key: string, decisionOrdinal: number, itemOrdinal: nu
   });
 }
 
-const LONE_SURROGATE_RE =
-  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const INVISIBLE_TEXT_RE =
-  /[\p{Cc}\p{Cf}\u034f\u115f\u1160\u180b-\u180d\u2028\u2029\u2800\u3164\uffa0]/gu;
-
 function hasVisibleSegmentText(raw: string): boolean {
-  return raw.replace(LONE_SURROGATE_RE, '').replace(INVISIBLE_TEXT_RE, '').trim().length > 0;
+  return hasVisibleHermesText(raw);
 }
 
 function deduplicateTargetLanguages(
