@@ -200,6 +200,32 @@ describe('invalidateHint', () => {
     }
   });
 
+  it('journal_entry, document, and proposal: invalidate financeInventoryHealth.workbench only, never commentary (#11098)', async () => {
+    for (const type of ['journal_entry', 'document', 'proposal'] as const) {
+      const qc = new QueryClient();
+      const workbenchKey = orpc.financeInventoryHealth.workbench.queryKey({
+        input: { period: '2026-11' },
+      });
+      const commentaryKey = [
+        ...orpc.financeInventoryHealth.commentary.queryKey({
+          input: { period: '2026-11', lang: 'vi' },
+        }),
+        'fp-inv-1',
+      ] as const;
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      for (const key of [workbenchKey, commentaryKey, meKey]) {
+        seed(key);
+      }
+
+      const id = type === 'journal_entry' ? ENTRY : type === 'document' ? DOC : P1;
+      await invalidateHint(qc, { type, id });
+      expect(qc.getQueryState(workbenchKey)?.isInvalidated, `${type} workbench`).toBe(true);
+      expect(qc.getQueryState(commentaryKey)?.isInvalidated, `${type} commentary`).toBe(false);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${type} me`).toBe(false);
+    }
+  });
+
   it('journal_entry and document: invalidate financeSalesOrders.settlement for live order chips (#9223)', async () => {
     for (const type of ['journal_entry', 'document'] as const) {
       const qc = new QueryClient();

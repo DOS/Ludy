@@ -697,6 +697,16 @@ export function WorkingCapitalWorkbench({
           ) : null}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/stock"
+            params={{ slug }}
+            hash="health"
+            className={ACTION_LINK_CLASS}
+            data-testid="working-capital-open-inventory-health"
+          >
+            <NavIcon name="stock" className="size-3.5" />
+            <span>{t('inventoryHealthLink')}</span>
+          </Link>
           <label
             htmlFor={periodSelectId}
             className="text-xs font-medium whitespace-nowrap text-muted-foreground"
