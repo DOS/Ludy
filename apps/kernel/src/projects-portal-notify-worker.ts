@@ -68,7 +68,7 @@ export async function sweepProjectsPortalNotificationOverdue(deps: {
   let notified = 0;
   let failures = 0;
   const usingResumeCursor = deps.after === undefined;
-  let after: string | null = usingResumeCursor ? overdueSweepResumeAfter : deps.after;
+  let after: string | null = deps.after === undefined ? overdueSweepResumeAfter : deps.after;
   let reachedEnd = false;
 
   for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {

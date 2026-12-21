@@ -712,7 +712,14 @@ describe('@ludy/mod-projects (#2591)', () => {
           command.name !== 'projects.portal.feedback.share_to_comms' &&
           command.name !== 'projects.portal.feedback.convert_to_task' &&
           command.name !== 'projects.portal.feedback.resolve' &&
-          command.name !== 'projects.portal.feedback.reopen')
+          command.name !== 'projects.portal.feedback.reopen' &&
+          command.name !== 'projects.portal.zns_consent.confirm' &&
+          command.name !== 'projects.portal.zns_consent.revoke' &&
+          command.name !== 'projects.portal.notification.dismiss' &&
+          command.name !== 'projects.portal.notification.scan_due' &&
+          command.name !== 'projects.portal.notification.zns_claim' &&
+          command.name !== 'projects.portal.notification.zns_settle' &&
+          command.name !== 'projects.portal.notification.zns_stale_settle')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');

@@ -643,8 +643,59 @@ CREATE POLICY portal_notification_owner_delete ON ludy_projects.portal_notificat
   USING (ludy_projects.project_owner_write_allowed(org_id, project_id));
 
 -- ============================================================================
--- 4. Worker-only SECURITY DEFINER sweep helpers
+-- 4. Active portal-link check & Worker-only SECURITY DEFINER sweep helpers
 -- ============================================================================
+
+-- Checks whether a portal link in the caller's sealed org context is currently
+-- openable (matches ludy_projects.public_page_org / portal_link_open: unrevoked,
+-- unexpired, non-template project, creator is still an active org member with
+-- user_account.disabled_at IS NULL and read visibility on the project).
+CREATE OR REPLACE FUNCTION ludy_projects.portal_link_is_active(
+  p_portal_link_id uuid,
+  p_at timestamptz DEFAULT pg_catalog.now()
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM ludy_projects.portal_link l
+      JOIN ludy_projects.project p
+        ON p.org_id = l.org_id
+       AND p.id = l.project_id
+       AND p.is_template = false
+      JOIN ludy_kernel.tenant_member tm
+        ON tm.org_id = l.org_id
+       AND tm.user_id = l.created_by
+      JOIN ludy_kernel.user_account u
+        ON u.id = tm.user_id
+       AND u.disabled_at IS NULL
+     WHERE l.org_id = (SELECT ludy_kernel.ctx_org_id())
+       AND l.id = p_portal_link_id
+       AND l.revoked_at IS NULL
+       AND l.expires_at > COALESCE(p_at, pg_catalog.now())
+       AND (
+         p.visibility = 'org'
+         OR tm.role IN ('owner', 'admin')
+         OR p.owner_user_id = l.created_by
+         OR EXISTS (
+           SELECT 1
+             FROM ludy_projects.project_member pm
+            WHERE pm.org_id = p.org_id
+              AND pm.project_id = p.id
+              AND pm.user_id = l.created_by
+         )
+       )
+  )
+$$;
+
+REVOKE ALL ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_is_active(uuid, timestamptz)
+  TO ludy_app, ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_projects.portal_reminder_due_orgs(
   p_after uuid DEFAULT NULL,
@@ -680,11 +731,29 @@ BEGIN
          JOIN ludy_projects.project p
            ON p.org_id = l.org_id
           AND p.id = l.project_id
+         JOIN ludy_kernel.tenant_member tm
+           ON tm.org_id = l.org_id
+          AND tm.user_id = l.created_by
+         JOIN ludy_kernel.user_account u
+           ON u.id = tm.user_id
+          AND u.disabled_at IS NULL
         WHERE l.org_id = t.org_id
           AND l.revoked_at IS NULL
           AND l.expires_at > pg_catalog.now()
           AND p.status <> 'archived'
           AND p.is_template = false
+          AND (
+            p.visibility = 'org'
+            OR tm.role IN ('owner', 'admin')
+            OR p.owner_user_id = l.created_by
+            OR EXISTS (
+              SELECT 1
+                FROM ludy_projects.project_member pm
+               WHERE pm.org_id = p.org_id
+                 AND pm.project_id = p.id
+                 AND pm.user_id = l.created_by
+            )
+          )
      )
    ORDER BY t.org_id ASC
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);

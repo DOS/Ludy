@@ -488,24 +488,53 @@ suite('Wave 36B Slice 1: Client Portal Omnichannel Notifications & BYO Zalo ZNS 
     expect(mailRow.rows[0]?.payload).toMatchObject({ tainted: true, targetKind: 'deliverable_approval' });
 
     // Effective status filter must match joined mail_message status before pagination.
-    await admin((c) =>
-      c.query(`UPDATE ludy_kernel.mail_message SET status = 'sent' WHERE org_id = $1 AND id = $2`, [
-        orgId,
-        emailRes.notification.mailMessageId,
-      ]),
-    );
-    const sentList = await rt.execute<PortalNotificationListResult>(
+    // mail_message_guard requires queued -> sending -> sent transitions.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET status = 'sending', attempts = 1 WHERE org_id = $1 AND id = $2`,
+        [orgId, emailRes.notification.mailMessageId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now() WHERE org_id = $1 AND id = $2`,
+        [orgId, emailRes.notification.mailMessageId],
+      );
+    });
+    const sentList = await rt.query<PortalNotificationListResult>(
       'projects.portal.notification.list',
       { projectId: publicProjectId, status: 'sent', channel: 'email' },
       { actor: asUser(owner), orgId },
     );
     expect(sentList.items.some((n) => n.id === emailRes.notification.id && n.status === 'sent')).toBe(true);
-    const queuedList = await rt.execute<PortalNotificationListResult>(
+    const queuedList = await rt.query<PortalNotificationListResult>(
       'projects.portal.notification.list',
       { projectId: publicProjectId, status: 'queued', channel: 'email' },
       { actor: asUser(owner), orgId },
     );
     expect(queuedList.items.some((n) => n.id === emailRes.notification.id)).toBe(false);
+
+    // Portal link created by a disabled account fails closed (matches public_page_org / portal_link_open).
+    await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [owner.id]));
+    try {
+      await expectErrorCode(
+        rt.execute(
+          'projects.portal.notification.create_and_send',
+          {
+            projectId: publicProjectId,
+            portalLinkId,
+            targetKind: 'portal_update',
+            targetId: portalUpdateId,
+            channel: 'zalo_manual',
+            partyId: clientPartyId,
+            bodyText: 'Bi chan do nguoi tao link bi khoa tai khoan',
+          },
+          { actor: asUser(projectOwnerMember), orgId, idempotencyKey: randomUUID() },
+        ),
+        'PORTAL_LINK_REVOKED',
+        409,
+      );
+    } finally {
+      await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [owner.id]));
+    }
 
     // Manual Zalo share works at $0 with zero mail rows and zero ZNS outbox events.
     const manualRes = await rt.execute<PortalNotificationSendResult>(

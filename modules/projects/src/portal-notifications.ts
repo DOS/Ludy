@@ -647,6 +647,16 @@ async function resolveActivePortalLink(
   if (new Date(link.expires_at).getTime() <= now.getTime()) {
     throw new DomainError('PORTAL_LINK_EXPIRED', 409, 'Liên kết cổng khách hàng đã hết hạn');
   }
+  const { rows: activeRows } = await sql<{ active: boolean }>`
+    SELECT ludy_projects.portal_link_is_active(${portalLinkId}::uuid, ${now}::timestamptz) AS active
+  `.execute(trx);
+  if (!activeRows[0]?.active) {
+    throw new DomainError(
+      'PORTAL_LINK_REVOKED',
+      409,
+      'Liên kết cổng khách hàng không còn hiệu lực do người tạo không còn quyền truy cập',
+    );
+  }
   return link;
 }
 
@@ -696,19 +706,24 @@ async function resolveTargetTitle(
       client_title: string | null;
       task_title: string;
       source_ref: unknown;
-      approved: boolean;
+      resolved_for_reminder: boolean;
     }>`
       SELECT
         pt.client_title,
         t.title AS task_title,
         t.source_ref,
-        EXISTS (
-          SELECT 1
+        COALESCE((
+          SELECT (
+            pf.verdict = 'approved'
+            OR (pf.verdict = 'changes_requested' AND pf.resolution_status <> 'resolved')
+          )
           FROM ludy_projects.portal_feedback pf
           WHERE pf.org_id = pt.org_id
             AND pf.portal_task_id = pt.id
-            AND pf.verdict = 'approved'
-        ) AS approved
+            AND pf.verdict IN ('approved', 'changes_requested')
+          ORDER BY pf.created_at DESC, pf.id DESC
+          LIMIT 1
+        ), false) AS resolved_for_reminder
       FROM ludy_projects.portal_task pt
       JOIN ludy_kernel.task t
         ON t.org_id = pt.org_id AND t.id = pt.task_id
@@ -730,11 +745,11 @@ async function resolveTargetTitle(
         'Hạng mục có nguồn từ cuộc họp cần đặt tiêu đề hiển thị cho khách hàng trước khi gửi thông báo',
       );
     }
-    if (opts.requirePending && row.approved) {
+    if (opts.requirePending && row.resolved_for_reminder) {
       throw new DomainError(
         'PORTAL_REMINDER_ALREADY_RESOLVED',
         409,
-        'Hạng mục này đã được khách hàng duyệt nên không cần gửi lời nhắc nữa',
+        'Hạng mục này đã có phản hồi hoặc đã được khách hàng duyệt nên không cần gửi lời nhắc nữa',
       );
     }
     return cleanClientTitle || row.task_title;
@@ -2188,6 +2203,7 @@ const portalNotificationScanDue = defineCommand({
           AND p.status <> 'archived'
           AND pl.revoked_at IS NULL
           AND pl.expires_at > ${now}::timestamptz
+          AND ludy_projects.portal_link_is_active(pl.id, ${now}::timestamptz)
           AND pt.approval_required = true
           AND pt.created_at <= ${staleCutoff}::timestamptz
           AND (
@@ -2208,13 +2224,18 @@ const portalNotificationScanDue = defineCommand({
               )
             )
           )
-          AND NOT EXISTS (
-            SELECT 1
+          AND NOT COALESCE((
+            SELECT (
+              pf.verdict = 'approved'
+              OR (pf.verdict = 'changes_requested' AND pf.resolution_status <> 'resolved')
+            )
             FROM ludy_projects.portal_feedback pf
             WHERE pf.org_id = pt.org_id
               AND pf.portal_task_id = pt.id
-              AND pf.verdict = 'approved'
-          )
+              AND pf.verdict IN ('approved', 'changes_requested')
+            ORDER BY pf.created_at DESC, pf.id DESC
+            LIMIT 1
+          ), false)
           AND NOT EXISTS (
             SELECT 1
             FROM ludy_projects.portal_notification pn
@@ -2256,6 +2277,7 @@ const portalNotificationScanDue = defineCommand({
             AND l.project_id = co.project_id
             AND l.revoked_at IS NULL
             AND l.expires_at > ${now}::timestamptz
+            AND ludy_projects.portal_link_is_active(l.id, ${now}::timestamptz)
             AND (co.portal_link_id IS NULL OR l.id = co.portal_link_id)
           ORDER BY l.created_at DESC, l.id DESC
           LIMIT 1
@@ -2306,6 +2328,7 @@ const portalNotificationScanDue = defineCommand({
           AND p.status <> 'archived'
           AND pl.revoked_at IS NULL
           AND pl.expires_at > ${now}::timestamptz
+          AND ludy_projects.portal_link_is_active(pl.id, ${now}::timestamptz)
           AND dr.status IN ('requested', 'reupload_requested')
           AND (
             (dr.due_on IS NOT NULL AND dr.due_on < ${todayVn}::date)
@@ -2352,6 +2375,7 @@ const portalNotificationScanDue = defineCommand({
             AND l.project_id = pm.project_id
             AND l.revoked_at IS NULL
             AND l.expires_at > ${now}::timestamptz
+            AND ludy_projects.portal_link_is_active(l.id, ${now}::timestamptz)
             AND l.show_payment_strip = true
           ORDER BY l.created_at DESC, l.id DESC
           LIMIT 1
