@@ -262,6 +262,7 @@ const {
   capturePortalNotificationContext,
   computeZnsSpendPercent,
   defaultPortalNotificationDraft,
+  extractPortalReminderItemTitle,
   formatManualZaloClipboardText,
   isPortalNotificationContextCurrent,
   isValidVndDecimalInput,
@@ -639,6 +640,9 @@ describe('Wave 36B Slice 2 pure helpers (project-portal-notifications.ts)', () =
       'item_title',
       'target_kind',
     ]);
+    expect(
+      extractPortalReminderItemTitle('Nhắc bổ sung tài liệu: Hồ sơ pháp lý (Website Minh Anh)', 'Website Minh Anh'),
+    ).toBe('Hồ sơ pháp lý');
     expect(defaultPortalNotificationDraft({
       targetKind: 'portal_update',
       projectName: 'Website Minh Anh',

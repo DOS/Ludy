@@ -50,6 +50,7 @@ import {
   buildZaloMeDeepLink,
   capturePortalNotificationContext,
   defaultPortalNotificationDraft,
+  extractPortalReminderItemTitle,
   formatManualZaloClipboardText,
   isPortalNotificationContextCurrent,
   resolvePortalZnsReadiness,
@@ -166,7 +167,10 @@ export function PortalNotificationComposeDialog({
       return {
         targetKind: pendingNotification.targetKind,
         targetId: pendingNotification.targetId,
-        title: matchedTarget?.title ?? pendingNotification.subject?.trim() ?? portalLabel,
+        title:
+          matchedTarget?.title ??
+          extractPortalReminderItemTitle(pendingNotification.subject, projectName) ??
+          portalLabel,
       };
     }
     if (fixedTarget) return fixedTarget;

@@ -34075,7 +34075,7 @@ export const vi = {
           emailSuppressedBadge: 'Email đang bị chặn gửi',
           customEmailLabel: 'Hoặc nhập địa chỉ email cụ thể (Quản trị viên)',
           customEmailPlaceholder: 'khachhang@congty.vn',
-          aiDraftBadge: 'Bản nháp có hỗ trợ AI',
+          aiDraftBadge: '{gm} soạn nháp',
           aiDraftReviewHint: 'Hãy kiểm tra kỹ câu chữ và thông tin trước khi xác nhận gửi.',
           subjectLabel: 'Tiêu đề',
           bodyLabel: 'Nội dung thông báo',

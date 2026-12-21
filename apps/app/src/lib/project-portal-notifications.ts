@@ -261,6 +261,43 @@ export interface StructuredZnsPreviewField {
   value: string;
 }
 
+const REMINDER_SUBJECT_PREFIXES = [
+  'Mời duyệt hạng mục:',
+  'Mời xác nhận phụ lục thay đổi:',
+  'Nhắc bổ sung tài liệu:',
+  'Thông báo thanh toán cột mốc:',
+  'Cập nhật tiến độ dự án:',
+  'Approval requested:',
+  'Change order confirmation:',
+  'Document upload reminder:',
+  'Milestone payment notice:',
+  'Project progress update:',
+] as const;
+
+/**
+ * Extracts the canonical item title from a server-staged reminder subject ("<prefix>: <itemTitle> (<projectName>)")
+ * when the underlying entity (change order, doc request, milestone) is not in the portal link's task/update list.
+ */
+export function extractPortalReminderItemTitle(
+  subject: string | null | undefined,
+  projectName: string,
+): string | null {
+  const trimmed = subject?.trim() ?? '';
+  if (!trimmed) return null;
+  let body = trimmed;
+  for (const prefix of REMINDER_SUBJECT_PREFIXES) {
+    if (body.startsWith(prefix)) {
+      body = body.slice(prefix.length).trim();
+      break;
+    }
+  }
+  const suffix = `(${projectName.trim()})`;
+  if (projectName.trim() && body.endsWith(suffix)) {
+    body = body.slice(0, body.length - suffix.length).trim();
+  }
+  return body || null;
+}
+
 /**
  * Mirrors server-owned ZNS template parameters (buildPortalZnsParams in modules/projects/src/portal-notifications.ts).
  * Read-only preview so users see exact structured fields sent to Zalo ZNS (never free-form AI text).

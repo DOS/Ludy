@@ -34051,7 +34051,7 @@ export const en = {
           emailSuppressedBadge: 'Email suppressed',
           customEmailLabel: 'Or enter a specific email address (Admin)',
           customEmailPlaceholder: 'client@company.com',
-          aiDraftBadge: 'AI-assisted draft',
+          aiDraftBadge: 'Drafted by {gm}',
           aiDraftReviewHint: 'Review wording and figures carefully before confirming send.',
           subjectLabel: 'Subject',
           bodyLabel: 'Message body',

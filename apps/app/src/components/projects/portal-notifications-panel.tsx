@@ -557,7 +557,7 @@ export function PortalNotificationsPanel({
             <>
               <section className="space-y-2.5" aria-labelledby={`${idPrefix}-pending-heading`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 id={`${idPrefix}-pending-heading`} className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 id={`${idPrefix}-pending-heading`} className="text-xs font-semibold text-muted-foreground">
                     {t('pendingSectionTitle')}
                   </h3>
                 </div>
@@ -794,7 +794,7 @@ export function PortalNotificationsPanel({
               </section>
 
               <section className="space-y-2.5" aria-labelledby={`${idPrefix}-history-heading`}>
-                <h3 id={`${idPrefix}-history-heading`} className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 id={`${idPrefix}-history-heading`} className="text-xs font-semibold text-muted-foreground">
                   {t('historySectionTitle')}
                 </h3>
 
