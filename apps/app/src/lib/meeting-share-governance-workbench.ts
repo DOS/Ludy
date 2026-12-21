@@ -791,14 +791,19 @@ export function computeZaloBudget(length: number, max: number = MEETING_ZALO_DRA
   return { length: safeLength, max: safeMax, remaining, percent, tone };
 }
 
+/** Normalizes a Zalo decision or action-item selection key (strips unsafe/invisible chars, NFC-normalizes, trims). */
+export function normalizeZaloKey(key: unknown): string {
+  if (typeof key !== 'string') return '';
+  return stripUnsafeChars(key, true).trim();
+}
+
 /** Sanitizes, NFC-normalizes, filters to non-empty strings, and deduplicates Zalo Select All keys. */
 export function selectAllZaloKeys(keys: readonly string[]): string[] {
   const rawKeys = safeArray<unknown>(keys);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const rawKey of rawKeys) {
-    if (typeof rawKey !== 'string') continue;
-    const cleaned = stripUnsafeChars(rawKey, true).trim();
+    const cleaned = normalizeZaloKey(rawKey);
     if (cleaned === '' || seen.has(cleaned)) continue;
     seen.add(cleaned);
     out.push(cleaned);

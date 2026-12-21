@@ -30,6 +30,7 @@ import {
   formatMinutesLinkInviteMessage,
   formatPublishedMinutesVersionCopy,
   formatZaloCopyFallback,
+  normalizeZaloKey,
   sanitizeShareCopyText,
   selectAllZaloKeys,
   summarizeVersionSegments,
@@ -570,6 +571,9 @@ describe('meeting-share-governance-workbench hardening (#11368)', () => {
     });
 
     it('sanitizes, drops blank/invisible/non-string keys, preserves UUID item IDs, and deduplicates NFC equivalents in selectAllZaloKeys', () => {
+      expect(normalizeZaloKey('Ho\u0323p\u200B\r\nTua\u0302\u0300n')).toBe('Họp\nTuần');
+      expect(normalizeZaloKey('\u200B\u2800')).toBe('');
+      expect(normalizeZaloKey(null)).toBe('');
       expect(selectAllZaloKeys(null as unknown as string[])).toEqual([]);
       expect(selectAllZaloKeys('not-an-array' as unknown as string[])).toEqual([]);
 

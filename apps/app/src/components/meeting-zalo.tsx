@@ -16,7 +16,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { orpc } from '../lib/api.ts';
 import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
-import { computeZaloBudget, formatZaloCopyFallback, selectAllZaloKeys } from '../lib/meeting-share-governance-workbench.ts';
+import { computeZaloBudget, formatZaloCopyFallback, normalizeZaloKey, selectAllZaloKeys } from '../lib/meeting-share-governance-workbench.ts';
 import { putReplyHandoff, takeReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -318,9 +318,15 @@ function ZaloPanel({
     summary,
     includeSummary,
     decisions,
-    tickedDecisions: decisions.flatMap((d, i) => (tickedDecisions.includes(d) ? [i] : [])),
+    tickedDecisions: decisions.flatMap((d, i) => {
+      const key = normalizeZaloKey(d);
+      return key !== '' && tickedDecisions.includes(key) ? [i] : [];
+    }),
     items: items.map((i) => ({ title: i.title, whenDate: i.whenDate })),
-    tickedItems: items.flatMap((it, i) => (tickedItems.includes(it.id) ? [i] : [])),
+    tickedItems: items.flatMap((it, i) => {
+      const key = normalizeZaloKey(it.id);
+      return key !== '' && tickedItems.includes(key) ? [i] : [];
+    }),
     labels: {
       heading: (name) => t('heading', { title: name }),
       summary: t('draftSummary'),
@@ -361,11 +367,13 @@ function ZaloPanel({
   const copyableText = draft.hasLines ? formatZaloCopyFallback(draft.text) : '';
   const canCopyFallback = draft.hasLines && copyableText !== '';
   const budget = computeZaloBudget(draft.length, MEETING_ZALO_DRAFT_MAX);
-  const allDecisionsSelected = decisions.length > 0 && decisions.every((d) => tickedDecisions.includes(d));
-  const anyDecisionsSelected = decisions.some((d) => tickedDecisions.includes(d));
+  const selectableDecisionKeys = selectAllZaloKeys(decisions);
+  const allDecisionsSelected = selectableDecisionKeys.length > 0 && selectableDecisionKeys.every((k) => tickedDecisions.includes(k));
+  const anyDecisionsSelected = selectableDecisionKeys.some((k) => tickedDecisions.includes(k));
   const itemIds = items.map((it) => it.id);
-  const allItemsSelected = itemIds.length > 0 && itemIds.every((id) => tickedItems.includes(id));
-  const anyItemsSelected = itemIds.some((id) => tickedItems.includes(id));
+  const selectableItemKeys = selectAllZaloKeys(itemIds);
+  const allItemsSelected = selectableItemKeys.length > 0 && selectableItemKeys.every((k) => tickedItems.includes(k));
+  const anyItemsSelected = selectableItemKeys.some((k) => tickedItems.includes(k));
   const name = (i: number): string => {
     const d = details[i]?.data as ConversationDetail | undefined;
     return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
@@ -437,9 +445,9 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               aria-label={`${t('selectAll')}: ${t('decisions')}`}
-              disabled={allDecisionsSelected}
+              disabled={selectableDecisionKeys.length === 0 || allDecisionsSelected}
               onClick={() => {
-                setTickedDecisions(selectAllZaloKeys(decisions));
+                setTickedDecisions(selectableDecisionKeys);
                 setStorageFailed(false);
               }}
               data-testid="meeting-zalo-decisions-select-all"
@@ -462,18 +470,23 @@ function ZaloPanel({
               {t('clearAll')}
             </Button>
           </div>
-          {decisions.map((d, i) => (
-            <label key={`d${i}`} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
-              <Checkbox
-                checked={tickedDecisions.includes(d)}
-                onCheckedChange={(on) => {
-                  setTickedDecisions((prev) => toggle(prev, d, on === true));
-                  setStorageFailed(false);
-                }}
-              />
-              <span className="min-w-0 whitespace-pre-wrap break-words">{d}</span>
-            </label>
-          ))}
+          {decisions.map((d, i) => {
+            const decisionKey = normalizeZaloKey(d);
+            return (
+              <label key={`d${i}`} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
+                <Checkbox
+                  checked={decisionKey !== '' && tickedDecisions.includes(decisionKey)}
+                  disabled={decisionKey === ''}
+                  onCheckedChange={(on) => {
+                    if (decisionKey === '') return;
+                    setTickedDecisions((prev) => toggle(prev, decisionKey, on === true));
+                    setStorageFailed(false);
+                  }}
+                />
+                <span className="min-w-0 whitespace-pre-wrap break-words">{d}</span>
+              </label>
+            );
+          })}
         </fieldset>
       )}
       {items.length > 0 && (
@@ -486,9 +499,9 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               aria-label={`${t('selectAll')}: ${t('items')}`}
-              disabled={allItemsSelected}
+              disabled={selectableItemKeys.length === 0 || allItemsSelected}
               onClick={() => {
-                setTickedItems(selectAllZaloKeys(itemIds));
+                setTickedItems(selectableItemKeys);
                 setStorageFailed(false);
               }}
               data-testid="meeting-zalo-items-select-all"
@@ -513,12 +526,15 @@ function ZaloPanel({
           </div>
           {items.map((it) => {
             const dueDate = formatZaloDueDate(it.whenDate);
+            const itemKey = normalizeZaloKey(it.id);
             return (
               <label key={it.id} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
                 <Checkbox
-                  checked={tickedItems.includes(it.id)}
+                  checked={itemKey !== '' && tickedItems.includes(itemKey)}
+                  disabled={itemKey === ''}
                   onCheckedChange={(on) => {
-                    setTickedItems((prev) => toggle(prev, it.id, on === true));
+                    if (itemKey === '') return;
+                    setTickedItems((prev) => toggle(prev, itemKey, on === true));
                     setStorageFailed(false);
                   }}
                 />

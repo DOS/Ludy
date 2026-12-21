@@ -592,6 +592,64 @@ describe('MeetingZalo SSR & mounted residual hardening (#11052)', () => {
     expect(container.querySelector('#zalo-preview')?.getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('Select all ticks NFD, ZWJ-emoji, and tab/CRLF decisions consistently, disables Select all, and includes them in the draft (#11368)', async () => {
+    state.linksByMeeting.m1 = [partyLink('l1', 'p1')];
+    state.conversationsByParty.p1 = [thread('t1')];
+    state.detailsByConversation.t1 = detail(true);
+
+    const nfdDecision = 'Ho\u0323p tua\u0302\u0300n';
+    const zwjDecision = 'Chốt 🎉\u200D xong';
+    const crlfDecision = 'Gửi báo giá\tnhanh\r\nThứ sáu';
+    const invisibleDecision = '\u200B\u2800';
+
+    const { container } = await mount(
+      <MeetingZalo
+        meetingId="m1"
+        title="Họp"
+        summary={null}
+        decisions={[nfdDecision, zwjDecision, crlfDecision, invisibleDecision]}
+        items={[]}
+      />,
+    );
+    await waitUntil(
+      () => container.querySelector('#zalo-preview') !== null && container.querySelector('[data-testid="meeting-zalo-loading"]') === null,
+      'preview textarea mounted',
+    );
+
+    const selectAllBtn = container.querySelector('[data-testid="meeting-zalo-decisions-select-all"]')!;
+    const clearAllBtn = container.querySelector('[data-testid="meeting-zalo-decisions-clear-all"]')!;
+    expect(selectAllBtn.getAttribute('disabled')).toBeNull();
+    expect(clearAllBtn.getAttribute('disabled')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(selectAllBtn);
+      await flushMicrotasks();
+    });
+
+    const checkboxes = container.querySelectorAll('[role="checkbox"]');
+    expect(checkboxes).toHaveLength(4);
+    expect(checkboxes[0]?.getAttribute('aria-checked')).toBe('true');
+    expect(checkboxes[1]?.getAttribute('aria-checked')).toBe('true');
+    expect(checkboxes[2]?.getAttribute('aria-checked')).toBe('true');
+    expect(checkboxes[3]?.getAttribute('aria-checked')).toBe('false');
+    expect(checkboxes[3]?.getAttribute('disabled')).not.toBeNull();
+    expect(selectAllBtn.getAttribute('disabled')).not.toBeNull();
+    expect(clearAllBtn.getAttribute('disabled')).toBeNull();
+
+    const preview = container.querySelector('#zalo-preview');
+    expect(preview?.value).toContain(nfdDecision);
+    expect(preview?.value).toContain(zwjDecision);
+    expect(preview?.value).toContain('Gửi báo giá nhanh Thứ sáu');
+
+    await act(async () => {
+      clickNode(clearAllBtn);
+      await flushMicrotasks();
+    });
+    expect(checkboxes[0]?.getAttribute('aria-checked')).toBe('false');
+    expect(selectAllBtn.getAttribute('disabled')).toBeNull();
+    expect(clearAllBtn.getAttribute('disabled')).not.toBeNull();
+  });
+
   it('defaults useZaloSectionActive inView safely to true when IntersectionObserver is unavailable while respecting visibility and unmount', async () => {
     function NoObserverHarness() {
       const [show, setShow] = useState(false);
