@@ -4,8 +4,12 @@
 // Loads `meetings.catchUp.status` once (`staleTime: Infinity`, `refetchOnWindowFocus: false` since
 // `sensitive: true`), always displaying deterministic "Việc của bạn" (`yourItems`, max 25) even when
 // AI is off, plus optional 1-tap "Cập nhật nhanh cho tôi" (`meetings.catchUp.write`) with citations.
+// Hardening (#11357): fail closed on a blank or mismatched bound user, purge the sensitive
+// `['meetings', 'catch-up', ...]` React Query cache on revocation, redaction, sign-out and scope
+// change, UTC+7 day fallback on minimal Hermes runtimes, Hermes-safe text scrubbing with item
+// dedupe and numeric bounds, alert live regions, and Vy/Copy/Share mutual exclusion.
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import type { SharePort } from '../../platform/share.ts';
@@ -21,6 +25,16 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import {
+  clampCatchUpRetryAfter,
+  isBoundCatchUpUser,
+  normalizeCatchUpUserId,
+  safeCatchUpCount,
+  sanitizeCatchUpAnswer,
+  sanitizeCatchUpItems,
+  todayVietnamIso,
+} from './catch-up-hardening.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   loadMeetingCatchUpStatus,
   writeMeetingCatchUp,
@@ -62,25 +76,18 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
   epoch?: number;
   scope?: string;
+  staleSession?: true;
 };
 
-function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
-  return Boolean(err && err.message === 'stale-session' && !err.reason);
+const CATCH_UP_QUERY_ROOT = ['meetings', 'catch-up'] as const;
+
+function staleSessionError(): QueryReasonError {
+  return Object.assign(new Error('stale-session'), { staleSession: true as const });
 }
 
-function todayVietnamIso(): string {
-  try {
-    const formatted = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted;
-  } catch {
-    // Fallback below when Intl timezone formatting is unavailable.
-  }
-  return new Date().toISOString().slice(0, 10);
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
+  if (!err || err.reason) return false;
+  return err.staleSession === true || err.message === 'stale-session';
 }
 
 function formatNumberForLocale(value: number, locale: Locale): string {
@@ -95,14 +102,13 @@ function formatCatchUpActionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
+  const retryAfter = clampCatchUpRetryAfter(outcome.retryAfterSeconds);
   if (
     (outcome.reason === 'rate-limited' || outcome.reason === 'catch-up-busy') &&
-    typeof outcome.retryAfterSeconds === 'number' &&
-    Number.isFinite(outcome.retryAfterSeconds) &&
-    outcome.retryAfterSeconds > 0
+    retryAfter !== null
   ) {
     return t('meetings.detail.catchUp.error.busyWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(retryAfter),
     });
   }
   return t(safeMeetingErrorKey(outcome.reason));
@@ -131,8 +137,10 @@ export function CatchUpCard(props: CatchUpCardProps) {
 
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const queryClient = useQueryClient();
   const normalizedMeetingId = meetingId.trim().toLowerCase();
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${normalizedMeetingId}`;
+  const normalizedUserId = normalizeCatchUpUserId(userId);
+  const currentScope = `${serverUrl}:${orgSlug}:${normalizedUserId}:${normalizedMeetingId}`;
 
   const eligible = canViewCatchUpCard({
     isRecorder,
@@ -175,6 +183,13 @@ export function CatchUpCard(props: CatchUpCardProps) {
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
+  // Scope whose read ended in auth/module-disabled/not-found: its cache entry is purged and the
+  // query stays disabled for it (so the purge cannot loop into a refetch) until Retry, a scope
+  // change or a session reset.
+  const [terminal, setTerminal] = useState<{
+    scope: string;
+    reason: MeetingActionFailureReason;
+  } | null>(null);
 
   function resetCardState() {
     catchUpActingRef.current = false;
@@ -193,6 +208,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
     setVyAnswer(null);
     setVyError(null);
     setShareFeedback(null);
+    setTerminal(null);
   }
 
   function isSameOnlineTenant(): boolean {
@@ -203,7 +219,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      bound === userId
+      isBoundCatchUpUser(bound, normalizedUserId)
     );
   }
 
@@ -233,6 +249,12 @@ export function CatchUpCard(props: CatchUpCardProps) {
     resultsRestrictedRef.current = resultsRestricted;
   }, [eligible, aiEnabled, isReadOnly, hasLiveDetail, accessRevoked, resultsRestricted]);
 
+  const statusQueryKey = useMemo(
+    () =>
+      [...CATCH_UP_QUERY_ROOT, serverUrl, orgSlug, normalizedUserId, normalizedMeetingId] as const,
+    [serverUrl, orgSlug, normalizedUserId, normalizedMeetingId],
+  );
+
   useEffect(() => {
     scopeRef.current = currentScope;
     resetCardState();
@@ -241,8 +263,9 @@ export function CatchUpCard(props: CatchUpCardProps) {
   useEffect(() => {
     if (accessRevoked || resultsRestricted || !eligible) {
       resetCardState();
+      queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
     }
-  }, [accessRevoked, resultsRestricted, eligible]);
+  }, [accessRevoked, resultsRestricted, eligible, queryClient, statusQueryKey]);
 
   useEffect(() => {
     if (isReadOnly) {
@@ -284,9 +307,13 @@ export function CatchUpCard(props: CatchUpCardProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        bound === userId;
+        isBoundCatchUpUser(bound, normalizedUserId);
       if (!sameOnlineTenant) {
         resetCardState();
+        // Sign-out, account/org switch or cache-epoch bump: drop this user's cached catch-ups.
+        queryClient.removeQueries({
+          queryKey: [...CATCH_UP_QUERY_ROOT, serverUrl, orgSlug, normalizedUserId],
+        });
       }
       const staleErr = staleQueryErrorRef.current;
       if (
@@ -305,12 +332,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         void refetchRef.current();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
-
-  const statusQueryKey = useMemo(
-    () => ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  }, [serverUrl, orgSlug, normalizedUserId, queryClient]);
 
   // Sensitive read (`sensitive: true`): fetch once per mount/invalidation, never refetch on window focus.
   const statusQuery = useQuery<CatchUpStatus, QueryReasonError>({
@@ -326,7 +348,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         resultsRestrictedRef.current ||
         isReadOnlyRef.current
       ) {
-        throw new Error('stale-session');
+        throw staleSessionError();
       }
       const outcome = await loadMeetingCatchUpStatus(
         {
@@ -362,12 +384,12 @@ export function CatchUpCard(props: CatchUpCardProps) {
         resultsRestrictedRef.current ||
         isReadOnlyRef.current
       ) {
-        throw new Error('stale-session');
+        throw staleSessionError();
       }
       if (!outcome.ok) {
         const err: QueryReasonError = Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          retryAfterSeconds: clampCatchUpRetryAfter(outcome.retryAfterSeconds),
           epoch: startEpoch,
           scope: startScope,
         });
@@ -384,7 +406,14 @@ export function CatchUpCard(props: CatchUpCardProps) {
       }
       return outcome.value;
     },
-    enabled: eligible && hasLiveDetail && !isReadOnly,
+    enabled:
+      eligible &&
+      hasLiveDetail &&
+      !isReadOnly &&
+      !accessRevoked &&
+      !resultsRestricted &&
+      normalizedUserId !== '' &&
+      terminal?.scope !== currentScope,
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -416,8 +445,13 @@ export function CatchUpCard(props: CatchUpCardProps) {
     isRedactedRef.current = isRedacted;
     if (isRedacted) {
       resetCardState();
+      // Keep the redacted marker (so the banner shows without a refetch loop) but drop every
+      // cached item from the sensitive status payload.
+      queryClient.setQueryData<CatchUpStatus>(statusQueryKey, (prev) =>
+        prev && prev.yourItems.length > 0 ? { ...prev, yourItems: [] } : prev,
+      );
     }
-  }, [isRedacted]);
+  }, [isRedacted, queryClient, statusQueryKey]);
 
   useEffect(() => {
     const err = statusQuery.error;
@@ -455,15 +489,21 @@ export function CatchUpCard(props: CatchUpCardProps) {
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        setTerminal({ scope: scopeRef.current, reason: err.reason });
+        queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
         onScopeRevokedRef.current();
       }
     } else if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        setTerminal({ scope: scopeRef.current, reason: 'not-found' });
+        queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
         onMeetingNotFoundRef.current();
       }
     }
   }, [
+    queryClient,
+    statusQueryKey,
     statusQuery.error,
     currentScope,
     eligible,
@@ -472,10 +512,15 @@ export function CatchUpCard(props: CatchUpCardProps) {
     isReadOnly,
     serverUrl,
     orgSlug,
-    userId,
+    normalizedUserId,
   ]);
 
   async function handleRetryStatus() {
+    if (terminal && terminal.scope === scopeRef.current) {
+      // Re-enables the purged query; React Query then fetches the empty entry once.
+      if (isSameOnlineTenantEpoch(meetingsCache.epoch())) setTerminal(null);
+      return;
+    }
     if (
       statusQuery.isFetching ||
       retryActingRef.current ||
@@ -520,7 +565,8 @@ export function CatchUpCard(props: CatchUpCardProps) {
       resultsRestrictedRef.current ||
       isRedactedRef.current ||
       vyLoading ||
-      catchUpActingRef.current
+      catchUpActingRef.current ||
+      shareActingRef.current
     ) {
       return;
     }
@@ -577,10 +623,14 @@ export function CatchUpCard(props: CatchUpCardProps) {
       if (!outcome.ok) {
         setVyAnswer(null);
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
+          setTerminal({ scope: startScope, reason: outcome.reason });
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          queryClient.removeQueries({ queryKey: statusQueryKey, exact: true });
+          setTerminal({ scope: startScope, reason: 'not-found' });
           onMeetingNotFoundRef.current();
           return;
         }
@@ -588,7 +638,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         return;
       }
       setVyError(null);
-      setVyAnswer(outcome.value);
+      setVyAnswer(sanitizeCatchUpAnswer(outcome.value));
     } catch {
       if (
         mountedRef.current &&
@@ -618,6 +668,8 @@ export function CatchUpCard(props: CatchUpCardProps) {
   async function handleCopyOrShare(mode: 'copy' | 'share') {
     if (
       shareActingRef.current ||
+      catchUpActingRef.current ||
+      vyLoading ||
       !eligible ||
       !eligibleRef.current ||
       isReadOnly ||
@@ -631,9 +683,9 @@ export function CatchUpCard(props: CatchUpCardProps) {
     }
     if (!status) return;
     const text = formatCatchUpPlainText({
-      meetingTitle,
-      yourItems: status.yourItems,
-      vyAnswer,
+      meetingTitle: sanitizeHermesDisplayLine(meetingTitle),
+      yourItems: sanitizeCatchUpItems(status.yourItems),
+      vyAnswer: sanitizeCatchUpAnswer(vyAnswer),
       locale,
     });
     if (!text) return;
@@ -698,17 +750,26 @@ export function CatchUpCard(props: CatchUpCardProps) {
     return null;
   }
 
-  const yourItems = status && !isRedacted ? status.yourItems : [];
+  const yourItems = status && !isRedacted ? sanitizeCatchUpItems(status.yourItems) : [];
+  const shownVyAnswer = sanitizeCatchUpAnswer(vyAnswer);
   const hasShareable =
     Boolean(status && !isRedacted) &&
-    (yourItems.length > 0 || (vyAnswer?.state === 'written' && vyAnswer.lines.length > 0));
+    (yourItems.length > 0 ||
+      (shownVyAnswer?.state === 'written' && shownVyAnswer.lines.length > 0));
   const canRunVy = Boolean(status && !isRedacted && status.available && aiEnabled && !isReadOnly);
   const retryBusy = statusQuery.isFetching || retrying;
+  const purgedTerminal =
+    terminal !== null &&
+    terminal.scope === currentScope &&
+    !statusQuery.isError &&
+    !statusQuery.data
+      ? terminal
+      : null;
   const estimateCost = status?.estimate?.cost
     ? formatAskEstimateCost(status.estimate.cost, locale)
     : null;
   const estimateTokens = status?.estimate
-    ? status.estimate.inputTokens + status.estimate.outputTokens
+    ? safeCatchUpCount(status.estimate.inputTokens) + safeCatchUpCount(status.estimate.outputTokens)
     : null;
 
   const blockedMessage = (() => {
@@ -744,6 +805,21 @@ export function CatchUpCard(props: CatchUpCardProps) {
         <Banner tone="info">
           <Body tone="muted">{t('meetings.detail.catchUp.blocked.offline')}</Body>
         </Banner>
+      ) : purgedTerminal ? (
+        <View style={{ gap: 8 }}>
+          <Banner tone="danger" accessibilityRole="alert">
+            <Body tone="danger">{t(safeMeetingErrorKey(purgedTerminal.reason))}</Body>
+          </Banner>
+          <View style={{ alignSelf: 'flex-start' }}>
+            <SecondaryButton
+              label={t('meetings.prep.retry')}
+              accessibilityLabel={t('meetings.prep.retry')}
+              busy={retryBusy}
+              disabled={retryBusy}
+              onPress={() => void handleRetryStatus()}
+            />
+          </View>
+        </View>
       ) : statusQuery.isPending ||
         (statusQuery.isError && isStaleSessionError(statusQuery.error) && statusQuery.isFetching) ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -752,7 +828,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         </View>
       ) : statusQuery.isError && !isStaleSessionError(statusQuery.error) ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
+          <Banner tone="danger" accessibilityRole="alert">
             <Body tone="danger">
               {formatCatchUpActionError({
                 reason: statusQuery.error.reason ?? 'refused',
@@ -763,6 +839,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
+              accessibilityLabel={t('meetings.prep.retry')}
               busy={retryBusy}
               disabled={retryBusy}
               onPress={() => void handleRetryStatus()}
@@ -773,6 +850,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         <View style={{ alignSelf: 'flex-start' }}>
           <SecondaryButton
             label={t('meetings.prep.retry')}
+            accessibilityLabel={t('meetings.prep.retry')}
             busy={retryBusy}
             disabled={retryBusy}
             onPress={() => void handleRetryStatus()}
@@ -800,7 +878,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
                       const dueLabel = item.whenDate ?? item.when;
                       return (
                         <View
-                          key={item.itemId}
+                          key={item.renderKey}
                           style={{
                             borderWidth: 1,
                             borderColor: palette.border,
@@ -881,14 +959,15 @@ export function CatchUpCard(props: CatchUpCardProps) {
                               ? t('meetings.detail.catchUp.vyAgain')
                               : t('meetings.detail.catchUp.vyButton')
                         }
+                        accessibilityLabel={t('meetings.detail.catchUp.vyButton')}
                         busy={vyLoading}
-                        disabled={vyLoading || isReadOnly}
+                        disabled={vyLoading || isReadOnly || sharingMode !== null}
                         onPress={() => void handleRunCatchUp()}
                       />
                       {vyAnswer ? (
                         <SecondaryButton
                           label={t('meetings.detail.catchUp.hide')}
-                          disabled={vyLoading}
+                          disabled={vyLoading || sharingMode !== null}
                           onPress={() => {
                             setVyAnswer(null);
                             setVyError(null);
@@ -904,19 +983,19 @@ export function CatchUpCard(props: CatchUpCardProps) {
                 ) : null}
 
                 {vyError ? (
-                  <Banner tone="danger">
+                  <Banner tone="danger" accessibilityRole="alert">
                     <Body tone="danger">{vyError}</Body>
                   </Banner>
                 ) : null}
 
-                {vyAnswer ? (
-                  vyAnswer.state === 'failed' ? (
-                    <Banner tone="danger">
+                {shownVyAnswer ? (
+                  shownVyAnswer.state === 'failed' ? (
+                    <Banner tone="danger" accessibilityRole="alert">
                       <Body tone="danger">
-                        {`${t('meetings.detail.catchUp.failed')} ${t(catchUpRunErrorCodeKey(vyAnswer.errorCode))}`}
+                        {`${t('meetings.detail.catchUp.failed')} ${t(catchUpRunErrorCodeKey(shownVyAnswer.errorCode))}`}
                       </Body>
                     </Banner>
-                  ) : vyAnswer.state === 'none' ? (
+                  ) : shownVyAnswer.state === 'none' ? (
                     <Banner tone="info">
                       <Body tone="muted">{t('meetings.detail.catchUp.empty')}</Body>
                     </Banner>
@@ -935,7 +1014,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
                         <Badge label={t('meetings.detail.catchUp.vyBadge')} tone="warn" />
                       </View>
                       <Body tone="muted">{t('meetings.detail.catchUp.vyTaintedNote')}</Body>
-                      {vyAnswer.lines.map((line, idx) => (
+                      {shownVyAnswer.lines.map((line, idx) => (
                         <View
                           key={`${idx}-${line.cite.kind === 'decision' ? line.cite.index : line.cite.itemId}`}
                           style={{ gap: 4 }}
@@ -955,10 +1034,10 @@ export function CatchUpCard(props: CatchUpCardProps) {
                           </View>
                         </View>
                       ))}
-                      {vyAnswer.dropped > 0 ? (
+                      {shownVyAnswer.dropped > 0 ? (
                         <Body tone="muted">
                           {t('meetings.detail.catchUp.dropped', {
-                            count: String(vyAnswer.dropped),
+                            count: String(shownVyAnswer.dropped),
                           })}
                         </Body>
                       ) : null}
@@ -972,19 +1051,24 @@ export function CatchUpCard(props: CatchUpCardProps) {
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('meetings.detail.catchUp.copyButton')}
+                      accessibilityLabel={t('meetings.detail.catchUp.copyButton')}
                       busy={sharingMode === 'copy'}
-                      disabled={sharingMode !== null}
+                      disabled={sharingMode !== null || vyLoading}
                       onPress={() => void handleCopyOrShare('copy')}
                     />
                     <SecondaryButton
                       label={t('meetings.detail.catchUp.shareButton')}
+                      accessibilityLabel={t('meetings.detail.catchUp.shareButton')}
                       busy={sharingMode === 'share'}
-                      disabled={sharingMode !== null}
+                      disabled={sharingMode !== null || vyLoading}
                       onPress={() => void handleCopyOrShare('share')}
                     />
                   </View>
                   {shareFeedback ? (
-                    <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                    <Banner
+                      tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}
+                      accessibilityLiveRegion="polite"
+                    >
                       <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
                         {shareFeedback.text}
                       </Body>

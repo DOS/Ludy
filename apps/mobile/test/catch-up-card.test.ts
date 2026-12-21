@@ -123,6 +123,10 @@ const runtimeHarness = vi.hoisted(() => {
 });
 
 const queryHarness = vi.hoisted(() => ({
+  client: {
+    removeQueries: vi.fn(),
+    setQueryData: vi.fn(),
+  },
   registeredStatus: null as RegisteredQuery | null,
   statusState: {
     data: undefined as CatchUpStatus | undefined,
@@ -227,6 +231,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       };
       return queryHarness.statusState;
     },
+    useQueryClient: () => queryHarness.client,
   };
 });
 
@@ -1126,7 +1131,7 @@ describe('CatchUpCard (#10218)', () => {
     driver.unmount();
   });
 
-  it('enforces strict bound === userId equality when userId prop is null', async () => {
+  it('fails closed when the userId prop is null, bound or not', async () => {
     const driver = createCardDriver();
     const props = makeProps({ userId: null });
 
@@ -1137,12 +1142,13 @@ describe('CatchUpCard (#10218)', () => {
       queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
     ).rejects.toThrow('stale-session');
 
-    // Unbound session (bound === null) strictly matches null userId prop
+    // Unbound session (bound === null) with a null userId prop fails closed (#11357)
     runtimeHarness.boundUserId = null;
-    actionsMock.loadMeetingCatchUpStatus.mockResolvedValueOnce({ ok: true, value: makeStatus() });
+    driver.render(props);
+    expect(queryHarness.registeredStatus!.enabled).toBe(false);
     await expect(
       queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
-    ).resolves.toMatchObject({ meetingId: MEETING_1 });
+    ).rejects.toThrow('stale-session');
 
     driver.unmount();
   });
@@ -1158,7 +1164,7 @@ describe('CatchUpCard (#10218)', () => {
     expect(src).toContain('shareActingRef');
     expect(src).toContain('shareSeqRef');
     expect(src).not.toContain('bound === null || bound === userId');
-    expect(src).toContain('bound === userId');
+    expect(src).toContain('isBoundCatchUpUser(bound, normalizedUserId)');
     // Every `.current =` mutation must live inside useEffect, resetCardState, or async handlers, never top-level render
     const topLevelRefWrites = src
       .split('\n')
