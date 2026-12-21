@@ -231,6 +231,171 @@ function accumulateEntry(entry: CashFlowEntry, buckets: Map<B03DirectCode, Decim
   allocateSide(buckets, debitWeights, totalNonCashDebit, outflowAmount.times(-revSign), '07');
 }
 
+export interface B03EntryAccountContribution {
+  accountCode: string;
+  amount: Money;
+}
+
+export interface B03EntryLineContribution {
+  code: B03DirectCode;
+  amount: Money;
+  accountContributions: B03EntryAccountContribution[];
+}
+
+function allocateWeights<K extends string>(
+  weights: ReadonlyMap<K, DecimalValue>,
+  signedAmount: DecimalValue,
+  fallbackKey?: K,
+): Map<K, DecimalValue> {
+  const result = new Map<K, DecimalValue>();
+  if (signedAmount.isZero()) return result;
+  if (weights.size === 0) {
+    if (fallbackKey !== undefined) result.set(fallbackKey, signedAmount);
+    return result;
+  }
+  if (weights.size === 1) {
+    const singleKey = weights.keys().next().value as K;
+    result.set(singleKey, signedAmount);
+    return result;
+  }
+  let totalWeight = money(0);
+  for (const w of weights.values()) totalWeight = totalWeight.plus(w);
+  if (totalWeight.isZero()) {
+    if (fallbackKey !== undefined) result.set(fallbackKey, signedAmount);
+    return result;
+  }
+  if (totalWeight.equals(signedAmount.abs())) {
+    const sign = signedAmount.greaterThan(0) ? 1 : -1;
+    for (const [k, weight] of weights) {
+      result.set(k, weight.times(sign));
+    }
+    return result;
+  }
+  const entries = [...weights.entries()].sort((a, b) => b[1].comparedTo(a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  let allocated = money(0);
+  for (let i = 0; i < entries.length; i++) {
+    const pair = entries[i];
+    if (!pair) continue;
+    const [k, weight] = pair;
+    if (i === entries.length - 1) {
+      result.set(k, signedAmount.minus(allocated));
+    } else {
+      const share = signedAmount.times(weight).dividedBy(totalWeight).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+      allocated = allocated.plus(share);
+      result.set(k, share);
+    }
+  }
+  return result;
+}
+
+/**
+ * Attributes a single cash journal entry to its exact B03-DNN line codes and counterpart GL accounts,
+ * matching buildB03Direct() allocations to the dong for line-item GL drilldown (#10958).
+ */
+export function classifyB03EntryContributions(entry: CashFlowEntry): B03EntryLineContribution[] {
+  let origCashInflow = money(0);
+  let origCashOutflow = money(0);
+  const nonCash: Array<{ accountCode: string; origDebit: DecimalValue; origCredit: DecimalValue }> = [];
+  const entryAccounts = new Set<string>();
+
+  for (const line of entry.lines) {
+    const debit = parseDecimal(line.debit);
+    const credit = parseDecimal(line.credit);
+    const origDebit = entry.reversal ? credit : debit;
+    const origCredit = entry.reversal ? debit : credit;
+    if (isCashAccount(line.accountCode)) {
+      origCashInflow = origCashInflow.plus(origDebit);
+      origCashOutflow = origCashOutflow.plus(origCredit);
+    } else {
+      entryAccounts.add(line.accountCode);
+      nonCash.push({ accountCode: line.accountCode, origDebit, origCredit });
+    }
+  }
+
+  if (entryAccounts.size === 0) return [];
+
+  const creditWeights = new Map<B03DirectCode, DecimalValue>();
+  const creditByAccount = new Map<B03DirectCode, Map<string, DecimalValue>>();
+  const debitWeights = new Map<B03DirectCode, DecimalValue>();
+  const debitByAccount = new Map<B03DirectCode, Map<string, DecimalValue>>();
+  let totalNonCashCredit = money(0);
+  let totalNonCashDebit = money(0);
+
+  for (const line of nonCash) {
+    const netCredit = line.origCredit.minus(line.origDebit);
+    if (netCredit.greaterThan(0)) {
+      const code = classifyCashFlowCode(line.accountCode, true, entryAccounts);
+      creditWeights.set(code, (creditWeights.get(code) ?? money(0)).plus(netCredit));
+      let acctMap = creditByAccount.get(code);
+      if (!acctMap) {
+        acctMap = new Map<string, DecimalValue>();
+        creditByAccount.set(code, acctMap);
+      }
+      acctMap.set(line.accountCode, (acctMap.get(line.accountCode) ?? money(0)).plus(netCredit));
+      totalNonCashCredit = totalNonCashCredit.plus(netCredit);
+    } else if (netCredit.lessThan(0)) {
+      const netDebit = netCredit.negated();
+      const code = classifyCashFlowCode(line.accountCode, false, entryAccounts);
+      debitWeights.set(code, (debitWeights.get(code) ?? money(0)).plus(netDebit));
+      let acctMap = debitByAccount.get(code);
+      if (!acctMap) {
+        acctMap = new Map<string, DecimalValue>();
+        debitByAccount.set(code, acctMap);
+      }
+      acctMap.set(line.accountCode, (acctMap.get(line.accountCode) ?? money(0)).plus(netDebit));
+      totalNonCashDebit = totalNonCashDebit.plus(netDebit);
+    }
+  }
+
+  const inflowAmount = Decimal.min(origCashInflow, totalNonCashCredit);
+  const outflowAmount = Decimal.min(origCashOutflow, totalNonCashDebit);
+  const revSign = entry.reversal ? -1 : 1;
+
+  const byCode = new Map<B03DirectCode, DecimalValue>();
+  const byCodeAccount = new Map<B03DirectCode, Map<string, DecimalValue>>();
+
+  const mergeSide = (
+    codeAlloc: Map<B03DirectCode, DecimalValue>,
+    acctWeightsByCode: Map<B03DirectCode, Map<string, DecimalValue>>,
+  ) => {
+    for (const [code, amount] of codeAlloc) {
+      if (amount.isZero()) continue;
+      byCode.set(code, (byCode.get(code) ?? money(0)).plus(amount));
+      const acctWeights = acctWeightsByCode.get(code) ?? new Map<string, DecimalValue>();
+      const acctAlloc = allocateWeights(acctWeights, amount);
+      let target = byCodeAccount.get(code);
+      if (!target) {
+        target = new Map<string, DecimalValue>();
+        byCodeAccount.set(code, target);
+      }
+      for (const [acct, acctAmt] of acctAlloc) {
+        if (!acctAmt.isZero()) {
+          target.set(acct, (target.get(acct) ?? money(0)).plus(acctAmt));
+        }
+      }
+    }
+  };
+
+  mergeSide(allocateWeights(creditWeights, inflowAmount.times(revSign), '06'), creditByAccount);
+  mergeSide(allocateWeights(debitWeights, outflowAmount.times(-revSign), '07'), debitByAccount);
+
+  const out: B03EntryLineContribution[] = [];
+  for (const [code, total] of byCode) {
+    if (total.isZero()) continue;
+    const acctMap = byCodeAccount.get(code);
+    const accountContributions: B03EntryAccountContribution[] = [];
+    if (acctMap) {
+      for (const [accountCode, amt] of [...acctMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        if (!amt.isZero()) {
+          accountContributions.push({ accountCode, amount: canonical(amt) });
+        }
+      }
+    }
+    out.push({ code, amount: canonical(total), accountContributions });
+  }
+  return out;
+}
+
 /**
  * Computes TT133 B03-DNN (Direct method) cash flows from opening cash (111 + 112 net debit before the period) and
  * the period's journal entries that touch 111 or 112. Outflows are negative so section subtotals add linearly.

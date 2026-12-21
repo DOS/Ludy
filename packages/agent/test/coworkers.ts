@@ -23,6 +23,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -255,6 +256,7 @@ export interface CoworkerEvalRuntime {
   ownerTaxBrief: OwnerTaxBriefCoworker;
   supplierRiskSummary: SupplierRiskSummaryCoworker;
   workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
+  statementVarianceCommentary: StatementVarianceCommentaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -458,6 +460,8 @@ export function createCoworkerEvalRuntime(
     supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
     workingCapitalCommentary:
       overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
+    statementVarianceCommentary:
+      overrides.statementVarianceCommentary ?? new StatementVarianceCommentaryCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -1049,6 +1053,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'working_capital_commentary',
+      ),
+    ),
+    cleanCase('finance.statement_variance_commentary.clean', 'finance.statement_variance_commentary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.statementVarianceCommentary.draft({
+              period: '2026-07',
+              compareB02Period: '2026-06',
+              compareB01AsOf: '2025-12-31',
+              regime: 'tt133',
+              b01Balanced: true,
+              movers: [
+                { statement: 'b02', lineCode: '10', direction: 'up', deltaVnd: '15000000', deltaPct: '25.00' },
+                { statement: 'b01', lineCode: '131', direction: 'down', deltaVnd: '-5000000', deltaPct: '-12.50' },
+              ],
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'statement_variance_commentary',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

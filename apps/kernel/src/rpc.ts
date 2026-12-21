@@ -549,7 +549,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -566,6 +566,7 @@ import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-ta
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { explainWorkingCapital, workingCapitalCommentaryAi } from './finance-working-capital-ai.ts';
+import { explainStatementVariance, statementVarianceAi } from './finance-statement-variance-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -1449,6 +1450,9 @@ export function createRpcHandler(
       ? {
           workingCapitalCommentary: conversationReader.workingCapitalCommentary.bind(conversationReader),
         }
+  const financeStatementVarianceAi = statementVarianceAi(
+    conversationReader?.statementVarianceCommentary
+      ? { statementVarianceCommentary: conversationReader.statementVarianceCommentary.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -10745,6 +10749,28 @@ export function createRpcHandler(
             { actor, orgId },
           );
           return { xml, year: filing.input.year, warnings: filing.warnings, uncovered: filing.uncovered };
+        }),
+      ),
+      statementLineDrilldown: os.ledger.statementLineDrilldown.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.statement.line_drilldown', input, { actor, orgId })),
+      ),
+      statementVarianceCommentary: os.ledger.statementVarianceCommentary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, legalEntityId, lang } = input;
+          const statements = await runtime.query<FinancialStatements>(
+            'finance.statements.period',
+            { period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeStatementVarianceAi);
+          return explainStatementVariance(
+            ai,
+            orgId,
+            statements.legalEntityId ?? legalEntityId ?? 'default',
+            actor.userId,
+            statements,
+            lang ?? 'vi',
+          );
         }),
       ),
     },

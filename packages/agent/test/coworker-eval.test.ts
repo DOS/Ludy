@@ -20,6 +20,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1817,6 +1818,13 @@ function createStubRuntime() {
       output: {
         summary:
           'Kỳ 2026-07, cần rà soát phải thu mở 120.000.000 VND (quá hạn 40.00%) với DSO 46.5 ngày, DPO 24.8 ngày (khoảng hụt vốn 21.7 ngày) và 2 khách hàng cảnh báo tín dụng (42.000.000 VND).',
+    statementVarianceCommentary: new StatementVarianceCommentaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        headline: 'Điểm biến động chính kỳ 2026-07: cần rà soát 2 chỉ tiêu biến động trọng yếu trên B02 và B01.',
+        highlights: [
+          'Cần kiểm tra B02 mã 10: tăng 15.000.000 VND (25.00%) so với kỳ 2026-06.',
+          'Nên đối chiếu B01 mã 131: giảm 5.000.000 VND (-12.50%) so với 2025-12-31.',
+        ],
       },
       usage: zeroUsage,
     })),

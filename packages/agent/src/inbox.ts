@@ -116,6 +116,10 @@ import {
   type WorkingCapitalCommentaryFacts,
   type WorkingCapitalCommentaryResult,
 } from './working-capital-commentary.ts';
+  StatementVarianceCommentaryCoworker,
+  type StatementVarianceCommentaryFacts,
+  type StatementVarianceCommentaryResult,
+} from './statement-variance-commentary.ts';
 import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
@@ -1484,6 +1488,7 @@ export class InboxReader {
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
+  private readonly statementVarianceCommentaryCoworker: StatementVarianceCommentaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1504,6 +1509,7 @@ export class InboxReader {
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
+    this.statementVarianceCommentaryCoworker = new StatementVarianceCommentaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -3053,6 +3059,12 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<WorkingCapitalCommentaryResult> {
     return this.workingCapitalCommentaryCoworker.draft(facts, onUsage);
+  /** Ly coworker's metered PII-free Comparative Financial Statement Variance commentary (Wave 7C-1A, #10958). */
+  statementVarianceCommentary(
+    facts: StatementVarianceCommentaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<StatementVarianceCommentaryResult> {
+    return this.statementVarianceCommentaryCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

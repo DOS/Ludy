@@ -29622,6 +29622,7 @@ export const en = {
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
+      finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
       finance_advance_settle: 'Propose purchase documents to settle staff advances',
       finance_intake_classify: 'Classify uploaded documents (Ly AI)',
@@ -45415,6 +45416,9 @@ export const en = {
         revise: 'Revise a posted purchase',
       },
       search: 'Search finance',
+      statement: {
+        line_drilldown: 'Drill down into general ledger accounts for a financial statement line',
+      },
       statements: {
         export: 'Export the financial statements',
         htkk: 'Build the financial statements file for HTKK',

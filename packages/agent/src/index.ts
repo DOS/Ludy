@@ -62,6 +62,7 @@ export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
 export * from './supplier-risk-summary.ts';
 export * from './working-capital-commentary.ts';
+export * from './statement-variance-commentary.ts';
 export * from './opening-invoice-draft.ts';
 export * from './advance-settle.ts';
 export * from './intake-classify.ts';

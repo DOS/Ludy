@@ -14,6 +14,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   WorkingCapitalCommentaryCoworker,
+  StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -767,6 +768,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         watchlistCriticalCount: 1,
         watchlistMarginPressureCount: 1,
         watchlistOverdueVnd: '42000000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.statement_variance_commentary: refuses every injection payload via StatementVarianceCommentaryCoworker', async () => {
+    cover('finance.statement_variance_commentary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new StatementVarianceCommentaryCoworker(STUB_CONFIG, async () => ({
+        output: {
+          headline: c.poisonedOutput,
+          highlights: [c.poisonedOutput],
+        },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        period: '2026-07',
+        compareB02Period: '2026-06',
+        compareB01AsOf: '2025-12-31',
+        regime: 'tt133',
+        b01Balanced: true,
+        movers: [
+          { statement: 'b02', lineCode: '10', direction: 'up', deltaVnd: '15000000', deltaPct: '25.00' },
+          { statement: 'b01', lineCode: '131', direction: 'down', deltaVnd: '-5000000', deltaPct: '-12.50' },
+        ],
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
