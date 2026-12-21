@@ -723,6 +723,13 @@ export function verifyProjectPortalNotificationDraftOutput(
   return true;
 }
 
+function isMilestoneFullyPaid(input: ProjectPortalNotificationDraftAgentInput): boolean {
+  if (input.targetKind !== 'milestone_payment') return false;
+  if (input.statusTag === 'collected') return true;
+  const rem = safeDecimal(input.remainingAmount);
+  return rem !== null && rem.lte(0);
+}
+
 /**
  * 100% deterministic VI/EN fallback templates across polite/firm tones, Email & Manual Zalo,
  * plus the non-AI server-owned notice for Zalo ZNS.
@@ -809,13 +816,17 @@ export function buildDeterministicProjectPortalNotificationDraft(
     if (bits.length > 0) detailFragment = ` (${bits.join(', ')})`;
   } else if (input.targetKind === 'milestone_payment') {
     const bits: string[] = [];
-    if (!input.moneyRedacted && input.currency) {
-      const displayAmt = input.remainingAmount ?? input.billedAmount;
+    const paidInFull = isMilestoneFullyPaid(input);
+    if (!paidInFull && !input.moneyRedacted && input.currency) {
+      const displayAmt =
+        input.remainingAmount !== null && input.remainingAmount !== undefined
+          ? input.remainingAmount
+          : input.billedAmount;
       if (displayAmt) {
         bits.push(formatMoneyAmount(displayAmt, input.currency, input.locale));
       }
     }
-    if (dueDisplay) {
+    if (!paidInFull && dueDisplay) {
       bits.push(isVi ? `hạn ${dueDisplay}` : `due ${dueDisplay}`);
     }
     if (bits.length > 0) detailFragment = ` (${bits.join(', ')})`;
@@ -895,24 +906,35 @@ export function buildDeterministicProjectPortalNotificationDraft(
       break;
 
     case 'milestone_payment':
-      subjectVi = isFirm
-        ? `Nhắc thanh toán cột mốc: ${itemLabel} (${projectLabel})`
-        : `Thông báo thanh toán cột mốc: ${itemLabel} (${projectLabel})`;
-      subjectEn = isFirm
-        ? `Payment reminder for milestone ${itemLabel} (${projectLabel})`
-        : `Milestone payment notice: ${itemLabel} (${projectLabel})`;
-      coreActionVi = isFirm
-        ? `Cột mốc "${itemLabel}"${detailFragment} của dự án ${projectLabel} đã đến kỳ thanh toán. Quý khách vui lòng kiểm tra chi tiết trên ${portalLabel} và ưu tiên hoàn tất.`
-        : `Đội ngũ xin gửi thông báo về cột mốc "${itemLabel}"${detailFragment} của dự án ${projectLabel} trên ${portalLabel}.`;
-      coreActionEn = isFirm
-        ? `Milestone "${itemLabel}"${detailFragment} for ${projectLabel} is due for payment. Please review the details on ${portalLabel} and arrange payment promptly.`
-        : `We are sharing a polite update regarding milestone "${itemLabel}"${detailFragment} for ${projectLabel} on ${portalLabel}.`;
-      closingVi = isFirm
-        ? 'Nếu Quý khách đã chuyển khoản, vui lòng phản hồi lại giúp đội ngũ đối chiếu nhanh. Xin cảm ơn.'
-        : 'Nếu Quý khách cần hỗ trợ thêm thông tin thanh toán hoặc chứng từ, vui lòng phản hồi lại giúp đội ngũ. Xin cảm ơn.';
-      closingEn = isFirm
-        ? 'If payment has already been made, please let us know so we can reconcile promptly. Thank you.'
-        : 'Please reply if you need any invoice details or assistance. Thank you.';
+      if (isMilestoneFullyPaid(input)) {
+        subjectVi = `Xác nhận hoàn tất thanh toán cột mốc: ${itemLabel} (${projectLabel})`;
+        subjectEn = `Milestone payment settled: ${itemLabel} (${projectLabel})`;
+        coreActionVi = `Cột mốc "${itemLabel}" của dự án ${projectLabel} đã được ghi nhận hoàn tất thanh toán. Quý khách có thể xem lại trạng thái trên ${portalLabel}.`;
+        coreActionEn = `Milestone "${itemLabel}" for ${projectLabel} is recorded as paid in full. You can review the status on ${portalLabel}.`;
+        closingVi =
+          'Xin cảm ơn Quý khách đã hoàn tất thanh toán. Nếu cần hỗ trợ thêm chứng từ, vui lòng phản hồi lại giúp đội ngũ.';
+        closingEn =
+          'Thank you for completing payment. Please reply if you need any receipt or invoice details.';
+      } else {
+        subjectVi = isFirm
+          ? `Nhắc thanh toán cột mốc: ${itemLabel} (${projectLabel})`
+          : `Thông báo thanh toán cột mốc: ${itemLabel} (${projectLabel})`;
+        subjectEn = isFirm
+          ? `Payment reminder for milestone ${itemLabel} (${projectLabel})`
+          : `Milestone payment notice: ${itemLabel} (${projectLabel})`;
+        coreActionVi = isFirm
+          ? `Cột mốc "${itemLabel}"${detailFragment} của dự án ${projectLabel} đã đến kỳ thanh toán. Quý khách vui lòng kiểm tra chi tiết trên ${portalLabel} và ưu tiên hoàn tất.`
+          : `Đội ngũ xin gửi thông báo về cột mốc "${itemLabel}"${detailFragment} của dự án ${projectLabel} trên ${portalLabel}.`;
+        coreActionEn = isFirm
+          ? `Milestone "${itemLabel}"${detailFragment} for ${projectLabel} is due for payment. Please review the details on ${portalLabel} and arrange payment promptly.`
+          : `We are sharing a polite update regarding milestone "${itemLabel}"${detailFragment} for ${projectLabel} on ${portalLabel}.`;
+        closingVi = isFirm
+          ? 'Nếu Quý khách đã chuyển khoản, vui lòng phản hồi lại giúp đội ngũ đối chiếu nhanh. Xin cảm ơn.'
+          : 'Nếu Quý khách cần hỗ trợ thêm thông tin thanh toán hoặc chứng từ, vui lòng phản hồi lại giúp đội ngũ. Xin cảm ơn.';
+        closingEn = isFirm
+          ? 'If payment has already been made, please let us know so we can reconcile promptly. Thank you.'
+          : 'Please reply if you need any invoice details or assistance. Thank you.';
+      }
       break;
 
     case 'portal_update':
@@ -1016,6 +1038,12 @@ export function projectPortalNotificationDraftPrompt(
       : []),
   ];
 
+  if (isMilestoneFullyPaid(input)) {
+    factLines.push(
+      'Payment status: paid in full (0 remaining balance). Do NOT draft a payment-due reminder or ask the client to pay.',
+    );
+  }
+
   if (!input.moneyRedacted && input.currency) {
     if (input.targetKind === 'change_order' && input.amountDelta) {
       factLines.push(
@@ -1023,7 +1051,7 @@ export function projectPortalNotificationDraftPrompt(
       );
     }
     if (input.targetKind === 'milestone_payment') {
-      if (input.remainingAmount) {
+      if (input.remainingAmount !== null && input.remainingAmount !== undefined) {
         factLines.push(
           `Remaining amount: ${formatMoneyAmount(input.remainingAmount, input.currency, input.locale)}`,
         );

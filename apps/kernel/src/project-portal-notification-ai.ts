@@ -63,8 +63,8 @@ function toGroundedFacts(
     if (source.targetKind === 'change_order' && source.amountDelta) {
       amountSummary = `${source.amountDelta} ${source.currency}`;
     } else if (source.targetKind === 'milestone_payment') {
-      const amt = source.remainingAmount ?? source.billedAmount;
-      if (amt) amountSummary = `${amt} ${source.currency}`;
+      const amt = source.remainingAmount !== null ? source.remainingAmount : source.billedAmount;
+      if (amt !== null) amountSummary = `${amt} ${source.currency}`;
     }
   }
 

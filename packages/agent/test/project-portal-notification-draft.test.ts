@@ -336,4 +336,44 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
       }),
     ).rejects.toBeInstanceOf(AiMeterMissingError);
   });
+
+  it('never falls back to billedAmount or drafts a payment-due reminder when milestone remainingAmount is 0', () => {
+    const settledVi = buildDeterministicProjectPortalNotificationDraft(
+      baseInput({
+        targetKind: 'milestone_payment',
+        channel: 'email',
+        tone: 'firm',
+        locale: 'vi',
+        statusTag: 'collected',
+        billedAmount: '15000000',
+        collectedAmount: '15000000',
+        remainingAmount: '0',
+        currency: 'VND',
+        moneyRedacted: false,
+      }),
+    );
+    expect(settledVi.subject).toContain('hoàn tất thanh toán');
+    expect(settledVi.bodyText).toContain('hoàn tất thanh toán');
+    expect(settledVi.bodyText).not.toContain('15.000.000');
+    expect(settledVi.bodyText).not.toContain('đến kỳ thanh toán');
+
+    const settledEn = buildDeterministicProjectPortalNotificationDraft(
+      baseInput({
+        targetKind: 'milestone_payment',
+        channel: 'zalo_manual',
+        tone: 'firm',
+        locale: 'en',
+        statusTag: 'invoiced',
+        billedAmount: '15000000',
+        collectedAmount: '15000000',
+        remainingAmount: '0',
+        currency: 'VND',
+        moneyRedacted: false,
+      }),
+    );
+    expect(settledEn.subject).toBeNull();
+    expect(settledEn.bodyText).toContain('paid in full');
+    expect(settledEn.bodyText).not.toContain('15,000,000');
+    expect(settledEn.bodyText).not.toContain('due for payment');
+  });
 });

@@ -90,6 +90,13 @@ function toBudgetCurrency(raw: string | null | undefined): ProjectBudgetCurrency
   return 'VND';
 }
 
+const VN_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 function normalizeIsoDate(raw: Date | string | null | undefined): string | null {
   if (!raw) return null;
   if (raw instanceof Date) {
@@ -99,6 +106,21 @@ function normalizeIsoDate(raw: Date | string | null | undefined): string | null 
   const s = String(raw).trim();
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
   return m ? m[1]! : null;
+}
+
+function normalizeVnTimestampDate(raw: Date | string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return null;
+    return VN_DATE_FMT.format(raw);
+  }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return VN_DATE_FMT.format(parsed);
+  }
+  return normalizeIsoDate(s);
 }
 
 function taskFromMeetingRef(sourceRef: unknown): boolean {
@@ -482,16 +504,17 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
         base.itemTitle = clampSingleLine(row.name, TITLE_MAX);
         base.dueOn = normalizeIsoDate(row.billing_due_on);
         base.statusTag = row.billing_status;
-        base.pendingCount = 1;
+        const billedDec = money(row.billed_amount ?? row.billable_amount ?? '0');
+        const collectedDec = money(row.collected_amount ?? '0');
+        const diff = billedDec.minus(collectedDec);
+        const remainingDec = diff.gt(0) ? diff : new Decimal(0);
+        const stillDue = row.billing_status !== 'collected' && remainingDec.gt(0);
+        base.pendingCount = stillDue ? 1 : 0;
         if (isManager) {
-          const billedDec = money(row.billed_amount ?? row.billable_amount ?? '0');
-          const collectedDec = money(row.collected_amount ?? '0');
-          const diff = billedDec.minus(collectedDec);
-          const remainingDec = diff.gt(0) ? diff : new Decimal(0);
           if (billedDec.gt(0)) base.billedAmount = toMoney(billedDec);
           if (collectedDec.gt(0)) base.collectedAmount = toMoney(collectedDec);
-          if (remainingDec.gt(0)) base.remainingAmount = toMoney(remainingDec);
-          if (billedDec.gt(0) || collectedDec.gt(0) || remainingDec.gt(0)) {
+          if (billedDec.gt(0) || collectedDec.gt(0)) {
+            base.remainingAmount = toMoney(remainingDec);
             base.currency = toBudgetCurrency(row.billing_currency);
           }
         }
@@ -513,11 +536,15 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
         ])
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .where('billing_status', '<>', 'collected')
         .where((eb) =>
           eb.or([
             eb('accepted_at', 'is not', null),
             eb('billing_status', 'in', ['invoiced', 'partially_collected']),
           ]),
+        )
+        .where(
+          sql<boolean>`COALESCE(billed_amount, billable_amount, 0) > COALESCE(collected_amount, 0)`,
         )
         .orderBy('billing_due_on', 'asc')
         .limit(RELATED_ITEMS_LIMIT)
@@ -540,8 +567,8 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
           const remainingDec = diff.gt(0) ? diff : new Decimal(0);
           if (billedDec.gt(0)) base.billedAmount = toMoney(billedDec);
           if (collectedDec.gt(0)) base.collectedAmount = toMoney(collectedDec);
-          if (remainingDec.gt(0)) base.remainingAmount = toMoney(remainingDec);
-          if (billedDec.gt(0) || collectedDec.gt(0) || remainingDec.gt(0)) {
+          if (billedDec.gt(0) || collectedDec.gt(0)) {
+            base.remainingAmount = toMoney(remainingDec);
             base.currency = toBudgetCurrency(rows[0].billing_currency);
           }
         }
@@ -568,7 +595,7 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
         );
       }
       base.itemTitle = clampSingleLine(row.title, TITLE_MAX);
-      base.publishedOn = normalizeIsoDate(row.published_at);
+      base.publishedOn = normalizeVnTimestampDate(row.published_at);
       base.statusTag = 'published';
       base.pendingCount = 1;
       return base;
@@ -587,13 +614,13 @@ export const projectPortalNotificationVyDraftSource = defineQuery({
 
     base.relatedItems = rows.map((r) => ({
       title: clampSingleLine(r.title, TITLE_MAX),
-      dueOn: normalizeIsoDate(r.published_at),
+      dueOn: normalizeVnTimestampDate(r.published_at),
       statusTag: 'published',
     }));
     base.pendingCount = rows.length;
     if (rows[0]) {
       base.itemTitle = clampSingleLine(rows[0].title, TITLE_MAX);
-      base.publishedOn = normalizeIsoDate(rows[0].published_at);
+      base.publishedOn = normalizeVnTimestampDate(rows[0].published_at);
       base.statusTag = 'published';
     }
     return base;

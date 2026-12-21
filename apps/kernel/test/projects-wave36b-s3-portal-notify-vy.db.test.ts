@@ -106,6 +106,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
   let draftChangeOrderId = '';
   let missingDocRequestId = '';
   let milestoneId = '';
+  let paidMilestoneId = '';
   let publishedUpdateId = '';
   let draftUpdateId = '';
 
@@ -278,6 +279,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     draftChangeOrderId = randomUUID();
     missingDocRequestId = randomUUID();
     milestoneId = randomUUID();
+    paidMilestoneId = randomUUID();
     publishedUpdateId = randomUUID();
     draftUpdateId = randomUUID();
 
@@ -321,14 +323,15 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
         `INSERT INTO ludy_projects.project_milestone (
            org_id, id, project_id, name, sort_key, billing_status, billing_currency, billing_due_on, billable_amount, billed_amount, collected_amount, accepted_at, created_by
          ) VALUES
-           ($1, $2, $3, 'Cot moc Nghiem thu Giai doan 2', 'a0', 'partially_collected', 'VND', '2026-12-28', '25000000.00', '25000000.00', '10000000.00', now(), $4)`,
-        [orgId, milestoneId, publicProjectId, owner.id],
+           ($1, $2, $3, 'Cot moc Nghiem thu Giai doan 2', 'a0', 'partially_collected', 'VND', '2026-12-28', '25000000.00', '25000000.00', '10000000.00', now(), $4),
+           ($1, $5, $3, 'Cot moc Da thu du Giai doan 1', 'a1', 'collected', 'VND', '2026-12-20', '12000000.00', '12000000.00', '12000000.00', now(), $4)`,
+        [orgId, milestoneId, publicProjectId, owner.id, paidMilestoneId],
       );
       await c.query(
         `INSERT INTO ludy_projects.portal_update (
            org_id, id, portal_link_id, project_id, title, body_md, status, published_at, created_by
          ) VALUES
-           ($1, $2, $3, $4, 'Cap nhat tien do tuan 4', 'Hoan thanh ban giao giai doan 1', 'published', now(), $6),
+           ($1, $2, $3, $4, 'Cap nhat tien do tuan 4', 'Hoan thanh ban giao giai doan 1', 'published', '2026-12-21T18:00:00Z'::timestamptz, $6),
            ($1, $5, $3, $4, 'Ban nhap chua xuat ban', 'Noi dung nhap noi bo', 'draft', NULL, $6)`,
         [orgId, publishedUpdateId, portalLinkId, publicProjectId, draftUpdateId, owner.id],
       );
@@ -593,6 +596,73 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     expect(mgrMsSource.moneyRedacted).toBe(false);
     expect(mgrMsSource.remainingAmount).toBe('15000000');
     expect(mgrMsSource.currency).toBe('VND');
+
+    // Fully paid milestone preserves remainingAmount='0' (never falls back to billedAmount)
+    // and is excluded from the no-targetId milestone_payment list query.
+    const paidMsSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'milestone_payment',
+        targetId: paidMilestoneId,
+        channel: 'email',
+      },
+      { actor: asUser(projectOwnerMember), orgId },
+    );
+    expect(paidMsSource.remainingAmount).toBe('0');
+    expect(paidMsSource.billedAmount).toBe('12000000');
+    expect(paidMsSource.pendingCount).toBe(0);
+
+    const paidDraft = await prepareProjectPortalNotificationDraft(
+      projectPortalNotificationAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
+      orgId,
+      projectOwnerMember.id,
+      paidMsSource,
+    );
+    expect(paidDraft.groundedFacts.amountSummary).toBe('0 VND');
+    expect(paidDraft.bodyText).not.toContain('12.000.000');
+
+    const unpaidListMsSource = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'milestone_payment',
+        channel: 'email',
+      },
+      { actor: asUser(projectOwnerMember), orgId },
+    );
+    expect(unpaidListMsSource.itemTitle).toBe('Cot moc Nghiem thu Giai doan 2');
+    expect(unpaidListMsSource.remainingAmount).toBe('15000000');
+    expect(unpaidListMsSource.relatedItems.every((i) => i.title !== 'Cot moc Da thu du Giai doan 1')).toBe(true);
+
+    // portal_update published_at uses Asia/Ho_Chi_Minh date (2026-12-21T18:00:00Z -> 2026-12-22 VN)
+    const updateByTarget = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'portal_update',
+        targetId: publishedUpdateId,
+        channel: 'email',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(updateByTarget.publishedOn).toBe('2026-12-22');
+
+    const updateList = await rt.query<PortalNotificationVyDraftSource>(
+      'projects.portal.notification.vy_draft_source',
+      {
+        projectId: publicProjectId,
+        portalLinkId,
+        targetKind: 'portal_update',
+        channel: 'email',
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(updateList.publishedOn).toBe('2026-12-22');
+    expect(updateList.relatedItems[0]?.dueOn).toBe('2026-12-22');
   });
 
   it('enforces ZNS zero-spend guard, AI-off deterministic fallback, and metered happy path with zero DB writes', async () => {
