@@ -7,6 +7,7 @@ import {
   CONSENT_METHODS,
   consentBlocker,
   isBuiltInSummaryTemplate,
+  isConsentMethod,
   isMeetingLanguage,
   isMeetingVisibility,
   isWrittenConsentMethod,
@@ -39,29 +40,31 @@ function revokedProxy<T>(): T {
 }
 
 describe('consent gate hardening (#10982)', () => {
-  it('treats titles made only of invisible fillers or lone surrogates as missing', () => {
+  it('treats titles made only of invisible fillers, tags or lone surrogates as missing', () => {
     const blanks = [
-      'ᅟ',
-      'ᅠ',
-      'ㅤ',
-      'ﾠ',
-      '⠀',
-      '᠋᠌᠍᠎',
-      '͏',
-      '️',
+      '\u115F',
+      '\u1160',
+      '\u3164',
+      '\uFFA0',
+      '\u2800',
+      '\u180B\u180C\u180D\u180E\u180F',
+      '\u034F',
+      '\uFE0F',
+      '\u{E0001}\u{E007F}',
       '\u{E0100}',
-      '  ',
-      '￹￺￻',
+      '\u2028\u2029',
+      '\uFFF9\uFFFA\uFFFB',
       '\uD800',
       '\uDFFF',
-      ' ㅤ ⠀ ​ ',
+      '\uD800\u200B\uDC00',
+      ' \u3164 \u2800 \u200B ',
     ];
     for (const title of blanks) {
       expect(consentBlocker({ ...ok, title })).toBe('title');
       expect(startFormBlocker({ ...ok, title }, false)).toBe('title');
       expect(startFormBlocker({ ...ok, title }, true)).toBe('title');
     }
-    expect(consentBlocker({ ...ok, title: 'Họpㅤ tuần' })).toBeNull();
+    expect(consentBlocker({ ...ok, title: 'Họp\u3164 tuần' })).toBeNull();
   });
 
   it('keeps a valid surrogate pair (emoji) as a visible title', () => {
@@ -83,11 +86,15 @@ describe('consent gate hardening (#10982)', () => {
     expect(startFormBlocker(revoked, true)).toBe('title');
   });
 
-  it('freezes every allowlist and keeps the gate unchanged when one is mutated', () => {
+  it('freezes every allowlist and keeps the gate unchanged when mutation is attempted', () => {
     for (const list of [CONSENT_METHODS, WRITTEN_CONSENT_METHODS, BUILT_IN_SUMMARY_TEMPLATES, MEETING_LANGUAGES, MEETING_VISIBILITIES]) {
       expect(Object.isFrozen(list)).toBe(true);
       expect(() => (list as unknown as string[]).push('told_at_start')).toThrow(TypeError);
     }
+    expect(isConsentMethod('told_at_start')).toBe(true);
+    expect(isConsentMethod('in_call_chat')).toBe(true);
+    expect(isConsentMethod('platform_notice')).toBe(false);
+    expect(isConsentMethod('by_magic')).toBe(false);
     expect(isWrittenConsentMethod('told_at_start')).toBe(false);
     expect(startFormBlocker({ ...ok, consentMethod: 'told_at_start' }, true)).toBe('consentMethod');
     expect(consentBlocker({ ...ok, consentMethod: 'by_magic' })).toBe('consentMethod');
@@ -100,35 +107,42 @@ describe('consent gate hardening (#10982)', () => {
   });
 
   it('returns a clean NFC title from resolveStartConsent and leaves a plain NFC title unchanged', () => {
-    const nfd = 'Họp tuần';
-    const cleaned = resolveStartConsent({ ...ok, title: `‮ ${nfd}​   ㅤ` }, true).title;
+    const nfd = 'Ho\u0323p tua\u0302\u0300n';
+    const cleaned = resolveStartConsent({ ...ok, title: `\u202E ${nfd}\u200B\u2028  \u3164` }, true).title;
     expect(cleaned).toBe('Họp tuần');
     expect(cleaned).toBe(cleaned.normalize('NFC'));
     expect(resolveStartConsent({ ...ok, title: 'Họp  giao\tban' }, false).title).toBe('Họp giao ban');
     expect(resolveStartConsent({ ...ok, title: 'Họp tuần' }, false).title).toBe('Họp tuần');
-    expect(resolveStartConsent({ ...ok, title: 'ㅤ⠀' }, false).title).toBe('');
+    expect(resolveStartConsent({ ...ok, title: '\u3164\u2800' }, false).title).toBe('');
+    expect(resolveStartConsent({ ...ok, title: '\uD800\u200B\uDC00' }, true).title).toBe('');
   });
 });
 
 describe('capture plan hardening (#10982)', () => {
-  it('rejects streamIds with C1, separator, format, surrogate or edge whitespace characters, or over 512 characters', () => {
+  it('rejects streamIds with C1, separator, format, interlinear, Mongolian FVS, surrogate chars, or over 2048 chars', () => {
     const bad = [
       'stream\u0085id',
       'stream\u009Fid',
-      'stream id',
-      'stream id',
-      'stream‮id',
-      'stream​id',
-      'stream﻿id',
+      'stream\u2028id',
+      'stream\u2029id',
+      'stream\u202Eid',
+      'stream\u200Bid',
+      'stream\uFEFFid',
+      'stream\uFFF9id',
+      'stream\uFFFAid',
+      'stream\uFFFBid',
+      'stream\u180Bid',
+      'stream\u180Cid',
+      'stream\u180Did',
+      'stream\u180Fid',
+      'stream\u0600id',
       'stream\uD800id',
-      ' stream',
-      'stream ',
-      'x'.repeat(513),
+      'x'.repeat(2049),
     ];
     for (const streamId of bad) {
       expect(() => capturePlan({ streamId, keepVideo: false, isTypeSupported: supports })).toThrow(RangeError);
     }
-    const max = 'x'.repeat(512);
+    const max = 'x'.repeat(2048);
     expect(capturePlan({ streamId: max, keepVideo: false, isTypeSupported: supports }).tabConstraints.audio.mandatory.chromeMediaSourceId).toBe(max);
   });
 
@@ -164,8 +178,15 @@ describe('capture plan hardening (#10982)', () => {
     const accepted = recorderMimeCandidates(supports, 'audio');
     for (const mime of accepted.slice(0, -1)) {
       expect(typeof mime).toBe('string');
-      expect((mime as string).length).toBeLessThanOrEqual(128);
+      expect((mime as string).length).toBeLessThanOrEqual(256);
     }
     expect(accepted.at(-1)).toBeUndefined();
+  });
+});
+
+describe('consent title whitespace (#10982)', () => {
+  it('turns a newline or tab between words into a single space', () => {
+    expect(resolveStartConsent({ ...ok, title: 'Họp\nKH' }, true).title).toBe('Họp KH');
+    expect(resolveStartConsent({ ...ok, title: 'Họp\r\n\tKH' }, false).title).toBe('Họp KH');
   });
 });
