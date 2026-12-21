@@ -901,6 +901,30 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectWorkOrderSubmissionAudit: async () => ({
+      output: {
+        summary:
+          'Vòng 1 cho Nguyễn Minh An đề nghị 3.500.000 VND, cao hơn 500.000 VND so với thỏa thuận 3.000.000 VND, nộp trễ 2 ngày và có 1 liên kết cùng 1 tệp bàn giao.',
+        highlights: [
+          'Chênh lệch số tiền: đề nghị 3.500.000 VND so với thỏa thuận 3.000.000 VND, tăng 500.000 VND cần quản lý kiểm tra trước nghiệm thu.',
+          'Hồ sơ bàn giao gồm 1 liên kết và 1 tệp đính kèm, nộp ngày 2026-12-20 sau hạn 2026-12-18 khoảng 2 ngày.',
+          'Thầu phụ cá nhân có giá trị từ 2.000.000 VND cần lưu ý khấu trừ 10% thuế TNCN theo Thông tư 111/2013 hoặc bản cam kết 08/CK-TNCN (TK 3335).',
+        ],
+        checklistFindings: [
+          'Xác nhận lý do chênh lệch 500.000 VND trước khi bấm nghiệm thu.',
+        ],
+        verifiedAgreedAmount: '3000000',
+        verifiedClaimedAmount: '3500000',
+        verifiedDeliverableUrlCount: 1,
+        verifiedAttachmentCount: 1,
+        verifiedFlagCodes: [
+          'claimed_amount_mismatch',
+          'individual_pit_reminder',
+          'late_submission',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCrmKickoffPlan: async ({ prompt }) => {
       const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
       return {

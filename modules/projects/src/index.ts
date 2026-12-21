@@ -204,6 +204,20 @@ export {
   projectWorkOrderUpdate,
 };
 import {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+} from './work-order-audit.ts';
+export {
+  projectWorkOrderAuditQueries,
+  projectWorkOrderAuditSubmissionSource,
+  projectWorkOrderDraftBriefSource,
+  type ProjectWorkOrderAuditSubmissionSource,
+  type ProjectWorkOrderDraftBriefSource,
+};
+import {
   projectChangeOrderDraftQueries,
   projectChangeOrderDraftSource,
   type ProjectChangeOrderDraftSource,
@@ -1261,4 +1275,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectClientDeliveryBriefQueries,
   ...projectPortalCashCsatDraftQueries,
   ...projectWorkOrderQueries,
+  ...projectWorkOrderAuditQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
