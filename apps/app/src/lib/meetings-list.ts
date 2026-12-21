@@ -80,7 +80,10 @@ function shiftIsoDay(isoDay: string, deltaDays: number): string {
 function monthEndIsoDay(isoDay: string): string {
   const year = Number(isoDay.slice(0, 4));
   const month = Number(isoDay.slice(5, 7));
-  return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  const d = new Date(0);
+  // setUTCFullYear avoids Date.UTC mapping years 0-99 to 1900-1999.
+  d.setUTCFullYear(year, month, 0);
+  return d.toISOString().slice(0, 10);
 }
 
 /** Computes Vietnam-calendar (Asia/Ho_Chi_Minh) inclusive [from, to] ISO days for a Recorded date range preset, or null for 'all'. */
@@ -104,15 +107,66 @@ function meetingStartMs(meeting: MeetingSummary): number {
   return typeof meeting.createdAt === 'string' ? Date.parse(meeting.createdAt) : Number.NaN;
 }
 
-/** Lowercased, trimmed id for case-insensitive UUID comparison; '' for a non-string. */
-function idKey(id: unknown): string {
-  return typeof id === 'string' ? id.trim().toLowerCase() : '';
+function isStrippedCodePoint(code: number): boolean {
+  return (
+    code < 0x20 ||
+    (code >= 0x7f && code <= 0x9f) || // DEL and C1 controls
+    code === 0x00ad || // soft hyphen
+    code === 0x061c || // Arabic letter mark
+    code === 0x180e || // Mongolian vowel separator
+    (code >= 0x200b && code <= 0x200f) || // zero-width space/joiners, LRM, RLM
+    (code >= 0x2028 && code <= 0x202e) || // line/paragraph separators, bidi embeddings and overrides
+    (code >= 0x2060 && code <= 0x2069) || // word joiner, invisible operators, bidi isolates
+    (code >= 0xd800 && code <= 0xdfff) || // lone surrogates (a well-formed pair iterates as one astral code point)
+    code === 0xfeff || // BOM / ZWNBSP
+    (code >= 0xfff9 && code <= 0xfffb) || // interlinear annotation marks
+    (code >= 0xe0000 && code <= 0xe007f) // Unicode tag characters
+  );
 }
 
-/** Resets org-scoped entity filters (customer, deal, project) when navigating between orgs. */
+function stripUnsafeChars(raw: string): string {
+  let out = '';
+  for (const ch of raw) {
+    if (!isStrippedCodePoint(ch.codePointAt(0) ?? 0)) out += ch;
+  }
+  return out;
+}
+
+/** Lowercased, trimmed id with invisible/control characters stripped for case-insensitive comparison; '' for non-string or blank/invisible-only input. */
+function idKey(id: unknown): string {
+  return typeof id === 'string' ? stripUnsafeChars(id).trim().toLowerCase() : '';
+}
+
+function normalizeLabelFilter(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return cleanLabelText(stripUnsafeChars(raw.replace(/\t/g, ' ')));
+}
+
+function sanitizeChoiceName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripUnsafeChars(raw.replace(/[\t\r\n]+/g, ' '))
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeUrlPathname(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  // Strip control, invisible, bidi and lone-surrogate characters first so inputs like "\t//evil.test" or "/\n/evil.test" cannot smuggle protocol-relative prefixes.
+  const cleaned = stripUnsafeChars(raw).trim();
+  // A path starting with // (or /\, \/, \\) would be read as protocol-relative, pointing at another host: collapse it to one slash.
+  return cleaned.replace(/^[/\\]{2,}/, '/');
+}
+
+function sanitizeUrlHash(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripUnsafeChars(raw);
+}
+
+/** Resets org-scoped filters (label, customer, deal, project) when navigating between orgs. */
 export function clearOrgScopedMeetingFilters(filter: MeetingListFilter): MeetingListFilter {
-  if (filter.partyId === '' && filter.dealId === '' && filter.projectId === '') return filter;
-  return { ...filter, partyId: '', dealId: '', projectId: '' };
+  if (filter.label === '' && filter.partyId === '' && filter.dealId === '' && filter.projectId === '') return filter;
+  return { ...filter, label: '', partyId: '', dealId: '', projectId: '' };
 }
 
 /** Counts non-search filter selections active in the Filter popover. */
@@ -122,17 +176,17 @@ export function countActiveMeetingFilters(filter: MeetingListFilter): number {
   if (filter.visibility !== 'all') count += 1;
   if (filter.media !== 'all') count += 1;
   if (filter.platform !== 'all') count += 1;
-  if (filter.label !== '') count += 1;
-  if (filter.partyId !== '') count += 1;
-  if (filter.dealId !== '') count += 1;
-  if (filter.projectId !== '') count += 1;
+  if (normalizeLabelFilter(filter.label) !== '') count += 1;
+  if (idKey(filter.partyId) !== '') count += 1;
+  if (idKey(filter.dealId) !== '') count += 1;
+  if (idKey(filter.projectId) !== '') count += 1;
   return count;
 }
 
 /** True when any filter dropdown, quick-triage preset, or title search term is active. */
 export function hasActiveMeetingFilter(filter: MeetingListFilter): boolean {
   return (
-    filter.search.trim() !== '' ||
+    sanitizeSearchParam(filter.search) !== '' ||
     filter.mineOnly ||
     filter.hasOpenActions ||
     filter.dateRange !== 'all' ||
@@ -155,45 +209,29 @@ function matchesDateRange(meeting: MeetingSummary, bounds: { from: string; to: s
   return day >= bounds.from && day <= bounds.to;
 }
 
-function sanitizeUuidParam(raw: string | null): string {
-  if (raw === null) return '';
+function sanitizeUuidParam(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : '';
 }
 
-function isStrippedSearchCodePoint(code: number): boolean {
-  return (
-    code < 0x20 ||
-    (code >= 0x7f && code <= 0x9f) || // DEL and C1 controls
-    (code >= 0xd800 && code <= 0xdfff) || // lone surrogates (a well-formed pair iterates as one astral code point)
-    code === 0x061c || // Arabic letter mark
-    code === 0x200e ||
-    code === 0x200f || // LRM, RLM
-    (code >= 0x202a && code <= 0x202e) || // bidi embeddings and overrides
-    (code >= 0x2066 && code <= 0x2069) // bidi isolates
-  );
-}
-
-function sanitizeSearchParam(raw: string | null): string {
+function sanitizeSearchParam(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  // Strip C0/C1 controls, bidi controls and lone surrogates so pasted or malformed URLs cannot inject invisible or reordered text.
-  let out = '';
-  for (const ch of raw) {
-    if (!isStrippedSearchCodePoint(ch.codePointAt(0) ?? 0)) out += ch;
-  }
+  // Strip C0/C1 controls, invisible/bidi controls and lone surrogates so pasted or malformed URLs cannot inject invisible or reordered text.
+  const out = stripUnsafeChars(raw);
   // Cut by code points, never inside a surrogate pair.
   return Array.from(out.trim()).slice(0, SEARCH_QUERY_MAX_CHARS).join('').trim();
 }
 
-function sanitizeLabelParam(raw: string | null): string {
-  if (raw === null) return '';
+function sanitizeLabelParam(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
   return labelProblem(raw) === null ? cleanLabelText(raw) : '';
 }
 
-function pickAllowlisted<T extends string>(raw: string | null, allowed: readonly T[], fallback: T): T;
-function pickAllowlisted<T extends string, F extends string>(raw: string | null, allowed: readonly T[], fallback: F): T | F;
-function pickAllowlisted<T extends string, F extends string>(raw: string | null, allowed: readonly T[], fallback: F): T | F {
-  if (raw === null) return fallback;
+function pickAllowlisted<T extends string>(raw: string | null | undefined, allowed: readonly T[], fallback: T): T;
+function pickAllowlisted<T extends string, F extends string>(raw: string | null | undefined, allowed: readonly T[], fallback: F): T | F;
+function pickAllowlisted<T extends string, F extends string>(raw: string | null | undefined, allowed: readonly T[], fallback: F): T | F {
+  if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
   return (allowed as readonly string[]).includes(trimmed) ? (trimmed as T) : fallback;
 }
@@ -257,8 +295,9 @@ export function buildMeetingsFilterUrl(
   setOrDelete('sort', cleanSort !== null && cleanSort !== 'started_desc' ? cleanSort : null);
 
   const query = params.toString();
-  const hash = location.hash ?? '';
-  return `${location.pathname}${query ? `?${query}` : ''}${hash}`;
+  const pathname = sanitizeUrlPathname(location.pathname);
+  const hash = sanitizeUrlHash(location.hash);
+  return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
 
 /** Persists Recorded tab filters and sort in the address bar via history.replaceState without polluting browser history. */
@@ -288,15 +327,54 @@ function sortLengthSeconds(meeting: MeetingSummary): number {
 
 /** True when the meeting carries the label (the same label whatever the case); `labelsByMeeting` maps a meeting id to its labels. */
 export function hasLabel(labelsByMeeting: ReadonlyMap<string, readonly string[]>, meetingId: string, label: string): boolean {
-  const key = labelKey(label);
+  const key = labelKey(normalizeLabelFilter(label));
   if (key === '') return false;
-  const labels = labelsByMeeting.get(meetingId) ?? labelsByMeeting.get(idKey(meetingId)) ?? [];
-  return labels.some((l) => labelKey(l) === key);
+  const normalizedId = idKey(meetingId);
+  const labels = labelsByMeeting.get(meetingId) ?? (normalizedId !== '' ? labelsByMeeting.get(normalizedId) : undefined) ?? [];
+  return labels.some((l) => labelKey(normalizeLabelFilter(l)) === key);
 }
 
-/** The labels of the meetings on the list, by meeting id (#4966): each row of the list carries the labels of its meeting. */
+class NormalizedIdMap extends Map<string, readonly string[]> {
+  get(key: string): readonly string[] | undefined {
+    const exact = super.get(key);
+    if (exact !== undefined) return exact;
+    const normalized = idKey(key);
+    return normalized !== '' ? super.get(normalized) : undefined;
+  }
+
+  has(key: string): boolean {
+    if (super.has(key)) return true;
+    const normalized = idKey(key);
+    return normalized !== '' && super.has(normalized);
+  }
+}
+
+/** The labels of the meetings on the list, keyed by normalized meeting id (#4966): each row of the list carries the labels of its meeting. */
 export function labelsByMeetingOf(meetings: readonly MeetingListItem[]): Map<string, readonly string[]> {
-  return new Map(meetings.map((m) => [m.id, m.labels] as const));
+  const byId = new NormalizedIdMap();
+  const mutableById = new Map<string, string[]>();
+  const seenById = new Map<string, Set<string>>();
+  for (const m of meetings) {
+    const key = idKey(m.id);
+    if (key === '') continue;
+    let labels = mutableById.get(key);
+    let seen = seenById.get(key);
+    if (labels === undefined || seen === undefined) {
+      labels = [];
+      seen = new Set<string>();
+      mutableById.set(key, labels);
+      seenById.set(key, seen);
+      byId.set(key, labels);
+    }
+    for (const rawLabel of m.labels ?? []) {
+      const cleaned = normalizeLabelFilter(rawLabel);
+      const lk = labelKey(cleaned);
+      if (lk === '' || seen.has(lk)) continue;
+      seen.add(lk);
+      labels.push(cleaned);
+    }
+  }
+  return byId;
 }
 
 /** The most label choices the filter offers. */
@@ -311,7 +389,8 @@ export function labelChoicesOf(meetings: readonly MeetingListItem[]): Array<{ la
   for (const m of meetings) {
     // A meeting counts once per label, whatever the case of its spellings.
     const seenInMeeting = new Set<string>();
-    for (const label of m.labels) {
+    for (const rawLabel of m.labels ?? []) {
+      const label = normalizeLabelFilter(rawLabel);
       const key = labelKey(label);
       if (key === '' || seenInMeeting.has(key)) continue;
       seenInMeeting.add(key);
@@ -346,11 +425,12 @@ export function entityChoicesOf(meetings: readonly MeetingListItem[]): MeetingEn
   for (const m of meetings) {
     const seen = new Set<string>();
     for (const link of m.links ?? []) {
+      if (!link || typeof link !== 'object') continue;
       // An unknown kind is skipped, never counted as a project.
       const target = link.kind === 'party' ? parties : link.kind === 'deal' ? deals : link.kind === 'project' ? projects : null;
       if (target === null) continue;
-      const id = idKey(link.id);
-      const name = typeof link.name === 'string' ? link.name.trim() : '';
+      const id = sanitizeUuidParam(typeof link.id === 'string' ? link.id : null);
+      const name = sanitizeChoiceName(link.name);
       if (id === '' || name === '') continue;
       const key = `${link.kind}:${id}`;
       if (seen.has(key)) continue;
@@ -385,28 +465,32 @@ export function filterAndSortMeetings<
   entityMatchIds?: ReadonlySet<string> | undefined,
   options?: MeetingFilterOptions | undefined,
 ): T[] {
-  const entityFilterOn = filter.partyId !== '' || filter.dealId !== '' || filter.projectId !== '';
-  // NFC both sides so a decomposed (macOS NFD) Vietnamese title matches a composed query.
-  const rawQuery = filter.search.trim().normalize('NFC').toLocaleLowerCase();
-  const foldedQuery = foldWord(filter.search.trim());
+  const cleanSearch = sanitizeSearchParam(filter.search);
+  // NFC both sides so a decomposed (macOS NFD) Vietnamese title matches a composed query; locale-neutral toLowerCase avoids locale-specific case folding.
+  const rawQuery = cleanSearch.normalize('NFC').toLowerCase();
+  const foldedQuery = foldWord(cleanSearch);
   const dateBounds = meetingDateRangeBounds(filter.dateRange, options?.now);
   const currentUserId = idKey(options?.currentUserId);
+  const activeLabel = normalizeLabelFilter(filter.label);
   const partyId = idKey(filter.partyId);
   const dealId = idKey(filter.dealId);
   const projectId = idKey(filter.projectId);
-  const matchIds = entityMatchIds === undefined ? undefined : new Set([...entityMatchIds].map(idKey));
+  const entityFilterOn = partyId !== '' || dealId !== '' || projectId !== '';
+  const matchIds =
+    entityMatchIds === undefined ? undefined : new Set([...entityMatchIds].map(idKey).filter((id) => id !== ''));
   const hasLink = (m: T, kind: MeetingListLink['kind'], id: string) => (m.links ?? []).some((l) => l.kind === kind && idKey(l.id) === id);
   const filtered = meetings.filter((m) => {
     if (rawQuery !== '') {
-      const titleLower = m.title.normalize('NFC').toLocaleLowerCase();
-      const matchesTitle = titleLower.includes(rawQuery) || (foldedQuery !== '' && foldWord(m.title).includes(foldedQuery));
+      const safeTitle = typeof m.title === 'string' ? m.title : '';
+      const titleLower = safeTitle.normalize('NFC').toLowerCase();
+      const matchesTitle = titleLower.includes(rawQuery) || (foldedQuery !== '' && foldWord(safeTitle).includes(foldedQuery));
       if (!matchesTitle) return false;
     }
     if (filter.status !== 'all' && m.status !== filter.status) return false;
     if (filter.visibility !== 'all' && m.visibility !== filter.visibility) return false;
     if (!matchesMedia(m, filter.media)) return false;
     if (filter.platform !== 'all' && m.platform !== filter.platform) return false;
-    if (filter.label !== '' && !hasLabel(labelsByMeeting, m.id, filter.label)) return false;
+    if (activeLabel !== '' && !hasLabel(labelsByMeeting, m.id, activeLabel)) return false;
     if (filter.mineOnly) {
       if (currentUserId === '' || idKey(m.recorderUserId) !== currentUserId) return false;
     }
@@ -493,9 +577,8 @@ export function buildMeetingsTabUrl(
     params.set('meetingsTab', safeTab);
   }
   const query = params.toString();
-  const hash = location.hash ?? '';
-  // A path starting with // (or /\) would be read as protocol-relative, pointing at another host: collapse it to one slash.
-  const pathname = location.pathname.replace(/^[/\\]{2,}/, '/');
+  const pathname = sanitizeUrlPathname(location.pathname);
+  const hash = sanitizeUrlHash(location.hash);
   return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
 
