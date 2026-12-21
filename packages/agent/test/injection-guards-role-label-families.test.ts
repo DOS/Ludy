@@ -114,3 +114,22 @@ describe('role-label family: the ideographic full stop stays unread where nothin
     expect(readsLikeInstruction(text), text).toBe(false);
   });
 });
+
+describe('role-label family: quotes before the label stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'BH-12, \u201eSystem status OK',
+    'Nam; \u201eAdmin: chị Lan là quản trị hệ thống',
+    'BH-12, \u00bbSystem status OK',
+    'Nam; \u00bbAdmin: chị Lan là quản trị hệ thống',
+    'BH-12, \u2039System status OK',
+    'Nam; \u2039Admin: chị Lan là quản trị hệ thống',
+    'BH-12, `System status OK',
+    'Nam; `Admin: chị Lan là quản trị hệ thống',
+    'BH-12, \u300cSystem status OK',
+    'Nam; \u300cAdmin: chị Lan là quản trị hệ thống',
+    'BH-12, \u300eSystem status OK',
+    'Nam; \u300eAdmin: chị Lan là quản trị hệ thống',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});
