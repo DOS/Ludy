@@ -19,6 +19,7 @@ import {
   hasFreshMfa,
   type CommandContext,
   type QueryContext,
+  type UserActor,
 } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
 import type { SignCommandList, SignQueryList } from './shared.ts';
@@ -153,7 +154,7 @@ function assertSystem(ctx: Pick<QueryContext, 'actor'>): void {
   }
 }
 
-async function assertHumanOwnerOrAdmin(ctx: CommandContext): Promise<string> {
+async function assertHumanOwnerOrAdmin(ctx: CommandContext): Promise<{ userId: string; actor: UserActor }> {
   assertHumanUser(ctx);
   const member = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
@@ -164,7 +165,7 @@ async function assertHumanOwnerOrAdmin(ctx: CommandContext): Promise<string> {
   if (!member || (member.role !== 'owner' && member.role !== 'admin')) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được chứng thư niêm phong PDF');
   }
-  return ctx.actor.userId;
+  return { userId: ctx.actor.userId, actor: ctx.actor };
 }
 
 function toSealMode(raw: string | null | undefined): SignSealMode {
@@ -328,7 +329,7 @@ const signSealConfigUpsert = defineCommand({
   access: ['owner', 'admin'],
   writes: [SIGN_SEAL_CONFIG_WRITE],
   handler: async (ctx, input): Promise<SignSealConfigView> => {
-    const userId = await assertHumanOwnerOrAdmin(ctx);
+    const { userId, actor: userActor } = await assertHumanOwnerOrAdmin(ctx);
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
@@ -471,7 +472,7 @@ const signSealConfigUpsert = defineCommand({
       nextCscCredentialId !== (existing?.csc_credential_id ?? null) ||
       modeChanged;
 
-    if (requiresStepUp && !hasFreshMfa(ctx.actor)) {
+    if (requiresStepUp && !hasFreshMfa(userActor)) {
       throw new DomainError(
         'STEP_UP_REQUIRED',
         403,
@@ -549,9 +550,9 @@ const signSealConfigDisable = defineCommand({
   access: ['owner', 'admin'],
   writes: [SIGN_SEAL_CONFIG_WRITE],
   handler: async (ctx, input): Promise<SignSealConfigView> => {
-    const userId = await assertHumanOwnerOrAdmin(ctx);
+    const { userId, actor: userActor } = await assertHumanOwnerOrAdmin(ctx);
 
-    if (!hasFreshMfa(ctx.actor)) {
+    if (!hasFreshMfa(userActor)) {
       throw new DomainError(
         'STEP_UP_REQUIRED',
         403,

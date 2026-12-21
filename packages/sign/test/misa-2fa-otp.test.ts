@@ -13,7 +13,7 @@ const DIGEST = createHash('sha256').update('misa-2fa-test-doc').digest('hex');
 const GATEWAY_SECRET = JSON.stringify({
   clientId: 'misa-gw-client',
   clientKey: 'misa-gw-secret-do-not-leak',
-  username: 'owner@company.vn',
+  username: 'owner@example.com',
   password: 'misa-gw-password-do-not-leak',
   taxCode: '0101234567',
   baseUrl: MISA_DEVELOPER_GATEWAY_BASE_URL,
@@ -22,7 +22,7 @@ const GATEWAY_SECRET = JSON.stringify({
 const LEGACY_SECRET = JSON.stringify({
   clientId: 'misa-legacy-client',
   clientKey: 'misa-legacy-secret',
-  username: 'owner@company.vn',
+  username: 'owner@example.com',
   password: 'misa-legacy-password',
 });
 
@@ -47,7 +47,7 @@ describe('MISA eSign 2FA OTP (122) flow', () => {
         expect(headers.get('ClientID')).toBe('misa-gw-client');
         expect(headers.get('ClientSecret')).toBe('misa-gw-secret-do-not-leak');
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        expect(body.userName).toBe('owner@company.vn');
+        expect(body.userName).toBe('owner@example.com');
         expect(body.otp).toBe('654321');
         expect(body.taxCode).toBe('0101234567');
         return new Response(

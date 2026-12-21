@@ -6,6 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
+  SignSealConfigDisableInput,
   SignSealConfigExplainResult,
   SignSealConfigUpsertInput,
   SignSealMode,
@@ -78,7 +79,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
   const [clearCredential, setClearCredential] = useState<boolean>(false);
   const [pendingStepUpAction, setPendingStepUpAction] = useState<
     | { kind: 'upsert'; input: SignSealConfigUpsertInput }
-    | { kind: 'disable'; input: { clearCredential?: boolean } }
+    | { kind: 'disable'; input: SignSealConfigDisableInput }
     | null
   >(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -140,7 +141,7 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
   });
   const disableMutation = useMutation(
     disableMutationOpts ?? {
-      mutationFn: async (_input: { clearCredential?: boolean }) => {
+      mutationFn: async (_input: SignSealConfigDisableInput) => {
         throw new Error('sign.seal_config.disable unavailable');
       },
     },
@@ -334,14 +335,14 @@ export function SignSealConfigCard({ slug, role }: SignSealConfigCardProps) {
             size="sm"
             variant="outline"
             className="min-h-11"
-            availability={aiAvailability}
+            aiModule="sign"
             loading={explainMutation.isPending}
             onClick={() => explainMutation.mutate({ language })}
             data-testid="sign-seal-vy-explain-btn"
           >
-            {t('vyExplainButton')}
+            {t('vyExplainButton', { gm: 'Vy' })}
           </AiActionButton>
-          {!aiAvailability.available ? (
+          {aiAvailability.status === 'off' ? (
             <Button
               type="button"
               size="sm"

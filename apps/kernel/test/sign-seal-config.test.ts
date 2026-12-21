@@ -7,10 +7,6 @@
 //   - Local key detached CAdES-BES CMS assembly
 //   - Expiry classification (<= 30d warning) & deterministic Vy Vietnamese/English explainer (100% AI-off parity)
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CredentialVault, EgressError, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
 import { buildDeterministicSealExplanation, classifySealCertExpiry } from '@ludy/mod-sign';
@@ -25,33 +21,79 @@ import {
   validatePkcs12Bundle,
 } from '../src/sign-seal-config.ts';
 
-function generateSelfSignedCertPair(daysOffset: number): { certPem: string; privateKeyPem: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'ludy-seal-test-'));
-  try {
-    const keyPath = join(dir, 'key.pem');
-    const certPath = join(dir, 'cert.pem');
-    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    writeFileSync(keyPath, privateKeyPem);
-    const args = [
-      'req',
-      '-x509',
-      '-new',
-      '-key',
-      keyPath,
-      '-out',
-      certPath,
-      '-subj',
-      '/CN=Ludy Test AATL Seal/O=Ludy SME/C=VN',
-      '-days',
-      String(Math.max(1, Math.abs(daysOffset))),
-    ];
-    execFileSync('openssl', args, { stdio: 'pipe' });
-    const certPem = readFileSync(certPath, 'utf8');
-    return { certPem, privateKeyPem };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+function derLen(n: number): Uint8Array {
+  if (n < 0x80) return new Uint8Array([n]);
+  const bytes: number[] = [];
+  let v = n;
+  while (v > 0) {
+    bytes.unshift(v & 0xff);
+    v = Math.floor(v / 256);
   }
+  return new Uint8Array([0x80 | bytes.length, ...bytes]);
+}
+
+function derTag(tag: number, content: Uint8Array): Uint8Array {
+  const len = derLen(content.byteLength);
+  const out = new Uint8Array(1 + len.byteLength + content.byteLength);
+  out[0] = tag;
+  out.set(len, 1);
+  out.set(content, 1 + len.byteLength);
+  return out;
+}
+
+function derCat(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
+
+function derUtcTime(date: Date): Uint8Array {
+  const p = (n: number) => String(n).padStart(2, '0');
+  const s = `${p(date.getUTCFullYear() % 100)}${p(date.getUTCMonth() + 1)}${p(date.getUTCDate())}${p(date.getUTCHours())}${p(date.getUTCMinutes())}${p(date.getUTCSeconds())}Z`;
+  return derTag(0x17, Buffer.from(s, 'ascii'));
+}
+
+function generateSelfSignedCertPair(daysValid: number): { certPem: string; privateKeyPem: string } {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const spkiDer = new Uint8Array(publicKey.export({ type: 'spki', format: 'der' }));
+
+  const sha256RsaAlg = derTag(
+    0x30,
+    derCat(
+      derTag(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])),
+      derTag(0x05, new Uint8Array(0)),
+    ),
+  );
+  const cnAttr = derTag(
+    0x31,
+    derTag(
+      0x30,
+      derCat(
+        derTag(0x06, new Uint8Array([0x55, 0x04, 0x03])),
+        derTag(0x0c, Buffer.from('Ludy Test AATL Seal', 'utf8')),
+      ),
+    ),
+  );
+  const nameDer = derTag(0x30, cnAttr);
+  const now = new Date();
+  const notBefore = new Date(now.getTime() - 60_000);
+  const notAfter = new Date(now.getTime() + Math.max(1, daysValid) * 86_400_000);
+  const validityDer = derTag(0x30, derCat(derUtcTime(notBefore), derUtcTime(notAfter)));
+  const versionDer = derTag(0xa0, derTag(0x02, new Uint8Array([0x02])));
+  const serialDer = derTag(0x02, new Uint8Array([0x01, 0x23, 0x45, 0x67]));
+  const tbsDer = derTag(0x30, derCat(versionDer, serialDer, sha256RsaAlg, nameDer, validityDer, nameDer, spkiDer));
+  const sig = new Uint8Array(cryptoSign('sha256', Buffer.from(tbsDer), privateKey));
+  const sigBitString = derTag(0x03, derCat(new Uint8Array([0x00]), sig));
+  const certDer = derTag(0x30, derCat(tbsDer, sha256RsaAlg, sigBitString));
+  const b64 = Buffer.from(certDer).toString('base64').match(/.{1,64}/g)?.join('\n') ?? '';
+  const certPem = `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----`;
+  return { certPem, privateKeyPem };
 }
 
 describe('BYO PDF Document Sealing boundary (#11286)', () => {

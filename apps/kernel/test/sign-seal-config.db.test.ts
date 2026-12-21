@@ -64,12 +64,10 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     baseUrl.pathname = `/${dbName}`;
     const testAdminUrl = baseUrl.toString();
 
-    await migrate(testAdminUrl, MIGRATIONS);
+    await migrate({ adminUrl: testAdminUrl, dir: MIGRATIONS });
     const passwords = {
       ludy_app: 'test-app-pw',
       ludy_worker: 'test-worker-pw',
-      ludy_tenant: 'test-tenant-pw',
-      ludy_definer_tenant: 'test-definer-pw',
     };
     await setRolePasswords(testAdminUrl, passwords);
 
@@ -83,11 +81,12 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
     tenantDb = createDb(createPool(appUrl.toString()));
     workerDb = createDb(createPool(workerUrl.toString()));
 
+    const store = new MemoryStore();
     runtime = new Runtime({
       db: tenantDb,
       workerDb,
       manifests: TEST_MANIFESTS,
-      commands: [...buildKernelCommands(), orgPurgeCommand, ...signCommands],
+      commands: [...buildKernelCommands(), orgPurgeCommand({ store }), ...signCommands],
       queries: [...kernelQueries, ...signQueries],
     });
   }, 120_000);
