@@ -26677,6 +26677,7 @@ export const en = {
       fallbackBadge: 'Deterministic summary',
       aiSource: '{finance} summarized aggregated statement variances (zero counterparty PII).',
       fallbackSource: '{finance} compiled deterministic ledger variances; works with AI off.',
+      basisLabel: 'Comparison basis: {basis}',
       generateAi: 'Summarize variances with AI',
       quietHeadline: 'No material statement variances detected for {period}.',
       quietHint: 'B01, B02, and B03 lines remained within normal materiality thresholds.',

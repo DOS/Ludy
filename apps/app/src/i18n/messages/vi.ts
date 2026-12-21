@@ -26697,6 +26697,7 @@ export const vi = {
       fallbackBadge: 'Tổng hợp tự động',
       aiSource: '{finance} tóm tắt từ số liệu tổng hợp (không gửi tên đối tác hay MST).',
       fallbackSource: '{finance} tổng hợp trực tiếp từ chênh lệch sổ cái, không cần bật AI.',
+      basisLabel: 'Cơ sở so sánh: {basis}',
       generateAi: 'Tóm tắt biến động bằng AI',
       quietHeadline: 'Kỳ {period} chưa có chỉ tiêu nào biến động đáng kể.',
       quietHint: 'Các chỉ tiêu B01, B02 và B03 ổn định so với kỳ so sánh hoặc chưa vượt ngưỡng biến động.',

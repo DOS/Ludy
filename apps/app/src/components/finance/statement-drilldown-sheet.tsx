@@ -10,7 +10,6 @@ import {
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
   type StatementKind,
   type StatementLineDrilldown,
-  type StatementLineVariance,
   type StatementsVariance,
   type StatementTopMover,
   type StatementVarianceCommentaryOut,
@@ -23,7 +22,6 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
-import type { StatementCompare } from '../../lib/ledger.ts';
 import {
   formatDeltaMoney,
   formatDeltaPct,
@@ -447,7 +445,6 @@ export function StatementDrilldownSheet({
 export interface StatementVarianceCommentaryCardProps {
   period: string;
   legalEntityId?: string | undefined;
-  compare: StatementCompare;
   regime: 'tt133' | 'tt99';
   b01Balanced: boolean;
   compareB02Period: string | null;
@@ -490,7 +487,6 @@ function buildDeterministicHighlight(
 export function StatementVarianceCommentaryCard({
   period,
   legalEntityId,
-  compare,
   regime,
   b01Balanced,
   compareB02Period,
@@ -498,26 +494,35 @@ export function StatementVarianceCommentaryCard({
   variance,
 }: StatementVarianceCommentaryCardProps) {
   const t = useTranslations('ledger');
+  const f = useFormat();
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const [requestedFingerprint, setRequestedFingerprint] = useState<string | null>(null);
 
   const movers = useMemo(() => (variance?.topMovers.combined ?? []).slice(0, 5), [variance]);
   const hasMovers = movers.length > 0;
+  const b02Basis = variance?.topMovers.b02Basis ?? null;
+
+  const basisSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (compareB01AsOf) parts.push(`B01 vs ${f.date(compareB01AsOf)}`);
+    if (compareB02Period) parts.push(`B02 vs ${compareB02Period}`);
+    return parts.length > 0 ? parts.join(' · ') : null;
+  }, [compareB01AsOf, compareB02Period, f]);
 
   const fingerprint = useMemo(
     () =>
       statementVarianceFingerprint({
         legalEntityId,
         period,
-        compare,
         regime,
         b01Balanced,
+        b02Basis,
         compareB02Period,
         compareB01AsOf,
         locale,
         variance,
       }),
-    [legalEntityId, period, compare, regime, b01Balanced, compareB02Period, compareB01AsOf, locale, variance],
+    [legalEntityId, period, regime, b01Balanced, b02Basis, compareB02Period, compareB01AsOf, locale, variance],
   );
 
   // Stale-scope guard: only queries and displays AI commentary when the active scope fingerprint matches.
@@ -614,8 +619,13 @@ export function StatementVarianceCommentaryCard({
           ) : null
         }
       />
+      {basisSummary ? (
+        <p className="mt-1.5 text-xs text-muted-foreground" data-testid="statement-commentary-basis">
+          {t('commentary.basisLabel', { basis: basisSummary })}
+        </p>
+      ) : null}
       <p
-        className="mt-2.5 text-sm font-medium leading-relaxed text-foreground break-words"
+        className="mt-2 text-sm font-medium leading-relaxed text-foreground break-words"
         data-testid="statement-commentary-headline"
       >
         {headline}
@@ -644,5 +654,3 @@ export function StatementVarianceCommentaryCard({
     </ProposalSurface>
   );
 }
-
-export type StatementVarianceCellData = StatementLineVariance;

@@ -10,7 +10,6 @@ import type {
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
 import { fromUnits, isZeroAmount, toUnits } from './decimal.ts';
 import { formatMoney } from './format.ts';
-import type { StatementCompare } from './ledger.ts';
 
 const DECIMAL_PATTERN = /^-?\d+(\.\d+)?$/;
 const LINE_CODE_PATTERN = /^[0-9a-zA-Z]+$/;
@@ -117,9 +116,9 @@ export function varianceAmountToneClass(direction: VarianceDirection): string {
 export interface StatementVarianceFingerprintInput {
   legalEntityId?: string | undefined;
   period: string;
-  compare: StatementCompare;
   regime: 'tt133' | 'tt99';
   b01Balanced: boolean;
+  b02Basis: 'previous' | 'lastYear' | null;
   compareB02Period: string | null;
   compareB01AsOf: string | null;
   locale: Locale;
@@ -128,7 +127,7 @@ export interface StatementVarianceFingerprintInput {
 
 /**
  * Deterministic scope + facts fingerprint for opt-in Ly variance commentary.
- * Any change in legalEntityId, period, B02 comparison basis, locale, or top-mover numbers
+ * Any change in legalEntityId, period, server B02 comparison basis, locale, or top-mover numbers
  * produces a new fingerprint, preventing stale AI commentary from rendering across scopes.
  */
 export function statementVarianceFingerprint(input: StatementVarianceFingerprintInput): string {
@@ -142,9 +141,9 @@ export function statementVarianceFingerprint(input: StatementVarianceFingerprint
   return JSON.stringify({
     entity: input.legalEntityId ?? 'default',
     period: input.period,
-    compare: input.compare,
     regime: input.regime,
     b01Balanced: input.b01Balanced,
+    b02Basis: input.b02Basis,
     compareB02Period: input.compareB02Period,
     compareB01AsOf: input.compareB01AsOf,
     locale: input.locale,

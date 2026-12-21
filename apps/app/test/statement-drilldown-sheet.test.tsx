@@ -405,9 +405,9 @@ describe('statement-variance pure helpers (#10959)', () => {
     const base = {
       legalEntityId: ENTITY_A,
       period: '2026-09',
-      compare: 'last_year' as const,
       regime: 'tt133' as const,
       b01Balanced: true,
+      b02Basis: 'lastYear' as const,
       compareB02Period: '2025-09',
       compareB01AsOf: '2025-12-31',
       locale: 'vi' as const,
@@ -416,7 +416,7 @@ describe('statement-variance pure helpers (#10959)', () => {
     const fpBase = statementVarianceFingerprint(base);
     expect(statementVarianceFingerprint({ ...base, legalEntityId: ENTITY_B })).not.toBe(fpBase);
     expect(statementVarianceFingerprint({ ...base, period: '2026-08' })).not.toBe(fpBase);
-    expect(statementVarianceFingerprint({ ...base, compare: 'previous' })).not.toBe(fpBase);
+    expect(statementVarianceFingerprint({ ...base, b02Basis: 'previous' })).not.toBe(fpBase);
     expect(statementVarianceFingerprint({ ...base, locale: 'en' })).not.toBe(fpBase);
   });
 });
@@ -631,7 +631,6 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
               <StatementVarianceCommentaryCard
                 period="2026-09"
                 legalEntityId={ENTITY_A}
-                compare="last_year"
                 regime="tt133"
                 b01Balanced
                 compareB02Period="2025-09"
@@ -653,6 +652,8 @@ describe('StatementDrilldownSheet and StatementVarianceCommentaryCard mounted fl
     expect(card?.getAttribute('data-ai-mode')).toBe('fallback');
     const initialText = collectVisibleText(container);
     expect(initialText).toContain('Điểm biến động chính kỳ này');
+    expect(initialText).toContain('Cơ sở so sánh:');
+    expect(initialText).toContain('B02 vs 2025-09');
     expect(initialText).toContain('Ly');
     expect(initialText).toContain('Doanh thu bán hàng và cung cấp dịch vụ');
     expect(initialText).not.toMatch(/Hỏi Ly|Hoi Ly|Ask Ly|trợ lý|assistant/i);

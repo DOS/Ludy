@@ -799,6 +799,12 @@ function Statements({ period }: { period: string }) {
   const b03CompareHead = data.b03?.lastYear
     ? t(isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: data.b03.lastYear.period })
     : undefined;
+  const commentaryB02Period =
+    data.variance?.topMovers.b02Basis === 'previous'
+      ? (data.comparison.previous?.period ?? null)
+      : data.variance?.topMovers.b02Basis === 'lastYear'
+        ? (data.comparison.lastYear?.period ?? null)
+        : null;
   const b02Extra: ExtraColumn[] = against
     ? [
         {
@@ -839,10 +845,9 @@ function Statements({ period }: { period: string }) {
       <StatementVarianceCommentaryCard
         period={period}
         legalEntityId={entity.legalEntityId}
-        compare={compare}
         regime={tt99 ? 'tt99' : 'tt133'}
         b01Balanced={data.b01.balanced}
-        compareB02Period={against?.period ?? null}
+        compareB02Period={commentaryB02Period}
         compareB01AsOf={startOfYear?.asOf ?? null}
         variance={data.variance}
       />
