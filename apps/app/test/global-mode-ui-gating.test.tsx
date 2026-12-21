@@ -42,8 +42,12 @@ describe('Global Mode v1 Slice 2 UI gating (#11156)', () => {
     // Every operational app plus Finance and HR remains active for Global orgs.
     expect(globalApps.map((a) => a.id)).toEqual(vnApps.map((a) => a.id));
 
-    const globalNavPaths = new Set(ALL_NAV.filter((item) => !isShellItemHidden(item, globalVisibility)).map((i) => i.to));
-    const vnNavPaths = new Set(ALL_NAV.filter((item) => !isShellItemHidden(item, vnVisibility)).map((i) => i.to));
+    const globalNavPaths = new Set<string>(
+      ALL_NAV.filter((item) => !isShellItemHidden(item, globalVisibility)).map((i) => i.to),
+    );
+    const vnNavPaths = new Set<string>(
+      ALL_NAV.filter((item) => !isShellItemHidden(item, vnVisibility)).map((i) => i.to),
+    );
 
     // All VN-only statutory routes are hidden in Global mode.
     for (const vnRoute of VN_ONLY_SHELL_ROUTES) {

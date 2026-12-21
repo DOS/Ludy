@@ -5,7 +5,6 @@ import { useLocale } from 'use-intl';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
-import { PageCanvas } from './ui.tsx';
 
 export type VnOnlySection = 'finance' | 'hr';
 
@@ -38,7 +37,7 @@ export function VnOnlyRouteNotice({ slug, section }: { slug: string; section: Vn
         : 'Back to People Ops';
 
   return (
-    <PageCanvas>
+    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">
       <Card padding="md" className="mx-auto max-w-xl space-y-3" data-testid="vn-only-route-notice">
         <h1 className="text-base font-semibold text-foreground">{title}</h1>
         <p className="text-sm text-muted-foreground">{body}</p>
@@ -62,7 +61,7 @@ export function VnOnlyRouteNotice({ slug, section }: { slug: string; section: Vn
           )}
         </div>
       </Card>
-    </PageCanvas>
+    </div>
   );
 }
 
