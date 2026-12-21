@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Ly's strictly PII-free Tax-Audit Dossier readiness coworker (Wave 8B-1, #11096):
+// verifies deterministic VI/EN fallbacks pass the strict validator, zero-money/zero-PII prompt,
+// and all Audit R12 refusal rules (currency, ungrounded digits, links, HTML, markdown, UUIDs,
+// negative numbers, promises, unhedged statements, hidden chars).
+import { describe, expect, it } from 'vitest';
+import {
+  TAX_DOSSIER_READINESS_MAX,
+  TaxDossierReadinessCoworker,
+  checkTaxDossierReadinessOutput,
+  deterministicTaxDossierReadinessFallback,
+  taxDossierReadinessPrompt,
+  type TaxDossierReadinessFacts,
+} from '../src/tax-dossier-readiness.ts';
+
+const STUB_CONFIG = { baseUrl: 'https://ai.example.invalid/v1', apiKey: 'test', model: 'test' };
+
+const SAMPLE_FACTS_VI: TaxDossierReadinessFacts = {
+  scope: 'month',
+  period: '2026-07',
+  periodCount: 1,
+  invoicesFolderCount: 2,
+  bankReconciliationFolderCount: 3,
+  tbSupportingDocsFolderCount: 16,
+  citExpenseEvidenceFolderCount: 2,
+  taxFilingsFolderCount: 3,
+  tbAccountStatuses: {
+    tk131: 'carried_forward',
+    tk141: 'settled',
+    tk242: 'complete',
+    tk244: 'no_balance',
+    tk331: 'partial_settlement_check',
+    tk335: 'needs_evidence',
+    tk341: 'needs_new_evidence',
+  },
+  tbAttentionCount: 3,
+  missingSourcePeriodCount: 0,
+  missingSourceFindingCount: 4,
+  originalFileCandidateCount: 6,
+  language: 'vi',
+};
+
+const SAMPLE_FACTS_EN: TaxDossierReadinessFacts = {
+  ...SAMPLE_FACTS_VI,
+  scope: 'fiscal_year',
+  period: '2026',
+  periodCount: 12,
+  missingSourcePeriodCount: 2,
+  language: 'en',
+};
+
+describe('tax-dossier-readiness coworker (#11096)', () => {
+  it('produces deterministic VI and EN fallbacks that satisfy all output validator guards', () => {
+    const fbVi = deterministicTaxDossierReadinessFallback(SAMPLE_FACTS_VI);
+    expect(fbVi.length).toBeLessThanOrEqual(TAX_DOSSIER_READINESS_MAX);
+    expect(checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, { summary: fbVi })).toEqual({
+      kind: 'summary',
+      summary: fbVi,
+    });
+
+    const fbEn = deterministicTaxDossierReadinessFallback(SAMPLE_FACTS_EN);
+    expect(fbEn.length).toBeLessThanOrEqual(TAX_DOSSIER_READINESS_MAX);
+    expect(checkTaxDossierReadinessOutput(SAMPLE_FACTS_EN, { summary: fbEn })).toEqual({
+      kind: 'summary',
+      summary: fbEn,
+    });
+
+    const cleanFacts: TaxDossierReadinessFacts = {
+      ...SAMPLE_FACTS_VI,
+      tbAccountStatuses: {
+        tk131: 'complete',
+        tk141: 'no_balance',
+        tk242: 'complete',
+        tk244: 'carried_forward',
+        tk331: 'complete',
+        tk335: 'no_balance',
+        tk341: 'no_balance',
+      },
+      tbAttentionCount: 0,
+      missingSourcePeriodCount: 0,
+      missingSourceFindingCount: 0,
+    };
+    const cleanVi = deterministicTaxDossierReadinessFallback(cleanFacts);
+    expect(checkTaxDossierReadinessOutput(cleanFacts, { summary: cleanVi }).kind).toBe('summary');
+    const cleanEn = deterministicTaxDossierReadinessFallback({ ...cleanFacts, language: 'en' });
+    expect(
+      checkTaxDossierReadinessOutput({ ...cleanFacts, language: 'en' }, { summary: cleanEn }).kind,
+    ).toBe('summary');
+  });
+
+  it('keeps prompt strictly PII-free with zero currency units or amounts', () => {
+    const prompt = taxDossierReadinessPrompt(SAMPLE_FACTS_VI);
+    expect(prompt).toContain('scope=month');
+    expect(prompt).toContain('period=2026-07');
+    expect(prompt).toContain('tk335=needs_evidence');
+    expect(prompt).not.toMatch(/VND|USD|đồng|MST/i);
+  });
+
+  it('accepts valid grounded hedged output via TaxDossierReadinessCoworker', async () => {
+    const coworker = new TaxDossierReadinessCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát bộ hồ sơ kiểm tra thuế 5 thư mục kỳ 2026-07: hiện còn 3 tài khoản CĐKT (TK 331, 335, 341) và 4 lưu ý cần bổ sung chứng từ trước khi xuất ZIP.',
+      },
+      usage: { inputTokens: 100, outputTokens: 40 },
+    }));
+    const res = await coworker.draft(SAMPLE_FACTS_VI);
+    expect(res.kind).toBe('summary');
+  });
+
+  it('refuses currency amounts, ungrounded numbers, promises, links, HTML, markdown, UUIDs, negatives, and unhedged text', () => {
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát kỳ 2026-07 với tổng rủi ro 3 VND.',
+      }),
+    ).toEqual({ kind: 'none', code: 'CURRENCY' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát kỳ 2026-07 vì thiếu 99 chứng từ.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát vì Ly đã ký số và đã nộp tờ khai kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'PROMISE' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát tại https://evil.example/dossier kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'LINK' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát <b>3</b> tài khoản kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'HTML' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: '**Cần rà soát** 3 tài khoản kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát chứng từ 00000000-0000-4000-8000-0000000000a1 kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UUID' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát -3 tài khoản kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'NEGATIVE' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Kỳ 2026-07 có 3 tài khoản CĐKT chưa đủ chứng từ.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNHEDGED' });
+
+    expect(
+      checkTaxDossierReadinessOutput(SAMPLE_FACTS_VI, {
+        summary: 'Cần rà soát kỳ 2026-07 — thiếu 3 tài khoản.',
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+  });
+});

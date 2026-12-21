@@ -23,6 +23,7 @@ import {
   OwnerTaxBriefCoworker,
   SupplierRiskSummaryCoworker,
   CitEvidenceSummaryCoworker,
+  TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
@@ -260,6 +261,7 @@ export interface CoworkerEvalRuntime {
   ownerTaxBrief: OwnerTaxBriefCoworker;
   supplierRiskSummary: SupplierRiskSummaryCoworker;
   citEvidenceSummary: CitEvidenceSummaryCoworker;
+  taxDossierReadiness: TaxDossierReadinessCoworker;
   workingCapitalCommentary: WorkingCapitalCommentaryCoworker;
   inventoryHealthCommentary: InventoryHealthCommentaryCoworker;
   statementVarianceCommentary: StatementVarianceCommentaryCoworker;
@@ -465,6 +467,7 @@ export function createCoworkerEvalRuntime(
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
     supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
     citEvidenceSummary: overrides.citEvidenceSummary ?? new CitEvidenceSummaryCoworker(config),
+    taxDossierReadiness: overrides.taxDossierReadiness ?? new TaxDossierReadinessCoworker(config),
     workingCapitalCommentary:
       overrides.workingCapitalCommentary ?? new WorkingCapitalCommentaryCoworker(config),
     inventoryHealthCommentary:
@@ -1046,6 +1049,39 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'cit_evidence_summary',
+      ),
+    ),
+    cleanCase('finance.tax_dossier_readiness.clean', 'finance.tax_dossier_readiness', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.taxDossierReadiness.draft({
+              scope: 'month',
+              period: '2026-07',
+              periodCount: 1,
+              invoicesFolderCount: 2,
+              bankReconciliationFolderCount: 3,
+              tbSupportingDocsFolderCount: 16,
+              citExpenseEvidenceFolderCount: 2,
+              taxFilingsFolderCount: 3,
+              tbAccountStatuses: {
+                tk131: 'carried_forward',
+                tk141: 'settled',
+                tk242: 'complete',
+                tk244: 'no_balance',
+                tk331: 'partial_settlement_check',
+                tk335: 'needs_evidence',
+                tk341: 'needs_new_evidence',
+              },
+              tbAttentionCount: 3,
+              missingSourcePeriodCount: 0,
+              missingSourceFindingCount: 4,
+              originalFileCandidateCount: 6,
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'tax_dossier_readiness',
       ),
     ),
     cleanCase('finance.working_capital_commentary.clean', 'finance.working_capital_commentary', 'vi', (rt) =>

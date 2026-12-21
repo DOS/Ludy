@@ -30671,6 +30671,7 @@ export const en = {
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
       finance_cit_evidence_summary: 'CIT deductible expense evidence checklist summary',
+      finance_tax_dossier_readiness: '5-folder tax-audit dossier readiness brief',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
       finance_inventory_health_commentary: 'Inventory capital health, slow/dead stock aging, COGS TK 632 & TK 2294 provision commentary',
       finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
@@ -46135,6 +46136,14 @@ export const en = {
       },
       cit_evidence: {
         period: 'Read the per-invoice CIT deductible expense evidence checklist of a month',
+      },
+      tb_supporting: {
+        period: 'Read the 7-account balance-sheet supporting-docs roll-forward of a month',
+      },
+      tax_audit_dossier: {
+        preview: 'Preview the 5-folder tax-audit dossier readiness for a month or fiscal year',
+        original_files: 'Read original invoice XML/PDF metadata for a tax-audit dossier export',
+        export: 'Export a deterministic 5-folder tax-audit dossier ZIP with INDEX.csv and MANIFEST.sha256.json',
       },
       working_capital: {
         workbench: 'Read working capital (DSO/DPO), live AR/AP aging, party concentration, and credit-risk watchlist',
