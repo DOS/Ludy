@@ -8,6 +8,7 @@ import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
 
@@ -59,9 +60,10 @@ interface Row {
 /** The open foreign-currency invoices of one entity and direction on `asOf` (YYYY-MM-DD), oldest first, at most `limit`; `more` says there are others past it. */
 export async function loadOpenForeignInvoicesAsAt(
   ctx: QueryContext,
-  options: { legalEntityId: string; direction: 'purchase' | 'sale'; asOf: string; limit: number },
+  options: { legalEntityId: string; direction: 'purchase' | 'sale'; asOf: string; limit: number; bookCurrency?: string | undefined },
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
+  const bookCurrency = (options.bookCurrency ?? (await orgBookCurrency(ctx))).trim().toUpperCase();
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
   const accountPrefix = direction === 'sale' ? '131' : '331';
   const sideBalance = direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
@@ -109,7 +111,7 @@ export async function loadOpenForeignInvoicesAsAt(
        AND d.legal_entity_id = ${legalEntityId}::uuid
        AND d.direction = ${direction}
        AND d.invoice_date <= ${asOf}::date
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
        AND d.exchange_rate IS NOT NULL
        AND d.foreign_total IS NOT NULL
        AND d.foreign_total > 0

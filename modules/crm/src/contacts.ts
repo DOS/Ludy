@@ -19,8 +19,10 @@ import {
   type Contact,
   type ContactPage,
   type FilterAst,
+  type PartyLifecycleStage,
   type PartyReferralCounts,
   type SavedViewSort,
+  type TargetAccountTier,
 } from '@ludy/kernel-contract';
 import { filterCondition, flagIs, hasText, resolvePartyReferralCounts, sortTerms, valueIs, withinLastDays, ZERO_REFERRAL_COUNTS, type FieldCondition } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
@@ -96,6 +98,10 @@ export function contactFields(): Record<string, FieldCondition> {
     has_open_deal: flagIs(sql<boolean>`EXISTS (
       SELECT 1 FROM ludy_crm.deal d JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = p.org_id AND d.party_id = p.id AND s.kind = 'open')`),
+    lifecycle_stage: (_op, value) =>
+      sql<boolean>`COALESCE((SELECT pp.lifecycle_stage FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id), 'lead') = ${value as string}`,
+    target_tier: (_op, value) =>
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pp.target_tier = ${value as string})`,
     created: withinLastDays(sql`p.created_at`),
   };
 }
@@ -143,6 +149,12 @@ interface ContactRow {
   open_deals: number;
   actor_origin: 'ui' | 'mcp';
   tainted: boolean;
+  profile_id: string | null;
+  profile_lifecycle_stage: PartyLifecycleStage | null;
+  profile_target_tier: TargetAccountTier | null;
+  profile_target_owner_user_id: string | null;
+  profile_target_notes: string | null;
+  profile_updated_at: Date | null;
 }
 
 interface Row extends ContactRow {
@@ -158,7 +170,9 @@ const CONTACT_DETAILS_SELECT = sql`
     WHERE x.org_id = p.org_id AND x.duplicate_of IS NULL AND p.kind = 'organization'
       AND (x.company_id = p.id OR x.company_id IN (SELECT m.id FROM ludy_kernel.party m WHERE m.org_id = p.org_id AND m.duplicate_of = p.id))) AS people_count,
   (SELECT count(*)::int FROM ludy_crm.deal dl JOIN ludy_crm.pipeline_stage st ON st.org_id = dl.org_id AND st.id = dl.stage_id
-    WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals
+    WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals,
+  pp.id AS profile_id, pp.lifecycle_stage AS profile_lifecycle_stage, pp.target_tier AS profile_target_tier,
+  pp.target_owner_user_id AS profile_target_owner_user_id, pp.target_notes AS profile_target_notes, pp.updated_at AS profile_updated_at
 `;
 
 const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
@@ -179,6 +193,19 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
   referrals,
   actorOrigin: r.actor_origin,
   tainted: r.tainted,
+  ...(r.profile_id !== null && r.profile_lifecycle_stage !== null && r.profile_updated_at !== null
+    ? {
+        profile: {
+          id: r.profile_id,
+          partyId: r.id,
+          lifecycleStage: r.profile_lifecycle_stage,
+          targetTier: r.profile_target_tier,
+          targetOwnerUserId: r.profile_target_owner_user_id,
+          targetNotes: r.profile_target_notes,
+          updatedAt: r.profile_updated_at.toISOString(),
+        },
+      }
+    : {}),
 });
 
 export const contactList = defineQuery({
@@ -218,6 +245,7 @@ export const contactList = defineQuery({
       FROM ludy_kernel.party p
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
+      LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${where} AND ${after}
       ORDER BY ${sql.join(order, sql`, `)}
       LIMIT ${limit + 1}`.execute(ctx.trx);
@@ -245,6 +273,7 @@ export const contactGet = defineQuery({
       JOIN ludy_kernel.party p ON p.org_id = src.org_id AND p.id = coalesce(src.duplicate_of, src.id)
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
+      LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
       WHERE src.org_id = ${ctx.orgId}::uuid AND src.id = ${input.partyId}::uuid AND p.duplicate_of IS NULL`.execute(ctx.trx);
     const row = result.rows[0];
     if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');

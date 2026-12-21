@@ -14,7 +14,7 @@
 // worker). The client company is the org itself: Ludy keeps one org per company the firm keeps books for.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { vietnamMonth, vietnamToday, zId, zVatPeriod } from '@ludy/kernel-contract';
+import { isGlobalPack, vietnamMonth, vietnamToday, zId, zVatPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -276,10 +276,10 @@ export const missingInvoicesRemind = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.missing_invoices:${ctx.orgId}:remind`}, 0))`.execute(ctx.trx);
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['name', 'contact_email', 'missing_invoice_reminder_day'])
+      .select(['name', 'contact_email', 'missing_invoice_reminder_day', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
-    if (tenant.missing_invoice_reminder_day === null) return { action: 'off' };
+    if (isGlobalPack(tenant) || tenant.missing_invoice_reminder_day === null) return { action: 'off' };
     const sent = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
       .select('id')
@@ -398,7 +398,7 @@ export const missingInvoicesStatus = defineQuery({
   handler: async (ctx): Promise<MissingInvoiceStatus> => {
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['contact_email', 'missing_invoice_reminder_day'])
+      .select(['contact_email', 'missing_invoice_reminder_day', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
     const rows = await ctx.trx
@@ -412,7 +412,7 @@ export const missingInvoicesStatus = defineQuery({
       .execute();
     return {
       contactEmail: tenant.contact_email,
-      reminderDay: tenant.missing_invoice_reminder_day,
+      reminderDay: isGlobalPack(tenant) ? null : tenant.missing_invoice_reminder_day,
       mails: rows.map((r) => {
         // The merge data is dropped 30 days after the mail's final status (mail retention); the row still counts.
         const parsed = zMissingInvoiceMail.safeParse(r.payload);

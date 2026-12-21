@@ -31,6 +31,7 @@ import {
   MAX_MEETING_AUDIO_BYTES,
   normalizeSummaryTemplate,
   sanitizePendingRecordingNotes,
+  selectRetryableFailedIds,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
   type AudioAssetValidationReason,
@@ -275,6 +276,7 @@ async function uploadDirectAudio(params: {
   bytes: Uint8Array | null;
   streamLocalFileInFormData: boolean;
   fetchFn: typeof fetch;
+  isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
 }): Promise<MeetingRecordingUploadOutcome | { retryWithStaged: true }> {
   const form = new FormData();
@@ -282,7 +284,14 @@ async function uploadDirectAudio(params: {
   if (params.item.lengthSeconds !== null && params.item.lengthSeconds > 0) {
     form.append('lengthSeconds', String(params.item.lengthSeconds));
   }
-  appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
+  try {
+    appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LOCAL_FILE_MISSING') {
+      return { ok: false, kind: 'permanent', code: 'LOCAL_FILE_MISSING', retryAfterSeconds: null };
+    }
+    throw error;
+  }
 
   let response: Response;
   try {
@@ -295,12 +304,19 @@ async function uploadDirectAudio(params: {
       redirect: 'error',
     });
   } catch (error) {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return {
       ok: false,
       kind: 'transient',
       code: isLikelyNetworkError(error) ? 'NETWORK_ERROR' : 'REQUEST_ERROR',
       retryAfterSeconds: null,
     };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!response.ok) {
@@ -333,6 +349,7 @@ async function uploadStagedAudio(params: {
   bytes: Uint8Array | null;
   streamLocalFileInFormData: boolean;
   fetchFn: typeof fetch;
+  isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
 }): Promise<MeetingRecordingUploadOutcome> {
   let grantRes: Response;
@@ -346,7 +363,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!grantRes.ok) {
@@ -355,6 +379,9 @@ async function uploadStagedAudio(params: {
   }
 
   const grantRaw: unknown = await grantRes.json().catch(() => null);
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  }
   const grantObj =
     grantRaw && typeof grantRaw === 'object' && !Array.isArray(grantRaw)
       ? (grantRaw as Record<string, unknown>)
@@ -377,7 +404,14 @@ async function uploadStagedAudio(params: {
   for (const [k, v] of Object.entries(fieldsRaw as Record<string, unknown>)) {
     if (typeof v === 'string') bucketForm.append(k, v);
   }
-  appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
+  try {
+    appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LOCAL_FILE_MISSING') {
+      return { ok: false, kind: 'permanent', code: 'LOCAL_FILE_MISSING', retryAfterSeconds: null };
+    }
+    throw error;
+  }
 
   let bucketRes: Response;
   try {
@@ -389,7 +423,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'STORAGE_NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!bucketRes.ok) {
@@ -418,7 +459,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!completeRes.ok) {
@@ -505,6 +553,16 @@ async function createMeetingWithFallback(
   }
 }
 
+async function runBestEffortCheckpoint(fn: (() => Promise<void>) | undefined): Promise<void> {
+  if (!fn) return;
+  try {
+    await fn();
+  } catch {
+    // Local queue persistence is a best-effort checkpoint after the server RPC already committed;
+    // never misclassify a local store hiccup as a permanent RPC refusal.
+  }
+}
+
 export async function uploadMeetingRecordingToServer(
   deps: MeetingRecordingUploadDeps,
   input: {
@@ -513,6 +571,8 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
+    onMediaUploaded?: (meetingId: string, fileId: string | null) => Promise<void>;
+    onAgendaLinked?: (status: 'linked' | 'skipped') => Promise<void>;
     onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },
 ): Promise<MeetingRecordingUploadOutcome> {
@@ -535,56 +595,71 @@ export async function uploadMeetingRecordingToServer(
     return { ok: false, kind: 'transient', code: 'NO_TOKEN', retryAfterSeconds: null };
   }
 
+  const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
+  let fileId = isValidUuid(input.item.serverFileId) ? input.item.serverFileId.toLowerCase() : null;
+  const mediaAlreadyUploaded =
+    Boolean(input.item.serverMeetingId) && (fileId !== null || input.item.mediaUploaded === true);
   const useStreamUri = !input.memoryBytes && canStreamLocalAudioUri(input.item, deps.streamLocalFileInFormData);
   let audioBytes: Uint8Array | null = null;
   let audioSizeBytes = input.item.sizeBytes;
-  if (useStreamUri) {
-    if (audioSizeBytes <= 0) {
-      return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
+  if (!mediaAlreadyUploaded) {
+    if (useStreamUri) {
+      if (audioSizeBytes <= 0) {
+        return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
+      }
+      if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
+        return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
+      }
+    } else {
+      const loaded = await resolveAudioBytes(input.item, input.memoryBytes, deps.blobPort);
+      if (!loaded.ok) {
+        return { ok: false, kind: 'permanent', code: loaded.code, retryAfterSeconds: null };
+      }
+      audioBytes = loaded.bytes;
+      audioSizeBytes = loaded.bytes.byteLength;
     }
-    if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
-      return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
-    }
-  } else {
-    const loaded = await resolveAudioBytes(input.item, input.memoryBytes, deps.blobPort);
-    if (!loaded.ok) {
-      return { ok: false, kind: 'permanent', code: loaded.code, retryAfterSeconds: null };
-    }
-    audioBytes = loaded.bytes;
-    audioSizeBytes = loaded.bytes.byteLength;
   }
 
-  let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
+  let remainingNotes =
+    input.item.notesFlushSkipped === true ? [] : sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
-  const client = !meetingId || remainingNotes.length > 0 ? deps.createClient(origin, input.scope.orgSlug, token) : null;
+  const client =
+    !meetingId || pendingAgendaId !== null || remainingNotes.length > 0
+      ? deps.createClient(origin, input.scope.orgSlug, token)
+      : null;
 
   if (!meetingId && client) {
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
+    let created: { meetingId: string };
     try {
       const projectId = isValidUuid(input.item.projectId) ? input.item.projectId.toLowerCase() : null;
       const partyId = isValidUuid(input.item.partyId) ? input.item.partyId.toLowerCase() : null;
-      const created = await createMeetingWithFallback(client, input.item, projectId, partyId);
-      if (input.isActive && !input.isActive()) {
-        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
-      }
-      meetingId = created.meetingId;
-      await input.onMeetingCreated?.(meetingId);
+      created = await createMeetingWithFallback(client, input.item, projectId, partyId);
     } catch (error) {
       return classifyRpcError(error, deps.onKernelError);
     }
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+    const createdMeetingId = created.meetingId;
+    meetingId = createdMeetingId;
+    const onMeetingCreated = input.onMeetingCreated;
+    await runBestEffortCheckpoint(onMeetingCreated ? () => onMeetingCreated(createdMeetingId) : undefined);
   }
 
   if (!meetingId) {
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
   }
+  const resolvedMeetingId = meetingId;
 
   if (remainingNotes.length > 0) {
     const notesAppend = client?.meetings?.notesAppend;
     if (typeof notesAppend !== 'function') {
       return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
     }
+    const onPendingNoteFlushed = input.onPendingNoteFlushed;
     while (remainingNotes.length > 0) {
       if (input.isActive && !input.isActive()) {
         return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
@@ -597,74 +672,147 @@ export async function uploadMeetingRecordingToServer(
           elapsedSeconds: note.elapsedSeconds,
           ...(note.text ? { text: note.text } : {}),
         });
-        remainingNotes = remainingNotes.slice(1);
-        await input.onPendingNoteFlushed?.(remainingNotes);
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
         if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
+          if (input.isActive && !input.isActive()) {
+            return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+          }
           remainingNotes = [];
-          await input.onPendingNoteFlushed?.(remainingNotes);
+          await runBestEffortCheckpoint(onPendingNoteFlushed ? () => onPendingNoteFlushed(remainingNotes) : undefined);
           break;
         }
-        if (classified.kind === 'permanent' && (classified.code === 'COMMAND_NOT_FOUND' || classified.code === 'NOT_FOUND')) {
+        if (classified.kind === 'permanent' && classified.code === 'COMMAND_NOT_FOUND') {
           return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
         }
         return classified;
       }
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      remainingNotes = remainingNotes.slice(1);
+      await runBestEffortCheckpoint(onPendingNoteFlushed ? () => onPendingNoteFlushed(remainingNotes) : undefined);
     }
   }
 
-  if (input.isActive && !input.isActive()) {
-    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  if (!mediaAlreadyUploaded) {
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+
+    const headers: Record<string, string> = {
+      ...requestHeaders(token, input.scope.orgSlug),
+      'x-idempotency-key': input.item.idempotencyKey,
+    };
+
+    const getServerConfig =
+      deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
+    const serverConfig = await getServerConfig(origin);
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+
+    let mediaOutcome: MeetingRecordingUploadOutcome;
+    if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
+      mediaOutcome = await uploadStagedAudio({
+        origin,
+        headers,
+        meetingId,
+        item: input.item,
+        bytes: audioBytes,
+        streamLocalFileInFormData: useStreamUri,
+        fetchFn: deps.fetchFn,
+        ...(input.isActive ? { isActive: input.isActive } : {}),
+        onKernelError: deps.onKernelError,
+      });
+    } else {
+      const direct = await uploadDirectAudio({
+        origin,
+        headers,
+        meetingId,
+        item: input.item,
+        bytes: audioBytes,
+        streamLocalFileInFormData: useStreamUri,
+        fetchFn: deps.fetchFn,
+        ...(input.isActive ? { isActive: input.isActive } : {}),
+        onKernelError: deps.onKernelError,
+      });
+
+      if ('retryWithStaged' in direct) {
+        if (input.isActive && !input.isActive()) {
+          return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+        }
+        mediaOutcome = await uploadStagedAudio({
+          origin,
+          headers,
+          meetingId,
+          item: input.item,
+          bytes: audioBytes,
+          streamLocalFileInFormData: useStreamUri,
+          fetchFn: deps.fetchFn,
+          ...(input.isActive ? { isActive: input.isActive } : {}),
+          onKernelError: deps.onKernelError,
+        });
+      } else {
+        mediaOutcome = direct;
+      }
+    }
+
+    // Never mutate queue state via onMediaUploaded on a stale session; if the server already recorded the media,
+    // the next active retry recovers cleanly via the 409 MEDIA_ALREADY_RECORDED handler.
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+
+    if (!mediaOutcome.ok) {
+      return mediaOutcome;
+    }
+
+    const uploadedFileId = mediaOutcome.fileId;
+    fileId = uploadedFileId;
+    const onMediaUploaded = input.onMediaUploaded;
+    await runBestEffortCheckpoint(
+      onMediaUploaded ? () => onMediaUploaded(resolvedMeetingId, uploadedFileId) : undefined,
+    );
   }
 
-  const headers: Record<string, string> = {
-    ...requestHeaders(token, input.scope.orgSlug),
-    'x-idempotency-key': input.item.idempotencyKey,
-  };
-
-  const getServerConfig =
-    deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
-  const serverConfig = await getServerConfig(origin);
-
-  if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
-    return uploadStagedAudio({
-      origin,
-      headers,
-      meetingId,
-      item: input.item,
-      bytes: audioBytes,
-      streamLocalFileInFormData: useStreamUri,
-      fetchFn: deps.fetchFn,
-      onKernelError: deps.onKernelError,
-    });
+  // Link the calendar event only AFTER audio bytes have uploaded safely so failed/discarded
+  // audio uploads never leave the calendar event attached to an audio-less empty meeting.
+  if (pendingAgendaId) {
+    const linkAgenda = client?.meetings?.agenda?.link;
+    const onAgendaLinked = input.onAgendaLinked;
+    if (typeof linkAgenda === 'function') {
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      let linked = false;
+      try {
+        await linkAgenda({ agendaId: pendingAgendaId, meetingId });
+        linked = true;
+      } catch (error) {
+        const classified = classifyRpcError(error, deps.onKernelError);
+        if (
+          classified.kind === 'auth' ||
+          classified.kind === 'mfa' ||
+          classified.kind === 'transient' ||
+          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF') ||
+          (classified.kind === 'permanent' && classified.code === 'MEETING_NOT_FOUND')
+        ) {
+          return classified;
+        }
+      }
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      await runBestEffortCheckpoint(
+        onAgendaLinked ? () => onAgendaLinked(linked ? 'linked' : 'skipped') : undefined,
+      );
+    } else {
+      await runBestEffortCheckpoint(onAgendaLinked ? () => onAgendaLinked('skipped') : undefined);
+    }
   }
 
-  const direct = await uploadDirectAudio({
-    origin,
-    headers,
-    meetingId,
-    item: input.item,
-    bytes: audioBytes,
-    streamLocalFileInFormData: useStreamUri,
-    fetchFn: deps.fetchFn,
-    onKernelError: deps.onKernelError,
-  });
-
-  if ('retryWithStaged' in direct) {
-    return uploadStagedAudio({
-      origin,
-      headers,
-      meetingId,
-      item: input.item,
-      bytes: audioBytes,
-      streamLocalFileInFormData: useStreamUri,
-      fetchFn: deps.fetchFn,
-      onKernelError: deps.onKernelError,
-    });
-  }
-
-  return direct;
+  return { ok: true, meetingId, fileId };
 }
 
 export type EnqueueMeetingRecordingResult =
@@ -704,6 +852,7 @@ export interface MeetingRecordingController {
       role: OrgRole;
       projectId?: string | null;
       partyId?: string | null;
+      agendaId?: string | null;
       pendingNotes?: PendingRecordingNote[];
       asset: RecordedMeetingAudio;
     },
@@ -718,6 +867,10 @@ export interface MeetingRecordingController {
     itemId: string,
     options?: { isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<QueuedMeetingRecording[]>;
+  retryAllFailed(
+    scope: MeetingRecordingScope,
+    options?: { isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<{ items: QueuedMeetingRecording[]; retriedCount: number }>;
   removeItem(scope: MeetingRecordingScope, itemId: string): Promise<QueuedMeetingRecording[]>;
   clearCompleted(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
@@ -787,6 +940,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     let initialItems = await deps.store.load(scope);
 
     if (!isActive(scope, startEpoch)) {
+      pendingRedrain.delete(key);
       deps.store.markScopeForRecovery(scope);
       return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
     }
@@ -810,6 +964,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         writeOpts(scope, startEpoch),
       );
       if (!isActive(scope, startEpoch)) {
+        pendingRedrain.delete(key);
         deps.store.markScopeForRecovery(scope);
         return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
       }
@@ -831,7 +986,18 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     let forcePass = initialOptions?.force === true;
 
     for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
-      pendingRedrain.delete(key);
+      if (pass === 0) {
+        const queuedBeforeStart = pendingRedrain.get(key);
+        if (queuedBeforeStart) {
+          pendingRedrain.delete(key);
+          if (queuedBeforeStart.force) {
+            forcePass = true;
+          }
+        }
+      }
+      if (forcePass) {
+        attemptedIds.clear();
+      }
       const snapshot = await deps.store.load(scope);
       if (!isActive(scope, startEpoch)) {
         stoppedReason = 'stale-session';
@@ -911,6 +1077,69 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 writeOpts(scope, startEpoch),
               );
             },
+            onMediaUploaded: async (uploadedMeetingId, uploadedFileId) => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (
+                    !target ||
+                    (target.serverMeetingId === uploadedMeetingId &&
+                      target.serverFileId === uploadedFileId &&
+                      target.mediaUploaded === true)
+                  ) {
+                    return { items: current, write: false, result: undefined };
+                  }
+                  return {
+                    items: current.map((i) =>
+                      i.id === itemId
+                        ? {
+                            ...i,
+                            serverMeetingId: uploadedMeetingId,
+                            serverFileId: uploadedFileId,
+                            mediaUploaded: true,
+                            updatedAt: deps.now(),
+                          }
+                        : i,
+                    ),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
+            onAgendaLinked: async (linkStatus) => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (!target) {
+                    return { items: current, write: false, result: undefined };
+                  }
+                  const { agendaId: _clearedAgenda, agendaLinkFailed: _clearedFailed, ...rest } = target;
+                  if (linkStatus === 'linked') {
+                    return {
+                      items: current.map((i) =>
+                        i.id === itemId ? { ...rest, updatedAt: deps.now() } : i,
+                      ),
+                      write: true,
+                      result: undefined,
+                    };
+                  }
+                  return {
+                    items: current.map((i) =>
+                      i.id === itemId ? { ...rest, agendaLinkFailed: true, updatedAt: deps.now() } : i,
+                    ),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
             onPendingNoteFlushed: async (remaining) => {
               if (!isActive(scope, startEpoch)) return;
               await deps.store.update(
@@ -956,9 +1185,18 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target) return { items: current, write: false, result: 'missing' };
 
             if (outcome.ok) {
-              const { pendingNotes: _clearedNotes, ...rest } = target;
+              const {
+                pendingNotes: existingPendingNotes,
+                notesFlushSkipped: existingNotesFlushSkipped,
+                agendaId: _clearedAgenda,
+                mediaUploaded: _clearedMediaUploaded,
+                ...rest
+              } = target;
+              const preserveSkippedNotes =
+                existingNotesFlushSkipped === true && Boolean(existingPendingNotes && existingPendingNotes.length > 0);
               const updated: QueuedMeetingRecording = {
                 ...rest,
+                ...(preserveSkippedNotes ? { pendingNotes: existingPendingNotes, notesFlushSkipped: true } : {}),
                 status: 'uploaded',
                 serverMeetingId: outcome.meetingId,
                 serverFileId: outcome.fileId,
@@ -1066,16 +1304,25 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       }
 
       if (stoppedReason !== 'completed') break;
+      if (pass + 1 >= MAX_DRAIN_PASSES) break;
       const queuedRedrain = pendingRedrain.get(key);
       if (!queuedRedrain) break;
+      pendingRedrain.delete(key);
       forcePass = queuedRedrain.force;
     }
 
-    pendingRedrain.delete(key);
+    // Offline drains return early above without deleting pendingRedrain so queued online drains still chain.
+    if (stoppedReason !== 'completed') {
+      pendingRedrain.delete(key);
+    }
     if (stoppedReason === 'stale-session') {
       deps.store.markScopeForRecovery(scope);
     }
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
+    // Offline drains return early above without deleting pendingRedrain so queued online drains still chain.
+    if (stoppedReason !== 'completed') {
+      pendingRedrain.delete(key);
+    }
     const remainingQueued = finalItems.filter((i) => i.status === 'queued').length;
     return {
       items: finalItems,
@@ -1096,26 +1343,65 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       if (!options?.isOffline && !options?.isReadOnly) {
         const prev = pendingRedrain.get(key);
         pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
-        // If our follow-up request arrived while store.load or an offline pass was finishing,
+        // If our follow-up request arrived while store.load, an offline pass, or pass 3 was finishing,
         // chain a fresh drain pass once the active promise settles.
         return existing.then((res) => {
           if (pendingRedrain.has(key) && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
             const followUp = pendingRedrain.get(key);
             pendingRedrain.delete(key);
-            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+            return drain(scope, { force: followUp?.force === true });
+          }
+          const chained = activeDrains.get(key);
+          if (chained && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
+            return chained;
           }
           return res;
         });
       }
       return existing;
     }
-    const promise = drainInternal(scope, options).finally(() => {
-      if (activeDrains.get(key) === promise) {
-        activeDrains.delete(key);
-      }
-    });
+    const promise = drainInternal(scope, options)
+      .catch((error: unknown) => {
+        pendingRedrain.delete(key);
+        throw error;
+      })
+      .finally(() => {
+        if (activeDrains.get(key) === promise) {
+          activeDrains.delete(key);
+        }
+      });
     activeDrains.set(key, promise);
     return promise;
+  }
+
+  function resetRecordingForRetry(target: QueuedMeetingRecording, nowMs: number): QueuedMeetingRecording {
+    // After "the meeting is gone", the retry starts over: no meeting id, no uploaded file id, and a new create key (the old one would return the same erased meeting for 7 days).
+    const startOver =
+      (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) ||
+      (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
+    // On an explicit retry after NOTES_APPEND_UNAVAILABLE, skip the unsupported notesAppend step so audio upload
+    // succeeds without looping forever while preserving pendingNotes + notesFlushSkipped on the entry.
+    const skipUnavailableNotes =
+      target.lastErrorCode === 'NOTES_APPEND_UNAVAILABLE' || target.notesFlushSkipped === true;
+    const {
+      agendaLinkFailed: _resetFailed,
+      notesFlushSkipped: _existingNotesFlushSkipped,
+      mediaUploaded: existingMediaUploaded,
+      ...baseTarget
+    } = target;
+    const hasPendingNotes = Boolean(baseTarget.pendingNotes && baseTarget.pendingNotes.length > 0);
+    return {
+      ...baseTarget,
+      ...(skipUnavailableNotes && hasPendingNotes ? { notesFlushSkipped: true } : {}),
+      ...(!startOver && existingMediaUploaded === true ? { mediaUploaded: true } : {}),
+      ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
+      status: 'queued',
+      attempts: 0,
+      nextRetryAt: null,
+      retryable: true,
+      lastErrorCode: null,
+      updatedAt: nowMs,
+    };
   }
 
   return {
@@ -1163,6 +1449,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const createKey = createIdempotencyKey(deps.crypto);
       const projectId = isValidUuid(input.projectId) ? input.projectId.toLowerCase() : null;
       const partyId = isValidUuid(input.partyId) ? input.partyId.toLowerCase() : null;
+      const agendaId = isValidUuid(input.agendaId) ? input.agendaId.toLowerCase() : null;
       const pendingNotes = sanitizePendingRecordingNotes(input.pendingNotes);
       const newItem: QueuedMeetingRecording = {
         id: itemId,
@@ -1189,6 +1476,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         serverFileId: null,
         ...(projectId ? { projectId } : {}),
         ...(partyId ? { partyId } : {}),
+        ...(agendaId ? { agendaId } : {}),
         ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
         createdAt: nowMs,
         updatedAt: nowMs,
@@ -1257,18 +1545,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (!target || target.status === 'uploaded' || target.status === 'uploading') {
             return { items: current, write: false, result: undefined };
           }
-          // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
-          const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
-          const updated: QueuedMeetingRecording = {
-            ...target,
-            ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
-            status: 'queued',
-            attempts: 0,
-            nextRetryAt: null,
-            retryable: true,
-            lastErrorCode: null,
-            updatedAt: deps.now(),
-          };
+          const updated = resetRecordingForRetry(target, deps.now());
           return {
             items: current.map((i) => (i.id === itemId ? updated : i)),
             write: true,
@@ -1277,11 +1554,41 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         },
         writeOpts(scope, startEpoch),
       );
-      if (res.saved) emit();
-      if (!options?.isOffline && !options?.isReadOnly) {
-        void drain(scope, { force: true });
+      if (res.saved) {
+        emit();
+        if (!options?.isOffline && !options?.isReadOnly) {
+          void drain(scope, { force: true });
+        }
       }
       return res.items;
+    },
+
+    async retryAllFailed(scope, options) {
+      const startEpoch = deps.store.epoch();
+      const res = await deps.store.update<number>(
+        scope,
+        (current) => {
+          const retryableIds = new Set(selectRetryableFailedIds(current));
+          if (retryableIds.size === 0) {
+            return { items: current, write: false, result: 0 };
+          }
+          const nowMs = deps.now();
+          return {
+            items: current.map((i) => (retryableIds.has(i.id) ? resetRecordingForRetry(i, nowMs) : i)),
+            write: true,
+            result: retryableIds.size,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (res.saved && res.result > 0) {
+        emit();
+        if (!options?.isOffline && !options?.isReadOnly) {
+          void drain(scope, { force: true });
+        }
+        return { items: res.items, retriedCount: res.result };
+      }
+      return { items: res.items, retriedCount: 0 };
     },
 
     async removeItem(scope, itemId) {
@@ -1372,20 +1679,24 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearAll() {
       pendingRedrain.clear();
-      if (deps.deleteLocalFile) {
+      const deleteLocalFile = deps.deleteLocalFile;
+      const uris = new Set<string>();
+      if (deleteLocalFile) {
         const scopes = await deps.store.listScopes();
-        const uris = new Set<string>();
         for (const scope of scopes) {
           const items = await deps.store.load(scope);
           for (const item of items) {
             if (item.uri) uris.add(item.uri);
           }
         }
-        await Promise.all(
-          Array.from(uris, (uri) => deps.deleteLocalFile!(uri).catch(() => undefined)),
-        );
       }
       await deps.store.clear();
+      pendingRedrain.clear();
+      if (deleteLocalFile && uris.size > 0) {
+        await Promise.all(
+          Array.from(uris, (uri) => deleteLocalFile(uri).catch(() => undefined)),
+        );
+      }
       emit();
     },
   };

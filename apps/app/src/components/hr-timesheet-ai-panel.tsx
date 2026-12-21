@@ -98,7 +98,7 @@ export function HrTimesheetAiPanel({
           }}
           data-testid="hr-timesheet-ai-btn"
         >
-          {checkM.isPending ? t('running') : t('runButton')}
+          {t('runButton')}
         </Button>
       </div>
 
@@ -106,7 +106,7 @@ export function HrTimesheetAiPanel({
 
       {result && (
         <div
-          className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+          className="space-y-3 rounded-lg bg-muted/30 p-3"
           data-testid="hr-timesheet-ai-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -118,7 +118,7 @@ export function HrTimesheetAiPanel({
 
           {(result.status === 'off' || result.status === 'budget' || result.status === 'busy') && (
             <p
-              className="rounded-md border border-border bg-background px-3 py-2 text-xs text-muted-foreground"
+              className="rounded-md bg-background/80 px-3 py-2 text-xs text-muted-foreground"
               data-testid="hr-timesheet-ai-fallback-note"
             >
               {t(`fallbackCta.${result.status}`)}

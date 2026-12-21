@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
   TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
+  isGlobalPack,
   vietnamToday,
   type FinanceMonthEndSummaryOut,
   type ManagerialPnlChannelRow,
@@ -19,6 +20,7 @@ import {
   type MonthCloseItem,
   type TaxFilingLifecycleState,
   type TaxFilingReceiptListOut,
+  type TaxFilingReceiptParseOut,
   type TaxRiskAuditOut,
   type TaxRiskBandContract,
   type TaxRiskExplanationDispositionContract,
@@ -54,10 +56,18 @@ import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  GntReceiptAutoPrefill,
+  buildGntPrefillPatch,
+  isValidTaxFilingPeriodClient,
+} from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
+import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -82,6 +92,7 @@ import {
   decodeBase64ToBlob,
   filterManagerialPnlRows,
   pairTotalDiffAmount,
+  resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
@@ -1374,9 +1385,11 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
   );
 }
 
-function TaxFilingReceiptsPanel({
+export function TaxFilingReceiptsPanel({
   receiptsData,
   month,
+  archivePeriod,
+  onArchivePeriodChange,
   legalEntityId,
   slug,
   canFile,
@@ -1384,6 +1397,8 @@ function TaxFilingReceiptsPanel({
 }: {
   receiptsData: TaxFilingReceiptListOut;
   month: string;
+  archivePeriod?: string | undefined;
+  onArchivePeriodChange?: ((period: string) => void) | undefined;
   legalEntityId?: string | undefined;
   slug: string;
   canFile: boolean;
@@ -1393,9 +1408,17 @@ function TaxFilingReceiptsPanel({
   const tStatus = useTranslations('financeMonthEndHub.filingStatus');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
+  const [uploadedPrefill, setUploadedPrefill] = useState<{
+    fileId: string;
+    fileSha256: string;
+    fileName: string;
+    contentType: TaxFilingReceiptParseOut['contentType'];
+  } | null>(null);
+  const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
   const [hashing, setHashing] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [returnKind, setReturnKind] = useState<TaxFilingReturnKind>('vat_01_gtgt');
+  const [receiptPeriod, setReceiptPeriod] = useState(month);
   const [receiptNumber, setReceiptNumber] = useState('');
   const [submittedOn, setSubmittedOn] = useState(() => vietnamToday(today));
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
@@ -1403,12 +1426,35 @@ function TaxFilingReceiptsPanel({
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileSeqRef = useRef(0);
+  const defaultSubmittedOnRef = useRef(vietnamToday(today));
+  defaultSubmittedOnRef.current = vietnamToday(today);
+
+  // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
+  useEffect(() => {
+    fileSeqRef.current += 1;
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setReceiptNumber('');
+    setSubmittedOn(defaultSubmittedOnRef.current);
+    setReceiptPeriod(month);
+    setHashing(false);
+    setFileError(null);
+    setUploadNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [month, legalEntityId]);
 
   const handleFileChange = async (file: File | null) => {
+    const seq = ++fileSeqRef.current;
     setUploadNotice(null);
     setFileError(null);
     setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
     setSelectedFile(null);
+    setHashing(false);
     if (!file) return;
     const contentType = resolveReceiptContentType(file);
     if (!contentType) {
@@ -1419,16 +1465,67 @@ function TaxFilingReceiptsPanel({
     setHashing(true);
     try {
       const hex = await computeFileSha256Hex(file);
+      if (seq !== fileSeqRef.current) return;
       setComputedSha256(hex);
     } catch {
-      setFileError(t('invalidFileType'));
+      if (seq === fileSeqRef.current) setFileError(t('invalidFileType'));
     } finally {
-      setHashing(false);
+      if (seq === fileSeqRef.current) setHashing(false);
     }
   };
 
+  const handleGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    fileSeqRef.current += 1;
+    setHashing(false);
+    setUploadNotice(null);
+    setFileError(null);
+    setGntParsed(result);
+    setSelectedFile(file);
+    setComputedSha256(result.fileSha256);
+    setUploadedPrefill({
+      fileId: result.fileId,
+      fileSha256: result.fileSha256,
+      fileName: result.fileName,
+      contentType: result.contentType,
+    });
+    const patch = buildGntPrefillPatch(result);
+    if (patch.receiptNumber !== undefined) setReceiptNumber(patch.receiptNumber);
+    if (patch.submittedOn !== undefined) setSubmittedOn(patch.submittedOn);
+    if (patch.returnKind !== undefined) setReturnKind(patch.returnKind);
+    if (patch.period !== undefined) setReceiptPeriod(patch.period);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleClearGntPrefill = () => {
+    fileSeqRef.current += 1;
+    setHashing(false);
+    setGntParsed(null);
+    setUploadedPrefill(null);
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setReceiptPeriod(month);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const normalizedPeriod = receiptPeriod.trim() || month;
+  const periodValid = isValidTaxFilingPeriodClient(normalizedPeriod);
+
   const recordMutation = useMutation({
     mutationFn: async () => {
+      if (!periodValid) throw new Error(t('periodInvalid'));
+      if (uploadedPrefill) {
+        return client.financeMonthEnd.taxFilingReceipts.record({
+          ...(legalEntityId ? { legalEntityId } : {}),
+          period: normalizedPeriod,
+          returnKind,
+          fileId: uploadedPrefill.fileId,
+          fileSha256: uploadedPrefill.fileSha256,
+          fileName: uploadedPrefill.fileName,
+          contentType: uploadedPrefill.contentType,
+          receiptNumber: receiptNumber.trim() ? receiptNumber.trim() : null,
+          submittedOn,
+        });
+      }
       if (!selectedFile || !computedSha256) throw new Error('missing_file');
       const contentType = resolveReceiptContentType(selectedFile);
       if (!contentType) throw new Error(t('invalidFileType'));
@@ -1437,7 +1534,7 @@ function TaxFilingReceiptsPanel({
       if (!stored) throw new Error('upload_failed');
       return client.financeMonthEnd.taxFilingReceipts.record({
         ...(legalEntityId ? { legalEntityId } : {}),
-        period: month,
+        period: normalizedPeriod,
         returnKind,
         fileId: stored.fileId,
         fileSha256: computedSha256,
@@ -1447,20 +1544,28 @@ function TaxFilingReceiptsPanel({
         submittedOn,
       });
     },
-    onSuccess: () => {
+    onSuccess: (recorded) => {
       setSelectedFile(null);
       setComputedSha256(null);
+      setUploadedPrefill(null);
+      setGntParsed(null);
       setReceiptNumber('');
+      setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
+      if (onArchivePeriodChange && recorded.period !== (archivePeriod ?? month)) {
+        onArchivePeriodChange(recorded.period);
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxFilingReceipts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
     },
   });
 
+  const hasReadyFile = Boolean(uploadedPrefill || (selectedFile && computedSha256));
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!canFile || !selectedFile || !computedSha256 || hashing || recordMutation.isPending) return;
+    if (!canFile || !hasReadyFile || !periodValid || hashing || recordMutation.isPending) return;
     recordMutation.mutate();
   };
 
@@ -1553,7 +1658,17 @@ function TaxFilingReceiptsPanel({
             {fileError && <ErrorText>{fileError}</ErrorText>}
             {recordMutation.isError && <ErrorText>{errorMessage(recordMutation.error)}</ErrorText>}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <GntReceiptAutoPrefill
+              canFile={canFile}
+              slug={slug}
+              legalEntityId={legalEntityId}
+              resetKey={month}
+              parsedResult={gntParsed}
+              onPrefilled={handleGntPrefilled}
+              onClear={handleClearGntPrefill}
+            />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="block text-xs font-medium text-foreground">
                 <span>{t('returnKindLabel')}</span>
                 <NativeSelect
@@ -1568,6 +1683,24 @@ function TaxFilingReceiptsPanel({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+              </label>
+
+              <label className="block text-xs font-medium text-foreground">
+                <span>{t('periodLabel')}</span>
+                <Input
+                  value={receiptPeriod}
+                  onChange={(e) => setReceiptPeriod(e.target.value)}
+                  placeholder={t('periodPlaceholder')}
+                  maxLength={10}
+                  aria-invalid={!periodValid}
+                  className="mt-1 min-h-11 font-mono tabular-nums"
+                  data-testid="receipt-period-input"
+                />
+                {!periodValid && (
+                  <span className="mt-1 block text-xs text-destructive" role="alert">
+                    {t('periodInvalid')}
+                  </span>
+                )}
               </label>
 
               <label className="block text-xs font-medium text-foreground">
@@ -1627,7 +1760,7 @@ function TaxFilingReceiptsPanel({
             <Button
               type="submit"
               className="min-h-11"
-              disabled={!selectedFile || !computedSha256 || hashing || recordMutation.isPending}
+              disabled={!hasReadyFile || !periodValid || hashing || recordMutation.isPending}
               data-testid="receipt-submit-button"
             >
               <NavIcon name="add" className="size-4" />
@@ -1640,7 +1773,39 @@ function TaxFilingReceiptsPanel({
       <Card className="p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-          <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {onArchivePeriodChange && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="whitespace-nowrap">{t('archivePeriodLabel')}</span>
+                <NativeSelect
+                  value={archivePeriod ?? month}
+                  onChange={(e) => onArchivePeriodChange(e.target.value)}
+                  className="w-36 [&_select]:min-h-11"
+                  data-testid="receipt-archive-period-filter"
+                >
+                  {(() => {
+                    const year = month.slice(0, 4);
+                    const monthNum = Number(month.slice(5, 7)) || 1;
+                    const quarter = `${year}-Q${Math.floor((monthNum - 1) / 3) + 1}`;
+                    const current = archivePeriod ?? month;
+                    const presets = [month, quarter, year];
+                    const options = current !== 'all' && !presets.includes(current) ? [current, ...presets] : presets;
+                    return (
+                      <>
+                        {options.map((opt) => (
+                          <NativeSelectOption key={opt} value={opt}>
+                            {opt}
+                          </NativeSelectOption>
+                        ))}
+                        <NativeSelectOption value="all">{t('archivePeriodAll')}</NativeSelectOption>
+                      </>
+                    );
+                  })()}
+                </NativeSelect>
+              </label>
+            )}
+            <Badge variant="secondary">{t('immutableBadge')}</Badge>
+          </div>
         </div>
 
         {downloadErr && (
@@ -1667,6 +1832,7 @@ function TaxFilingReceiptsPanel({
                     {row.supersededByReceiptId && <Badge variant="secondary">{t('supersededBadge')}</Badge>}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span className="font-mono">{row.period}</span>
                     <span>{row.submittedOn}</span>
                     {row.receiptNumber && <span className="font-mono">{row.receiptNumber}</span>}
                     <span className="font-mono" data-testid={`receipt-sha256-${row.id}`}>
@@ -1712,10 +1878,18 @@ export function MonthEndHubView({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
   const location = useLocation();
-  const [month, setMonth] = useState(() => defaultCloseMonth(today));
+  const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
+  const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
+  useEffect(() => {
+    setReceiptArchivePeriod(month);
+  }, [month]);
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
     () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
+  const monthOptions = useMemo(() => {
+    const base = closeMonths(today);
+    return base.includes(month) ? base : [month, ...base];
+  }, [today, month]);
   const live = useStreamLive();
   const ai = useAiAvailability('finance');
 
@@ -1726,36 +1900,39 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
+  const isGlobalOrg = isGlobalPack(orgQuery.data);
+  const queriesEnabled = entity.ready && !isGlobalOrg;
+
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'checklist',
-    refetchInterval: activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'checklist',
+    refetchInterval: !isGlobalOrg && activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const crossAuditQuery = useQuery({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input }),
-    enabled: entity.ready,
-    refetchInterval: activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled,
+    refetchInterval: !isGlobalOrg && activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const managerialPnlQuery = useQuery({
     ...orpc.financeMonthEnd.managerialPnl.queryOptions({ input }),
-    enabled: entity.ready && activeTab === 'managerial_pnl',
-    refetchInterval: activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'managerial_pnl',
+    refetchInterval: !isGlobalOrg && activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const receiptsQuery = useQuery({
     ...orpc.financeMonthEnd.taxFilingReceipts.list.queryOptions({
       input: {
-        period: month,
+        ...(receiptArchivePeriod !== 'all' ? { period: receiptArchivePeriod } : {}),
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && activeTab === 'receipts',
-    refetchInterval: activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: queriesEnabled && activeTab === 'receipts',
+    refetchInterval: !isGlobalOrg && activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
-  const shouldQuerySummary = entity.ready && (ai.status === 'ready' || ai.status === 'unknown');
+  const shouldQuerySummary = queriesEnabled && (ai.status === 'ready' || ai.status === 'unknown');
   const summaryQuery = useQuery({
     ...orpc.financeMonthEnd.summary.queryOptions({
       input: {
@@ -1768,16 +1945,42 @@ export function MonthEndHubView({
     retry: false,
   });
 
-  // Keep activeTab in sync with in-app navigation (e.g. #receipts deep link or browser Back).
+  const booksHealthQuery = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({ input }),
+    enabled: queriesEnabled,
+    staleTime: 60_000,
+  });
+
+  // Lightweight deterministic TT45 capitalization guard check for the selected month (includeAi: false, zero AI tokens).
+  const capGuardQuery = useQuery({
+    ...orpc.fixedAssets.capitalizationGuard.queryOptions({
+      input: {
+        period: month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        includeAi: false,
+        language: locale,
+      },
+    }),
+    enabled: queriesEnabled,
+    staleTime: 60_000,
+  });
+
+  // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
     setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
   }, [initialTab, location.searchStr, location.hash]);
 
+  const urlMonth = resolveMonthEndHubMonth(location.searchStr);
+  useEffect(() => {
+    if (urlMonth) setMonth(urlMonth);
+  }, [urlMonth]);
+
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
+    if (isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab]);
+  }, [activeTab, isGlobalOrg]);
 
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;
@@ -1797,6 +2000,10 @@ export function MonthEndHubView({
     : undefined;
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
+
+  if (isGlobalOrg) {
+    return <VnOnlyRouteNotice slug={slug} section="finance" />;
+  }
 
   return (
     <PageCanvas>
@@ -1824,7 +2031,7 @@ export function MonthEndHubView({
                 onChange={(e) => setMonth(e.target.value)}
                 data-testid="month-end-period-select"
               >
-                {closeMonths(today).map((m) => (
+                {monthOptions.map((m) => (
                   <NativeSelectOption key={m} value={m}>
                     {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
                   </NativeSelectOption>
@@ -1836,6 +2043,95 @@ export function MonthEndHubView({
       />
 
       {audit && <HardBlockerStrip audit={audit} month={month} slug={slug} />}
+
+      {booksHealthQuery.data &&
+        (booksHealthQuery.data.receivedPendingReview > 0 || booksHealthQuery.data.overdueCount > 0) && (
+          <div
+            className="mb-4 flex flex-wrap items-center gap-2"
+            role="region"
+            aria-label={t('docRequests.label')}
+            data-testid="month-end-doc-req-badges"
+          >
+            {booksHealthQuery.data.receivedPendingReview > 0 && (
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month, docRequests: 'open' }}
+                data-testid="month-end-doc-req-received"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+              >
+                {t('docRequests.receivedPendingReview')}
+                <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                  {booksHealthQuery.data.receivedPendingReview}
+                </span>
+              </Link>
+            )}
+            {booksHealthQuery.data.overdueCount > 0 && (
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month, docRequests: 'open' }}
+                data-testid="month-end-doc-req-overdue"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+              >
+                {t('docRequests.overdueCount')}
+                <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                  {booksHealthQuery.data.overdueCount}
+                </span>
+              </Link>
+            )}
+          </div>
+        )}
+
+      {capGuardQuery.data && capGuardQuery.data.summary.totalCandidates > 0 && (
+        <div
+          className={cn(
+            'mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm',
+            capGuardQuery.data.summary.tscdCount > 0
+              ? 'border-destructive/30 bg-destructive/10'
+              : 'border-warning/40 bg-warning/10',
+          )}
+          role="region"
+          aria-label={t('capitalizationGuard.regionLabel')}
+          data-testid="month-end-cap-guard-alert"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">{t('capitalizationGuard.title')}</span>
+              {capGuardQuery.data.summary.tscdCount > 0 && (
+                <Badge variant="destructive" className="h-auto max-w-full whitespace-normal text-left tabular-nums">
+                  {t('capitalizationGuard.highCount', {
+                    count: String(capGuardQuery.data.summary.tscdCount),
+                  })}
+                </Badge>
+              )}
+              {capGuardQuery.data.summary.prepaidCount > 0 && (
+                <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left tabular-nums">
+                  {t('capitalizationGuard.mediumCount', {
+                    count: String(capGuardQuery.data.summary.prepaidCount),
+                  })}
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t('capitalizationGuard.summary', {
+                total: String(capGuardQuery.data.summary.totalCandidates),
+                amount: formatMoney(capGuardQuery.data.summary.totalAtRiskVnd, locale, 'VND'),
+              })}
+            </p>
+          </div>
+          <Link
+            to="/$slug/fixed-assets"
+            params={{ slug }}
+            search={{ period: month }}
+            hash={CAPITALIZATION_GUARD_ANCHOR_ID}
+            data-testid="month-end-cap-guard-link"
+            className="inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground whitespace-normal transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {t('capitalizationGuard.reviewLink')}
+          </Link>
+        </div>
+      )}
 
       <StatStrip columns={4} className="mb-4" data-testid="month-end-stat-strip">
         <StatCard
@@ -1953,7 +2249,13 @@ export function MonthEndHubView({
         className="gap-4"
         value={activeTab}
         onValueChange={(next) => {
-          if (next === 'checklist' || next === 'cross_audit' || next === 'managerial_pnl' || next === 'receipts') {
+          if (
+            next === 'checklist' ||
+            next === 'cross_audit' ||
+            next === 'managerial_pnl' ||
+            next === 'receipts' ||
+            next === 'dossier'
+          ) {
             setActiveTab(next);
           }
         }}
@@ -1973,7 +2275,9 @@ export function MonthEndHubView({
                     ? 'tabs.crossAudit'
                     : tab === 'managerial_pnl'
                       ? 'tabs.managerialPnl'
-                      : 'tabs.receipts';
+                      : tab === 'receipts'
+                        ? 'tabs.receipts'
+                        : 'tabs.dossier';
               return (
                 <TabsTrigger
                   key={tab}
@@ -2138,6 +2442,8 @@ export function MonthEndHubView({
                 <TaxFilingReceiptsPanel
                   receiptsData={receipts}
                   month={month}
+                  archivePeriod={receiptArchivePeriod}
+                  onArchivePeriodChange={setReceiptArchivePeriod}
                   legalEntityId={entity.legalEntityId}
                   slug={slug}
                   canFile={canFile}
@@ -2145,6 +2451,22 @@ export function MonthEndHubView({
                 />
               )}
             </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-dossier"
+          value="dossier"
+          aria-labelledby="month-end-tab-dossier"
+          data-testid="month-end-tabpanel-dossier"
+        >
+          {activeTab === 'dossier' && (
+            <TbSupportingDossierPanel
+              slug={slug}
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              ready={entity.ready}
+            />
           )}
         </TabsContent>
       </Tabs>

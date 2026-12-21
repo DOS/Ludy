@@ -24,6 +24,7 @@ import {
   zProjectTimeUpdateInput,
   type ProjectStatus,
   type ProjectTimeActiveTimer,
+  type ProjectTimeApprovalStatus,
   type ProjectTimeDeleteResult,
   type ProjectTimeEntry,
   type ProjectTimeExportCsvResult,
@@ -45,13 +46,19 @@ import { projectsManifest } from './manifest.ts';
 import {
   READERS,
   WRITERS,
+  assertCanManage,
   assertNotArchived,
   canManageProject,
   canWriteProject,
   computeStoppedTimeEntry,
+  formatCostDecimalOutput,
   loadProject,
   loadProjectBudgetSummary,
+  loadProjectMarginSummary,
+  loadProjectMilestoneBillingSummary,
   memberProfilesMap,
+  normalizeCostRateInput,
+  syncProjectCostAlertStateOnly,
   taskNotFound,
   userOf,
   type ProjectRow,
@@ -60,6 +67,11 @@ import {
 
 const TABLES = projectsManifest.tables;
 const TIME_ENTRY = TABLES.ludy_projects.time_entry;
+const PROJECT_COST_ALERT_WRITE = tableWrite(TABLES, 'ludy_projects', 'project', [
+  'cost_alert_tier',
+  'margin_negative_alerted',
+  'updated_at',
+]);
 
 const TIME_ENTRY_ALL_COLUMNS = [
   'org_id',
@@ -72,9 +84,20 @@ const TIME_ENTRY_ALL_COLUMNS = [
   'duration_minutes',
   'billable',
   'hourly_rate',
+  'cost_rate',
   'note',
   'billed_at',
   'invoice_ref',
+  'approval_status',
+  'submitted_at',
+  'submitted_by',
+  'approved_at',
+  'approved_by',
+  'rejection_note',
+  'finance_draft_id',
+  'finance_handoff_at',
+  'hr_contractor_payout_id',
+  'hr_payout_handoff_at',
   'created_at',
   'updated_at',
 ] as const;
@@ -106,9 +129,20 @@ interface RawTimeEntryRow {
   duration_minutes: number | null;
   billable: boolean;
   hourly_rate: string | null;
+  cost_rate: string | null;
   note: string | null;
   billed_at: Date | string | null;
   invoice_ref: string | null;
+  approval_status: ProjectTimeApprovalStatus;
+  submitted_at: Date | string | null;
+  submitted_by: string | null;
+  approved_at: Date | string | null;
+  approved_by: string | null;
+  rejection_note: string | null;
+  finance_draft_id: string | null;
+  finance_handoff_at: Date | string | null;
+  hr_contractor_payout_id: string | null;
+  hr_payout_handoff_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -305,9 +339,20 @@ async function fetchTimeEntryById(trx: Trx, orgId: string, entryId: string, lock
       te.duration_minutes,
       te.billable,
       te.hourly_rate::text AS hourly_rate,
+      te.cost_rate::text AS cost_rate,
       te.note,
       te.billed_at,
       te.invoice_ref,
+      te.approval_status,
+      te.submitted_at,
+      te.submitted_by,
+      te.approved_at,
+      te.approved_by,
+      te.rejection_note,
+      te.finance_draft_id,
+      te.finance_handoff_at,
+      te.hr_contractor_payout_id,
+      te.hr_payout_handoff_at,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -335,9 +380,20 @@ async function fetchActiveTimerRow(trx: Trx, orgId: string, userId: string, lock
       te.duration_minutes,
       te.billable,
       te.hourly_rate::text AS hourly_rate,
+      te.cost_rate::text AS cost_rate,
       te.note,
       te.billed_at,
       te.invoice_ref,
+      te.approval_status,
+      te.submitted_at,
+      te.submitted_by,
+      te.approved_at,
+      te.approved_by,
+      te.rejection_note,
+      te.finance_draft_id,
+      te.finance_handoff_at,
+      te.hr_contractor_payout_id,
+      te.hr_payout_handoff_at,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -352,12 +408,27 @@ async function fetchActiveTimerRow(trx: Trx, orgId: string, userId: string, lock
   return rows[0];
 }
 
+function computeEntryLaborCostAmount(
+  durationMinutes: number | null,
+  effectiveCostRate: string | null,
+): string | null {
+  if (durationMinutes === null || durationMinutes <= 0 || effectiveCostRate === null) return null;
+  return new Decimal(durationMinutes)
+    .mul(money(effectiveCostRate))
+    .div(60)
+    .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+    .toFixed(4);
+}
+
 function hydrateTimeEntries(
   rows: ReadonlyArray<RawTimeEntryRow>,
   profiles: ReadonlyMap<string, { displayName: string | null; email: string | null }>,
   callerUserId: string,
   role: Parameters<typeof canWriteProject>[0],
-  projectStatusById: ReadonlyMap<string, { status: ProjectStatus; ownerUserId: string | null }>,
+  projectStatusById: ReadonlyMap<
+    string,
+    { status: ProjectStatus; ownerUserId: string | null; defaultHourlyCostRate: string | null }
+  >,
 ): ProjectTimeEntry[] {
   return rows.map((row) => {
     const projectMeta = projectStatusById.get(row.project_id);
@@ -365,6 +436,8 @@ function hydrateTimeEntries(
     const isManager = projectMeta ? canManageProject(role, callerUserId, projectMeta.ownerUserId) : false;
     const canManage = canWrite && (row.user_id === callerUserId || isManager);
     const rate = formatHourlyRateOutput(row.hourly_rate);
+    const costRate = formatCostDecimalOutput(row.cost_rate);
+    const effectiveCostRate = costRate ?? projectMeta?.defaultHourlyCostRate ?? null;
     const profile = row.user_id ? profiles.get(row.user_id) : undefined;
     return {
       id: row.id,
@@ -379,9 +452,21 @@ function hydrateTimeEntries(
       billable: row.billable,
       hourlyRate: rate,
       billableAmount: computeTimeBillableAmount(row.duration_minutes, rate, row.billable),
+      costRate: isManager ? costRate : null,
+      laborCostAmount: isManager ? computeEntryLaborCostAmount(row.duration_minutes, effectiveCostRate) : null,
       note: row.note,
       billedAt: row.billed_at === null ? null : toIso(row.billed_at),
       invoiceRef: row.invoice_ref,
+      approvalStatus: row.approval_status,
+      submittedAt: row.submitted_at === null ? null : toIso(row.submitted_at),
+      submittedBy: row.submitted_by,
+      approvedAt: row.approved_at === null ? null : toIso(row.approved_at),
+      approvedBy: row.approved_by,
+      rejectionNote: row.rejection_note,
+      financeDraftId: row.finance_draft_id,
+      financeHandoffAt: row.finance_handoff_at === null ? null : toIso(row.finance_handoff_at),
+      hrContractorPayoutId: row.hr_contractor_payout_id,
+      hrPayoutHandoffAt: row.hr_payout_handoff_at === null ? null : toIso(row.hr_payout_handoff_at),
       running: row.ended_at === null,
       canManage,
       createdAt: toIso(row.created_at),
@@ -398,7 +483,16 @@ async function hydrateSingleTimeEntry(
   project: ProjectRow,
 ): Promise<ProjectTimeEntry> {
   const profiles = row.user_id ? await memberProfilesMap(trx, [row.user_id]) : new Map();
-  const metaMap = new Map([[project.id, { status: project.status, ownerUserId: project.owner_user_id }]]);
+  const metaMap = new Map([
+    [
+      project.id,
+      {
+        status: project.status,
+        ownerUserId: project.owner_user_id,
+        defaultHourlyCostRate: formatCostDecimalOutput(project.default_hourly_cost_rate),
+      },
+    ],
+  ]);
   return hydrateTimeEntries([row], profiles, callerUserId, role, metaMap)[0]!;
 }
 
@@ -532,11 +626,12 @@ export const projectTimeStart = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', [...TIME_ENTRY_ALL_COLUMNS])],
+  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', [...TIME_ENTRY_ALL_COLUMNS]), PROJECT_COST_ALERT_WRITE],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectTimeStartResult> => {
     const userId = userOf(ctx.actor);
     const rate = normalizeHourlyRateInput(input.hourlyRate) ?? null;
+    const requestedCostRate = input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : undefined;
     const note = normalizeNoteInput(input.note) ?? null;
 
     const peekRunning = await ctx.trx
@@ -551,6 +646,9 @@ export const projectTimeStart = defineCommand({
     const lockedProjects = await lockProjectsOrdered(ctx.trx, ctx.orgId, projectIdsToLock);
     const targetProject = lockedProjects.get(canonicalUuid(input.projectId))!;
     assertTimeProjectWritable(targetProject);
+    if (requestedCostRate !== undefined) {
+      assertCanManage(ctx, targetProject, userId);
+    }
 
     if (input.taskId !== undefined && input.taskId !== null) {
       await validateProjectTask(ctx.trx, ctx.orgId, targetProject.id, input.taskId);
@@ -608,6 +706,7 @@ export const projectTimeStart = defineCommand({
           'duration_minutes',
           'billable',
           'hourly_rate',
+          'cost_rate',
           'note',
           'billed_at',
           'invoice_ref',
@@ -622,6 +721,7 @@ export const projectTimeStart = defineCommand({
           ...existingRunning,
           ...updatedOld,
           hourly_rate: updatedOld.hourly_rate === null ? null : String(updatedOld.hourly_rate),
+          cost_rate: updatedOld.cost_rate === null ? null : String(updatedOld.cost_rate),
         },
         userId,
         ctx.role,
@@ -636,6 +736,7 @@ export const projectTimeStart = defineCommand({
         switched: true,
       });
       await ctx.activity('projects.project', runningProject.id, 'projects.time.stopped', 'Dừng bấm giờ công việc');
+      await syncProjectCostAlertStateOnly(ctx, runningProject);
     }
 
     let insertedId: string;
@@ -652,6 +753,7 @@ export const projectTimeStart = defineCommand({
           duration_minutes: null,
           billable: input.billable,
           hourly_rate: rate,
+          cost_rate: requestedCostRate ?? null,
           note,
           billed_at: null,
           invoice_ref: null,
@@ -689,6 +791,7 @@ export const projectTimeStart = defineCommand({
       taskId: entry.taskId,
       billable: entry.billable,
       hourlyRate: entry.hourlyRate,
+      costRate: requestedCostRate ?? null,
       stoppedEntryId: stoppedEntry?.id ?? null,
       note: auditValue(TIME_ENTRY, 'note', note),
     });
@@ -703,7 +806,10 @@ export const projectTimeStop = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['ended_at', 'duration_minutes', 'note', 'billable', 'hourly_rate', 'updated_at'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'time_entry', ['ended_at', 'duration_minutes', 'note', 'billable', 'hourly_rate', 'cost_rate', 'updated_at']),
+    PROJECT_COST_ALERT_WRITE,
+  ],
   target: (input) => (input.projectId ? { type: 'projects.project', id: input.projectId } : null),
   handler: async (ctx, input): Promise<ProjectTimeStopResult> => {
     const userId = userOf(ctx.actor);
@@ -770,6 +876,12 @@ export const projectTimeStop = defineCommand({
     const nextBillable = input.billable ?? existing.billable;
     const nextHourlyRate =
       input.hourlyRate !== undefined ? normalizeHourlyRateInput(input.hourlyRate) ?? null : existing.hourly_rate;
+    if (input.costRate !== undefined) {
+      assertCanManage(ctx, project, userId);
+    }
+    const existingCostRate = formatCostDecimalOutput(existing.cost_rate);
+    const nextCostRate =
+      input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : existingCostRate;
     const nextNote = input.note !== undefined ? normalizeNoteInput(input.note) ?? null : existing.note;
 
     const timing = computeStoppedTimeEntry(existing.started_at, ctx.now);
@@ -781,6 +893,7 @@ export const projectTimeStop = defineCommand({
         duration_minutes: timing.durationMinutes,
         billable: nextBillable,
         hourly_rate: nextHourlyRate,
+        cost_rate: nextCostRate,
         note: nextNote,
         updated_at: ctx.now,
       })
@@ -790,6 +903,7 @@ export const projectTimeStop = defineCommand({
 
     const updated = await fetchTimeEntryById(ctx.trx, ctx.orgId, existing.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, updated!, userId, ctx.role, project);
+    await syncProjectCostAlertStateOnly(ctx, project);
 
     await ctx.emit('projects.time.stopped', {
       projectId: project.id,
@@ -806,6 +920,7 @@ export const projectTimeStop = defineCommand({
       durationMinutes: timing.durationMinutes,
       billable: entry.billable,
       hourlyRate: entry.hourlyRate,
+      costRate: nextCostRate,
       clampedToMax: timing.clampedToMax,
       note: auditValue(TIME_ENTRY, 'note', nextNote),
     });
@@ -820,7 +935,7 @@ export const projectTimeLog = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', [...TIME_ENTRY_ALL_COLUMNS])],
+  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', [...TIME_ENTRY_ALL_COLUMNS]), PROJECT_COST_ALERT_WRITE],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectTimeMutateResult> => {
     const userId = userOf(ctx.actor);
@@ -833,6 +948,10 @@ export const projectTimeLog = defineCommand({
 
     const timing = resolveLogTimestamps(input.startedAt, input.endedAt, input.durationMinutes);
     const rate = normalizeHourlyRateInput(input.hourlyRate) ?? null;
+    const requestedCostRate = input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : null;
+    if (input.costRate !== undefined) {
+      assertCanManage(ctx, project, userId);
+    }
     const note = normalizeNoteInput(input.note) ?? null;
 
     const inserted = await ctx.trx
@@ -847,6 +966,7 @@ export const projectTimeLog = defineCommand({
         duration_minutes: timing.durationMinutes,
         billable: input.billable,
         hourly_rate: rate,
+        cost_rate: requestedCostRate,
         note,
         billed_at: null,
         invoice_ref: null,
@@ -858,6 +978,7 @@ export const projectTimeLog = defineCommand({
 
     const row = await fetchTimeEntryById(ctx.trx, ctx.orgId, inserted.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, row!, userId, ctx.role, project);
+    await syncProjectCostAlertStateOnly(ctx, project);
 
     await ctx.emit('projects.time.logged', {
       projectId: project.id,
@@ -874,6 +995,7 @@ export const projectTimeLog = defineCommand({
       durationMinutes: timing.durationMinutes,
       billable: entry.billable,
       hourlyRate: entry.hourlyRate,
+      costRate: requestedCostRate,
       note: auditValue(TIME_ENTRY, 'note', note),
     });
 
@@ -887,7 +1009,10 @@ export const projectTimeUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id', 'started_at', 'ended_at', 'duration_minutes', 'billable', 'hourly_rate', 'note', 'updated_at'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id', 'started_at', 'ended_at', 'duration_minutes', 'billable', 'hourly_rate', 'cost_rate', 'note', 'updated_at']),
+    PROJECT_COST_ALERT_WRITE,
+  ],
   target: (input) => (input.projectId ? { type: 'projects.project', id: input.projectId } : null),
   handler: async (ctx, input): Promise<ProjectTimeMutateResult> => {
     const userId = userOf(ctx.actor);
@@ -918,6 +1043,20 @@ export const projectTimeUpdate = defineCommand({
     if (existing.user_id !== userId && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể sửa lượt ghi giờ của chính mình hoặc khi phụ trách dự án');
     }
+    if (existing.hr_contractor_payout_id !== null) {
+      throw new DomainError(
+        'TIME_ENTRY_HANDOFF_LOCKED',
+        409,
+        'Lượt ghi giờ này đã được bàn giao sang phiếu chi CTV nên không thể chỉnh sửa',
+      );
+    }
+    if (existing.approval_status !== 'draft') {
+      throw new DomainError(
+        'TIME_ENTRY_APPROVAL_LOCKED',
+        409,
+        'Lượt ghi giờ đã gửi duyệt hoặc đã duyệt nên không thể chỉnh sửa',
+      );
+    }
 
     let nextTaskId = existing.task_id;
     if (input.taskId !== undefined) {
@@ -932,6 +1071,12 @@ export const projectTimeUpdate = defineCommand({
     const nextBillable = input.billable ?? existing.billable;
     const nextHourlyRate =
       input.hourlyRate !== undefined ? normalizeHourlyRateInput(input.hourlyRate) ?? null : existing.hourly_rate;
+    if (input.costRate !== undefined) {
+      assertCanManage(ctx, project, userId);
+    }
+    const existingCostRate = formatCostDecimalOutput(existing.cost_rate);
+    const nextCostRate =
+      input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : existingCostRate;
     const nextNote = input.note !== undefined ? normalizeNoteInput(input.note) ?? null : existing.note;
 
     let nextStartedAt = toDate(existing.started_at);
@@ -999,6 +1144,7 @@ export const projectTimeUpdate = defineCommand({
         duration_minutes: nextDurationMinutes,
         billable: nextBillable,
         hourly_rate: nextHourlyRate,
+        cost_rate: nextCostRate,
         note: nextNote,
         updated_at: ctx.now,
       })
@@ -1008,6 +1154,7 @@ export const projectTimeUpdate = defineCommand({
 
     const updated = await fetchTimeEntryById(ctx.trx, ctx.orgId, existing.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, updated!, userId, ctx.role, project);
+    await syncProjectCostAlertStateOnly(ctx, project);
 
     await ctx.emit('projects.time.updated', {
       projectId: project.id,
@@ -1024,6 +1171,7 @@ export const projectTimeUpdate = defineCommand({
       durationMinutes: entry.durationMinutes,
       billable: entry.billable,
       hourlyRate: entry.hourlyRate,
+      costRate: nextCostRate,
       note: auditValue(TIME_ENTRY, 'note', nextNote),
     });
 
@@ -1037,7 +1185,7 @@ export const projectTimeDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['org_id', 'id'])],
+  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['org_id', 'id']), PROJECT_COST_ALERT_WRITE],
   target: (input) => (input.projectId ? { type: 'projects.project', id: input.projectId } : null),
   handler: async (ctx, input): Promise<ProjectTimeDeleteResult> => {
     const userId = userOf(ctx.actor);
@@ -1068,6 +1216,20 @@ export const projectTimeDelete = defineCommand({
     if (existing.user_id !== userId && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể xóa lượt ghi giờ của chính mình hoặc khi phụ trách dự án');
     }
+    if (existing.hr_contractor_payout_id !== null) {
+      throw new DomainError(
+        'TIME_ENTRY_HANDOFF_LOCKED',
+        409,
+        'Lượt ghi giờ này đã được bàn giao sang phiếu chi CTV nên không thể xóa',
+      );
+    }
+    if (existing.approval_status !== 'draft') {
+      throw new DomainError(
+        'TIME_ENTRY_APPROVAL_LOCKED',
+        409,
+        'Lượt ghi giờ đã gửi duyệt hoặc đã duyệt nên không thể xóa',
+      );
+    }
     if (existing.billed_at !== null) {
       throw new DomainError(
         'TIME_ENTRY_ALREADY_BILLED',
@@ -1081,6 +1243,7 @@ export const projectTimeDelete = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+    await syncProjectCostAlertStateOnly(ctx, project);
 
     await ctx.emit('projects.time.deleted', {
       projectId: project.id,
@@ -1214,7 +1377,8 @@ export const projectTimeSummary = defineQuery({
       timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
     });
 
-    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow, budgetSummary] = await Promise.all([
+    const isManager = canManageProject(ctx.role, callerUserId, project.owner_user_id);
+    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow, budgetSummary, marginSummary, milestoneBillingSummary] = await Promise.all([
       sql<{ total_entries: number }>`
         SELECT pg_catalog.count(*)::int AS total_entries
           FROM ludy_projects.time_entry te
@@ -1272,9 +1436,20 @@ export const projectTimeSummary = defineQuery({
           te.duration_minutes,
           te.billable,
           te.hourly_rate::text AS hourly_rate,
+          te.cost_rate::text AS cost_rate,
           te.note,
           te.billed_at,
           te.invoice_ref,
+          te.approval_status,
+          te.submitted_at,
+          te.submitted_by,
+          te.approved_at,
+          te.approved_by,
+          te.rejection_note,
+          te.finance_draft_id,
+          te.finance_handoff_at,
+          te.hr_contractor_payout_id,
+          te.hr_payout_handoff_at,
           te.created_at,
           te.updated_at
         FROM ludy_projects.time_entry te
@@ -1287,11 +1462,24 @@ export const projectTimeSummary = defineQuery({
         OFFSET ${input.offset ?? 0}`.execute(ctx.trx),
       fetchActiveTimerRow(ctx.trx, ctx.orgId, callerUserId, false),
       loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
+      isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(undefined),
+      isManager ? loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id) : Promise.resolve(undefined),
     ]);
 
     let activeTimer: ProjectTimeActiveTimer | null = null;
-    const activeProjects = new Map<string, { name: string; status: ProjectStatus; ownerUserId: string | null }>([
-      [project.id, { name: project.name, status: project.status, ownerUserId: project.owner_user_id }],
+    const activeProjects = new Map<
+      string,
+      { name: string; status: ProjectStatus; ownerUserId: string | null; defaultHourlyCostRate: string | null }
+    >([
+      [
+        project.id,
+        {
+          name: project.name,
+          status: project.status,
+          ownerUserId: project.owner_user_id,
+          defaultHourlyCostRate: formatCostDecimalOutput(project.default_hourly_cost_rate),
+        },
+      ],
     ]);
 
     if (activeRow) {
@@ -1303,6 +1491,7 @@ export const projectTimeSummary = defineQuery({
             name: otherProject.name,
             status: otherProject.status,
             ownerUserId: otherProject.owner_user_id,
+            defaultHourlyCostRate: formatCostDecimalOutput(otherProject.default_hourly_cost_rate),
           };
           activeProjects.set(activeRow.project_id, runningProjectMeta);
         } catch (err) {
@@ -1395,7 +1584,7 @@ export const projectTimeSummary = defineQuery({
       projectId: project.id,
       timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
       canWrite: canWriteProject(ctx.role, project.status),
-      canManageProject: canManageProject(ctx.role, callerUserId, project.owner_user_id),
+      canManageProject: isManager,
       activeTimer,
       totals,
       byTask,
@@ -1403,7 +1592,11 @@ export const projectTimeSummary = defineQuery({
       entries,
       totalEntries,
       hasMore: offset + entries.length < totalEntries,
+      defaultHourlyCostRate: isManager ? formatCostDecimalOutput(project.default_hourly_cost_rate) : null,
+      projectCurrency: project.budget_currency,
       budgetSummary,
+      ...(marginSummary !== undefined ? { marginSummary } : {}),
+      ...(milestoneBillingSummary !== undefined ? { milestoneBillingSummary } : {}),
     };
   },
 });
@@ -1443,9 +1636,20 @@ export const projectTimeExportCsv = defineQuery({
         te.duration_minutes,
         te.billable,
         te.hourly_rate::text AS hourly_rate,
+        NULL::text AS cost_rate,
         te.note,
         te.billed_at,
         te.invoice_ref,
+        te.approval_status,
+        te.submitted_at,
+        te.submitted_by,
+        te.approved_at,
+        te.approved_by,
+        te.rejection_note,
+        te.finance_draft_id,
+        te.finance_handoff_at,
+        te.hr_contractor_payout_id,
+        te.hr_payout_handoff_at,
         te.created_at,
         te.updated_at
       FROM ludy_projects.time_entry te
@@ -1784,11 +1988,13 @@ export const projectTimeUnmarkBilled = defineCommand({
       id: string;
       task_visible: boolean;
       billed_at: Date | string | null;
+      finance_draft_id: string | null;
     }>`
       SELECT
         te.id,
         (te.task_id IS NULL OR t.id IS NOT NULL) AS task_visible,
-        te.billed_at
+        te.billed_at,
+        te.finance_draft_id
       FROM ludy_projects.time_entry te
       LEFT JOIN ludy_kernel.task t
         ON t.org_id = te.org_id
@@ -1801,6 +2007,13 @@ export const projectTimeUnmarkBilled = defineCommand({
 
     if (rows.length !== uniqueIds.length || rows.some((r) => !r.task_visible)) {
       throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ trong dự án này');
+    }
+    if (rows.some((r) => r.finance_draft_id !== null)) {
+      throw new DomainError(
+        'TIME_ENTRY_FINANCE_DRAFT_LINKED',
+        409,
+        'Lượt ghi giờ này gắn với bản nháp hóa đơn Tài chính; hãy dùng chức năng gỡ liên kết hóa đơn Tài chính',
+      );
     }
 
     const billedIds = rows.filter((r) => r.billed_at !== null).map((r) => r.id);

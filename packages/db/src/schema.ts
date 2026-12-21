@@ -76,6 +76,8 @@ export const VAT_FILING_PERIODS = ['month', 'quarter'] as const;
 export const MEETING_CONSENT_POLICIES = ['standard', 'strict'] as const;
 export const HR_ADVANCE_CAP_MODES = ['reject', 'warn'] as const;
 export type HrAdvanceCapMode = (typeof HR_ADVANCE_CAP_MODES)[number];
+export const LOCALIZATION_PACKS = ['vn', 'global'] as const;
+export type LocalizationPack = (typeof LOCALIZATION_PACKS)[number];
 
 export type TenantTable = Refine<
   G.KernelTenantTable,
@@ -85,6 +87,7 @@ export type TenantTable = Refine<
     vat_filing_period: (typeof VAT_FILING_PERIODS)[number] | null;
     meeting_consent_policy: Generated<(typeof MEETING_CONSENT_POLICIES)[number]>;
     hr_advance_cap_mode: Generated<HrAdvanceCapMode>;
+    localization_pack: Generated<LocalizationPack>;
     // inbound_token is the active inbound token. Every token ever issued, retired ones included, is in
     // ludy_kernel.inbound_address, which only definers read and write; rotation is the command kernel.inbound.rotate.
   }
@@ -612,6 +615,42 @@ export type CashForecastItemTable = Refine<
   }
 >;
 
+// Standalone TK 141 Employee Advances & Multi-line Expense Claims (#10102, Wave 5C-B1; Refs #10099).
+export const EMPLOYEE_ADVANCE_CURRENCIES = ['VND'] as const;
+export type EmployeeAdvanceCurrency = (typeof EMPLOYEE_ADVANCE_CURRENCIES)[number];
+export const EMPLOYEE_ADVANCE_STATUSES = ['draft', 'pending_approval', 'disbursed', 'partially_settled', 'settled', 'cancelled'] as const;
+export type EmployeeAdvanceStatus = (typeof EMPLOYEE_ADVANCE_STATUSES)[number];
+export const EXPENSE_CLAIM_KINDS = ['advance_settlement', 'direct_reimbursement'] as const;
+export type ExpenseClaimKind = (typeof EXPENSE_CLAIM_KINDS)[number];
+export const EXPENSE_CLAIM_DELTA_MODES = ['none', 'keep_open', 'refund_now', 'payout_now'] as const;
+export type ExpenseClaimDeltaMode = (typeof EXPENSE_CLAIM_DELTA_MODES)[number];
+export const EXPENSE_CLAIM_STATUSES = ['draft', 'pending_approval', 'approved', 'rejected', 'cancelled'] as const;
+export type ExpenseClaimStatus = (typeof EXPENSE_CLAIM_STATUSES)[number];
+export const EXPENSE_CLAIM_LINE_PAYMENT_METHODS = ['cash', 'bank'] as const;
+export type ExpenseClaimLinePaymentMethod = (typeof EXPENSE_CLAIM_LINE_PAYMENT_METHODS)[number];
+
+export type EmployeeAdvanceTable = Refine<
+  G.FinanceEmployeeAdvanceTable,
+  {
+    currency: ColumnType<EmployeeAdvanceCurrency, EmployeeAdvanceCurrency | undefined, EmployeeAdvanceCurrency>;
+    status: ColumnType<EmployeeAdvanceStatus, EmployeeAdvanceStatus | undefined, EmployeeAdvanceStatus>;
+  }
+>;
+export type ExpenseClaimTable = Refine<
+  G.FinanceExpenseClaimTable,
+  {
+    kind: ColumnType<ExpenseClaimKind, ExpenseClaimKind, ExpenseClaimKind>;
+    delta_mode: ColumnType<ExpenseClaimDeltaMode, ExpenseClaimDeltaMode | undefined, ExpenseClaimDeltaMode>;
+    status: ColumnType<ExpenseClaimStatus, ExpenseClaimStatus | undefined, ExpenseClaimStatus>;
+  }
+>;
+export type ExpenseClaimLineTable = Refine<
+  G.FinanceExpenseClaimLineTable,
+  {
+    payment_method: ColumnType<ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod>;
+  }
+>;
+
 // Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892).
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export type ExpenseBudgetCategory = (typeof EXPENSE_BUDGET_CATEGORIES)[number];
@@ -631,6 +670,31 @@ export type RecurringExpenseTemplateTable = Refine<
   }
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
+
+// Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
+export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
+export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
+export const RECURRING_SALES_INVOICE_CADENCES = ['monthly', 'quarterly', 'yearly'] as const;
+export type RecurringSalesInvoiceCadence = (typeof RECURRING_SALES_INVOICE_CADENCES)[number];
+export const RECURRING_SALES_INVOICE_RUN_TRIGGERS = ['scheduled', 'manual'] as const;
+export type RecurringSalesInvoiceRunTrigger = (typeof RECURRING_SALES_INVOICE_RUN_TRIGGERS)[number];
+export const RECURRING_SALES_INVOICE_RUN_STATUSES = ['generated', 'failed'] as const;
+export type RecurringSalesInvoiceRunStatus = (typeof RECURRING_SALES_INVOICE_RUN_STATUSES)[number];
+export type RecurringSalesInvoiceTable = Refine<
+  G.FinanceRecurringSalesInvoiceTable,
+  {
+    status: ColumnType<RecurringSalesInvoiceStatus, RecurringSalesInvoiceStatus | undefined, RecurringSalesInvoiceStatus>;
+    cadence: ColumnType<RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence>;
+    buyer_kind: ColumnType<(typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number]>;
+  }
+>;
+export type RecurringSalesInvoiceRunTable = Refine<
+  G.FinanceRecurringSalesInvoiceRunTable,
+  {
+    trigger_kind: ColumnType<RecurringSalesInvoiceRunTrigger, RecurringSalesInvoiceRunTrigger, never>;
+    status: ColumnType<RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus>;
+  }
+>;
 
 // A person's mark that one hit of the monthly review of unusual entries was looked at (#5182): one row per (entry, rule); insert-only for the tenant role.
 export const ENTRY_REVIEW_RULES = ['duplicate_invoice', 'control_manual', 'amount_outlier', 'new_account', 'off_day'] as const;
@@ -877,6 +941,56 @@ export type PaymentReminderLogTable = Refine<
     channel: ColumnType<PaymentReminderChannel, PaymentReminderChannel, G.NotGranted>;
     stage: ColumnType<PaymentReminderStage, PaymentReminderStage, G.NotGranted>;
     status: PaymentReminderLogStatus;
+  },
+  'legal_entity_id'
+>;
+
+export const PAYMENT_COLLECTION_PROVIDERS = ['tingee', 'sandbox'] as const;
+export type PaymentCollectionProviderDb = (typeof PAYMENT_COLLECTION_PROVIDERS)[number];
+export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit', 'manual'] as const;
+export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
+export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
+export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
+export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'partial', 'paid', 'cancelled', 'expired'] as const;
+export type PaymentCollectionIntentStatus = (typeof PAYMENT_COLLECTION_INTENT_STATUSES)[number];
+export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
+export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
+export const VIRTUAL_ACCOUNT_STATUSES = ['active', 'closed'] as const;
+export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
+export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
+export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
+
+export type PaymentCollectionIntentTable = Refine<
+  G.FinancePaymentCollectionIntentTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    provider: PaymentCollectionProviderDb;
+    reference_kind: PaymentCollectionReferenceKind;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<PaymentCollectionIntentStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type VirtualAccountAssignmentTable = Refine<
+  G.FinanceVirtualAccountAssignmentTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    provider: PaymentCollectionProviderDb;
+    scope_kind: VirtualAccountScopeKindDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<VirtualAccountStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type PaymentCollectionWebhookEventTable = Refine<
+  G.FinancePaymentCollectionWebhookEventTable,
+  {
+    legal_entity_id: ColumnType<string, string | undefined, string>;
+    provider: PaymentCollectionProviderDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    processing_status: Generated<PaymentCollectionWebhookStatus>;
   },
   'legal_entity_id'
 >;
@@ -1186,6 +1300,14 @@ export type FixedAssetTable = Refine<
 
 // General journal vouchers (#888): phiếu kế toán khác, NVK. The insert trigger numbers each one per org (any number
 // given is replaced), and rows never change.
+export type AdInvoicePostingTable = Refine<
+  G.FinanceAdInvoicePostingTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 export type JournalVoucherTable = Refine<
   G.FinanceJournalVoucherTable,
   {
@@ -1223,6 +1345,48 @@ export type PortalInvoiceRowTable = Refine<
 >;
 
 // Finance tables refined only for their legal entity (#1280).
+export const DOCUMENT_REQUEST_CHANNELS = ['email', 'zalo_copy', 'link'] as const;
+export type DocumentRequestChannel = (typeof DOCUMENT_REQUEST_CHANNELS)[number];
+export const DOCUMENT_REQUEST_STATUSES = ['draft', 'sent', 'partially_received', 'completed', 'cancelled'] as const;
+export type DocumentRequestStatus = (typeof DOCUMENT_REQUEST_STATUSES)[number];
+export const DOCUMENT_REQUEST_ITEM_STATUSES = ['pending', 'received', 'matched', 'waived'] as const;
+export type DocumentRequestItemStatus = (typeof DOCUMENT_REQUEST_ITEM_STATUSES)[number];
+
+export const BALANCE_CONFIRMATION_DIRECTIONS = ['131', '331'] as const;
+export type BalanceConfirmationDirection = (typeof BALANCE_CONFIRMATION_DIRECTIONS)[number];
+export const BALANCE_CONFIRMATION_STATUSES = ['draft', 'sent', 'viewed', 'confirmed', 'disputed', 'cancelled'] as const;
+export type BalanceConfirmationStatus = (typeof BALANCE_CONFIRMATION_STATUSES)[number];
+export const BALANCE_CONFIRMATION_TRIAGE_STATUSES = ['none', 'pending', 'completed', 'failed'] as const;
+export type BalanceConfirmationTriageStatus = (typeof BALANCE_CONFIRMATION_TRIAGE_STATUSES)[number];
+
+export type BalanceConfirmationRequestTable = Refine<
+  G.FinanceBalanceConfirmationRequestTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    direction: BalanceConfirmationDirection;
+    status: Generated<BalanceConfirmationStatus>;
+    triage_status: Generated<BalanceConfirmationTriageStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type DocumentRequestTable = Refine<
+  G.FinanceDocumentRequestTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    channel: DocumentRequestChannel;
+    status: Generated<DocumentRequestStatus>;
+  },
+  'legal_entity_id'
+>;
+export type DocumentRequestItemTable = Refine<
+  G.FinanceDocumentRequestItemTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<DocumentRequestItemStatus>;
+  },
+  'legal_entity_id'
+>;
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
 export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -1262,7 +1426,22 @@ export const SOCIAL_REVIEW_VERDICTS = ['approved', 'changes_requested', 'comment
 export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
-export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due'] as const;
+export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
+// BYO social listening & review connector enums (#9894).
+export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
+export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
+export const SOCIAL_LISTENING_ITEM_KINDS = ['mention', 'review', 'news', 'owned_comment'] as const;
+export const SOCIAL_LISTENING_SENTIMENTS = ['unclassified', 'positive', 'neutral', 'negative', 'urgent_complaint'] as const;
+export const SOCIAL_LISTENING_TRIAGE_SOURCES = ['rules', 'uy_ai', 'human'] as const;
+export const SOCIAL_LISTENING_ITEM_STATUSES = ['open', 'acknowledged', 'resolved', 'dismissed'] as const;
+export const SOCIAL_LISTENING_ACTOR_ORIGINS = ['user', 'mcp', 'webhook', 'system'] as const;
+export type SocialListeningSourceKind = (typeof SOCIAL_LISTENING_SOURCE_KINDS)[number];
+export type SocialListeningIngestChannel = (typeof SOCIAL_LISTENING_INGEST_CHANNELS)[number];
+export type SocialListeningItemKind = (typeof SOCIAL_LISTENING_ITEM_KINDS)[number];
+export type SocialListeningSentiment = (typeof SOCIAL_LISTENING_SENTIMENTS)[number];
+export type SocialListeningTriageSource = (typeof SOCIAL_LISTENING_TRIAGE_SOURCES)[number];
+export type SocialListeningItemStatus = (typeof SOCIAL_LISTENING_ITEM_STATUSES)[number];
+export type SocialListeningActorOrigin = (typeof SOCIAL_LISTENING_ACTOR_ORIGINS)[number];
 // Why a channel's daily account snapshot has no counts (#645), and why a bring-in of its outside posts found none (#1054).
 export const SOCIAL_ACCOUNT_SNAPSHOT_ERRORS = ['no_answer', 'token_expired', 'permission'] as const;
 export const SOCIAL_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
@@ -1332,6 +1511,24 @@ export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
 
+export type SocialListeningSourceTable = Refine<
+  G.SocialListeningSourceTable,
+  {
+    kind: SocialListeningSourceKind;
+  }
+>;
+export type SocialListeningItemTable = Refine<
+  G.SocialListeningItemTable,
+  {
+    ingest_channel: ColumnType<SocialListeningIngestChannel, SocialListeningIngestChannel, never>;
+    item_kind: ColumnType<SocialListeningItemKind, SocialListeningItemKind, never>;
+    sentiment: Generated<SocialListeningSentiment>;
+    triage_source: Generated<SocialListeningTriageSource>;
+    status: Generated<SocialListeningItemStatus>;
+    actor_origin: ColumnType<SocialListeningActorOrigin, SocialListeningActorOrigin, never>;
+  }
+>;
+
 export type SocialPostTable = Refine<
   G.SocialPostTable,
   {
@@ -1400,11 +1597,10 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
-// The CRM pipeline (#2225): a stage is open, or closes its deals as won or lost; a deal's amount is in VND for now.
+// The CRM pipeline (#2225, #11193): a stage is open, or closes its deals as won or lost; currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
-export const DEAL_CURRENCIES = ['VND'] as const;
 export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
-export type CrmDealTable = Refine<G.CrmDealTable, { currency: Generated<(typeof DEAL_CURRENCIES)[number]>; actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
+export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -1416,7 +1612,7 @@ export type CrmQuoteTable = Refine<
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type CrmSalesOrderTable = Refine<
   G.CrmSalesOrderTable,
   { status: Generated<(typeof SALES_ORDER_STATUSES)[number]>; accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null }
@@ -1433,6 +1629,25 @@ export type CrmPartyAttentionSeenTable = Refine<
   G.CrmPartyAttentionSeenTable,
   { kind: (typeof PARTY_ATTENTION_KINDS)[number] }
 >;
+// Target Accounts & Contact Lifecycle Stage + Monthly/Quarterly Sales Revenue Targets (#9551 Slice 2).
+export const PARTY_LIFECYCLE_STAGES = ['target', 'lead', 'prospect', 'customer', 'churned'] as const;
+export const TARGET_ACCOUNT_TIERS = ['a', 'b', 'c'] as const;
+export type CrmPartyProfileTable = Refine<
+  G.CrmPartyProfileTable,
+  {
+    lifecycle_stage: Generated<(typeof PARTY_LIFECYCLE_STAGES)[number]>;
+    target_tier: (typeof TARGET_ACCOUNT_TIERS)[number] | null;
+  }
+>;
+export const SALES_TARGET_PERIOD_KINDS = ['month', 'quarter'] as const;
+export const SALES_TARGET_SCOPE_KINDS = ['org', 'member'] as const;
+export type CrmSalesTargetTable = Refine<
+  G.CrmSalesTargetTable,
+  {
+    period_kind: (typeof SALES_TARGET_PERIOD_KINDS)[number];
+    scope_kind: (typeof SALES_TARGET_SCOPE_KINDS)[number];
+  }
+>;
 export const DEAL_NEXT_STEP_STATUSES = ['open', 'done', 'closed'] as const;
 export const DEAL_NEXT_STEP_CLOSE_REASONS = ['deal_edited', 'deal_moved', 'deal_closed', 'quote_decided'] as const;
 export type CrmDealNextStepTable = Refine<
@@ -1441,6 +1656,80 @@ export type CrmDealNextStepTable = Refine<
     reason: (typeof DEAL_NEXT_STEP_REASONS)[number];
     status: Generated<(typeof DEAL_NEXT_STEP_STATUSES)[number]>;
     closed_reason: (typeof DEAL_NEXT_STEP_CLOSE_REASONS)[number] | null;
+  }
+>;
+// Manual meetings, calls, and deal/contact activity notes (#9550).
+export const CRM_ACTIVITY_KINDS = ['meeting', 'call', 'note'] as const;
+export const CRM_ACTIVITY_CHANNELS = ['in_person', 'phone', 'video', 'zalo', 'other'] as const;
+export const CRM_ACTIVITY_OUTCOMES = ['completed', 'no_show', 'rescheduled', 'follow_up_needed'] as const;
+export type CrmActivityLogTable = Refine<
+  G.CrmActivityLogTable,
+  {
+    kind: (typeof CRM_ACTIVITY_KINDS)[number];
+    channel: (typeof CRM_ACTIVITY_CHANNELS)[number] | null;
+    outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
+  }
+>;
+// Event-driven Dy pre-staged action bundles on deal-linked meetings and inbound emails (#9313).
+export const DY_BUNDLE_STATUSES = ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] as const;
+export const DY_BUNDLE_SOURCE_KINDS = ['meeting_published', 'deal_inbound'] as const;
+export const DY_BUNDLE_ORIGINS = ['builtin', 'mcp'] as const;
+export const DY_BUNDLE_COWORKERS = ['sales'] as const;
+export type CrmDyActionBundleTable = Refine<
+  G.CrmDyActionBundleTable,
+  {
+    source_kind: (typeof DY_BUNDLE_SOURCE_KINDS)[number];
+    origin: (typeof DY_BUNDLE_ORIGINS)[number];
+    coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
+    status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
+// Wake-driven Dy pre-meeting brief drafts for upcoming bookings and org-visible CRM-linked meetings (#9751).
+export const PRE_MEETING_BRIEF_TARGET_KINDS = ['booking', 'meeting'] as const;
+export const PRE_MEETING_BRIEF_STATUSES = ['pending', 'acknowledged', 'dismissed', 'expired'] as const;
+export const PRE_MEETING_BRIEF_ORIGINS = ['ai', 'fallback'] as const;
+export type CrmPreMeetingBriefTable = Refine<
+  G.CrmPreMeetingBriefTable,
+  {
+    target_kind: ColumnType<(typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], (typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], never>;
+    status: Generated<(typeof PRE_MEETING_BRIEF_STATUSES)[number]>;
+    origin: ColumnType<(typeof PRE_MEETING_BRIEF_ORIGINS)[number], (typeof PRE_MEETING_BRIEF_ORIGINS)[number] | undefined, never>;
+  }
+>;
+// Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+export const REP_STYLE_SALUTATIONS = ['anh_chi', 'ban', 'auto'] as const;
+export const REP_STYLE_LENGTH_PREFS = ['short', 'balanced', 'detailed'] as const;
+export type CrmRepStyleProfileTable = Refine<
+  G.CrmRepStyleProfileTable,
+  {
+    salutation: Generated<(typeof REP_STYLE_SALUTATIONS)[number]>;
+    length_pref: Generated<(typeof REP_STYLE_LENGTH_PREFS)[number]>;
+  }
+>;
+export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
+export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export const ENRICHMENT_SCHEDULE_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type CrmEnrichmentRunTable = Refine<
+  G.CrmEnrichmentRunTable,
+  {
+    trigger_kind: ColumnType<(typeof ENRICHMENT_RUN_TRIGGERS)[number], (typeof ENRICHMENT_RUN_TRIGGERS)[number], G.NotGranted>;
+    status: Generated<(typeof ENRICHMENT_RUN_STATUSES)[number]>;
+    stop_reason: (typeof ENRICHMENT_STOP_REASONS)[number] | null;
+  }
+>;
+export type CrmEnrichmentScheduleTable = Refine<
+  G.CrmEnrichmentScheduleTable,
+  {
+    cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
+  }
+>;
+// Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+export const CRM_COMPANY_DOSSIER_STATUSES = ['processing', 'ready', 'failed'] as const;
+export type CrmCompanyDossierTable = Refine<
+  G.CrmCompanyDossierTable,
+  {
+    status: Generated<(typeof CRM_COMPANY_DOSSIER_STATUSES)[number]>;
   }
 >;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
@@ -1502,9 +1791,32 @@ export type ConversationMessageTable = Refine<
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
   }
 >;
-// A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
-export const ATTACHMENT_STATES = ['pending', 'stored'] as const;
-export const ATTACHMENT_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
+// A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
+// stored once its bytes are verified and written, or failed when permanently refused (oversize or unsupported type).
+export const ATTACHMENT_MEDIA_KINDS = ['image', 'audio', 'video', 'file'] as const;
+export const ATTACHMENT_STATES = ['pending', 'stored', 'failed'] as const;
+export const ATTACHMENT_AI_STATES = ['none', 'requested', 'ready', 'failed'] as const;
+export const ATTACHMENT_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/wav',
+  'audio/webm',
+  'audio/amr',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/3gpp',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+] as const;
 // Vy's reply draft of a thread (#2310): asked for (requested), written (live), then used, discarded or made stale by a newer customer message.
 export const DRAFT_STATES = ['requested', 'live', 'used', 'discarded', 'stale'] as const;
 export const DRAFT_SOURCES = ['auto', 'asked'] as const;
@@ -1540,7 +1852,13 @@ export type MemberVyResultTable = Refine<G.KernelMemberVyResultTable, { status: 
 export type MemberAvailabilityTable = Refine<G.KernelMemberAvailabilityTable, { status: Generated<(typeof MEMBER_AVAILABILITY_STATUSES)[number]> }>;
 export type ConversationAttachmentTable = Refine<
   G.KernelConversationAttachmentTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; state: Generated<(typeof ATTACHMENT_STATES)[number]>; content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    media_kind: Generated<(typeof ATTACHMENT_MEDIA_KINDS)[number]>;
+    state: Generated<(typeof ATTACHMENT_STATES)[number]>;
+    content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
+    ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
+  }
 >;
 // Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
 export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
@@ -1590,6 +1908,31 @@ export type CrmPartyZnsConsentTable = Refine<
     consent_source: (typeof PARTY_ZNS_CONSENT_SOURCES)[number];
   }
 >;
+export const WHATSAPP_TEMPLATE_NOTICE_TYPES = ['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt'] as const;
+export const PARTY_WHATSAPP_CONSENT_SOURCES = ['manual', 'whatsapp_opt_in'] as const;
+export const WHATSAPP_TEMPLATE_SEND_STATUSES = ['queued', 'sent', 'simulated', 'failed', 'unknown'] as const;
+export const WHATSAPP_TEMPLATE_TRANSPORT_MODES = ['live', 'stub'] as const;
+export type CrmWhatsappTemplateConfigTable = G.CrmWhatsappTemplateConfigTable;
+export type CrmWhatsappTemplateTable = Refine<
+  G.CrmWhatsappTemplateTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+  }
+>;
+export type CrmPartyWhatsappConsentTable = Refine<
+  G.CrmPartyWhatsappConsentTable,
+  {
+    consent_source: (typeof PARTY_WHATSAPP_CONSENT_SOURCES)[number];
+  }
+>;
+export type CrmWhatsappTemplateSendTable = Refine<
+  G.CrmWhatsappTemplateSendTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+    status: (typeof WHATSAPP_TEMPLATE_SEND_STATUSES)[number];
+    transport_mode: (typeof WHATSAPP_TEMPLATE_TRANSPORT_MODES)[number];
+  }
+>;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
 export const SALES_ORDER_SHIPMENT_STATUSES = [
   'quoting',
@@ -1619,6 +1962,58 @@ export type CrmSalesOrderShipmentTable = Refine<
   {
     carrier: (typeof SHIPPING_CARRIERS)[number];
     status: Generated<(typeof SALES_ORDER_SHIPMENT_STATUSES)[number]>;
+  }
+>;
+export const ENRICHMENT_CONNECTOR_PRESETS = ['generic_https_json', 'hunter', 'apollo', 'vn_registry_openapi'] as const;
+export type EnrichmentConnectorPreset = (typeof ENRICHMENT_CONNECTOR_PRESETS)[number];
+export const ENRICHMENT_CONNECTOR_AUTH_MODES = ['bearer', 'header', 'none'] as const;
+export type EnrichmentConnectorAuthMode = (typeof ENRICHMENT_CONNECTOR_AUTH_MODES)[number];
+export const ENRICHMENT_CONNECTOR_TEST_STATUSES = [
+  'untested',
+  'ok',
+  'auth_error',
+  'http_error',
+  'timeout',
+  'blocked',
+  'invalid_response',
+  'network_error',
+  'rate_limited',
+] as const;
+export type EnrichmentConnectorTestStatus = (typeof ENRICHMENT_CONNECTOR_TEST_STATUSES)[number];
+export type CrmEnrichmentConnectorTable = Refine<
+  G.CrmEnrichmentConnectorTable,
+  {
+    preset: EnrichmentConnectorPreset;
+    auth_mode: EnrichmentConnectorAuthMode;
+    last_test_status: Generated<EnrichmentConnectorTestStatus>;
+  }
+>;
+export const ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES = ['byo_connector', 'mcp_external'] as const;
+export type EnrichmentExternalProposalSource = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS = [
+  'name',
+  'email',
+  'phone',
+  'company',
+  'job_title',
+  'tax_code',
+  'address',
+  'website',
+  'description',
+  'logo_url',
+] as const;
+export type EnrichmentExternalProposalField = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS = ['user', 'mcp'] as const;
+export type EnrichmentExternalProposalOrigin = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES = ['pending', 'applied', 'dismissed'] as const;
+export type EnrichmentExternalProposalStatus = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES)[number];
+export type CrmEnrichmentExternalProposalTable = Refine<
+  G.CrmEnrichmentExternalProposalTable,
+  {
+    source: ColumnType<EnrichmentExternalProposalSource, EnrichmentExternalProposalSource | undefined, G.NotGranted>;
+    field: ColumnType<EnrichmentExternalProposalField, EnrichmentExternalProposalField, G.NotGranted>;
+    actor_origin: ColumnType<EnrichmentExternalProposalOrigin, EnrichmentExternalProposalOrigin | undefined, G.NotGranted>;
+    status: Generated<EnrichmentExternalProposalStatus>;
   }
 >;
 
@@ -1672,7 +2067,16 @@ export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] a
 export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
 export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
 export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
-export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
+export const EMAIL_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type EmailDmarcPolicy = (typeof EMAIL_DMARC_POLICIES)[number];
+export type EmailSenderDomainTable = Refine<
+  G.EmailSenderDomainTable,
+  {
+    status: Generated<EmailSenderDomainStatus>;
+    check_error: EmailSenderDomainCheckError | null;
+    dmarc_policy: EmailDmarcPolicy | null;
+  }
+>;
 // The email module (#542, email plan 3.6 and 3.12): topics, append-only consent events, derived subscriptions, and hosted signup forms.
 export const EMAIL_CONSENT_ACTIONS = ['opt_in', 'confirm', 'opt_out'] as const;
 export type EmailConsentAction = (typeof EMAIL_CONSENT_ACTIONS)[number];
@@ -1803,7 +2207,10 @@ export type EmailCampaignRecipientTable = Refine<
 >;
 export type EmailMarketingSettingTable = Refine<
   G.EmailMarketingSettingTable,
-  { guard_pause_reason: EmailGuardPauseReason | null }
+  {
+    guard_pause_reason: EmailGuardPauseReason | null;
+    api_guard_pause_reason: ColumnType<EmailGuardPauseReason | null, EmailGuardPauseReason | null, G.NotGranted>;
+  }
 >;
 export type AdsAdInvoiceTable = Refine<G.AdsAdInvoiceTable, { invoice_type: Generated<AdInvoiceType> }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;
@@ -1861,6 +2268,19 @@ export type AdsAdAutoboostRuleTable = Refine<
   }
 >;
 export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
+
+// Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474).
+export const AD_STYLE_TONES = ['direct', 'friendly', 'professional', 'balanced'] as const;
+export const AD_STYLE_HEADLINE_LENGTHS = ['short', 'balanced', 'detailed'] as const;
+export const AD_STYLE_CTA_STYLES = ['auto', 'learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message', 'no_button'] as const;
+export type AdsAdStyleProfileTable = Refine<
+  G.AdsAdStyleProfileTable,
+  {
+    tone: Generated<(typeof AD_STYLE_TONES)[number]>;
+    headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
+    cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
 
 // The launch ledger (#2296, W2-2): where an approved plan's launch stands (queued until W2-3's writer runs it). The database's guard holds the moves.
 export const AD_LAUNCH_STATES = ['queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled'] as const;
@@ -2077,8 +2497,16 @@ export type HrLeaveRequestTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
+export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual', 'kiosk_pin'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
+export const HR_ATTENDANCE_QR_MODES = ['static', 'rotating'] as const;
+export type HrAttendanceQrMode = (typeof HR_ATTENDANCE_QR_MODES)[number];
+export const HR_KIOSK_DEVICE_STATUSES = ['active', 'revoked'] as const;
+export type HrKioskDeviceStatus = (typeof HR_KIOSK_DEVICE_STATUSES)[number];
+export const HR_KIOSK_PUNCH_KINDS = ['check_in', 'check_out'] as const;
+export type HrKioskPunchKind = (typeof HR_KIOSK_PUNCH_KINDS)[number];
+export const HR_KIOSK_OFFLINE_REVIEW_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrKioskOfflineReviewStatus = (typeof HR_KIOSK_OFFLINE_REVIEW_STATUSES)[number];
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
 export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
@@ -2147,6 +2575,24 @@ export type HrAttendanceLogTable = Refine<
     geofence_status: Generated<HrAttendanceGeofenceStatus>;
     checkout_geofence_status: HrAttendanceGeofenceStatus | null;
     exception_status: HrAttendanceExceptionStatus | null;
+    qr_mode: ColumnType<HrAttendanceQrMode | null, HrAttendanceQrMode | null, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskDeviceTable = Refine<
+  G.HrKioskDeviceTable,
+  {
+    status: Generated<HrKioskDeviceStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskOfflinePunchTable = Refine<
+  G.HrKioskOfflinePunchTable,
+  {
+    punch_kind: ColumnType<HrKioskPunchKind, G.NotGranted, G.NotGranted>;
+    review_status: ColumnType<HrKioskOfflineReviewStatus, G.NotGranted, HrKioskOfflineReviewStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2166,7 +2612,7 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa'] as const;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa', 'ludy_messenger'] as const;
 export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
 export type HrChatChannelTable = Refine<
   G.HrChatChannelTable,
@@ -2306,6 +2752,90 @@ export type HrBusinessTripExpenseTable = Refine<
     receipt_mime_type: HrReceiptMimeType | null;
     status: Generated<HrBusinessTripExpenseStatus>;
     settlement_mode: HrBusinessTripExpenseSettlementMode | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_STAFF_EXPENSE_CATEGORIES = [
+  'transport_grab',
+  'delivery_courier',
+  'stationery_supplies',
+  'client_hospitality',
+  'branch_petty_cash',
+  'utilities_other',
+] as const;
+export type HrStaffExpenseCategory = (typeof HR_STAFF_EXPENSE_CATEGORIES)[number];
+export const HR_STAFF_EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'rejected', 'cancelled'] as const;
+export type HrStaffExpenseStatus = (typeof HR_STAFF_EXPENSE_STATUSES)[number];
+export const HR_STAFF_EXPENSE_SETTLEMENT_MODES = ['payroll_reimbursement', 'finance_voucher'] as const;
+export type HrStaffExpenseSettlementMode = (typeof HR_STAFF_EXPENSE_SETTLEMENT_MODES)[number];
+export type HrStaffExpensePolicyTable = Refine<
+  G.HrStaffExpensePolicyTable,
+  {
+    category: ColumnType<HrStaffExpenseCategory, HrStaffExpenseCategory, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrStaffExpenseClaimTable = Refine<
+  G.HrStaffExpenseClaimTable,
+  {
+    category: HrStaffExpenseCategory;
+    receipt_mime_type: HrReceiptMimeType | null;
+    status: Generated<HrStaffExpenseStatus>;
+    settlement_mode: HrStaffExpenseSettlementMode | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_COMMISSION_PRESET_KINDS = [
+  'flat_rate',
+  'progressive_tiers',
+  'quota_attainment',
+] as const;
+export type HrCommissionPresetKind = (typeof HR_COMMISSION_PRESET_KINDS)[number];
+export const HR_COMMISSION_RECOGNITION_BASES = [
+  'collected_131',
+  'confirmed_order',
+  'manual_batch',
+] as const;
+export type HrCommissionRecognitionBasis = (typeof HR_COMMISSION_RECOGNITION_BASES)[number];
+export const HR_COMMISSION_REVENUE_BASES = ['subtotal_ex_vat', 'total_incl_vat'] as const;
+export type HrCommissionRevenueBasis = (typeof HR_COMMISSION_REVENUE_BASES)[number];
+export const HR_COMMISSION_LINE_KINDS = ['commission', 'clawback', 'adjustment'] as const;
+export type HrCommissionLineKind = (typeof HR_COMMISSION_LINE_KINDS)[number];
+export const HR_COMMISSION_SOURCE_KINDS = ['crm_sales_order', 'manual_batch'] as const;
+export type HrCommissionSourceKind = (typeof HR_COMMISSION_SOURCE_KINDS)[number];
+export const HR_COMMISSION_SETTLEMENT_STATES = [
+  'paid',
+  'partly_paid',
+  'unpaid',
+  'overdue',
+  'not_invoiced',
+  'confirmed_order',
+  'cancelled',
+  'manual',
+] as const;
+export type HrCommissionSettlementState = (typeof HR_COMMISSION_SETTLEMENT_STATES)[number];
+export const HR_COMMISSION_LINE_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
+export type HrCommissionLineStatus = (typeof HR_COMMISSION_LINE_STATUSES)[number];
+export type HrCommissionPlanTable = Refine<
+  G.HrCommissionPlanTable,
+  {
+    preset_kind: HrCommissionPresetKind;
+    recognition_basis: Generated<HrCommissionRecognitionBasis>;
+    revenue_basis: Generated<HrCommissionRevenueBasis>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrCommissionStatementLineTable = Refine<
+  G.HrCommissionStatementLineTable,
+  {
+    line_kind: ColumnType<HrCommissionLineKind, HrCommissionLineKind | undefined, never>;
+    source_kind: ColumnType<HrCommissionSourceKind, HrCommissionSourceKind, never>;
+    settlement_state: Generated<HrCommissionSettlementState>;
+    status: Generated<HrCommissionLineStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2520,10 +3050,30 @@ export const HR_RECURRING_ALLOWANCE_CODES = [
   'other',
 ] as const;
 export type HrRecurringAllowanceCode = (typeof HR_RECURRING_ALLOWANCE_CODES)[number];
+export const HR_RECURRING_ALLOWANCE_CALC_BASES = ['flat_monthly', 'per_worked_day'] as const;
+export type HrRecurringAllowanceCalcBasis = (typeof HR_RECURRING_ALLOWANCE_CALC_BASES)[number];
 export type HrRecurringAllowanceTable = Refine<
   G.HrRecurringAllowanceTable,
   {
     code: ColumnType<HrRecurringAllowanceCode, HrRecurringAllowanceCode, never>;
+    calc_basis: Generated<HrRecurringAllowanceCalcBasis>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrAttendanceBonusPolicyTable = Refine<
+  G.HrAttendanceBonusPolicyTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_BRANCH_ALLOCATION_METHODS = ['hours_weighted', 'home_location'] as const;
+export type HrBranchAllocationMethod = (typeof HR_BRANCH_ALLOCATION_METHODS)[number];
+export type HrPayrollBranchAllocationTable = Refine<
+  G.HrPayrollBranchAllocationTable,
+  {
+    allocation_method: Generated<HrBranchAllocationMethod>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2704,6 +3254,20 @@ export type HrShiftOpenClaimTable = Refine<
   },
   'legal_entity_id'
 >;
+export type HrShiftStaffingTargetTable = Refine<
+  G.HrShiftStaffingTargetTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrWorkLocationTable = Refine<
+  G.HrWorkLocationTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrShiftSwapRequestTable = Refine<
   G.HrShiftSwapRequestTable,
   {
@@ -2878,6 +3442,18 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
+export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
+export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
+export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
+export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
+export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
+export const PROJECT_HANDOVER_PACK_KINDS = ['completion', 'retainer_end'] as const;
+export type ProjectHandoverPackKind = (typeof PROJECT_HANDOVER_PACK_KINDS)[number];
+export const PROJECT_HANDOVER_PACK_STATUSES = ['draft', 'approved', 'published_to_portal'] as const;
+export type ProjectHandoverPackStatus = (typeof PROJECT_HANDOVER_PACK_STATUSES)[number];
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
@@ -2902,6 +3478,32 @@ export type ProjectsProjectTable = Refine<
     billing_mode: ProjectBillingMode | null;
     budget_currency: Generated<ProjectBudgetCurrency>;
     health_status: ProjectHealthStatus | null;
+    cost_alert_tier: Generated<ProjectCostAlertTier>;
+    retainer_cadence: ProjectRetainerCadence | null;
+    retainer_fee_currency: Generated<ProjectBudgetCurrency>;
+    retainer_rollover_mode: Generated<ProjectRetainerRolloverMode>;
+  }
+>;
+
+export const PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES = ['none', 'proposed', 'posted'] as const;
+export type ProjectExpenseVoucherHandoffStatus = (typeof PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES)[number];
+
+export type ProjectsProjectExpenseTable = Refine<
+  G.ProjectsProjectExpenseTable,
+  {
+    category: ProjectExpenseCategory;
+    currency: Generated<ProjectBudgetCurrency>;
+    voucher_handoff_status: Generated<ProjectExpenseVoucherHandoffStatus>;
+  }
+>;
+
+export const PROJECT_TIME_APPROVAL_STATUSES = ['draft', 'submitted', 'approved'] as const;
+export type ProjectTimeApprovalStatus = (typeof PROJECT_TIME_APPROVAL_STATUSES)[number];
+
+export type ProjectsTimeEntryTable = Refine<
+  G.ProjectsTimeEntryTable,
+  {
+    approval_status: Generated<ProjectTimeApprovalStatus>;
   }
 >;
 
@@ -2914,11 +3516,14 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'triage.received',
   'cycle.completed',
   'task.overdue',
+  'task.due_soon',
+  'custom_field.changed',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
@@ -2937,6 +3542,7 @@ export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
   'draft_subtasks',
   'draft_release_notes',
   'draft_portal_reply',
+  'create_milestone_invoice_draft',
 ] as const;
 export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
 
@@ -3001,10 +3607,165 @@ export type ProjectsProjectCycleTaskHistoryTable = Refine<
 export const PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
 export type PortalFeedbackVerdict = (typeof PORTAL_FEEDBACK_VERDICTS)[number];
 
+export const PORTAL_FEEDBACK_RESOLUTION_STATUSES = ['open', 'resolved'] as const;
+export type PortalFeedbackResolutionStatus = (typeof PORTAL_FEEDBACK_RESOLUTION_STATUSES)[number];
+
 export type ProjectsPortalFeedbackTable = Refine<
   G.ProjectsPortalFeedbackTable,
   {
     verdict: PortalFeedbackVerdict;
+    resolution_status: Generated<PortalFeedbackResolutionStatus>;
+  }
+>;
+
+export const PORTAL_CSAT_TARGET_KINDS = ['project', 'milestone', 'handover_pack'] as const;
+export type PortalCsatTargetKind = (typeof PORTAL_CSAT_TARGET_KINDS)[number];
+
+export const PORTAL_CSAT_RECOVERY_STATUSES = ['none', 'needs_recovery', 'acknowledged', 'resolved'] as const;
+export type PortalCsatRecoveryStatus = (typeof PORTAL_CSAT_RECOVERY_STATUSES)[number];
+
+export type ProjectsPortalCsatRatingTable = Refine<
+  G.ProjectsPortalCsatRatingTable,
+  {
+    target_kind: PortalCsatTargetKind;
+    recovery_status: Generated<PortalCsatRecoveryStatus>;
+  }
+>;
+
+export const PORTAL_DOCUMENT_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
+export type PortalDocumentRequestStatus = (typeof PORTAL_DOCUMENT_REQUEST_STATUSES)[number];
+
+export type ProjectsPortalDocumentRequestTable = Refine<
+  G.ProjectsPortalDocumentRequestTable,
+  {
+    status: Generated<PortalDocumentRequestStatus>;
+  }
+>;
+
+export const PORTAL_NOTIFICATION_TARGET_KINDS = [
+  'deliverable_approval',
+  'change_order',
+  'doc_request',
+  'milestone_payment',
+  'portal_update',
+] as const;
+export type PortalNotificationTargetKind = (typeof PORTAL_NOTIFICATION_TARGET_KINDS)[number];
+
+export const PORTAL_NOTIFICATION_CHANNELS = ['email', 'zns', 'zalo_manual'] as const;
+export type PortalNotificationChannel = (typeof PORTAL_NOTIFICATION_CHANNELS)[number];
+
+export const PORTAL_NOTIFICATION_STATUSES = [
+  'pending_approval',
+  'queued',
+  'claimed',
+  'sent',
+  'failed',
+  'unknown',
+  'suppressed',
+  'dismissed',
+] as const;
+export type PortalNotificationStatus = (typeof PORTAL_NOTIFICATION_STATUSES)[number];
+
+export const PORTAL_NOTIFICATION_SOURCES = ['manual', 'overdue_sweep'] as const;
+export type PortalNotificationSource = (typeof PORTAL_NOTIFICATION_SOURCES)[number];
+
+export const PORTAL_NOTIFICATION_CONSENT_SOURCES = ['portal_manual', 'crm_manual', 'zalo_share_info'] as const;
+export type PortalNotificationConsentSource = (typeof PORTAL_NOTIFICATION_CONSENT_SOURCES)[number];
+
+export type ProjectsPortalNotificationTable = Refine<
+  G.ProjectsPortalNotificationTable,
+  {
+    target_kind: PortalNotificationTargetKind;
+    channel: PortalNotificationChannel;
+    status: Generated<PortalNotificationStatus>;
+    source: Generated<PortalNotificationSource>;
+    pdpl_consent_source: PortalNotificationConsentSource | null;
+  }
+>;
+
+export const PROJECT_CHANGE_ORDER_STATUSES = [
+  'draft',
+  'sent',
+  'approved',
+  'declined',
+  'applied',
+  'cancelled',
+] as const;
+export type ProjectChangeOrderStatus = (typeof PROJECT_CHANGE_ORDER_STATUSES)[number];
+
+export const PROJECT_CHANGE_ORDER_APPROVED_VIAS = ['portal', 'esign', 'internal'] as const;
+export type ProjectChangeOrderApprovedVia = (typeof PROJECT_CHANGE_ORDER_APPROVED_VIAS)[number];
+
+export type ProjectsProjectChangeOrderTable = Refine<
+  G.ProjectsProjectChangeOrderTable,
+  {
+    status: Generated<ProjectChangeOrderStatus>;
+    approved_via: ProjectChangeOrderApprovedVia | null;
+  }
+>;
+
+export const PROJECT_WORK_ORDER_VENDOR_KINDS = ['person', 'company'] as const;
+export type ProjectWorkOrderVendorKind = (typeof PROJECT_WORK_ORDER_VENDOR_KINDS)[number];
+
+export const PROJECT_WORK_ORDER_VAT_RATES = ['KCT', '0%', '5%', '8%', '10%'] as const;
+export type ProjectWorkOrderVatRate = (typeof PROJECT_WORK_ORDER_VAT_RATES)[number];
+
+export const PROJECT_WORK_ORDER_STATUSES = [
+  'draft',
+  'sent',
+  'submitted',
+  'revision_requested',
+  'accepted',
+  'cancelled',
+] as const;
+export type ProjectWorkOrderStatus = (typeof PROJECT_WORK_ORDER_STATUSES)[number];
+
+export const PROJECT_WORK_ORDER_PAYABLE_STATUSES = [
+  'none',
+  'proposal_pending',
+  'manual_recorded',
+] as const;
+export type ProjectWorkOrderPayableStatus = (typeof PROJECT_WORK_ORDER_PAYABLE_STATUSES)[number];
+
+export type ProjectsProjectWorkOrderTable = Refine<
+  G.ProjectsProjectWorkOrderTable,
+  {
+    vendor_kind: Generated<ProjectWorkOrderVendorKind>;
+    currency: Generated<ProjectBudgetCurrency>;
+    vat_rate: Generated<ProjectWorkOrderVatRate>;
+    status: Generated<ProjectWorkOrderStatus>;
+    payable_status: Generated<ProjectWorkOrderPayableStatus>;
+  }
+>;
+
+export const PROJECT_WORK_ORDER_SUBMISSION_DECISIONS = [
+  'pending',
+  'accepted',
+  'revision_requested',
+] as const;
+export type ProjectWorkOrderSubmissionDecision = (typeof PROJECT_WORK_ORDER_SUBMISSION_DECISIONS)[number];
+
+export type ProjectsProjectWorkOrderSubmissionTable = Refine<
+  G.ProjectsProjectWorkOrderSubmissionTable,
+  {
+    decision: Generated<ProjectWorkOrderSubmissionDecision>;
+  }
+>;
+
+export const PROJECT_WORK_ORDER_ATTACHMENT_CONTENT_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/zip',
+] as const;
+export type ProjectWorkOrderAttachmentContentType =
+  (typeof PROJECT_WORK_ORDER_ATTACHMENT_CONTENT_TYPES)[number];
+
+export type ProjectsProjectWorkOrderAttachmentTable = Refine<
+  G.ProjectsProjectWorkOrderAttachmentTable,
+  {
+    content_type: ProjectWorkOrderAttachmentContentType;
   }
 >;
 
@@ -3015,6 +3776,14 @@ export type ProjectsPortalUpdateTable = Refine<
   G.ProjectsPortalUpdateTable,
   {
     status: Generated<PortalUpdateStatus>;
+  }
+>;
+
+export type ProjectsProjectHandoverPackTable = Refine<
+  G.ProjectsProjectHandoverPackTable,
+  {
+    kind: ProjectHandoverPackKind;
+    status: Generated<ProjectHandoverPackStatus>;
   }
 >;
 
@@ -3049,6 +3818,9 @@ export type ProjectsRoadmapSignalTable = Refine<
 
 export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
+
+export const PROJECT_TRIAGE_SOURCE_CHANNELS = ['zalo', 'messenger', 'email', 'whatsapp', 'portal', 'manual', 'other'] as const;
+export type ProjectTriageSourceChannel = (typeof PROJECT_TRIAGE_SOURCE_CHANNELS)[number];
 
 export const PROJECT_TRIAGE_STATUSES = ['pending', 'snoozed', 'accepted', 'merged', 'declined'] as const;
 export type ProjectTriageStatus = (typeof PROJECT_TRIAGE_STATUSES)[number];
@@ -3095,6 +3867,18 @@ export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
+export const PROJECT_MILESTONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectMilestoneBillingStatus = (typeof PROJECT_MILESTONE_BILLING_STATUSES)[number];
+
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'table', 'calendar', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
 
@@ -3110,8 +3894,31 @@ export const PROJECT_CUSTOM_FIELD_TYPES = [
 ] as const;
 export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
 
+export const PROJECT_META_FIELD_TYPES = ['text', 'number', 'money', 'date', 'select'] as const;
+export type ProjectMetaFieldType = (typeof PROJECT_META_FIELD_TYPES)[number];
+
 export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
 export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
+
+export const SOP_PLAYBOOK_CADENCES = ['manual', 'weekly', 'monthly', 'quarterly', 'onboarding', 'month_end'] as const;
+export type SopPlaybookCadence = (typeof SOP_PLAYBOOK_CADENCES)[number];
+
+export const SOP_PLAYBOOK_RUN_STATUSES = ['running', 'completed', 'cancelled'] as const;
+export type SopPlaybookRunStatus = (typeof SOP_PLAYBOOK_RUN_STATUSES)[number];
+
+export type ProjectsSopPlaybookTable = Refine<
+  G.ProjectsSopPlaybookTable,
+  {
+    cadence: Generated<SopPlaybookCadence>;
+  }
+>;
+
+export type ProjectsSopPlaybookRunTable = Refine<
+  G.ProjectsSopPlaybookRunTable,
+  {
+    status: Generated<SopPlaybookRunStatus>;
+  }
+>;
 
 export type ProjectsProjectCommsThreadTable = Refine<
   G.ProjectsProjectCommsThreadTable,
@@ -3124,6 +3931,13 @@ export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
     field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
+  }
+>;
+
+export type ProjectsProjectMetaFieldTable = Refine<
+  G.ProjectsProjectMetaFieldTable,
+  {
+    field_type: ColumnType<ProjectMetaFieldType, ProjectMetaFieldType, G.NotGranted>;
   }
 >;
 
@@ -3163,6 +3977,8 @@ export type ProjectsProjectMilestoneTable = Refine<
   G.ProjectsProjectMilestoneTable,
   {
     status: Generated<ProjectMilestoneStatus>;
+    billing_currency: Generated<ProjectBudgetCurrency>;
+    billing_status: Generated<ProjectMilestoneBillingStatus>;
   }
 >;
 
@@ -3178,6 +3994,7 @@ export type ProjectsProjectTriageItemTable = Refine<
   G.ProjectsProjectTriageItemTable,
   {
     source_type: ProjectTriageSourceType;
+    source_channel: Generated<ProjectTriageSourceChannel>;
     status: Generated<ProjectTriageStatus>;
     priority: Generated<ProjectTriagePriority>;
   }
@@ -3270,6 +4087,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 export const SIGN_ATTACHMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
@@ -3512,6 +4330,24 @@ export type SignAnchorProviderKind = (typeof SIGN_ANCHOR_PROVIDER_KINDS)[number]
 export const SIGN_ANCHOR_STATUSES = ['pending', 'anchored', 'failed', 'skipped'] as const;
 export type SignAnchorStatus = (typeof SIGN_ANCHOR_STATUSES)[number];
 
+export const SIGN_MESSAGING_CHANNELS = ['zns', 'sms'] as const;
+export type SignMessagingChannel = (typeof SIGN_MESSAGING_CHANNELS)[number];
+
+export const SIGN_MESSAGING_KINDS = ['otp', 'invite', 'reminder'] as const;
+export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
+
+export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
+export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
+
+export type SignMessagingDeliveryTable = Refine<
+  G.SignMessagingDeliveryTable,
+  {
+    channel: SignMessagingChannel;
+    kind: SignMessagingKind;
+    status: Generated<SignMessagingStatus>;
+  }
+>;
+
 export type SignEnvelopeAnchorReceiptTable = Refine<
   G.SignEnvelopeAnchorReceiptTable,
   {
@@ -3630,10 +4466,55 @@ export type AnalyticsAnomalyAlertTable = Refine<
   }
 >;
 
+// Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
+export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
+export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
+export const MESSENGER_OBJECT_TYPES = [
+  'invoice',
+  'deal',
+  'contract',
+  'task',
+  'proposal',
+  'voucher',
+  'project',
+  'hr_opening',
+  'hr_shift_roster',
+  'hr_leave_request',
+] as const;
+export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
+export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
+export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+
+export type MessengerChannelTable = Refine<
+  G.MessengerChannelTable,
+  {
+    kind: MessengerChannelKind;
+    object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerChannelMemberTable = Refine<
+  G.MessengerChannelMemberTable,
+  {
+    role: Generated<MessengerChannelMemberRole>;
+  }
+>;
+export type MessengerMessageTable = Refine<
+  G.MessengerMessageTable,
+  {
+    sender_kind: Generated<MessengerMessageSenderKind>;
+    object_type: MessengerObjectType | null;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_messenger.channel': MessengerChannelTable;
+  'ludy_messenger.channel_member': MessengerChannelMemberTable;
+  'ludy_messenger.message': MessengerMessageTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
@@ -3662,27 +4543,44 @@ type Refined = Tables<{
   'ludy_ads.ad_object': AdsAdObjectTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
+  'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
+  'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
+  'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
+  'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
+  'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_profile': CrmPartyProfileTable;
+  'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
+  'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
+  'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
+  'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
+  'ludy_hr.attendance_bonus_policy': HrAttendanceBonusPolicyTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
@@ -3695,6 +4593,8 @@ type Refined = Tables<{
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.chat_channel': HrChatChannelTable;
   'ludy_hr.chat_delivery': HrChatDeliveryTable;
+  'ludy_hr.commission_plan': HrCommissionPlanTable;
+  'ludy_hr.commission_statement_line': HrCommissionStatementLineTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.contractor': HrContractorTable;
@@ -3712,6 +4612,8 @@ type Refined = Tables<{
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
+  'ludy_hr.kiosk_device': HrKioskDeviceTable;
+  'ludy_hr.kiosk_offline_punch': HrKioskOfflinePunchTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
@@ -3725,6 +4627,7 @@ type Refined = Tables<{
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
+  'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
@@ -3746,10 +4649,14 @@ type Refined = Tables<{
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
+  'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.staff_expense_claim': HrStaffExpenseClaimTable;
+  'ludy_hr.staff_expense_policy': HrStaffExpensePolicyTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
+  'ludy_hr.work_location': HrWorkLocationTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
@@ -3777,12 +4684,19 @@ type Refined = Tables<{
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
+  'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
+  'ludy_projects.portal_messaging_settings': G.ProjectsPortalMessagingSettingsTable;
+  'ludy_projects.portal_notification': ProjectsPortalNotificationTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
+  'ludy_projects.portal_zns_consent': G.ProjectsPortalZnsConsentTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;
@@ -3794,18 +4708,28 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
+  'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
+  'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
+  'ludy_projects.project_work_order': ProjectsProjectWorkOrderTable;
+  'ludy_projects.project_work_order_attachment': ProjectsProjectWorkOrderAttachmentTable;
+  'ludy_projects.project_work_order_submission': ProjectsProjectWorkOrderSubmissionTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
+  'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
+  'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
+  'ludy_projects.time_entry': ProjectsTimeEntryTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
   'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
@@ -3828,6 +4752,8 @@ type Refined = Tables<{
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
+  'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
+  'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
@@ -3934,9 +4860,14 @@ type Refined = Tables<{
   'ludy_finance.channel_settlement_line': ChannelSettlementLineTable;
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
+  'ludy_finance.employee_advance': EmployeeAdvanceTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.expense_claim': ExpenseClaimTable;
+  'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
+  'ludy_finance.recurring_sales_invoice': RecurringSalesInvoiceTable;
+  'ludy_finance.recurring_sales_invoice_run': RecurringSalesInvoiceRunTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.opening_invoice': OpeningInvoiceTable;
@@ -3950,7 +4881,10 @@ type Refined = Tables<{
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
   'ludy_finance.collection_setting': CollectionSettingTable;
+  'ludy_finance.payment_collection_intent': PaymentCollectionIntentTable;
+  'ludy_finance.payment_collection_webhook_event': PaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
+  'ludy_finance.virtual_account_assignment': VirtualAccountAssignmentTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;
@@ -3972,6 +4906,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
@@ -3982,6 +4917,9 @@ type Refined = Tables<{
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
+  'ludy_finance.balance_confirmation_request': BalanceConfirmationRequestTable;
+  'ludy_finance.document_request': DocumentRequestTable;
+  'ludy_finance.document_request_item': DocumentRequestItemTable;
   'ludy_finance.bank_line': BankLineTable;
   'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;
@@ -3996,6 +4934,8 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
+  'ludy_social.listening_item': SocialListeningItemTable;
+  'ludy_social.listening_source': SocialListeningSourceTable;
   'ludy_social.channel_option': SocialChannelOptionTable;
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
@@ -4013,5 +4953,7 @@ type Refined = Tables<{
   'ludy_social.post_comment': SocialPostCommentTable;
 }>;
 
+type BaseDatabase = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+
 // Every table ludy_tenant may read: the generated table type, or its refinement above.
-export type Database = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+export interface Database extends BaseDatabase {}

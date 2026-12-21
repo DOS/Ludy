@@ -58,18 +58,12 @@ test('every control the keyboard reaches on every sidebar screen shows a focus r
   await createOrg(page, 'Công ty Vòng tiêu điểm');
   const topBar = page.getByRole('banner');
   const sidebar = page.getByRole('complementary');
-  const switcherTrigger = sidebar.getByTestId('app-switcher-trigger');
-  const switcherPopover = page.getByTestId('app-switcher-popover');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const links = new Set<string>();
-  // The shell shows the menu once the org's apps are read (ADR-0053), a moment after the address changes: wait for it instead of counting at once.
-  await switcherTrigger.click();
-  await expect(switcherPopover.getByRole('link').nth(1)).toBeVisible();
-  const appCount = await switcherPopover.getByRole('link').count();
-  await page.keyboard.press('Escape');
+  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
+  const appCount = await appRail.getByRole('link').count();
   for (let i = 0; i < appCount; i++) {
-    await switcherTrigger.click();
-    await expect(switcherPopover).toBeVisible();
-    await switcherPopover.getByRole('link').nth(i).click();
+    await appRail.getByRole('link').nth(i).click();
     await page.waitForLoadState('networkidle');
     for (const container of [topBar, sidebar]) {
       const paths = await container

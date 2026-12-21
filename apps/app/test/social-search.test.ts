@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dayRange, parseSocialSearch, sameViewFilters, searchOfView, viewFiltersOf } from '../src/lib/social.ts';
+import { activeLabelIds, dayRange, parseSocialSearch, sameViewFilters, searchOfView, viewFiltersOf } from '../src/lib/social.ts';
 
 describe('Social home address (#574)', () => {
   it('keeps only valid tabs, channel ids, a trimmed search and calendar days', () => {
@@ -30,11 +30,42 @@ describe('Social home address (#574)', () => {
   it('saves a view of every filter but the calendar day, and opens one through the same checks (#1300)', () => {
     const channel = '0190a000-0000-7000-8000-000000000001';
     expect(viewFiltersOf({ tab: 'calendar', channel, view: 'week', date: '2026-10-26', assignee: 'me' })).toEqual({ tab: 'calendar', channel, view: 'week', assignee: 'me' });
+    // Condensed week view (#9891) round-trips through URL search params and saved views, including legacy underscore alias.
+    expect(parseSocialSearch({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' })).toEqual({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' });
+    expect(parseSocialSearch({ tab: 'calendar', view: 'week_condensed' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(viewFiltersOf({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(searchOfView({ tab: 'calendar', view: 'week-condensed' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(sameViewFilters({ tab: 'calendar', view: 'week-condensed' }, { tab: 'calendar', view: 'week' })).toBe(false);
     // The metrics and the library are no view of the posts.
     expect(viewFiltersOf({ tab: 'metrics', label: channel })).toEqual({ label: channel });
     expect(sameViewFilters({ tab: 'board', author: 'me' }, { author: 'me', tab: 'board' })).toBe(true);
     expect(sameViewFilters({ tab: 'board' }, { tab: 'board', author: 'me' })).toBe(false);
     expect(searchOfView({ tab: 'board', author: 'me', date: '2026-10-26', extra: 'x' })).toEqual({ tab: 'board', author: 'me' });
+  });
+
+  it('parses, compares, and combines campaign + multi-tag filters while preserving legacy label links (#10271)', () => {
+    const c = '0190a000-0000-7000-8000-000000000010';
+    const t1 = '0190a000-0000-7000-8000-000000000011';
+    const t2 = '0190a000-0000-7000-8000-000000000012';
+    const t3 = '0190a000-0000-7000-8000-000000000013';
+    const t4 = '0190a000-0000-7000-8000-000000000014';
+    const t5 = '0190a000-0000-7000-8000-000000000015';
+    const t6 = '0190a000-0000-7000-8000-000000000016';
+
+    expect(parseSocialSearch({ campaign: c.toUpperCase(), tags: [t1, t2, t1, 'bad'] })).toEqual({ campaign: c, tags: [t1, t2] });
+    expect(parseSocialSearch({ tags: `${t1}, ${t2}` })).toEqual({ tags: [t1, t2] });
+    expect(parseSocialSearch({ tags: [t1, t2, t3, t4, t5, t6] }).tags).toEqual([t1, t2, t3, t4, t5]);
+    expect(parseSocialSearch({ campaign: 'not-a-uuid', tags: [] })).toEqual({});
+
+    expect(activeLabelIds({ campaign: c, tags: [t1, t2], label: t1 })).toEqual([c, t1, t2]);
+    expect(activeLabelIds({ campaign: c, tags: [t1, t2, t3, t4, t5] })).toEqual([c, t1, t2, t3, t4]);
+    expect(activeLabelIds({ label: t1 })).toEqual([t1]);
+
+    expect(viewFiltersOf({ tab: 'calendar', campaign: c, tags: [t1, t2], date: '2026-10-26' })).toEqual({ tab: 'calendar', campaign: c, tags: [t1, t2] });
+    expect(sameViewFilters({ campaign: c, tags: [t1, t2] }, { tags: [t2, t1], campaign: c })).toBe(true);
+    expect(sameViewFilters({ campaign: c, tags: [t1] }, { campaign: c, tags: [t2] })).toBe(false);
+    expect(searchOfView({ tab: 'done', campaign: c, tags: [t1, t2] })).toEqual({ tab: 'done', campaign: c, tags: [t1, t2] });
+    expect(searchOfView({ tab: 'done', label: t1 })).toEqual({ tab: 'done', label: t1 });
   });
 
   it('turns local days into a range that includes the last day', () => {

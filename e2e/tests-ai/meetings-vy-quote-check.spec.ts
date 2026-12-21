@@ -8,6 +8,7 @@ import { expect, test } from '@playwright/test';
 import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
 import { exec, sql } from '../lib/db.ts';
 import { publishOutcome, runsOf, seedMeeting } from '../lib/meetings-seed.ts';
+import { openApp } from '../lib/app-nav.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test('quote-check: dirty form disables button, Vy flags grounded discrepancy with meeting link, and ungrounded answer fails closed (#6337)', async ({ page }) => {
@@ -21,17 +22,17 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   publishOutcome(meetingId, ['Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.'], []);
 
   const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'CRM', exact: true }).click();
-  await nav.getByRole('link', { name: 'Cơ hội' }).click();
+  await openApp(page, 'CRM');
+  await nav.getByRole('link', { name: 'Deals' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
-  await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-  const dealForm = page.getByRole('form', { name: 'Thêm cơ hội' });
-  await dealForm.getByLabel('Tên cơ hội').fill('Hợp đồng CRM tiêu chuẩn');
+  await page.getByRole('button', { name: 'Thêm deal' }).click();
+  const dealForm = page.getByRole('form', { name: 'Thêm deal' });
+  await dealForm.getByLabel('Tên deal').fill('Hợp đồng CRM tiêu chuẩn');
   await dealForm.getByRole('searchbox', { name: 'Khách hàng' }).fill('Minh');
   await page.getByRole('button', { name: 'Khách hàng Minh' }).click();
   await dealForm.getByLabel('Số tiền (VND)').fill('10000000');
-  await dealForm.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await dealForm.getByRole('button', { name: 'Tạo deal', exact: true }).click();
 
   const dealCard = page.getByTestId('deal-card').filter({ hasText: 'Hợp đồng CRM tiêu chuẩn' });
   await expect(dealCard).toBeVisible();
@@ -68,7 +69,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
 
   await test.step('clean draft enables the check button and starts zero runs before click', async () => {
     await expect(card).toBeVisible();
-    await expect(card).toContainText('1 biên bản cuộc họp đã công bố của cơ hội');
+    await expect(card).toContainText('1 biên bản cuộc họp đã công bố của deal');
     await expect(button).toBeEnabled();
     expect(runsOf(slug, 'meetings.quote_check')).toBe(0);
   });

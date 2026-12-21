@@ -941,6 +941,12 @@ export const selfSalaryAdvanceSubmit = defineCommand({
       )
       .execute();
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'salary_advance',
+      requestId: inserted.id,
+      legalEntityId: record.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: inserted.id,
       employeeId: emp.id,
@@ -1289,6 +1295,7 @@ export const salaryAdvanceApproveFinal = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'staff_expense_claim', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],

@@ -143,7 +143,21 @@ export interface ValidatedSignaturePng {
   height: number;
 }
 
-export function validateSignaturePngBase64(rawInput: string): ValidatedSignaturePng {
+export interface PngValidationOptions {
+  maxBytes?: number | undefined;
+  maxBase64Chars?: number | undefined;
+  maxWidth?: number | undefined;
+  maxHeight?: number | undefined;
+}
+
+export function validatePngBase64(
+  rawInput: string,
+  options?: PngValidationOptions,
+): ValidatedSignaturePng {
+  const maxBytes = options?.maxBytes ?? SIGN_SIGNATURE_PNG_MAX_BYTES;
+  const maxBase64Chars = options?.maxBase64Chars ?? SIGN_SIGNATURE_PNG_BASE64_MAX;
+  const maxWidth = options?.maxWidth ?? SIGN_SIGNATURE_PNG_MAX_WIDTH;
+  const maxHeight = options?.maxHeight ?? SIGN_SIGNATURE_PNG_MAX_HEIGHT;
   if (typeof rawInput !== 'string' || rawInput.length === 0) {
     invalidPng('Signature image payload is required');
   }
@@ -154,15 +168,15 @@ export function validateSignaturePngBase64(rawInput: string): ValidatedSignature
     }
     rawBase64 = rawInput.slice(DATA_PNG_PREFIX.length);
   }
-  if (rawBase64.length === 0 || rawBase64.length > SIGN_SIGNATURE_PNG_BASE64_MAX || rawBase64.length % 4 !== 0 || !BASE64_RE.test(rawBase64)) {
+  if (rawBase64.length === 0 || rawBase64.length > maxBase64Chars || rawBase64.length % 4 !== 0 || !BASE64_RE.test(rawBase64)) {
     invalidPng('Signature image is not valid canonical base64 PNG data');
   }
   const bytes = Buffer.from(rawBase64, 'base64');
   if (bytes.toString('base64') !== rawBase64) {
     invalidPng('Signature image base64 encoding is malformed');
   }
-  if (bytes.length < 45 || bytes.length > SIGN_SIGNATURE_PNG_MAX_BYTES) {
-    invalidPng(`Signature PNG must be between 45 bytes and ${SIGN_SIGNATURE_PNG_MAX_BYTES} bytes`);
+  if (bytes.length < 45 || bytes.length > maxBytes) {
+    invalidPng(`Signature PNG must be between 45 bytes and ${maxBytes} bytes`);
   }
   for (let i = 0; i < PNG_MAGIC.length; i += 1) {
     if (bytes[i] !== PNG_MAGIC[i]) {
@@ -233,9 +247,9 @@ export function validateSignaturePngBase64(rawInput: string): ValidatedSignature
       interlace = bytes[dataStart + 12]!;
       if (
         width < 1 ||
-        width > SIGN_SIGNATURE_PNG_MAX_WIDTH ||
+        width > maxWidth ||
         height < 1 ||
-        height > SIGN_SIGNATURE_PNG_MAX_HEIGHT ||
+        height > maxHeight ||
         !validPngColorAndDepth(colorType, bitDepth) ||
         compression !== 0 ||
         filter !== 0 ||
@@ -434,4 +448,8 @@ export function validateSignaturePngBase64(rawInput: string): ValidatedSignature
     width,
     height,
   };
+}
+
+export function validateSignaturePngBase64(rawInput: string): ValidatedSignaturePng {
+  return validatePngBase64(rawInput);
 }

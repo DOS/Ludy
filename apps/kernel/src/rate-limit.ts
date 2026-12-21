@@ -13,6 +13,10 @@ export interface RateLimitDecision {
   allowed: boolean;
   // Whole seconds until one more request is allowed (at least 1), when refused.
   retryAfterSeconds: number;
+  // Optional standard rate-limit telemetry populated by RateLimiter (#10876).
+  limit?: number;
+  remaining?: number;
+  resetEpochSeconds?: number;
 }
 
 export interface RateLimiterOptions {
@@ -54,16 +58,38 @@ export class RateLimiter {
     const rate = this.perMinute / MINUTE_MS;
     const known = this.buckets.get(key);
     if (!known && this.buckets.size >= this.maxKeys && !this.makeRoom(now, rate)) {
-      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((this.fullUntil - now) / 1000)) };
+      const retryAfterSeconds = Math.max(1, Math.ceil((this.fullUntil - now) / 1000));
+      return {
+        allowed: false,
+        retryAfterSeconds,
+        limit: this.perMinute,
+        remaining: 0,
+        resetEpochSeconds: Math.ceil((now + retryAfterSeconds * 1000) / 1000),
+      };
     }
     // A clock that went backwards refills nothing rather than going negative.
     const tokens = known ? Math.min(this.perMinute, known.tokens + Math.max(0, now - known.at) * rate) : this.perMinute;
     if (tokens >= 1) {
-      this.buckets.set(key, { tokens: tokens - 1, at: now });
-      return { allowed: true, retryAfterSeconds: 0 };
+      const nextTokens = tokens - 1;
+      this.buckets.set(key, { tokens: nextTokens, at: now });
+      const refillMs = (this.perMinute - nextTokens) / rate;
+      return {
+        allowed: true,
+        retryAfterSeconds: 0,
+        limit: this.perMinute,
+        remaining: Math.max(0, Math.floor(nextTokens)),
+        resetEpochSeconds: Math.ceil((now + refillMs) / 1000),
+      };
     }
     this.buckets.set(key, { tokens, at: now });
-    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((1 - tokens) / rate / 1000)) };
+    const retryAfterSeconds = Math.max(1, Math.ceil((1 - tokens) / rate / 1000));
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      limit: this.perMinute,
+      remaining: 0,
+      resetEpochSeconds: Math.ceil((now + retryAfterSeconds * 1000) / 1000),
+    };
   }
 
   // Gives back one token a take(key) spent: for a limit that reserves a token before the work and keeps it only when the work fails.
@@ -80,12 +106,37 @@ export class RateLimiter {
   // requests, such as failed stream ticket redeems (issue #281): peek before the work, take after a failure. An
   // unknown key is allowed (its take may still be refused while the map is full).
   peek(key: string): RateLimitDecision {
+    const now = this.now();
     const known = this.buckets.get(key);
-    if (!known) return { allowed: true, retryAfterSeconds: 0 };
+    if (!known) {
+      return {
+        allowed: true,
+        retryAfterSeconds: 0,
+        limit: this.perMinute,
+        remaining: this.perMinute,
+        resetEpochSeconds: Math.ceil(now / 1000),
+      };
+    }
     const rate = this.perMinute / MINUTE_MS;
-    const tokens = Math.min(this.perMinute, known.tokens + Math.max(0, this.now() - known.at) * rate);
-    if (tokens >= 1) return { allowed: true, retryAfterSeconds: 0 };
-    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((1 - tokens) / rate / 1000)) };
+    const tokens = Math.min(this.perMinute, known.tokens + Math.max(0, now - known.at) * rate);
+    if (tokens >= 1) {
+      const refillMs = (this.perMinute - tokens) / rate;
+      return {
+        allowed: true,
+        retryAfterSeconds: 0,
+        limit: this.perMinute,
+        remaining: Math.max(0, Math.floor(tokens)),
+        resetEpochSeconds: Math.ceil((now + refillMs) / 1000),
+      };
+    }
+    const retryAfterSeconds = Math.max(1, Math.ceil((1 - tokens) / rate / 1000));
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      limit: this.perMinute,
+      remaining: 0,
+      resetEpochSeconds: Math.ceil((now + retryAfterSeconds * 1000) / 1000),
+    };
   }
 
   // Drops every bucket that is full again. Returns false, and records when the first one fills, if none could go.

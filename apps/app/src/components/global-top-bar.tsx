@@ -12,7 +12,7 @@ import { parseOrgPathname } from '../lib/org-path.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
-import { showTopBarAiPill } from '../lib/vy.ts';
+import { isVyWorkspacePath, showTopBarAiPill } from '../lib/vy.ts';
 import { AccountPopover } from './app-nav.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
@@ -82,6 +82,7 @@ export function GlobalTopBar({
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
   const notificationsSelected = isNotificationsPath(pathname);
+  const isVyWorkspace = isVyWorkspacePath(pathname);
   const aiState = aiMeter?.aiOn ? aiMeter.state : 'off';
   const showAiPill = showTopBarAiPill(aiMeter);
 
@@ -107,13 +108,13 @@ export function GlobalTopBar({
       data-testid="global-top-bar"
       className="hidden h-12 shrink-0 items-center justify-between gap-3 border-b bg-sidebar px-3 md:flex print:hidden"
     >
-      {/* Left slot: persistent Logo -> /overview + optional `[` secondary menu toggle */}
+      {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
       <div className="flex shrink-0 items-center gap-1.5">
         <Tooltip>
           <TooltipTrigger
             render={
               <Link
-                to="/$slug/overview"
+                to="/$slug/vy"
                 params={{ slug }}
                 data-testid="topbar-home-link"
                 className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -121,9 +122,9 @@ export function GlobalTopBar({
             }
           >
             <Logo />
-            <span className="sr-only">, {t('overview')}</span>
+            <span className="sr-only">, {gmName}</span>
           </TooltipTrigger>
-          <TooltipContent>{t('overview')}</TooltipContent>
+          <TooltipContent>{gmName}</TooltipContent>
         </Tooltip>
         {hasSecondary && onToggleSecondary && (
           <Tooltip>
@@ -175,36 +176,38 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right fixed utility cluster: Vy -> + -> Bell -> AI budget pill -> AccountPopover */}
+      {/* Right fixed utility cluster: Vy (hidden on /vy workspace) -> + -> Bell -> AI budget pill -> AccountPopover */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="default"
-                onClick={onOpenVy}
-                aria-expanded={vyOpen}
-                data-testid="topbar-vy-btn"
-                data-vy-allowed={canUseVy ? 'true' : 'false'}
-                data-ai-state={aiState}
-                className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
+        {!isVyWorkspace && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="default"
+                  onClick={onOpenVy}
+                  aria-expanded={vyOpen}
+                  data-testid="topbar-vy-btn"
+                  data-vy-allowed={canUseVy ? 'true' : 'false'}
+                  data-ai-state={aiState}
+                  className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
+                />
+              }
+            >
+              <NavIcon
+                name="appAi"
+                className={cn(
+                  'size-4',
+                  canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
+                )}
               />
-            }
-          >
-            <NavIcon
-              name="appAi"
-              className={cn(
-                'size-4',
-                canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
-              )}
-            />
-            <span aria-hidden="true">{gmName}</span>
-            <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
-          </TooltipTrigger>
-          <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
-        </Tooltip>
+              <span aria-hidden="true">{gmName}</span>
+              <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
+          </Tooltip>
+        )}
 
         <QuickCreateMenu
           slug={slug}

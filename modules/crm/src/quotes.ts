@@ -55,6 +55,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -275,6 +276,12 @@ export interface SummaryRow {
   buyer_tax_code: string | null;
   buyer_address: string | null;
   buyer_email: string | null;
+  sent_pdf_sha256: string | null;
+  has_seller_logo: boolean;
+  accepted_by_name: string | null;
+  accepted_note: string | null;
+  accepted_at: Date | string | null;
+  accepted_line_nos: number[] | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -314,6 +321,11 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.sent_at',
       'q.sent_via',
       'q.first_viewed_at',
+      'q.sent_pdf_sha256',
+      'q.accepted_by_name',
+      'q.accepted_note',
+      'q.accepted_at',
+      'q.accepted_line_nos',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -322,6 +334,7 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'p.name as party_name',
       sql<string | null>`coalesce(q.number, r.number)`.as('shown_number'),
       sql<number>`(SELECT pg_catalog.count(*)::int FROM ludy_crm.quote_line l WHERE l.org_id = q.org_id AND l.quote_id = q.id)`.as('line_count'),
+      sql<boolean>`(CASE WHEN q.sent_at IS NOT NULL AND q.buyer_name IS NOT NULL AND q.seller_logo_frozen THEN q.seller_logo_file_id IS NOT NULL ELSE EXISTS (SELECT 1 FROM ludy_crm.quote_setting qs WHERE qs.org_id = q.org_id AND qs.logo_file_id IS NOT NULL) END)`.as('has_seller_logo'),
     ])
     .where('q.org_id', '=', ctx.orgId);
 }
@@ -354,17 +367,24 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     updatedAt: iso(r.updated_at),
     actorOrigin: r.actor_origin as 'ui' | 'mcp',
     tainted: r.tainted,
+    sentPdfSha256: r.sent_pdf_sha256 ?? null,
+    hasSellerLogo: r.has_seller_logo,
+    acceptedByName: r.accepted_by_name ?? null,
+    acceptedNote: r.accepted_note ?? null,
+    acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
+    acceptedLineNos: r.accepted_line_nos ?? null,
   };
 }
 
-async function loadLines(ctx: Reader, quoteId: string): Promise<QuoteLine[]> {
+async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
     .execute();
+  const locked = acceptedLineNos ? new Set(acceptedLineNos) : null;
   return rows.map((l) => ({
     lineNo: l.line_no,
     kind: l.kind,
@@ -377,6 +397,8 @@ async function loadLines(ctx: Reader, quoteId: string): Promise<QuoteLine[]> {
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    optional: l.optional,
+    selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
   }));
 }
 
@@ -406,7 +428,8 @@ export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Da
   const row = await base(ctx).where('q.id', '=', quoteId).executeTakeFirst();
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
-  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId), links: await loadLinks(ctx, quoteId, now) };
+  const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
+  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
 }
 
 export const quoteGet = defineQuery({
@@ -414,6 +437,26 @@ export const quoteGet = defineQuery({
   input: zQuoteRef,
   access: ALL,
   handler: async (ctx, input): Promise<Quote> => loadQuote(ctx, input.quoteId),
+});
+
+// Locks the quote row FOR SHARE inside a writable caller transaction (e.g. sign.envelope.create) so
+// concurrent quote edits or sends serialize before reading version and status (#9292).
+export const quoteSignCheck = defineQuery({
+  name: 'crm.quote.sign_check',
+  input: zQuoteRef,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<{ version: number; status: string }> => {
+    const { rows } = await sql<{ ro: string }>`SELECT pg_catalog.current_setting('transaction_read_only', true) AS ro`.execute(ctx.trx);
+    const readOnly = rows[0]?.ro === 'on';
+    const baseQuery = ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['version', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId);
+    const row = await (readOnly ? baseQuery : baseQuery.forShare()).executeTakeFirst();
+    if (!row) throw notFound();
+    return { version: row.version, status: row.status };
+  },
 });
 
 export const quoteList = defineQuery({
@@ -463,17 +506,19 @@ interface LineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  optional: boolean;
+  selected: boolean;
 }
 
 const tooLarge = () => new DomainError('QUOTE_TOTAL_TOO_LARGE', 422, 'Số tiền của báo giá quá lớn');
 
-// The lines as rows, with each amount and its VAT from the shared rule, and the totals as the sums of the rounded lines. A line with a quantity or price of
+// The lines as rows, with each amount and its VAT from the shared rule, and the totals as the sums of the selected rounded lines. A line with a quantity or price of
 // zero or below, a rate outside the set or a discount over 100 is refused with a typed error.
 function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subtotal: string; vatAmount: string; total: string } {
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -482,6 +527,11 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
     if (money(discount).greaterThan(100)) throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: giảm giá không được quá 100%`);
     const rate = normalizeVatRate(line.vatRate);
     if (rate === null || rate.length > QUOTE_VAT_RATE_MAX) throw new DomainError('QUOTE_VAT_RATE_INVALID', 422, `Dòng ${lineNo}: thuế suất không hợp lệ`);
+    const optional = Boolean(line.optional);
+    const selected = optional ? (line.selected ?? true) : true;
+    if (!optional && line.selected === false) {
+      throw new DomainError('QUOTE_MANDATORY_LINE_REQUIRED', 422, `Dòng ${lineNo}: mục bắt buộc không thể bỏ chọn`);
+    }
     const totals = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, discountPercent: discount, vatRate: rate });
     if (money(totals.amount).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
     return {
@@ -496,10 +546,13 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      optional,
+      selected,
     };
   });
-  const totals = sumLineTotals(rows.map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
-  if (money(totals.total).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
+  const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+  const allItemTotals = sumLineTotals(rows.filter((r) => r.kind === 'item').map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+  if (money(totals.total).toFixed(0).length > MAX_AMOUNT_DIGITS || money(allItemTotals.total).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
   return { rows, ...totals };
 }
 
@@ -645,13 +698,13 @@ export const quoteRevise = defineCommand({
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')
       .execute();
     const rows: LineRow[] = lines.map((l) => ({ ...l }));
-    const totals = sumLineTotals(rows.map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+    const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
     const copy = await ctx.trx
       .insertInto('ludy_crm.quote')
       .values({
@@ -736,26 +789,44 @@ export const quoteSend = defineCommand({
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteSent> => {
     const userId = userOf(ctx.actor);
-    const quote = await ctx.trx
+    const pre = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'total', 'revises_id', 'revision'])
+      .select('status')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
-    if (!quote) throw notFound();
-    if (quote.status !== 'draft') throw notDraft();
-    const locked = await lockDraft(ctx, quote.id);
-    if (!locked) throw notFound();
+    if (!pre) throw notFound();
+    if (pre.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, input.quoteId);
+    if (!locked) {
+      const current = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .executeTakeFirst();
+      if (current && current.status !== 'draft') throw notDraft();
+      throw notFound();
+    }
     if (locked.version !== input.version) throw stale();
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirstOrThrow();
+    if (quote.status !== 'draft') throw notDraft();
     const items = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .where('kind', '=', 'item')
+      .where('selected', '=', true)
       .executeTakeFirstOrThrow();
     if (Number(items.n) === 0 || money(quote.total).lessThanOrEqualTo(0)) throw new DomainError('QUOTE_NOT_SENDABLE', 422, NOT_SENDABLE);
-    const today = vietnamToday(ctx.now);
+    const sentAt = ctx.now;
+    const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['name', 'tax_code', 'address', 'email']).where('org_id', '=', ctx.orgId).where('id', '=', quote.party_id).executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
@@ -794,30 +865,71 @@ export const quoteSend = defineCommand({
     // The logo goes with them (#2814): the id of the org's logo as it is now if it is still an image the upload checks let in, else none. The marker says the snapshot was taken, so a quote
     // sent without a logo stays without one when the org adds one later.
     const logo = await logoFileOf(ctx, letterhead?.logo_file_id ?? null);
+    const quoteLines = await loadLines(ctx, quote.id);
+    const sellerSnapshot = {
+      name: text(issuer.name, 400) ?? text(org.name, 400) ?? 'Người bán',
+      taxCode: text(issuer.tax_code, 40),
+      address: text(org.address, 1000),
+      phone: text(letterhead?.phone, 40),
+      email: text(letterhead?.email, 254),
+      bankNote: text(letterhead?.bank_note, 500),
+    };
+    const buyerName = party.name.slice(0, 400);
+    // The address the mail goes to when the person typed one, else the customer's own.
+    const buyerEmail = input.via === 'email' ? recipient : party.email;
+    const buyerSnapshot: QuoteParty = {
+      name: buyerName,
+      taxCode: party.tax_code,
+      address: party.address,
+      phone: null,
+      email: buyerEmail,
+    };
+    // sent_at stores sentAt (= ctx.now) verbatim (never DB now()), and loadQuoteDocument derives
+    // issuedOn from vietnamToday(sent_at), so sentPdfSha256 and rendered PDF use the exact same day.
+    // All quote fields come from the post-lock row (and day(quote.valid_until) >= today was checked post-lock).
+    const issuedOn = today;
+    const sentPdfSha256 = sentQuotePdfSha256({
+      quote: {
+        number,
+        revision: quote.revision,
+        validUntil: day(quote.valid_until),
+        expired: false,
+        status: 'sent',
+        subtotal: money(quote.subtotal).toFixed(),
+        vatAmount: money(quote.vat_amount).toFixed(),
+        total: money(quote.total).toFixed(),
+        notes: quote.remarks,
+        terms: quote.terms,
+        lines: quoteLines,
+      },
+      seller: sellerSnapshot,
+      buyer: buyerSnapshot,
+      issuedOn,
+    });
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
-        seller_name: text(issuer.name, 400) ?? text(org.name, 400) ?? 'Người bán',
-        seller_tax_code: text(issuer.tax_code, 40),
-        seller_address: text(org.address, 1000),
-        seller_phone: text(letterhead?.phone, 40),
-        seller_email: text(letterhead?.email, 254),
-        seller_bank_note: text(letterhead?.bank_note, 500),
+        seller_name: sellerSnapshot.name,
+        seller_tax_code: sellerSnapshot.taxCode,
+        seller_address: sellerSnapshot.address,
+        seller_phone: sellerSnapshot.phone,
+        seller_email: sellerSnapshot.email,
+        seller_bank_note: sellerSnapshot.bankNote,
         seller_logo_file_id: logo?.id ?? null,
         seller_logo_frozen: true,
         status: 'sent',
         number,
-        sent_at: ctx.now,
+        sent_at: sentAt,
         sent_via: input.via,
+        sent_pdf_sha256: sentPdfSha256,
         issuer_entity_id: issuer.id,
-        buyer_name: party.name.slice(0, 400),
+        buyer_name: buyerName,
         buyer_tax_code: party.tax_code,
         buyer_address: party.address,
-        // The address the mail goes to when the person typed one, else the customer's own.
-        buyer_email: input.via === 'email' ? recipient : party.email,
+        buyer_email: buyerEmail,
         version: locked.version + 1,
         updated_by: userId,
-        updated_at: ctx.now,
+        updated_at: sentAt,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', quote.id)
@@ -831,10 +943,10 @@ export const quoteSend = defineCommand({
     let revoked = 0;
     if (quote.revises_id) {
       // The older quote is replaced, and no link of it opens any more.
-      await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
+      await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: sentAt }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
       const links = await ctx.trx
         .updateTable('ludy_crm.quote_link')
-        .set({ revoked_at: ctx.now, revoked_by: userId })
+        .set({ revoked_at: sentAt, revoked_by: userId })
         .where('org_id', '=', ctx.orgId)
         .where('quote_id', '=', quote.revises_id)
         .where('revoked_at', 'is', null)
@@ -865,7 +977,7 @@ export const quoteSend = defineCommand({
     }
     ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId });
     await ctx.activity('kernel.party', quote.party_id, 'quote.sent', input.via === 'email' ? 'Gửi báo giá bằng email' : 'Gửi báo giá bằng liên kết');
-    return { quote: await loadQuote(ctx, quote.id, ctx.now), mail };
+    return { quote: await loadQuote(ctx, quote.id, sentAt), mail };
   },
 });
 
@@ -975,7 +1087,7 @@ export const quoteLiveLinks = defineQuery({
 });
 
 export const quoteCommands = [quoteSave, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
-export const quoteQueries = [quoteGet, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
+export const quoteQueries = [quoteGet, quoteSignCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.
 export { base as quoteBase, summary as quoteSummaryView };

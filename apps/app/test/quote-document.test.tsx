@@ -239,4 +239,67 @@ describe("a sent quote's public page (#2694)", () => {
     expect(html).toContain('Total');
     expect(html).toContain('Print or save as PDF');
   });
+
+  it('shows optional checkboxes, selected-only decimal totals, and the self-accept form on an active sent quote (#9750)', () => {
+    const optionalDoc = doc({
+      canSelfAccept: true,
+      subtotal: '3000000',
+      vatAmount: '300000',
+      total: '3300000',
+      lines: [
+        { lineNo: 1, kind: 'item', description: 'Gói kế toán năm', unit: 'gói', quantity: '2', unitPrice: '1500000', discountPercent: '0', vatRate: '10%', amount: '3000000', vatAmount: '300000', optional: false, selected: true },
+        { lineNo: 2, kind: 'item', description: 'Gói hỗ trợ ưu tiên', unit: 'gói', quantity: '1', unitPrice: '500000', discountPercent: '0', vatRate: '10%', amount: '500000', vatAmount: '50000', optional: true, selected: false },
+      ],
+    });
+    const html = render('vi', optionalDoc);
+    // Optional hint and toggles for the optional line only (never for mandatory line 1).
+    expect(html).toContain('data-testid="quote-optional-hint"');
+    expect(html).not.toContain('data-testid="quote-optional-toggle-1"');
+    expect(html).toContain('data-testid="quote-optional-toggle-2"');
+    expect(html).toContain('data-testid="quote-optional-card-toggle-2"');
+    expect(html).toContain('Tùy chọn');
+    // Unselected optional line is excluded from grand total (3.300.000, not 3.850.000).
+    const grandTotalMatch = html.match(/data-testid="quote-document-grand-total"[^>]*>([^<]+)</);
+    expect(grandTotalMatch?.[1]).toMatch(/3[.,]300[.,]000/);
+    // Self-accept form with 44px mobile touch target and no coworker chat buttons.
+    expect(html).toContain('data-testid="quote-self-accept"');
+    expect(html).toContain('data-testid="quote-self-accept-name"');
+    expect(html).toContain('data-testid="quote-self-accept-note"');
+    expect(html).toContain('data-testid="quote-self-accept-submit"');
+    expect(html).toContain('Đồng ý báo giá');
+    expect(html).toContain('max-md:min-h-11');
+    expect(html).not.toContain('Hỏi Dy');
+    expect(html).not.toContain('Hỏi Vy');
+
+    const enHtml = render('en', optionalDoc);
+    expect(enHtml).toContain('Accept quote');
+    expect(enHtml).toContain('Optional');
+  });
+
+  it('hides the self-accept form when expired or declined, and shows the acceptance banner on an accepted quote (#9750)', () => {
+    expect(render('vi', doc({ canSelfAccept: false, expired: true }))).not.toContain('data-testid="quote-self-accept"');
+    expect(render('vi', doc({ canSelfAccept: false, status: 'declined' }))).not.toContain('data-testid="quote-self-accept"');
+
+    const acceptedHtml = render(
+      'vi',
+      doc({
+        status: 'accepted',
+        canSelfAccept: false,
+        acceptedByName: 'Nguyễn Minh Tuấn',
+        acceptedNote: 'Giao hàng đầu tuần',
+        acceptedAt: '2026-11-10T03:30:00.000Z',
+        lines: [
+          { lineNo: 1, kind: 'item', description: 'Gói kế toán năm', unit: 'gói', quantity: '2', unitPrice: '1500000', discountPercent: '0', vatRate: '10%', amount: '3000000', vatAmount: '300000', optional: false, selected: true },
+          { lineNo: 2, kind: 'item', description: 'Gói hỗ trợ ưu tiên', unit: 'gói', quantity: '1', unitPrice: '500000', discountPercent: '0', vatRate: '10%', amount: '500000', vatAmount: '50000', optional: true, selected: false },
+        ],
+      }),
+    );
+    expect(acceptedHtml).not.toContain('data-testid="quote-self-accept"');
+    expect(acceptedHtml).not.toContain('data-testid="quote-optional-toggle-2"');
+    expect(acceptedHtml).toContain('data-testid="quote-self-accepted-banner"');
+    expect(acceptedHtml).toContain('Nguyễn Minh Tuấn');
+    expect(acceptedHtml).toContain('Giao hàng đầu tuần');
+    expect(acceptedHtml).toContain('10/11/2026');
+    expect(acceptedHtml).toContain('Không chọn');
+  });
 });

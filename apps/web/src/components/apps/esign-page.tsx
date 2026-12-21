@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { en } from '../../content/en';
 import { esignEn } from '../../content/esign-en';
 import { esignVi } from '../../content/esign-vi';
-import { vi } from '../../content/vi';
+import { getDictionary } from '../../content/global-en';
+import type { Edition } from '../../lib/edition';
 import { AppPage } from './app-page';
 import { EsignComparison } from './esign-comparison';
 import { EsignInteractiveHero } from './esign-interactive-hero';
@@ -17,14 +17,15 @@ import {
 
 // The Ludy eSign page (/esign) in either language: the shared app page with this app's copy, its interactive hero and
 // one visual per group of features. The group ids are those of the copy.
-export function EsignPage({ lang }: { lang: 'vi' | 'en' }) {
-  const dict = lang === 'vi' ? vi : en;
+export function EsignPage({ lang, edition = 'vn' }: { lang: 'vi' | 'en'; edition?: Edition }) {
+  const dict = getDictionary(lang, edition);
   const copy = lang === 'vi' ? esignVi : esignEn;
   const props = { dict, copy };
   return (
     <AppPage
       dict={dict}
       copy={copy}
+      edition={edition}
       hero={<EsignInteractiveHero {...props} />}
       comparison={<EsignComparison copy={copy.comparison} />}
       visuals={{

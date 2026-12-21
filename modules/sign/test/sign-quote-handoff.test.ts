@@ -287,6 +287,44 @@ describe('sign.envelope.by_source (#3512)', () => {
     expect(queries[1]!.parameters).toContain('cc');
   });
 
+  it('projects Doc 1 effective sourceSha256 via COALESCE(envelope_document, envelope.source_sha256) when present', async () => {
+    const doc1Sha = 'a'.repeat(64);
+    const { trx, queries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('"ludy_sign"."envelope"')) {
+        return {
+          rows: [
+            {
+              id: ENV_1,
+              title: 'BG-2026-0001 - Doc 1 Sha',
+              status: 'completed',
+              source_id: QUOTE_1,
+              seal_status: 'sealed',
+              sealed_file_id: SEALED_FILE_ID,
+              certificate_code: 'CS-ABCD-EFGH-1234',
+              completed_at: new Date('2026-11-16T04:00:00.000Z'),
+              created_at: new Date('2026-11-16T01:00:00.000Z'),
+              updated_at: new Date('2026-11-16T04:05:00.000Z'),
+              source_sha256: doc1Sha,
+            },
+          ],
+        };
+      }
+      if (compiled.sql.includes('"ludy_sign"."signer"')) {
+        return { rows: [{ envelope_id: ENV_1, status: 'signed' }] };
+      }
+      return { rows: [] };
+    });
+
+    const result = await envelopeBySource.handler(makeQueryCtx(trx), {
+      sourceKind: 'crm_quote',
+      sourceIds: [QUOTE_1],
+    });
+    expect(zSignEnvelopeBySourceResult.safeParse(result).success).toBe(true);
+    expect(result.items[0]?.sourceSha256).toBe(doc1Sha);
+    expect(queries[0]!.sql).toContain('ludy_sign.envelope_document');
+    expect(queries[0]!.sql).toContain('COALESCE');
+  });
+
   it('short-circuits standalone sourceKind, enforces input limits, and rejects non-user actors', async () => {
     const { trx, queries } = createFakeTrx(() => ({ rows: [] }));
     const standalone = await envelopeBySource.handler(makeQueryCtx(trx), {

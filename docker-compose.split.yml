@@ -43,6 +43,7 @@ x-ludy-env: &ludy-env
   # browsers could not reach presigned URLs: transfers stream through the kernel, downloads pinned to the version.
   S3_VERSIONING: required
   S3_PRESIGNED_URLS: 'false'
+  OPENAI_APPS_CHALLENGE_TOKEN: ${OPENAI_APPS_CHALLENGE_TOKEN:-}
 
 services:
   migrate:
@@ -156,6 +157,7 @@ services:
     environment:
       <<: *ludy-env
       WORKER_DATABASE_URL: postgres://ludy_worker:${LUDY_WORKER_DB_PASSWORD:-local-worker-password}@db:5432/postgres
+      OPENAI_APPS_CHALLENGE_TOKEN: !reset null
       EXTRACT_URL: http://ludy-extract:8090
       # The sandbox's slots (docker-compose.yml gives the same value to ludy-extract), which the worker never exceeds.
       EXTRACT_CONCURRENCY: ${EXTRACT_CONCURRENCY:-4}

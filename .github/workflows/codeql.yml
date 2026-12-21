@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# CodeQL (Advanced Setup, #9385). Runs on pushes to dev and main, weekly and on demand, never on pull requests,
+# so the ~23 minute analysis is off every PR's critical path. It replaces GitHub's CodeQL Default Setup, which must be
+# switched to "not-configured" when this lands (otherwise the SARIF upload of this workflow is rejected).
+name: CodeQL
+
+on:
+  push:
+    branches: [dev, main]
+  schedule:
+    # Mondays 02:17 UTC (09:17 Asia/Ho_Chi_Minh).
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Scheduled and manual runs get their own group so a push never displaces them.
+  group: codeql-${{ github.event_name == 'push' && 'push' || 'other' }}-${{ github.ref }}
+  # Never cancel a running analysis: dev gets pushes faster than one analysis takes, so cancelling would starve it.
+  # GitHub keeps one running and one pending run per group, and a newer pending run replaces the older one.
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same languages Default Setup scanned: workflows, the TypeScript sources and the one native desktop file.
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: c-cpp
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

@@ -2,7 +2,7 @@
 // Stage 28A Step 2 (#8749): Unified Probation Extension & Art. 20/25 Contract Conversion Hub UI
 // with 1-click conversion confirmation sheet, statutory BLLD 2019 badges, and inline Ly audit banner.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_ART20_EXCEPTION_CODES,
@@ -32,6 +32,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import {
   Sheet,
   SheetBody,
@@ -45,9 +46,11 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from '../date-input.tsx';
-import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from '../ui.tsx';
+import { DataTable, Empty, ErrorText, Notice } from '../ui.tsx';
+import { HrHubSkeleton } from './hr-skeletons.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -315,6 +318,7 @@ export function HrContractConversionHubPanel({
     focus === 'probation' ? 'probation' : focus === 'expiring' ? 'expiring' : 'all',
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sheetState, setSheetState] = useState<OneClickSheetState | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -363,6 +367,11 @@ export function HrContractConversionHubPanel({
     onSuccess: (res, vars) => {
       if (vars.requestId !== auditReqRef.current || vars.scopeKey !== scopeKeyRef.current) return;
       setAuditState({ scopeKey: vars.scopeKey, data: res });
+      toast(t('auditReadyToast'));
+    },
+    onError: (err, vars) => {
+      if (vars.scopeKey !== scopeKeyRef.current) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -374,16 +383,20 @@ export function HrContractConversionHubPanel({
       setSheetState(null);
       setSelectedIds([]);
       const addendums = res.results.map((r) => r.addendumNumber).join(', ');
-      setSuccessNotice(
-        t('successNotice', {
-          count: f.number(res.convertedCount),
-          addendums,
-        }),
-      );
-      await Promise.all([
+      const message = t('successNotice', {
+        count: f.number(res.convertedCount),
+        addendums,
+      });
+      setSuccessNotice(message);
+      const invalidation = Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.hr.contract.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.hr.key() }),
       ]);
+      toast(message, 'success', { holdUntil: invalidation });
+      await invalidation;
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -399,7 +412,7 @@ export function HrContractConversionHubPanel({
 
   const visibleItems = useMemo(() => {
     if (!data) return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return data.items.filter((item) => {
       if (!matchesFilterGroup(item, filterGroup)) return false;
       if (!q) return true;
@@ -411,7 +424,7 @@ export function HrContractConversionHubPanel({
         (item.latestAddendumNumber ?? '').toLowerCase().includes(q)
       );
     });
-  }, [data, filterGroup, searchQuery]);
+  }, [data, filterGroup, deferredSearchQuery]);
 
   const batchEligibleIds = useMemo(
     () =>
@@ -563,10 +576,13 @@ export function HrContractConversionHubPanel({
               id={`${uid}-entity`}
               value={legalEntityId}
               onChange={(e) => {
-                setLegalEntityId(e.target.value);
-                setAuditState(null);
-                setSelectedIds([]);
-                setSuccessNotice(null);
+                const nextEntity = e.target.value;
+                startTransition(() => {
+                  setLegalEntityId(nextEntity);
+                  setAuditState(null);
+                  setSelectedIds([]);
+                  setSuccessNotice(null);
+                });
               }}
               className={`max-w-full ${PHONE_SELECT}`}
               data-testid="hr-contract-conversion-entity"
@@ -603,7 +619,9 @@ export function HrContractConversionHubPanel({
         </div>
       )}
 
-      {isPending && !data && <TableSkeleton columns={5} rows={3} />}
+      {isPending && !data && (
+        <HrHubSkeleton columns={5} rows={3} testId="hr-contract-conversion-skeleton" />
+      )}
 
       {data && (
         <div className="space-y-4">
@@ -618,7 +636,9 @@ export function HrContractConversionHubPanel({
               }
               active={filterGroup === 'art20_overdue'}
               onClick={() =>
-                setFilterGroup((cur) => (cur === 'art20_overdue' ? 'all' : 'art20_overdue'))
+                startTransition(() =>
+                  setFilterGroup((cur) => (cur === 'art20_overdue' ? 'all' : 'art20_overdue')),
+                )
               }
               data-testid="hr-contract-conversion-kpi-past30"
             />
@@ -632,7 +652,9 @@ export function HrContractConversionHubPanel({
               }
               active={filterGroup === 'must_indefinite'}
               onClick={() =>
-                setFilterGroup((cur) => (cur === 'must_indefinite' ? 'all' : 'must_indefinite'))
+                startTransition(() =>
+                  setFilterGroup((cur) => (cur === 'must_indefinite' ? 'all' : 'must_indefinite')),
+                )
               }
               data-testid="hr-contract-conversion-kpi-must-indefinite"
             />
@@ -645,7 +667,11 @@ export function HrContractConversionHubPanel({
                 </span>
               }
               active={filterGroup === 'probation'}
-              onClick={() => setFilterGroup((cur) => (cur === 'probation' ? 'all' : 'probation'))}
+              onClick={() =>
+                startTransition(() =>
+                  setFilterGroup((cur) => (cur === 'probation' ? 'all' : 'probation')),
+                )
+              }
               data-testid="hr-contract-conversion-kpi-probation"
             />
             <StatCard
@@ -659,15 +685,22 @@ export function HrContractConversionHubPanel({
                 </span>
               }
               active={filterGroup === 'expiring'}
-              onClick={() => setFilterGroup((cur) => (cur === 'expiring' ? 'all' : 'expiring'))}
+              onClick={() =>
+                startTransition(() =>
+                  setFilterGroup((cur) => (cur === 'expiring' ? 'all' : 'expiring')),
+                )
+              }
               data-testid="hr-contract-conversion-kpi-expiring"
             />
           </StatStrip>
 
-          <div
-            className="flex flex-wrap gap-2"
-            role="tablist"
+          <SegmentedControl
+            value={filterGroup}
+            onValueChange={(next) =>
+              startTransition(() => setFilterGroup(next as HubFilterGroup))
+            }
             aria-label={t('title')}
+            className="flex h-auto max-w-full flex-wrap"
             data-testid="hr-contract-conversion-filters"
           >
             {HUB_FILTER_GROUPS.map((group) => {
@@ -682,22 +715,17 @@ export function HrContractConversionHubPanel({
                         ? 'filters.mustIndefinite'
                         : 'filters.expiring';
               return (
-                <Button
+                <SegmentedControlItem
                   key={group}
-                  type="button"
-                  role="tab"
-                  aria-selected={filterGroup === group}
-                  size="sm"
-                  variant={filterGroup === group ? 'default' : 'outline'}
-                  className={`${PHONE_TARGET} min-h-11`}
-                  onClick={() => setFilterGroup(group)}
+                  value={group}
+                  className="h-auto min-h-7 max-md:min-h-11 whitespace-normal py-1 text-left sm:text-center"
                   data-testid={`hr-contract-conversion-filter-${group}`}
                 >
                   {t(labelKey, { count: f.number(groupCount(data.items, group)) })}
-                </Button>
+                </SegmentedControlItem>
               );
             })}
-          </div>
+          </SegmentedControl>
 
           {visibleItems.length === 0 ? (
             <Empty title={t('emptyTitle')} hint={t('emptyHint')} compact />
@@ -922,7 +950,7 @@ export function HrContractConversionHubPanel({
 
           {auditResult && (
             <div
-              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              className="space-y-3 rounded-lg bg-muted/30 p-4"
               data-testid="hr-contract-conversion-hub-ai-box"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1268,7 +1296,7 @@ export function HrContractConversionHubPanel({
               </div>
 
               <div
-                className="rounded-md border border-border bg-muted/20 p-3 text-xs"
+                className="rounded-md bg-muted/30 p-3 text-xs"
                 data-testid="hr-contract-conversion-sheet-addendum-preview"
               >
                 <p className="font-medium text-foreground">{t('sheet.addendumPreviewLabel')}</p>

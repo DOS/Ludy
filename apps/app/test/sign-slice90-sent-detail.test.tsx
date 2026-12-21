@@ -441,7 +441,7 @@ describe('SignCeremonyReadyView mobile 375px polish SSR (Slice 90, #8934)', () =
     expect(html).toContain('data-testid="ceremony-mobile-next-btn"');
     expect(html).toContain('data-testid="ceremony-consent-checkbox"');
     expect(html).toContain('data-testid="ceremony-submit-btn"');
-    expect(html).toContain('pb-28 sm:pb-8');
+    expect(html).toContain('pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8');
     expect(html).toContain('safe-area-inset-bottom');
     expect(html).toContain('min-h-11');
   });

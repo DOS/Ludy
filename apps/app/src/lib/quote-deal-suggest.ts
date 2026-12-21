@@ -69,7 +69,14 @@ export function suggestDealOffers(input: { deal: Deal; stages: readonly Pipeline
     if (quoted !== undefined && current !== undefined && current.position < quoted.position) move = { to: 'quoted', stage: quoted, quoteId: quote.id };
   }
 
-  // The amount: the deal's, when it differs from the quote total. A total the deal's amount cannot hold (more than two decimals) is not offered, the server would refuse it.
-  const amount = zDealAmount.safeParse(quote.total).success && !sameAmount(deal.amount, quote.total) ? { quoteId: quote.id, total: quote.total } : null;
+  // The amount: the deal's, when it differs from the quote total and shares the same currency (never overwrite a USD
+  // deal with a VND quote total without explicit FX conversion, #11193). A total the deal's amount cannot hold (more
+  // than two decimals) is not offered, the server would refuse it.
+  const quoteCurrency = (quote as { currency?: string }).currency ?? 'VND';
+  const dealCurrency = deal.currency ?? 'VND';
+  const amount =
+    quoteCurrency === dealCurrency && zDealAmount.safeParse(quote.total).success && !sameAmount(deal.amount, quote.total)
+      ? { quoteId: quote.id, total: quote.total }
+      : null;
   return { move, amount };
 }

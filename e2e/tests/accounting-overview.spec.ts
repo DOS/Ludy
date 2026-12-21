@@ -11,7 +11,7 @@ test('the Kế toán app opens on Tổng quan, with no cards for a new org and t
   await page.goto('/');
   await signInNewUser(page, newEmail('accounting-overview'));
   const slug = await createOrg(page, 'Công ty Tổng Quan Kế Toán');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('opening the app lands on Tổng quan, the first item of its menu', async () => {
     await openApp(page, 'Tài chính');

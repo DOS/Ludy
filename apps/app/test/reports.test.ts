@@ -49,7 +49,7 @@ describe('the tabs of the reports', () => {
 });
 
 describe('the pipeline totals', () => {
-  const column = (kind: 'open' | 'won' | 'lost', count: number, total: string) => ({ stage: { id: `${kind}-${total}`, name: kind, kind, position: 0 }, count, total });
+  const column = (kind: 'open' | 'won' | 'lost', count: number, total: string) => ({ stage: { id: `${kind}-${total}`, name: kind, kind, position: 0, winProbability: kind === 'won' ? 100 : 0 }, count, total });
 
   it('adds each kind of stage as decimals, never as numbers', () => {
     expect(

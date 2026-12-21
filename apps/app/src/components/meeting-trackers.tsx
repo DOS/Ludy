@@ -14,7 +14,14 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  copyInsightsText,
+  filterTrackerTerms,
+  formatMeetingTrackerHits,
+  formatWeeklyTrackerReport,
+} from '../lib/meeting-insights-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -27,21 +34,64 @@ const refusalOf = (error: unknown): (typeof REFUSALS)[number] | null => {
 
 const refreshAll = () => queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.key() });
 
+const refreshHits = (meetingId: string) => queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.queryOptions({ input: { meetingId } }).queryKey });
+
+/** What a meeting's card last saw of a signal (the redaction count, the transcript read time), so a change on another meeting never reads this one's counts again. */
+export type TrackerMark = { meetingId: string; value: number };
+
+/** A redaction on the same meeting since the card last looked: a first mount or a switch to another meeting is not one (#10078). */
+export const redactionBumped = (prev: TrackerMark | null, meetingId: string, epoch: number): boolean =>
+  prev !== null && prev.meetingId === meetingId && epoch > prev.value;
+
+/** A new transcript read on the same meeting (a new transcription, a publish): not its first load, and not a switch to another meeting (#10078). */
+export const transcriptReread = (prev: TrackerMark | null, meetingId: string, updatedAt: number): boolean =>
+  prev !== null && prev.meetingId === meetingId && prev.value !== 0 && updatedAt !== 0 && updatedAt !== prev.value;
+
+/** The longest tracked word, counted in characters (code points), as the kernel does. */
+export const TRACKER_TERM_MAX_CHARS = 40;
+
+/** The word the add form may send: trimmed, not empty, at most 40 characters; null when it may not be sent. */
+export const trackerTermToAdd = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  if (trimmed === '' || Array.from(trimmed).length > TRACKER_TERM_MAX_CHARS) return null;
+  return trimmed;
+};
+
+/** An Enter that only ends a Vietnamese (Telex, VNI) or other IME composition: it must not submit. */
+export const isImeComposing = (composing: boolean, e: { keyCode?: number; nativeEvent?: unknown }): boolean =>
+  composing || Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) || e.keyCode === 229;
+
 /** The member's own switch for the alert when a tracked word comes up in a new meeting they read (#4873): off by default, theirs alone, no AI. A failed save shows its message and leaves the switch where it was. */
 function AlertSwitch() {
   const t = useTranslations('meetings.trackers');
   // The mail follows the language of the app the member turned the alert on in.
   const language = useLocale() === 'en' ? 'en' : 'vi';
   const state = useQuery({ ...orpc.meetings.tracker.alertGet.queryOptions({ input: {} }), ...READ_ONCE });
+  // A second click before React re-renders the disabled box sends no second save.
+  const togglingRef = useRef(false);
   const set = useMutation({
     mutationFn: (on: boolean) => orpc.meetings.tracker.alertSet.call({ on, language }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.alertGet.key() }),
+    onSettled: () => {
+      togglingRef.current = false;
+    },
   });
   if (state.isLoading || state.isError || !state.data) return null;
   return (
     <section className="space-y-1 border-t pt-3">
-      <label className="flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-1" checked={state.data.on} disabled={set.isPending} onChange={(e) => set.mutate(e.target.checked)} />
+      <label className="flex items-start gap-2 text-sm max-md:min-h-11" data-testid="tracker-alert-label">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={state.data.on}
+          disabled={set.isPending}
+          onChange={(e) => {
+            if (togglingRef.current || set.isPending) return;
+            togglingRef.current = true;
+            set.reset();
+            set.mutate(e.target.checked);
+          }}
+        />
         <span>
           <span className="font-medium">{t('alertLabel')}</span>
           <span className="block text-xs text-muted-foreground">{t('alertHint')}</span>
@@ -55,19 +105,41 @@ function AlertSwitch() {
 /** The card of a meeting's page: the tracked words that came up in it. Absent when no word is tracked, none came up, or the read failed (as after the text retention date). */
 export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { meetingId: string; onJump: (seconds: number) => void; redactedEpoch?: number }) {
   const t = useTranslations('meetings.trackers');
+  const [termFilter, setTermFilter] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyInsightsText);
+  const resetCopy = copy.reset;
+  useEffect(() => {
+    setTermFilter('');
+    resetCopy();
+  }, [meetingId, resetCopy]);
   const query = useQuery({ ...orpc.meetings.tracker.hits.queryOptions({ input: { meetingId } }), ...READ_ONCE });
-  // A redaction changes the lines, so the counts are read again.
+  // Each read of the counts leaves an audit row, so only this meeting's counts are read again, and only on a real change to its lines (#10078).
+  // A redaction changes the lines, so the counts are read again; a mount or a switch to another meeting is not a redaction.
+  const epochSeen = useRef<TrackerMark | null>(null);
   useEffect(() => {
-    if (redactedEpoch > 0) void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
-  }, [redactedEpoch]);
-  // So does a new transcript read (a new transcription, a publish): the counts follow the lines the transcript panel shows, with no read of their own on the first load.
+    if (redactionBumped(epochSeen.current, meetingId, redactedEpoch)) void refreshHits(meetingId);
+    epochSeen.current = { meetingId, value: redactedEpoch };
+  }, [meetingId, redactedEpoch]);
+  // So does a new transcript read (a new transcription, a publish): the counts follow the lines the transcript panel shows, with no read of their own on the first load or on a switch to another meeting.
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
-  const seen = useRef<number | null>(null);
+  const seen = useRef<TrackerMark | null>(null);
   useEffect(() => {
-    if (seen.current !== null && seen.current !== 0 && seen.current !== transcript.dataUpdatedAt) void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
-    seen.current = transcript.dataUpdatedAt;
-  }, [transcript.dataUpdatedAt]);
+    if (transcriptReread(seen.current, meetingId, transcript.dataUpdatedAt)) void refreshHits(meetingId);
+    seen.current = { meetingId, value: transcript.dataUpdatedAt };
+  }, [meetingId, transcript.dataUpdatedAt]);
   if (query.error || !query.data || query.data.hits.length === 0) return null;
+
+  const hits = query.data.hits;
+  const showFilter = hits.length >= 2;
+  const visibleHits = showFilter ? filterTrackerTerms(hits, termFilter) : hits;
+  const segments = transcript.data?.segments ?? [];
+  const copyText = formatMeetingTrackerHits(visibleHits, segments, clock, {
+    title: t('title'),
+    times: (count) => t('times', { count }),
+    more: t('more'),
+  });
+
   return (
     <Card data-testid="meeting-tracker-hits">
       <CardHeader>
@@ -76,25 +148,80 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
         </CardTitle>
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
-      <CardContent>
-        <ul className="divide-y">
-          {query.data.hits.map((h) => (
-            <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="tracker-hit">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="font-medium">{h.term}</span>
-                <span className="text-xs text-muted-foreground">{t('times', { count: h.count })}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1 text-xs">
-                {h.seconds.map((s) => (
-                  <button key={s} type="button" className="rounded border px-1.5 py-0.5 font-mono underline max-md:min-h-11" aria-label={t('jump', { time: clock(s) })} onClick={() => onJump(s)}>
-                    {clock(s)}
-                  </button>
-                ))}
-                {h.more && <span className="text-muted-foreground">{t('more')}</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {showFilter && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                type="search"
+                aria-label={t('filterLabel')}
+                placeholder={t('filterPlaceholder')}
+                value={termFilter}
+                maxLength={60}
+                onChange={(e) => setTermFilter(e.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                }}
+                onBlur={() => {
+                  composingRef.current = false;
+                }}
+                onKeyDown={(e) => {
+                  const isComposing =
+                    composingRef.current ||
+                    Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
+                    e.keyCode === 229;
+                  if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                    e.preventDefault();
+                    setTermFilter('');
+                  }
+                }}
+                className="h-8 w-56 max-md:min-h-11"
+                data-testid="tracker-hits-filter"
+              />
+              {termFilter !== '' && (
+                <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="tracker-hits-filter-clear">
+                  {t('filterClear')}
+                </Button>
+              )}
+            </div>
+          )}
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={copyText === ''} onClick={() => copy.run(copyText)} data-testid="tracker-hits-copy">
+            {copy.state === 'copied' ? t('copiedHits') : t('copyHits')}
+          </Button>
+          <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="tracker-hits-copy-status">
+            {copy.state === 'copied' ? t('copiedHitsStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+          </span>
+        </div>
+        {visibleHits.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="tracker-hits-filter-empty">
+            <span>{t('filterEmpty')}</span>
+            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="tracker-hits-filter-reset">
+              {t('filterReset')}
+            </Button>
+          </div>
+        ) : (
+          <ul className="divide-y">
+            {visibleHits.map((h) => (
+              <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="tracker-hit">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-medium">{h.term}</span>
+                  <span className="text-xs text-muted-foreground">{t('times', { count: h.count })}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-xs">
+                  {h.seconds.map((s, idx) => (
+                    <button key={`${s}-${idx}`} type="button" className="rounded border px-1.5 py-0.5 font-mono underline max-md:min-h-11" aria-label={t('jump', { time: clock(s) })} onClick={() => onJump(s)}>
+                      {clock(s)}
+                    </button>
+                  ))}
+                  {h.more && <span className="text-muted-foreground">{t('more')}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </CardContent>
     </Card>
   );
@@ -105,17 +232,52 @@ function TermEditor() {
   const t = useTranslations('meetings.trackers');
   const list = useQuery(orpc.meetings.tracker.list.queryOptions({ input: {} }));
   const [term, setTerm] = useState('');
+  // Only the latest failure shows: a start of an add or a remove, or an edit of the word, clears the one before.
+  const [failure, setFailure] = useState<unknown>(null);
+  // Synchronous locks, so a double click or a double Enter before React re-renders sends one call.
+  const addingRef = useRef(false);
+  const removingRef = useRef(new Set<string>());
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(() => new Set());
+  const composingRef = useRef(false);
   const add = useMutation({
-    mutationFn: () => orpc.meetings.tracker.add.call({ term }),
-    onSuccess: () => {
-      setTerm('');
+    mutationFn: (submitted: string) => orpc.meetings.tracker.add.call({ term: submitted }),
+    onSuccess: (_data, submitted) => {
+      // A word typed while this one was saving stays.
+      setTerm((cur) => (cur.trim() === submitted ? '' : cur));
       return refreshAll();
     },
+    onError: (error) => setFailure(error),
+    onSettled: () => {
+      addingRef.current = false;
+    },
   });
-  const remove = useMutation({ mutationFn: (termId: string) => orpc.meetings.tracker.remove.call({ termId }), onSuccess: refreshAll });
+  const settleRemove = (termId: string) => {
+    removingRef.current.delete(termId);
+    setRemoving(new Set(removingRef.current));
+  };
+  const remove = useMutation({
+    mutationFn: (termId: string) => orpc.meetings.tracker.remove.call({ termId }),
+    onSuccess: refreshAll,
+    onError: (error) => setFailure(error),
+    onSettled: (_data, _error, termId) => settleRemove(termId),
+  });
   const terms = list.data?.terms ?? [];
-  const failure = add.error ?? remove.error;
+  const full = terms.length >= TRACKER_TERMS_MAX;
+  const toAdd = trackerTermToAdd(term);
   const refusal = refusalOf(failure);
+  const submit = () => {
+    if (toAdd === null || full || addingRef.current || add.isPending) return;
+    addingRef.current = true;
+    setFailure(null);
+    add.mutate(toAdd);
+  };
+  const removeTerm = (termId: string) => {
+    if (removingRef.current.has(termId)) return;
+    removingRef.current.add(termId);
+    setRemoving(new Set(removingRef.current));
+    setFailure(null);
+    remove.mutate(termId);
+  };
   return (
     <section className="space-y-2" aria-labelledby="tracker-words">
       <h3 id="tracker-words" className="text-sm font-medium">
@@ -127,7 +289,15 @@ function TermEditor() {
           {terms.map((w) => (
             <li key={w.id} className="flex items-center gap-1 rounded-md border px-2 py-1 text-sm">
               <span>{w.term}</span>
-              <Button size="xs" variant="ghost" aria-label={t('words.remove', { term: w.term })} loading={remove.isPending && remove.variables === w.id} onClick={() => remove.mutate(w.id)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="max-md:min-h-11"
+                aria-label={t('words.remove', { term: w.term })}
+                loading={removing.has(w.id)}
+                disabled={removing.has(w.id)}
+                onClick={() => removeTerm(w.id)}
+              >
                 {t('words.removeShort')}
               </Button>
             </li>
@@ -138,15 +308,40 @@ function TermEditor() {
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (term.trim() !== '') add.mutate();
+          if (composingRef.current) return;
+          submit();
         }}
       >
-        <Input aria-label={t('words.label')} placeholder={t('words.placeholder')} value={term} maxLength={40} onChange={(e) => setTerm(e.target.value)} className="h-8 w-56" />
-        <Button type="submit" size="sm" loading={add.isPending} disabled={term.trim() === '' || terms.length >= TRACKER_TERMS_MAX}>
+        <Input
+          aria-label={t('words.label')}
+          placeholder={t('words.placeholder')}
+          value={term}
+          maxLength={TRACKER_TERM_MAX_CHARS}
+          onChange={(e) => {
+            setTerm(e.target.value);
+            if (failure !== null) setFailure(null);
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
+          onBlur={() => {
+            composingRef.current = false;
+          }}
+          onKeyDown={(e) => {
+            // The Enter that ends a Vietnamese word in the IME picks the word; it does not add it.
+            if (e.key === 'Enter' && isImeComposing(composingRef.current, e)) e.preventDefault();
+          }}
+          className="h-8 w-56 max-md:min-h-11"
+          data-testid="tracker-term-input"
+        />
+        <Button type="submit" size="sm" className="max-md:min-h-11" loading={add.isPending} disabled={toAdd === null || full || add.isPending} data-testid="tracker-term-add">
           {t('words.add')}
         </Button>
       </form>
-      {failure ? <ErrorText>{refusal ? t(`errors.${refusal}`) : errorMessage(failure)}</ErrorText> : null}
+      {failure !== null && failure !== undefined ? <ErrorText>{refusal ? t(`errors.${refusal}`) : errorMessage(failure)}</ErrorText> : null}
     </section>
   );
 }
@@ -155,10 +350,35 @@ function TermEditor() {
 export function TrackersWeek({ slug }: { slug: string }) {
   const t = useTranslations('meetings.trackers');
   const [weeksBack, setWeeksBack] = useState(0);
+  const [termFilter, setTermFilter] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyInsightsText);
+  const resetCopy = copy.reset;
+  useEffect(() => {
+    setTermFilter('');
+    resetCopy();
+  }, [weeksBack, resetCopy]);
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const week = useQuery({ ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack } }), ...READ_ONCE, placeholderData: keepPreviousData });
-  const data = week.data;
+  // The week asked for failed: the earlier week's hits never show (or copy) under its error (#10078).
+  const data = week.error ? undefined : week.data;
+  // Still the earlier week while the chosen one loads: shown, marked busy, not copyable.
+  const stale = week.isPlaceholderData;
+  const showFilter = Boolean(data && data.tracked > 0 && data.terms.length >= 2);
+  const visibleTerms = data ? (showFilter ? filterTrackerTerms(data.terms, termFilter) : data.terms) : [];
+  const reportText =
+    data && !stale && data.tracked > 0 && visibleTerms.length > 0
+      ? formatWeeklyTrackerReport(data, visibleTerms, {
+          title: t('weekTitle'),
+          range: t('range', { from: data.weekStart, to: data.weekEnd, meetings: data.meetings }),
+          times: (count) => t('times', { count }),
+          inMeeting: (count) => t('inMeeting', { count }),
+          moreMeetings: (count) => t('moreMeetings', { count }),
+          cut: t('cut'),
+        })
+      : '';
+
   return (
     <Card data-testid="trackers-week">
       <CardHeader>
@@ -179,7 +399,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
       <CardContent className="space-y-4">
         {week.error ? <ErrorText>{errorMessage(week.error)}</ErrorText> : null}
         {data && (
-          <section className="space-y-2" aria-label={t('week')}>
+          <section className="space-y-2" aria-label={t('week')} aria-busy={stale} data-testid="trackers-week-section">
             <p className="text-xs text-muted-foreground" data-testid="trackers-range">
               {t('range', { from: data.weekStart, to: data.weekEnd, meetings: data.meetings })}
             </p>
@@ -192,27 +412,84 @@ export function TrackersWeek({ slug }: { slug: string }) {
                 {t('noHits')}
               </p>
             ) : (
-              <ul className="divide-y" data-testid="trackers-terms">
-                {data.terms.map((w) => (
-                  <li key={w.id} className="space-y-1 py-2 text-sm" data-testid="trackers-term">
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="font-medium">{w.term}</span>
-                      <span className="text-xs text-muted-foreground">{t('times', { count: w.count })}</span>
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {showFilter && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Input
+                        type="search"
+                        aria-label={t('filterLabel')}
+                        placeholder={t('filterPlaceholder')}
+                        value={termFilter}
+                        maxLength={60}
+                        onChange={(e) => setTermFilter(e.target.value)}
+                        onCompositionStart={() => {
+                          composingRef.current = true;
+                        }}
+                        onCompositionEnd={() => {
+                          composingRef.current = false;
+                        }}
+                        onBlur={() => {
+                          composingRef.current = false;
+                        }}
+                        onKeyDown={(e) => {
+                          const isComposing =
+                            composingRef.current ||
+                            Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
+                            e.keyCode === 229;
+                          if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                            e.preventDefault();
+                            setTermFilter('');
+                          }
+                        }}
+                        className="h-8 w-56 max-md:min-h-11"
+                        data-testid="trackers-week-filter"
+                      />
+                      {termFilter !== '' && (
+                        <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="trackers-week-filter-clear">
+                          {t('filterClear')}
+                        </Button>
+                      )}
                     </div>
-                    <ul className="space-y-0.5 text-xs">
-                      {w.meetings.map((m) => (
-                        <li key={m.meetingId}>
-                          <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
-                            {m.title}
-                          </Link>
-                          <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>
-                        </li>
-                      ))}
-                      {w.moreMeetings > 0 && <li className="text-muted-foreground">{t('moreMeetings', { count: w.moreMeetings })}</li>}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
+                  )}
+                  <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={stale || reportText === ''} onClick={() => copy.run(reportText)} data-testid="trackers-week-copy">
+                    {copy.state === 'copied' ? t('copiedWeekReport') : t('copyWeekReport')}
+                  </Button>
+                  <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="trackers-week-copy-status">
+                    {copy.state === 'copied' ? t('copiedWeekReportStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+                  </span>
+                </div>
+                {visibleTerms.length === 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="trackers-week-filter-empty">
+                    <span>{t('filterEmpty')}</span>
+                    <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="trackers-week-filter-reset">
+                      {t('filterReset')}
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="divide-y" data-testid="trackers-terms">
+                    {visibleTerms.map((w) => (
+                      <li key={w.id} className="space-y-1 py-2 text-sm" data-testid="trackers-term">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-medium">{w.term}</span>
+                          <span className="text-xs text-muted-foreground">{t('times', { count: w.count })}</span>
+                        </div>
+                        <ul className="space-y-0.5 text-xs">
+                          {w.meetings.map((m) => (
+                            <li key={m.meetingId}>
+                              <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
+                                {m.title}
+                              </Link>
+                              <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>
+                            </li>
+                          ))}
+                          {w.moreMeetings > 0 && <li className="text-muted-foreground">{t('moreMeetings', { count: w.moreMeetings })}</li>}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
             {data.cut && <p className="text-xs text-muted-foreground">{t('cut')}</p>}
           </section>

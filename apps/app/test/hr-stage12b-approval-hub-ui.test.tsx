@@ -125,10 +125,14 @@ function seedHubQueries({
   legalEntityId = LE_ID,
   callerRole = 'admin',
   canApproveAll = true,
+  managedEntities,
+  omitInboxLegalEntity = false,
 }: {
   legalEntityId?: string;
   callerRole?: 'owner' | 'admin' | 'member';
   canApproveAll?: boolean;
+  managedEntities?: HrApprovalDelegationListResult['managedEntities'];
+  omitInboxLegalEntity?: boolean;
 } = {}): void {
   const inboxData: HrApprovalsInboxResult = {
     todayVn: '2026-12-07',
@@ -271,10 +275,11 @@ function seedHubQueries({
       { userId: USER_ID_MGR, displayName: 'Võ Quản Lý', role: 'admin' },
       { userId: USER_ID_DEL, displayName: 'Đặng Ủy Quyền', role: 'member' },
     ],
+    ...(managedEntities !== undefined ? { managedEntities } : {}),
   };
 
   cache.current.setQueryData(
-    ['hr', 'approvals', 'inbox', { legalEntityId, limit: 100 }],
+    ['hr', 'approvals', 'inbox', omitInboxLegalEntity ? { limit: 100 } : { legalEntityId, limit: 100 }],
     inboxData,
   );
   cache.current.setQueryData(
@@ -411,6 +416,27 @@ describe('HR Stage 12B Approval Hub UI (#6671, #7048)', () => {
     expect(html).toContain('data-testid="hr-del-delegate"');
     expect(html).toContain('data-testid="hr-del-create-btn"');
     expect(html).toContain(`data-testid="hr-del-row-${DEL_ACTIVE_ID}"`);
+    expect(html).not.toContain('data-testid="hr-del-entity"');
+  });
+
+  it('renders legal entity picker for multi-entity member managers when legalEntityId prop is omitted (#9245)', () => {
+    const LE_B = '00000000-0000-7000-8000-000000001202';
+    seedHubQueries({
+      legalEntityId: LE_ID,
+      callerRole: 'member',
+      canApproveAll: false,
+      omitInboxLegalEntity: true,
+      managedEntities: [
+        { id: LE_ID, name: 'Trụ sở chính' },
+        { id: LE_B, name: 'Chi nhánh Miền Nam' },
+      ],
+    });
+    const html = wrap(<HrApprovalHubPanel canManage={false} />, 'vi');
+
+    expect(html).toContain('data-testid="hr-del-entity"');
+    expect(html).toContain('Trụ sở chính');
+    expect(html).toContain('Chi nhánh Miền Nam');
+    expect(html).not.toContain('data-testid="hr-del-delegator"');
   });
 
   it('renders retryable <LoadError> instead of empty states when inboxQ or delegationQ fails', () => {

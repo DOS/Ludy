@@ -926,7 +926,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
     );
     expect(liveRunRow[0]).toEqual({ status: 'cancelled', error: 'SUBJECT_REDACTED' });
 
-    expect(await refuses(exec('recorder', 'meetings.transcript.copy_result', { meetingId, runId: rTranscribe.runId }))).toBe('RESULT_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.transcript.copy_result', { meetingId, runId: rTranscribe.runId }))).toBe('TRANSCRIPT_RESULT_NOT_FOUND');
     setSummaryEnabled(true);
     try {
       expect(await refuses(exec('recorder', 'meetings.summary.copy_result', { meetingId, runId: rSummary.runId }))).toBe('SUMMARY_RESULT_NOT_FOUND');
@@ -1182,7 +1182,7 @@ suite('meeting draft redaction commands (#4001 Slice 2)', () => {
         feature: 'meetings.transcribe',
         resultBody: encodeTranscriptResult([{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: `Chép lại ${PHONE_PII}` }]),
         copyCommand: 'meetings.transcript.copy_result',
-        expectedCode: 'RESULT_NOT_FOUND',
+        expectedCode: 'TRANSCRIPT_RESULT_NOT_FOUND',
       });
 
       await assertBlockedUntilRedactDrops({

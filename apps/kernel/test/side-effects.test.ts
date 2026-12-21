@@ -78,6 +78,7 @@ describe('declared risk and side effects (#1563)', () => {
       'crm.booking.zns_remind',
       'crm.order.zns_notify',
       'crm.order.zns_auto_queue',
+      'crm.whatsapp.template_send',
       'crm.order.shipment_quote_request',
       'crm.order.shipment_create',
       'crm.event_type.create',
@@ -110,7 +111,9 @@ describe('declared risk and side effects (#1563)', () => {
       'social.report_schedule.run',
       'social.report_schedule.test',
       'social.repost.begin',
+      'social.review.reopen',
       'social.review.reply',
+      'social.review.resolve',
       'social.thread.begin',
     ]) {
       expect(byName.get(name), name).toMatchObject({ risk: 'R2', sideEffect: 'external' });

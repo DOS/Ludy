@@ -22,6 +22,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { classifyAdvanceMatchReason, compactAdvanceSummary } from './domain/advance-settle.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -34,6 +35,7 @@ const partyNotFound = () => new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm
 
 async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCandidatesInput): Promise<AdvanceSettleCandidates> {
   if (ctx.actor.type !== 'user') throw usersOnly();
+  const bookCurrency = await orgBookCurrency(ctx);
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
@@ -172,7 +174,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     WHERE d.org_id = ${ctx.orgId}::uuid
       AND d.legal_entity_id = ${entity}::uuid
       AND d.direction = 'purchase'
-      AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+      AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${bookCurrency}
       AND d.total > 0
       AND d.total <= ${openBalance}::numeric
       AND d.invoice_date <= ${asOf}::date
@@ -254,6 +256,7 @@ export const financeAdvanceSettleCandidatesQuery = defineQuery({
 });
 
 export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSettlePrepareInput): Promise<JournalVoucherRequest> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
@@ -298,7 +301,7 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
       .where('d.legal_entity_id', '=', entity)
       .where('d.id', 'in', input.selectedIds)
       .where('d.direction', '=', 'purchase')
-      .where(sql`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', 'VND')
+      .where(sql`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', bookCurrency)
       .where('d.total', '>', '0')
       .where(sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry e
@@ -333,9 +336,10 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
   }
 
   if (input.refundAmount && new Decimal(input.refundAmount).greaterThan(0)) {
-    const refund = new Decimal(input.refundAmount);
+    const refundStr = assertBookAmount(input.refundAmount, bookCurrency);
+    const refund = new Decimal(refundStr);
     totalDebit = totalDebit.plus(refund);
-    lines.push({ account: '111', partyId: null, debit: canonical(refund), credit: '0' });
+    lines.push({ account: '111', partyId: null, debit: refundStr, credit: '0' });
   }
 
   if (totalDebit.lessThanOrEqualTo(0) || totalDebit.greaterThan(rawBalance)) {

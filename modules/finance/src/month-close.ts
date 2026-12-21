@@ -8,15 +8,18 @@ import { sql } from 'kysely';
 import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
+import { minorUnits } from './domain/money.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
 import { buildMonthClose, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
@@ -26,6 +29,7 @@ import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { reversedSource } from './source-entry.ts';
 
@@ -212,6 +216,8 @@ async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): P
 // missing, as the year-end item does, and the Fixed assets screen is where its refusal is shown.
 async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
   if (!monthOver(b, today)) return null;
+  const bookCurrency = await orgBookCurrency(ctx);
+  const minorFactor = new Decimal(10).pow(minorUnits(bookCurrency)).toFixed(0);
   const { rows } = await sql<{ has_assets: boolean; has_open: boolean }>`
     WITH posted_assets AS (
       SELECT DISTINCT dl.asset_id
@@ -250,14 +256,14 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
             CASE
               WHEN month_calc.month_index < f.months - 1
               THEN pg_catalog.div(
-                f.cost - f.brought_forward_amount,
+                (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                 NULLIF(f.months - f.brought_forward_months, 0)::numeric
-              )
+              ) / ${minorFactor}::numeric
               ELSE (f.cost - f.brought_forward_amount)
-                - pg_catalog.div(
-                  f.cost - f.brought_forward_amount,
+                - (pg_catalog.div(
+                  (f.cost - f.brought_forward_amount) * ${minorFactor}::numeric,
                   NULLIF(f.months - f.brought_forward_months, 0)::numeric
-                )
+                ) / ${minorFactor}::numeric)
                 * (f.months - f.brought_forward_months - 1)
             END
           ) > 0
@@ -289,20 +295,58 @@ async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBoun
   return Number(rows[0]?.n ?? 0);
 }
 
-export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCloseInput): Promise<MonthClose> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const b = monthBounds(input.month);
-  const kind = await filingPeriod(ctx);
-  const today = await databaseToday(ctx.trx);
+function unmatchedInvoicesFromShared(
+  shared: SharedPortalCheck,
+  month: string,
+): { count: number; period: string; direction?: 'sale' } | null {
+  const read: Array<{ direction: 'purchase' | 'sale'; period: string; unmatched: number }> = [];
+  if (shared.purchase) {
+    read.push({
+      direction: 'purchase',
+      period: shared.purchase.period,
+      unmatched: shared.purchase.missing + shared.purchase.amountMismatch,
+    });
+  }
+  if (shared.sale) {
+    read.push({
+      direction: 'sale',
+      period: shared.sale.period,
+      unmatched: shared.sale.missing + shared.sale.amountMismatch,
+    });
+  }
+  if (read.length === 0) return null;
+  const purchases = read.find((r) => r.direction === 'purchase');
+  const sales = read.find((r) => r.direction === 'sale');
+  const count = read.reduce((n, r) => n + r.unmatched, 0);
+  if ((purchases?.unmatched ?? 0) === 0 && (sales?.unmatched ?? 0) > 0 && sales) {
+    return { count, period: sales.period, direction: 'sale' };
+  }
+  return { count, period: (purchases ?? sales)?.period ?? month };
+}
+
+export async function financeMonthClose(
+  ctx: QueryContext,
+  input: FinanceMonthCloseInput,
+  shared?: SharedPeriodReads,
+): Promise<MonthClose> {
+  const entity = shared?.entity ?? (await resolveLegalEntity(ctx, input.legalEntityId));
+  const b = shared?.bounds ?? monthBounds(input.month);
+  const kind = shared !== undefined ? shared.filingPeriod : await filingPeriod(ctx);
+  const today = shared?.today ?? (await databaseToday(ctx.trx));
   const markPeriod = vatMarkPeriod(b.month, kind);
   return buildMonthClose(entity, b, {
     proposals: await pendingProposals(ctx, entity, b),
-    invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
-    bank: await unbookedBankLines(ctx, entity, b),
-    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month, { diagnose: false })),
+    invoices: shared ? unmatchedInvoicesFromShared(shared.portalCheck, b.month) : await unmatchedInvoices(ctx, entity, b.month, kind),
+    bank: shared !== undefined ? shared.unbookedBankLines : await unbookedBankLines(ctx, entity, b),
+    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(
+      shared !== undefined ? shared.bankChecks : await bankBalanceChecks(ctx, entity, b.month, { diagnose: false }),
+    ),
     // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
-    cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
-    advances: await openStaffAdvances(ctx, entity, b),
+    cash:
+      shared !== undefined
+        ? shared.negativeCashDays
+        : negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
+    advances: shared !== undefined ? shared.openStaffAdvances : await openStaffAdvances(ctx, entity, b),
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },

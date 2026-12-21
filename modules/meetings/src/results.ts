@@ -43,7 +43,8 @@ import {
   type TodoFromMeetingActionItemsResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { enqueueMinutesHook } from './hook.ts';
+import { lockDyBundleMeeting } from './followup-erase.ts';
+import { enqueueMinutesHook, lockMeetingHookOrgIfEnabled } from './hook.ts';
 import { vnDayStart } from './retention.ts';
 import { suggestAssignee, type Person, type Suggested } from './assignee-match.ts';
 import { attendeeNames, cleanName } from './speaker.ts';
@@ -307,6 +308,7 @@ export const resultPublish = defineCommand({
       const notesEraseKey = `notes.erase:${ctx.orgId.toLowerCase()}`;
       await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${notesEraseKey}, 0))`.execute(ctx.trx);
     }
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     // The meeting row is held first, before any row of it is locked, in the order the personal-data erasure and a meeting's delete take (the meeting, then its rows), so a publish cannot deadlock with
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
     const meetingRow = await ctx.trx
@@ -340,6 +342,9 @@ export const resultPublish = defineCommand({
     let results = 0;
     let published: { summary: string; decisions: unknown; updated_at: Date } | null = null;
     if (draft) {
+      // Lock DAG: acquire meetings.hook.org:<orgId> before UPDATE meeting_result fires meeting_result_hook_drop_on_publish (hook_drop_queued),
+      // matching the meetings.hook.org -> hook_delivery lock order of meetings.hooks.switch.set / meetings.hook.set / meetings.hook.clear.
+      await lockMeetingHookOrgIfEnabled(ctx.trx, ctx.orgId);
       await ctx.trx.deleteFrom('ludy_meetings.meeting_result').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'published').execute();
       published =
         (await ctx.trx

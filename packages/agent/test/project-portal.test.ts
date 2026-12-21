@@ -223,4 +223,40 @@ describe('projects.portal_status_draft coworker guardrails (#5894)', () => {
     });
     expect(allUnlabeled).toEqual({ kind: 'none', code: 'EMPTY' });
   });
+
+  it('includes client-safe budget % and hours in portal draft prompt & grounding without internal cost or margin (#9542)', () => {
+    const factsWithBudget: PortalStatusDraftFacts = {
+      ...BASE_FACTS,
+      budgetHealth: {
+        burnPct: '45.5',
+        hoursBurnPct: '50.0',
+        budgetHours: '40.00',
+        hoursUsed: '20.00',
+        status: 'healthy',
+      },
+    };
+    const prompt = portalStatusDraftPrompt(factsWithBudget);
+    expect(prompt).toContain('Budget progress (client-safe; no internal costs or margins)');
+    expect(prompt).toContain('budgetUsed=45,5%');
+    expect(prompt).toContain('hoursUsed=20/40h');
+    expect(prompt).not.toContain('laborCost');
+    expect(prompt).not.toContain('grossMargin');
+
+    const ok = checkPortalStatusDraft(factsWithBudget, {
+      title: 'Cập nhật tiến độ ngày 2026-10-15',
+      bodyMd: [
+        'Dự án Website Acme hoàn thành 1 hạng mục trong 2 đầu việc:',
+        '- Ngân sách dự án đã sử dụng 45,5% (20 trên 40 giờ dự kiến).',
+        '- Hoàn thành: Trang chủ và giỏ hàng.',
+      ].join('\n'),
+    });
+    expect(ok.kind).toBe('ok');
+
+    // Invented internal cost figure (8.500.000) is still refused.
+    const bad = checkPortalStatusDraft(factsWithBudget, {
+      title: 'Cập nhật tiến độ ngày 2026-10-15',
+      bodyMd: '- Chi phí thực tế là 8.500.000 VND và biên lợi nhuận 15%.',
+    });
+    expect(bad).toEqual({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
+  });
 });

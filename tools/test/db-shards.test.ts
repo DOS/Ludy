@@ -63,6 +63,14 @@ describe('database test shards', () => {
     expect(assignShards(['a', 'b', 'c'], { a: 1, b: 5, d: 9 }, 1)[0]?.seconds).toBe(1 + 5 + 5);
   });
 
+  it('charges a shard half the time of a file that runs beside another one (#9386)', () => {
+    const share = (f: string): number => (f === 'serial' ? 1 : 0.5);
+    expect(assignShards(['serial', 'par'], { serial: 10, par: 10 }, 1, { share })[0]?.seconds).toBe(10 + 5);
+    // Two files of 10 s that each run beside another fit beside one serial file of 10 s.
+    const placed: Shard[] = assignShards(['serial', 'p1', 'p2'], { serial: 10, p1: 10, p2: 10 }, 2, { share });
+    expect(placed.map((s) => s.seconds).sort()).toEqual([10, 10]);
+  });
+
   it('matches the matrix of ci.yml: one entry per shard, named "shard N of <count>", no shard count written elsewhere', () => {
     const yml = readFileSync(`${ROOT}.github/workflows/ci.yml`, 'utf8');
     const db = yml.slice(yml.indexOf('\n  db:\n'), yml.indexOf('\n  shared-mode-invariants:'));
@@ -77,6 +85,7 @@ describe('database test shards', () => {
     const log = [
       '2026-12-02T03:35:48.3960955Z  ✓  db  apps/kernel/test/meetings.db.test.ts (49 tests) 16845ms',
       'Database tests (shard 1 of 14)\tRun\t2026-12-02T03:36:00.0Z \u001b[32m ✓ \u001b[39m db  packages/db/test/a.db.test.ts (3 tests) 1250ms',
+      '2026-12-02T03:59:16.0Z  ✓  db-serial  apps/kernel/test/serial.db.test.ts (2 tests) 4040ms',
       '2026-12-02T03:59:17.0978658Z  ↓  db  packages/db/test/supabase.db.test.ts (3 tests | 3 skipped)',
       '2026-12-02T03:59:18.0Z  ✗  db  packages/db/test/failed.db.test.ts (2 tests | 1 failed) 900ms',
       '2026-12-02T03:59:19.0Z  ✓  unit  packages/db/test/other.test.ts (4 tests) 20ms',
@@ -87,6 +96,7 @@ describe('database test shards', () => {
     expect(parseVitestTimes(log)).toEqual({
       'apps/kernel/test/meetings.db.test.ts': 16.8,
       'packages/db/test/a.db.test.ts': 1.3,
+      'apps/kernel/test/serial.db.test.ts': 4,
       'apps/kernel/test/archive.db.test.ts': 150,
     });
   });

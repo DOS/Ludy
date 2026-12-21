@@ -15,10 +15,12 @@ import {
   MAX_UPLOAD_BYTES,
   zDocumentDirection,
   zId,
+  zIntakeApproveBatchInput,
   zIntakeExtractedPreview,
   zIntakeRuleMatchKind,
   zIntakeRuleTargetKind,
 } from '@ludy/kernel-contract';
+import { validateBatchSpotCheck, type BatchSpotCheckAuditRecord } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -649,10 +651,7 @@ export const approveIntakeBatch = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  input: z.object({
-    batchId: zId,
-    itemIds: z.array(zId).min(1).max(INTAKE_APPROVE_BATCH_MAX).optional(),
-  }),
+  input: zIntakeApproveBatchInput,
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const batch = await ctx.trx
@@ -660,6 +659,7 @@ export const approveIntakeBatch = defineCommand({
       .select(['id', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.batchId)
+      .forUpdate()
       .executeTakeFirst();
     if (!batch) {
       throw new DomainError('INTAKE_BATCH_NOT_FOUND', 404, 'Không tìm thấy đợt tải chứng từ này');
@@ -700,7 +700,11 @@ export const approveIntakeBatch = defineCommand({
         .limit(INTAKE_APPROVE_BATCH_MAX);
     }
 
-    const candidates = await query.orderBy('i.created_at', 'asc').orderBy('i.id', 'asc').execute();
+    const candidates = await query
+      .orderBy('i.created_at', 'asc')
+      .orderBy('i.id', 'asc')
+      .forUpdate('i')
+      .execute();
 
     if (requestedIds && candidates.length !== requestedIds.length) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Một hoặc nhiều mục chứng từ không tồn tại trong đợt này');
@@ -723,6 +727,20 @@ export const approveIntakeBatch = defineCommand({
       );
     }
 
+    let validatedSpotCheck: BatchSpotCheckAuditRecord | null = null;
+    if (input.spotCheck) {
+      const check = validateBatchSpotCheck(
+        input.spotCheck,
+        cleanItems.map((row) => row.id),
+      );
+      if (!check.ok) {
+        throw new DomainError('INTAKE_SPOT_CHECK_INVALID', 400, check.messageVi, {
+          reason: check.code,
+        });
+      }
+      validatedSpotCheck = check.audit;
+    }
+
     const now = new Date();
     const approvedIds: string[] = [];
     const routedCommands: Record<string, string> = {};
@@ -730,7 +748,7 @@ export const approveIntakeBatch = defineCommand({
     for (const row of cleanItems) {
       const targetKind = row.target_kind as IntakeRuleTargetKind;
       const command = routedCommandForTargetKind(targetKind);
-      await ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_finance.intake_item')
         .set({
           status: 'approved',
@@ -741,7 +759,17 @@ export const approveIntakeBatch = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
-        .execute();
+        .where('status', '=', 'classified')
+        .where('target_kind', '=', targetKind)
+        .returning(['id'])
+        .executeTakeFirst();
+      if (!updated) {
+        throw new DomainError(
+          'CONFLICT',
+          409,
+          'Trạng thái hoặc phân loại chứng từ đã thay đổi đồng thời; vui lòng tải lại đợt trước khi duyệt',
+        );
+      }
       approvedIds.push(row.id);
       routedCommands[row.id] = command;
     }
@@ -786,6 +814,14 @@ export const approveIntakeBatch = defineCommand({
       batch_id: batch.id,
       approved_count: approvedIds.length,
       batch_completed: batchCompleted,
+      ...(validatedSpotCheck
+        ? {
+            spotCheckedIds: validatedSpotCheck.spotCheckedIds,
+            spotCheckSampleSize: validatedSpotCheck.spotCheckSampleSize,
+            spotCheckTotalCount: validatedSpotCheck.spotCheckTotalCount,
+            spotCheckSampleRate: validatedSpotCheck.spotCheckSampleRate,
+          }
+        : {}),
     });
 
     return {

@@ -166,7 +166,7 @@ test('the Quyết định tab filters by series, linked deal, and date range, va
     await expect(cards.nth(0)).toContainText('QĐ Chuỗi A Chung 21');
     await expect(panel).not.toContainText('QĐ Chuỗi B Mới');
 
-    const dealSelect = panel.getByLabel('Cơ hội gắn kèm');
+    const dealSelect = panel.getByLabel('Deal gắn kèm');
     await expect(dealSelect).toBeVisible({ timeout: 30_000 });
     await dealSelect.selectOption(dealId);
     await expect(cards).toHaveCount(20);

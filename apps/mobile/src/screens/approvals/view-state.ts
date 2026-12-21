@@ -185,6 +185,86 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một dự án bạn quản lý đã chạm {pct}% dự toán',
     en: 'A project you manage has reached {pct}% of its budget',
   },
+  'projects.costBudgetWarning': {
+    vi: 'Chi phí thực của một dự án bạn quản lý đã đạt {pct}% dự toán',
+    en: 'Actual cost on a project you manage has reached {pct}% of its budget',
+  },
+  'projects.costBudgetExceeded': {
+    vi: 'Chi phí thực của một dự án bạn quản lý đã chạm {pct}% dự toán',
+    en: 'Actual cost on a project you manage has hit {pct}% of its budget',
+  },
+  'projects.marginNegative': {
+    vi: 'Một dự án bạn quản lý có biên lợi nhuận âm (chi phí đạt {pct}% dự toán)',
+    en: 'A project you manage has negative gross margin (actual cost at {pct}% of budget)',
+  },
+  'projects.marginThin': {
+    vi: '{count} dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
+    en: '{count} active project(s) have a thin profit margin under 20%',
+  },
+  'projects.okrSlippingProjects': {
+    vi: '{count} dự án liên kết mục tiêu công ty đang chậm tiến độ cần rà soát',
+    en: '{count} project(s) linked to a company OKR are slipping',
+  },
+  'projects.milestonePendingAcceptance': {
+    vi: '{count} cột mốc đã hoàn thành cần nghiệm thu để thu tiền',
+    en: '{count} completed milestone(s) need client acceptance before billing',
+  },
+  'projects.milestoneBillingOverdue': {
+    vi: '{count} cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
+    en: '{count} billable milestone(s) are overdue for invoicing or collection',
+  },
+  'projects.retainerHoursCapOver': {
+    vi: '{count} gói dịch vụ định kỳ đã chạm hoặc vượt 100% hạn mức giờ kỳ này',
+    en: '{count} retainer project(s) reached or exceeded 100% of this cycle hours cap',
+  },
+  'projects.retainerHoursCapWarning': {
+    vi: '{count} gói dịch vụ định kỳ đã dùng từ 80% hạn mức giờ kỳ này',
+    en: '{count} retainer project(s) used at least 80% of this cycle hours cap',
+  },
+  'projects.retainerRenewalDue': {
+    vi: '{count} gói dịch vụ định kỳ sắp đến hạn hoặc quá hạn gia hạn hợp đồng',
+    en: '{count} retainer project(s) due or overdue for contract renewal',
+  },
+  'projects.expensesMissingVoucher': {
+    vi: '{count} khoản chi phí dự án đã phát sinh quá 7 ngày chưa đề nghị hạch toán',
+    en: '{count} project expense(s) are over 7 days old without a Finance voucher proposal',
+  },
+  'projects.expensesUnbilledPassthrough': {
+    vi: '{count} khoản chi hộ dự án đã phát sinh quá 7 ngày chưa lập hóa đơn thu lại khách',
+    en: '{count} billable pass-through project expense(s) are over 7 days old and still unbilled',
+  },
+  'projects.portalDocRequestsOverdue': {
+    vi: '{count} yêu cầu tài liệu trên cổng khách hàng đã quá hạn',
+    en: '{count} client portal document request(s) are overdue',
+  },
+  'projects.timesheetUnsubmittedDrafts': {
+    vi: '{count} lượt ghi giờ nháp từ tuần trước của bạn chưa gửi duyệt',
+    en: '{count} draft time entry(s) from prior weeks still need submission',
+  },
+  'projects.timesheetPendingApproval': {
+    vi: '{count} lượt chấm công đã gửi đang chờ bạn duyệt quá 3 ngày',
+    en: '{count} submitted time entry(s) waiting over 3 days for approval',
+  },
+  'projects.timeUnbilledStale': {
+    vi: '{count} lượt giờ công tính phí đã duyệt quá 7 ngày chưa lập hóa đơn',
+    en: '{count} approved billable time entry(s) over 7 days old are still unbilled',
+  },
+  'projects.changeOrdersPendingClient': {
+    vi: '{count} đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
+    en: '{count} change order(s) have been awaiting client approval for over 3 days',
+  },
+  'projects.esignUnsignedOverdue': {
+    vi: '{count} hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
+    en: '{count} project eSign envelope(s) have been awaiting signature for over 3 days',
+  },
+  'projects.portalCsatRecoveryNeeded': {
+    vi: '{count} đánh giá hài lòng trên cổng khách hàng dưới 4 sao cần xử lý khắc phục',
+    en: '{count} client portal CSAT rating(s) at 3 stars or below need recovery follow-up',
+  },
+  'projects.triageReadyToNotify': {
+    vi: '{count} yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
+    en: '{count} client conversation request(s) finished work and are ready to report back to the client',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

@@ -4,12 +4,13 @@
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
 import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderZnsNotify } from './order-zns.ts';
+import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
@@ -195,6 +196,31 @@ export const bookingRebookInviteApproved = defineCommand({
   },
 });
 
+// Refuse Zalo ZNS proposals for global orgs that do not have an active Zalo OA channel configured (#11197).
+async function assertOrgZnsAvailableForProposal(ctx: CommandContext): Promise<void> {
+  const { rows } = await sql<{ localization_pack: string | null; has_active_zalo_oa: boolean }>`
+    SELECT
+      t.localization_pack,
+      EXISTS (
+        SELECT 1
+        FROM ludy_kernel.channel_connection cc
+        WHERE cc.org_id = t.org_id
+          AND cc.provider = 'zalo_oa'
+          AND cc.status = 'active'
+      ) AS has_active_zalo_oa
+    FROM ludy_kernel.tenant t
+    WHERE t.org_id = ${ctx.orgId}::uuid
+    LIMIT 1`.execute(ctx.trx);
+  const row = rows[0];
+  if (row?.localization_pack === 'global' && !row.has_active_zalo_oa) {
+    throw new DomainError(
+      'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
+      409,
+      'Zalo ZNS không khả dụng cho tổ chức toàn cầu khi chưa có kết nối Zalo OA đang hoạt động',
+    );
+  }
+}
+
 export const bookingZnsRemindApproved = defineCommand({
   name: 'crm.booking.zns_remind_approved',
   input: zApprovedCall(bookingZnsRemind.input),
@@ -206,6 +232,7 @@ export const bookingZnsRemindApproved = defineCommand({
   target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    await assertOrgZnsAvailableForProposal(ctx);
     const queued = await ctx.run<Record<string, unknown>>('crm.booking.zns_remind', input.payload);
     ctx.audit({ approved_command: 'crm.booking.zns_remind' });
     return queued;
@@ -223,6 +250,7 @@ export const orderZnsNotifyApproved = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    await assertOrgZnsAvailableForProposal(ctx);
     const queued = await ctx.run<Record<string, unknown>>('crm.order.zns_notify', input.payload);
     ctx.audit({ approved_command: 'crm.order.zns_notify' });
     return queued;
@@ -285,6 +313,29 @@ export const salesOrderCancelApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for sending one fixed approved WhatsApp Business outbound template notice (#9795):
+// Dy proposes via `ludy_whatsapp_template_send`; a person approves before `crm.whatsapp.template_send` reserves
+// the monthly VND cap atomically and queues delivery under proven PDPL consent.
+export const whatsappTemplateSendApproved = defineCommand({
+  name: 'crm.whatsapp.template_send_approved',
+  input: zApprovedCall(whatsappTemplateSend.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.whatsapp_template_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) =>
+    input.payload.bookingId
+      ? { type: 'crm.booking', id: input.payload.bookingId }
+      : { type: 'crm.sales_order', id: input.payload.orderId as string },
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('crm.whatsapp.template_send', input.payload);
+    ctx.audit({ approved_command: 'crm.whatsapp.template_send' });
+    return queued;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -295,6 +346,7 @@ export const crmEngageProposalCommands = [
   bookingRebookInviteApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
+  whatsappTemplateSendApproved,
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
   salesOrderCancelApproved,

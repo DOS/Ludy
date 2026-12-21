@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { en } from '../content/en';
+import { getDictionary } from '../content/global-en';
 import { DOCS_URL, GITHUB_URL, LEGAL_PAGES, MCP_GUIDE_URL, PRIVACY_CONTACT_EMAIL, SECURITY_URL } from '../content/site';
 import type { SupportBlock, SupportCopy, SupportLinkKind } from '../content/support';
 import { supportEn } from '../content/support-en';
 import { supportVi } from '../content/support-vi';
-import { vi } from '../content/vi';
+import type { Edition } from '../lib/edition';
 import { SiteFooter } from './landing/site-footer';
 import { SiteHeader } from './landing/site-header';
 
@@ -29,12 +29,20 @@ function Block({ block }: { block: SupportBlock }) {
   );
 }
 
-export function SupportPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { lang: 'vi' | 'en'; contactEmail?: string | null }) {
-  const dict = lang === 'vi' ? vi : en;
+export function SupportPage({
+  lang,
+  contactEmail = PRIVACY_CONTACT_EMAIL,
+  edition = 'vn',
+}: {
+  lang: 'vi' | 'en';
+  contactEmail?: string | null;
+  edition?: Edition;
+}) {
+  const dict = getDictionary(lang, edition);
   const copy: SupportCopy = lang === 'vi' ? supportVi : supportEn;
   return (
     <>
-      <SiteHeader dict={dict} linkToHome />
+      <SiteHeader dict={dict} linkToHome edition={edition} />
       <main id="main">
         <article aria-labelledby="support-title" className="pt-10 pb-16 sm:pt-14 sm:pb-24">
           <div className="wrap">
@@ -103,7 +111,7 @@ export function SupportPage({ lang, contactEmail = PRIVACY_CONTACT_EMAIL }: { la
           </div>
         </article>
       </main>
-      <SiteFooter dict={dict} />
+      <SiteFooter dict={dict} edition={edition} />
     </>
   );
 }

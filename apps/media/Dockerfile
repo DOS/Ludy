@@ -11,9 +11,16 @@ WORKDIR /app
 ENV CI=true
 # pnpm 10 is plain JavaScript; it downloads the pnpm version pinned in package.json (packageManager).
 RUN npm install -g pnpm@10.34.7 --no-fund --no-audit
+# Every dependency of the lockfile into pnpm's store first, from the files that pin them only, so a source change
+# reuses this layer (and the layer cache of the E2E shards, #9387) and only the install below runs again. pnpm fetch
+# also links every lockfile package (dev ones included) into node_modules/.pnpm; that is removed in the same layer, so
+# the filtered install below builds node_modules from the store as before and no image gets a package it never had.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
+RUN pnpm fetch && rm -rf node_modules
 COPY . .
 # Only crove-media and its workspace dependencies, production dependencies only.
-RUN pnpm install --frozen-lockfile --prod --filter "@ludy/media..." \
+RUN pnpm install --frozen-lockfile --prefer-offline --prod --filter "@ludy/media..." \
  && rm -rf apps/media/test
 
 FROM node:26-slim@sha256:193fe51b64e77981119c98c2002c9e32a70e2f006fb4d25068ce0558998917f0

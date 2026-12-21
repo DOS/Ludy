@@ -102,7 +102,7 @@ suite('org type at creation on PostgreSQL (#4802)', () => {
   it('names the owner decision: solo keeps finance, notes, projects and meetings on; team keeps analytics off by default', () => {
     expect([...ORG_KIND_APPS_OFF.solo].sort()).toEqual(SOLO_OFF);
     const solo = SWITCHABLE_MODULE_IDS.filter((m) => !ORG_KIND_APPS_OFF.solo.includes(m)).sort();
-    expect(solo).toEqual(['finance', 'meetings', 'notes', 'projects']);
+    expect(solo).toEqual(['finance', 'meetings', 'messenger', 'notes', 'projects']);
     expect([...ORG_KIND_APPS_OFF.team].sort()).toEqual(TEAM_OFF);
   });
 

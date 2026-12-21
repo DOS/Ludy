@@ -15,6 +15,11 @@ import { FACEBOOK_SIGNATURE_HEADER, FACEBOOK_WEBHOOK_PATH } from '../../src/face
 import { createHttpApp, type HttpDeps } from '../../src/http.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
 import { WHATSAPP_SIGNATURE_HEADER, WHATSAPP_WEBHOOK_PATH } from '../../src/whatsapp-webhook.ts';
+import {
+  SOCIAL_LISTENING_DELIVERY_HEADER,
+  SOCIAL_LISTENING_SIGNATURE_HEADER,
+  SOCIAL_LISTENING_TIMESTAMP_HEADER,
+} from '../../src/social-listening-webhook.ts';
 import { ZALO_SIGNATURE_HEADER, ZALO_WEBHOOK_PATH } from '../../src/zalo-webhook.ts';
 import { ZOOM_SIGNATURE_HEADER, ZOOM_TIMESTAMP_HEADER, ZOOM_WEBHOOK_PATH } from '../../src/zoom-webhook.ts';
 
@@ -393,5 +398,83 @@ describe('public webhook middleware ordering and connection close invariants (#4
     });
     expect(waValidGet.status).toBe(200);
     expect(await waValidGet.text()).toBe('ok-wa');
+  });
+
+  it('refuses invalid hookKey, missing/stale signature headers, and rate-limited chunked POST /api/social/listening/webhook/:hookKey before bodyLimit with connection: close (#9894)', async () => {
+    const socialRuntime = {
+      installed: (name: string) => name === 'kernel' || name === 'social',
+      modules: () => ['kernel', 'social'],
+      orgless: async () => {
+        throw new Error('public-webhook-order invariant test must not hit the database');
+      },
+    } as unknown as Runtime;
+    const http = buildApp({
+      runtime: socialRuntime,
+      broker: { id: 'k1-test' } as never,
+      socialListeningWebhookLimits: { address: new RateLimiter({ perMinute: 1 }) },
+      socialListeningNow: () => FIXED_NOW_MS,
+    });
+    const validHookKey = 'a'.repeat(32);
+
+    // 1. Invalid hookKey syntax -> 404 + connection: close before rate limiter and bodyLimit.
+    const badKeyStream = chunkedStream();
+    const badKey = await http.request('/api/social/listening/webhook/bad-key', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': CLIENT_IP, 'content-type': 'application/json' },
+      body: badKeyStream.body,
+      duplex: 'half',
+    } as RequestInit);
+    expect(badKey.status).toBe(404);
+    expect(badKey.headers.get('connection')).toBe('close');
+    expect(badKeyStream.pulled()).toBeLessThanOrEqual(1);
+
+    // 2. Valid hookKey syntax with missing signature headers -> 401 + connection: close before bodyLimit (consumes 1 IP token).
+    const badHeadersStream = chunkedStream();
+    const badHeaders = await http.request(`/api/social/listening/webhook/${validHookKey}`, {
+      method: 'POST',
+      headers: { 'x-forwarded-for': CLIENT_IP, 'content-type': 'application/json' },
+      body: badHeadersStream.body,
+      duplex: 'half',
+    } as RequestInit);
+    expect(badHeaders.status).toBe(401);
+    expect(badHeaders.headers.get('connection')).toBe('close');
+    expect(badHeadersStream.pulled()).toBeLessThanOrEqual(1);
+
+    // 3. Second request from same IP hits per-IP limiter -> 429 + retry-after + connection: close before bodyLimit.
+    const limitedStream = chunkedStream();
+    const limited = await http.request(`/api/social/listening/webhook/${validHookKey}`, {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': CLIENT_IP,
+        'content-type': 'application/json',
+        [SOCIAL_LISTENING_SIGNATURE_HEADER]: `sha256=${'0'.repeat(64)}`,
+        [SOCIAL_LISTENING_TIMESTAMP_HEADER]: String(Math.floor(FIXED_NOW_MS / 1000)),
+        [SOCIAL_LISTENING_DELIVERY_HEADER]: 'del-1',
+      },
+      body: limitedStream.body,
+      duplex: 'half',
+    } as RequestInit);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('connection')).toBe('close');
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(limitedStream.pulled()).toBeLessThanOrEqual(1);
+
+    // 4. Stale timestamp from a fresh IP -> 401 + connection: close before bodyLimit.
+    const staleStream = chunkedStream();
+    const stale = await http.request(`/api/social/listening/webhook/${validHookKey}`, {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '198.51.100.11',
+        'content-type': 'application/json',
+        [SOCIAL_LISTENING_SIGNATURE_HEADER]: `sha256=${'0'.repeat(64)}`,
+        [SOCIAL_LISTENING_TIMESTAMP_HEADER]: String(Math.floor(FIXED_NOW_MS / 1000) - 600),
+        [SOCIAL_LISTENING_DELIVERY_HEADER]: 'del-stale',
+      },
+      body: staleStream.body,
+      duplex: 'half',
+    } as RequestInit);
+    expect(stale.status).toBe(401);
+    expect(stale.headers.get('connection')).toBe('close');
+    expect(staleStream.pulled()).toBeLessThanOrEqual(1);
   });
 });

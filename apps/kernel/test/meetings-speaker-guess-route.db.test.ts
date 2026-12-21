@@ -10,12 +10,14 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { AiMeter } from '@ludy/agent';
 import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { SPEAKER_GUESS_PARTICIPANTS_MAX, TRANSCRIPT_SEGMENTS_MAX, type SpeakerGuessFacts } from '@ludy/kernel-contract';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runMeetingSpeakerGuess, speakerGuessStatusOf, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
@@ -32,6 +34,7 @@ suite('Vy guest-aware speaker guessing on PostgreSQL (#6565 Slice 2)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
+  let db: ReturnType<typeof createDb>;
   let runtime: Runtime;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
@@ -146,7 +149,7 @@ suite('Vy guest-aware speaker guessing on PostgreSQL (#6565 Slice 2)', () => {
     url.password = 'test-app-pw';
     const pool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(pool);
-    const db = createDb(pool);
+    db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
@@ -406,5 +409,320 @@ suite('Vy guest-aware speaker guessing on PostgreSQL (#6565 Slice 2)', () => {
       { meetingId, label: answer.guesses[0]!.label, name: answer.guesses[0]!.suggestedName },
       { actor: asUser('recorder'), orgId },
     );
+  });
+
+  it('gates speakerGuessFacts and speakerGuessStart directly with vyReason and live-transcribe checks (#10436)', async () => {
+    const draftId = await seedMeeting({ stage: 'draft' });
+    const facts = () => runtime.query<SpeakerGuessFacts>('meetings.speaker.guess_facts', { meetingId: draftId }, { actor: asUser('recorder'), orgId });
+    const start = () => runtime.execute<{ meetingId: string; runId: string }>('meetings.speaker.guess_start', { meetingId: draftId }, { actor: asUser('recorder'), orgId });
+
+    // 1. AI off -> SUMMARY_OFF (422)
+    setSummaryEnabled(false);
+    expect(await refuses(facts())).toMatchObject({ code: 'SUMMARY_OFF', status: 422 });
+    expect(await refuses(start())).toMatchObject({ code: 'SUMMARY_OFF', status: 422 });
+    setSummaryEnabled(true);
+
+    // 2. vy.use revoked -> VY_NOT_ALLOWED (403)
+    await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(facts())).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+      expect(await refuses(start())).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+    } finally {
+      await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+    }
+
+    // 3. Module kill switch engaged -> AI_BUDGET_EXHAUSTED (422)
+    const engaged = await runtime.execute<{ killSwitchId: string }>('kernel.agent.kill_switch.engage', { scope: 'module', target: 'meetings' }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await refuses(facts())).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+      expect(await refuses(start())).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+    } finally {
+      await runtime.execute('kernel.agent.kill_switch.release', { id: engaged.killSwitchId }, { actor: asMfa('owner'), orgId });
+    }
+
+    // 4. Monthly budget exhausted -> AI_BUDGET_EXHAUSTED (422)
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', '0', 80, true, $2)`,
+      [orgId, users.owner],
+    );
+    try {
+      expect(await refuses(facts())).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+      expect(await refuses(start())).toMatchObject({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);
+    }
+
+    // 5. Live transcription running -> TRANSCRIBE_RUNNING (409)
+    const liveRun = await runtime.execute<{ runId: string }>(
+      'kernel.member_vy.run.start',
+      { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: draftId },
+      { actor: asUser('recorder'), orgId },
+    );
+    try {
+      expect(await speakerGuessStatusOf(statusDeps(), orgId, asUser('recorder'), draftId)).toMatchObject({ available: false, reason: 'transcribing' });
+      expect(await refuses(facts())).toMatchObject({ code: 'TRANSCRIBE_RUNNING', status: 409 });
+      expect(await refuses(start())).toMatchObject({ code: 'TRANSCRIBE_RUNNING', status: 409 });
+    } finally {
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId: liveRun.runId, outcome: { status: 'failed', errorCode: 'CANCELLED' } },
+        { actor: asUser('recorder'), orgId },
+      );
+    }
+
+    // After transcription ends, facts succeeds cleanly.
+    const okFacts = await facts();
+    expect(okFacts.meetingId).toBe(draftId);
+    expect(okFacts.segments).toHaveLength(3);
+  });
+
+  it('revalidates meeting existence, retention, recorder ownership, and draft state inside speakerGuessStart locks (#10436)', async () => {
+    const audioUsedAt = async (meetingId: string): Promise<string | null> => {
+      const res = await sqlAdmin<{ audio_used_at: string | null }>(
+        'SELECT audio_used_at::text AS audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2',
+        [orgId, meetingId],
+      );
+      return res.rows[0]?.audio_used_at ?? null;
+    };
+
+    async function startAcrossAdvisoryLock(
+      meetingId: string,
+      lockKey: string,
+      mutateUnderLock: (holder: pg.Client) => Promise<void>,
+    ): Promise<{ code?: string; status?: number } | null> {
+      const holder = new pg.Client({ connectionString: adminUrl });
+      await holder.connect();
+      let inTx = false;
+      let startPromise: Promise<{ code?: string; status?: number } | null> | null = null;
+      try {
+        await holder.query('BEGIN');
+        inTx = true;
+        await holder.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+
+        let settled = false;
+        startPromise = refuses(
+          runtime.execute('meetings.speaker.guess_start', { meetingId }, { actor: asUser('recorder'), orgId }),
+        ).finally(() => {
+          settled = true;
+        });
+
+        let waitedOnLock = false;
+        const deadline = Date.now() + 5000;
+        while (!settled && Date.now() < deadline) {
+          const waiting = await sqlAdmin(
+            "SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND NOT granted LIMIT 1",
+          );
+          if (waiting.rows.length > 0) {
+            waitedOnLock = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(waitedOnLock).toBe(true);
+
+        await mutateUnderLock(holder);
+        await holder.query('COMMIT');
+        inTx = false;
+        return await startPromise;
+      } finally {
+        if (inTx) {
+          await holder.query('ROLLBACK').catch(() => undefined);
+          if (startPromise) await startPromise.catch(() => undefined);
+        }
+        await holder.end();
+      }
+    }
+
+    // 1. Concurrent delete while blocked on lockMeetingMedia -> MEETING_NOT_FOUND (404)
+    const deletedId = await seedMeeting({ stage: 'draft' });
+    expect(
+      await startAcrossAdvisoryLock(deletedId, `meetings.live:${orgId}:${deletedId}`, async (holder) => {
+        await holder.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
+      }),
+    ).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+
+    // 2. Concurrent retention expiry while blocked on lockMeetingMedia -> MEETING_NOT_FOUND (404)
+    const expiredId = await seedMeeting({ stage: 'draft' });
+    expect(
+      await startAcrossAdvisoryLock(expiredId, `meetings.live:${orgId}:${expiredId}`, async (holder) => {
+        await holder.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, expiredId]);
+      }),
+    ).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    expect(await audioUsedAt(expiredId)).toBeNull();
+
+    // 3. Concurrent recorder ownership transfer while blocked on speaker-guess start lock -> FORBIDDEN (403)
+    const transferredId = await seedMeeting({ stage: 'draft' });
+    expect(
+      await startAcrossAdvisoryLock(
+        transferredId,
+        `meetings.speaker_guess.start:${orgId.toLowerCase()}:${transferredId.toLowerCase()}`,
+        async (holder) => {
+          await holder.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [
+            orgId,
+            transferredId,
+            users.otherRecorder,
+          ]);
+        },
+      ),
+    ).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    expect(await audioUsedAt(transferredId)).toBeNull();
+
+    // 4. Concurrent draft publish while blocked on lockMeetingMedia -> TRANSCRIPT_NOT_DRAFT (409)
+    const publishedConcurrentlyId = await seedMeeting({ stage: 'draft' });
+    expect(
+      await startAcrossAdvisoryLock(publishedConcurrentlyId, `meetings.live:${orgId}:${publishedConcurrentlyId}`, async (holder) => {
+        await holder.query("UPDATE ludy_meetings.transcript_segment SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2", [
+          orgId,
+          publishedConcurrentlyId,
+        ]);
+      }),
+    ).toMatchObject({ code: 'TRANSCRIPT_NOT_DRAFT', status: 409 });
+    expect(await audioUsedAt(publishedConcurrentlyId)).toBeNull();
+  });
+
+  it('prioritizes direct parties over company employees, bounds segments at TRANSCRIPT_SEGMENTS_MAX, dedupes NFC/NFD calendar titles, slices astral emojis safely, and tolerates CRM NOT_FOUND (#10436)', async () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+    // 1. Direct-party priority + erased-party exclusion + NFC/NFD calendar dedupe + astral emoji title safety.
+    const meetingId = await seedMeeting({ stage: 'draft' });
+    // 199 ASCII chars + 1 astral emoji = 200 code points (valid in Postgres CHECK) and 201 UTF-16 units (raw .slice(0, 200) would split the surrogate pair).
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET title = $3 WHERE org_id = $1 AND id = $2', [orgId, meetingId, `${'a'.repeat(199)}🎉`]);
+
+    const companyId = randomUUID();
+    const directPersonId = randomUUID();
+    const erasedPartyId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, created_at)
+       VALUES ($1, $2, 'organization', 'Công ty Mẹ Rất Đông', '2026-06-01T00:00:00Z'),
+              ($1, $3, 'person', 'Chị Thảo Liên Hệ Trực Tiếp', '2026-11-01T00:00:00Z')`,
+      [orgId, companyId, directPersonId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, created_at, erased_at)
+       VALUES ($1, $2, 'person', 'Người Đã Xóa', '2026-01-01T00:00:00Z', now())`,
+      [orgId, erasedPartyId],
+    );
+    // Insert 45 employees with earlier created_at than both the company and direct contact.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, company_id, created_at)
+       SELECT $1, gen_random_uuid(), 'person', 'Nhân viên ' || g, $2, timestamptz '2026-01-01T00:00:00Z' + (g * interval '1 minute')
+       FROM generate_series(1, 45) AS g`,
+      [orgId, companyId],
+    );
+    for (const partyId of [companyId, directPersonId, erasedPartyId]) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, randomUUID(), meetingId, partyId, users.recorder],
+      );
+    }
+
+    // Seed NFC + NFD + mixed-case duplicate calendar titles and an astral-emoji title landing right on UTF-16 boundary 199..200.
+    const calEv1 = randomUUID();
+    const calEv2 = randomUUID();
+    const calEv3 = randomUUID();
+    const emojiCalTitle = `${'b'.repeat(187)}🚀`;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, created_by)
+       VALUES ($1, $2, $3, '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 'Asia/Ho_Chi_Minh', 'Họp Quý 1', $3),
+              ($1, $4, $3, '2026-11-10T03:05:00Z', '2026-11-10T03:35:00Z', 'Asia/Ho_Chi_Minh', $5, $3),
+              ($1, $6, $3, '2026-11-10T03:10:00Z', '2026-11-10T03:40:00Z', 'Asia/Ho_Chi_Minh', $7, $3)`,
+      [orgId, calEv1, users.recorder, calEv2, 'Ho\u0323p quy\u0301 1', calEv3, emojiCalTitle],
+    );
+    for (const calId of [calEv1, calEv2, calEv3]) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, calendar_event_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, randomUUID(), meetingId, calId, users.recorder],
+      );
+    }
+    const connId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events)
+       VALUES ($1, $2, $3, 'google', 'recorder-cal@speakerguess.test', 'recorder-cal@speakerguess.test', ARRAY['https://www.googleapis.com/auth/calendar.freebusy'], true)`,
+      [orgId, connId, users.recorder],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, meeting_id)
+       VALUES ($1, $2, $3, $4, 'ev-10436', 'HỌP QUÝ 1', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 'Asia/Ho_Chi_Minh', $5)`,
+      [orgId, randomUUID(), connId, users.recorder, meetingId],
+    );
+
+    const facts = await runtime.query<SpeakerGuessFacts>('meetings.speaker.guess_facts', { meetingId }, { actor: asUser('recorder'), orgId });
+    expect(facts.meetingTitle).toBe('a'.repeat(199));
+    expect(loneSurrogate.test(facts.meetingTitle ?? '')).toBe(false);
+    expect(facts.calendarContext).toBe(`Họp Quý 1 / ${'b'.repeat(187)}`);
+    expect(loneSurrogate.test(facts.calendarContext ?? '')).toBe(false);
+
+    expect(facts.participants).toHaveLength(SPEAKER_GUESS_PARTICIPANTS_MAX);
+    const contactIds = facts.participants.filter((p) => p.kind === 'contact').map((p) => p.contactId);
+    expect(contactIds.slice(0, 2)).toEqual([companyId, directPersonId]);
+    expect(contactIds).not.toContain(erasedPartyId);
+
+    // 2. All-astral 150-emoji title (300 UTF-16 units) clamps to <= 200 UTF-16 units without ZodError or lone surrogates.
+    const emojiMeetingId = await seedMeeting({ stage: 'draft' });
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET title = $3 WHERE org_id = $1 AND id = $2', [orgId, emojiMeetingId, '🎉'.repeat(150)]);
+    const emojiFacts = await runtime.query<SpeakerGuessFacts>('meetings.speaker.guess_facts', { meetingId: emojiMeetingId }, { actor: asUser('recorder'), orgId });
+    expect(emojiFacts.meetingTitle).toBe('🎉'.repeat(100));
+    expect(loneSurrogate.test(emojiFacts.meetingTitle ?? '')).toBe(false);
+
+    // 3. Bounded transcript_segment query (> TRANSCRIPT_SEGMENTS_MAX) never throws ZodError.
+    const largeMeetingId = await seedMeeting({ empty: true });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, CASE WHEN g = 1 THEN 'Speaker 1' ELSE 'Lan' END, 'Đoạn hội thoại ' || g, g, g + 1, 'draft', false
+       FROM generate_series(1, $3) AS g`,
+      [orgId, largeMeetingId, TRANSCRIPT_SEGMENTS_MAX + 5],
+    );
+    const largeFacts = await runtime.query<SpeakerGuessFacts>('meetings.speaker.guess_facts', { meetingId: largeMeetingId }, { actor: asUser('recorder'), orgId });
+    expect(largeFacts.segments).toHaveLength(TRANSCRIPT_SEGMENTS_MAX);
+    expect(largeFacts.segments[0]?.startSeconds).toBe(1);
+    expect(largeFacts.segments[TRANSCRIPT_SEGMENTS_MAX - 1]?.startSeconds).toBe(TRANSCRIPT_SEGMENTS_MAX);
+
+    // 4. Recoverable NOT_FOUND and MEETING_NOT_FOUND from crm.contact.meeting_facts do not fail speakerGuessFacts;
+    // linked deal party resolved via crm.deal.get is included; unexpected errors still surface.
+    const crmMeetingId = await seedMeeting({ stage: 'draft' });
+    const dealId = randomUUID();
+    const dealPartyId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Anh Hải Cơ Hội')`, [orgId, dealPartyId]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, randomUUID(), crmMeetingId, dealId, users.recorder],
+    );
+
+    const makeCrmRuntime = (factsErrorCode: string, dealParty: string | null) =>
+      new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...meetingsCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...meetingsQueries,
+          defineQuery({
+            name: 'crm.deal.get',
+            input: z.strictObject({ dealId: z.string() }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              if (!dealParty) throw new DomainError('NOT_FOUND', 404, 'Deal missing');
+              return { partyId: dealParty };
+            },
+          }),
+          defineQuery({
+            name: 'crm.contact.meeting_facts',
+            input: z.strictObject({ targetKind: z.string(), targetId: z.string() }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(factsErrorCode, factsErrorCode === 'CRM_BOOM' ? 500 : 404, `CRM ${factsErrorCode}`);
+            },
+          }),
+        ],
+      });
+
+    for (const recoverableCode of ['NOT_FOUND', 'MEETING_NOT_FOUND'] as const) {
+      const rt = makeCrmRuntime(recoverableCode, dealPartyId);
+      const res = await rt.query<SpeakerGuessFacts>('meetings.speaker.guess_facts', { meetingId: crmMeetingId }, { actor: asUser('recorder'), orgId });
+      expect(res.participants.some((p) => p.contactId === dealPartyId && p.name === 'Anh Hải Cơ Hội')).toBe(true);
+    }
+
+    const failingRt = makeCrmRuntime('CRM_BOOM', dealPartyId);
+    expect(
+      await refuses(failingRt.query('meetings.speaker.guess_facts', { meetingId: crmMeetingId }, { actor: asUser('recorder'), orgId })),
+    ).toMatchObject({ status: 500 });
   });
 });
