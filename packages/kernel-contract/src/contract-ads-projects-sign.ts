@@ -60,6 +60,24 @@ import {
   zProjectEsignHandoffVyDraftResult,
 } from './projects-esign-handoff.ts';
 import {
+  zPortalMessagingSettingsGetInput,
+  zPortalMessagingSettingsGetResult,
+  zPortalMessagingSettingsSetInput,
+  zPortalMessagingSettingsSetResult,
+  zPortalNotificationApproveSendInput,
+  zPortalNotificationCreateAndSendInput,
+  zPortalNotificationDismissInput,
+  zPortalNotificationDismissResult,
+  zPortalNotificationListInput,
+  zPortalNotificationListResult,
+  zPortalNotificationRecipientsInput,
+  zPortalNotificationRecipientsResult,
+  zPortalNotificationSendResult,
+  zPortalZnsConsentConfirmInput,
+  zPortalZnsConsentResult,
+  zPortalZnsConsentRevokeInput,
+} from './projects-portal-notifications.ts';
+import {
   zProjectPortalCashCsatVyDraftInput,
   zProjectPortalCashCsatVyDraftResult,
 } from './projects-portal-cash-csat.ts';
@@ -1985,6 +2003,39 @@ export const projectsContract = {
     vyCashCsatDraft: oc
       .input(zProjectPortalCashCsatVyDraftInput)
       .output(zProjectPortalCashCsatVyDraftResult),
+    messagingSettings: {
+      get: oc
+        .input(zPortalMessagingSettingsGetInput)
+        .output(zPortalMessagingSettingsGetResult),
+      set: oc
+        .input(zPortalMessagingSettingsSetInput.extend({ idempotencyKey: zId }))
+        .output(zPortalMessagingSettingsSetResult),
+    },
+    znsConsent: {
+      confirm: oc
+        .input(zPortalZnsConsentConfirmInput.extend({ idempotencyKey: zId }))
+        .output(zPortalZnsConsentResult),
+      revoke: oc
+        .input(zPortalZnsConsentRevokeInput.extend({ idempotencyKey: zId }))
+        .output(zPortalZnsConsentResult),
+    },
+    notifications: {
+      recipients: oc
+        .input(zPortalNotificationRecipientsInput)
+        .output(zPortalNotificationRecipientsResult),
+      list: oc
+        .input(zPortalNotificationListInput)
+        .output(zPortalNotificationListResult),
+      createAndSend: oc
+        .input(zPortalNotificationCreateAndSendInput.extend({ idempotencyKey: zId }))
+        .output(zPortalNotificationSendResult),
+      approveSend: oc
+        .input(zPortalNotificationApproveSendInput.extend({ idempotencyKey: zId }))
+        .output(zPortalNotificationSendResult),
+      dismiss: oc
+        .input(zPortalNotificationDismissInput.extend({ idempotencyKey: zId }))
+        .output(zPortalNotificationDismissResult),
+    },
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
