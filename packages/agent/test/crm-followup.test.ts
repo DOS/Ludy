@@ -13,6 +13,7 @@ import {
   checkCrmFollowupDraft,
   checkCrmFollowupWords,
   composeCrmFollowup,
+  crmFollowupAmount,
   crmFollowupDong,
   crmFollowupInstructions,
   crmFollowupPrompt,
@@ -170,6 +171,31 @@ describe('the draft', () => {
     expect(crmFollowupDong('0')).toBe('0 đồng');
     expect(crmFollowupDong('12345678901234567890')).toBe('12.345.678.901.234.567.890 đồng');
     expect(crmFollowupDong('1500.50')).toBe('1.500,50 đồng');
+    expect(crmFollowupAmount('19800000.00')).toBe('19.800.000 đồng');
+    expect(crmFollowupAmount('19800000.00', 'VND')).toBe('19.800.000 đồng');
+    expect(crmFollowupAmount('500', 'USD')).toBe('500,00 USD');
+    expect(crmFollowupAmount('49.99', 'usd')).toBe('49,99 USD');
+    expect(crmFollowupAmount('1250.5', 'EUR')).toBe('1.250,50 EUR');
+    expect(crmFollowupAmount('15000', 'JPY')).toBe('15.000 JPY');
+    expect(crmFollowupAmount('10.125', 'KWD')).toBe('10,125 KWD');
+  });
+
+  it('formats foreign-currency quotes with their ISO currency instead of dong for both AI-on and AI-off drafts (#11380)', () => {
+    const usdFacts = facts({
+      quote: { label: 'BG-2026-0500', total: '500.00', currency: 'USD', validUntil: '2026-11-30', url: URL },
+    });
+    const aiDraft = buildCrmFollowupDraft(usdFacts, WORDS);
+    expect(aiDraft.aiWords).toBe(true);
+    expect(aiDraft.text).toContain('Báo giá số BG-2026-0500: tổng cộng 500,00 USD, có hiệu lực đến ngày 30/11/2026.');
+    expect(aiDraft.text).not.toContain('đồng');
+    expect(checkCrmFollowupDraft(usdFacts, WORDS, aiDraft.text)).toBeNull();
+    expect(checkCrmFollowupDraft(usdFacts, WORDS, aiDraft.text.replace('500,00 USD', '500 đồng'))).toBe('MISMATCH');
+
+    const offDraft = buildCrmFollowupDraft(usdFacts, null);
+    expect(offDraft.aiWords).toBe(false);
+    expect(offDraft.text).toContain('Báo giá số BG-2026-0500: tổng cộng 500,00 USD, có hiệu lực đến ngày 30/11/2026.');
+    expect(offDraft.text).not.toContain('đồng');
+    expect(checkCrmFollowupDraft(usdFacts, CRM_FOLLOWUP_TEMPLATE.quote_unanswered, offDraft.text)).toBeNull();
   });
 
   it('gives a quiet deal with a sent quote the same exact total and link, and a deal with no quote none', () => {

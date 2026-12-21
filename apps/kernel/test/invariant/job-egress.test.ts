@@ -340,8 +340,9 @@ describe('job egress (#1653)', () => {
   });
 
   it('fails a planted queue without a declaration, an egress beyond or short of the declaration, and a bare fetch', () => {
-    const planted = new Sources({
-      'apps/kernel/src/planted-worker.ts': `
+    const planted = new Sources(
+      {
+        'apps/kernel/src/planted-worker.ts': `
         import { guardedFetch } from '@ludy/kernel-runtime';
         import { XRefresher, sendTelegramText } from '@ludy/channel';
         import { request } from 'node:https';
@@ -367,7 +368,9 @@ describe('job egress (#1653)', () => {
           await boss.work(QUEUES.socialChatAlert, async () => sendTelegramText({ chatId: '1' }, 'hi'));
           await boss.work(QUEUES.yearArchive, async () => request('https://example.test/'));
         }`,
-    });
+      },
+      sources,
+    );
     const problems = workProblems(workSites(planted, known, 'apps/kernel/src/planted-worker.ts'));
     const at = (line: number) => `apps/kernel/src/planted-worker.ts:${line}`;
     expect(problems).toEqual([
@@ -514,8 +517,9 @@ describe('job egress (#1653)', () => {
   }, 60_000);
 
   it('keys OTHER_SENDS by send site and queue so a planted second send from relay or startWorker fails until listed (#4210)', () => {
-    const planted = new Sources({
-      'apps/kernel/src/planted-sends.ts': `
+    const planted = new Sources(
+      {
+        'apps/kernel/src/planted-sends.ts': `
         import { QUEUES } from './jobs-schema.ts';
         export async function startWorker(deps: WorkerDeps) {
           const boss = new PgBoss({ connectionString: deps.connectionString });
@@ -528,7 +532,9 @@ describe('job egress (#1653)', () => {
           await boss.send(QUEUES.mcpWake, { orgId: 'o', id: 'w' });
           await boss.schedule(QUEUES.retention, '0 2 * * *', null);
         }`,
-    });
+      },
+      sources,
+    );
     const sends: readonly SendSite[] = sendSites(planted, known, ['apps/kernel/src/planted-sends.ts']).filter((s) => s.queues.some(hasEgress));
     const found = otherSendKeys(sends, hasEgress);
     expect(found).toEqual(
@@ -717,7 +723,7 @@ describe('job egress (#1653)', () => {
     expect(told.problems).toEqual([blind.problems[1], blind.problems[2], blind.problems[4], 'the dynamic run planted.gone: x is no longer in the sources']);
     expect(Object.keys(belowR2(told.commands, external, fed)).sort()).toEqual([...reached, 'planted.dynamic', 'planted.one'].sort());
     // A call listed as not a command's run that is no longer there, under the scanned directories, is a problem.
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/stream.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/stream.ts': 'export {};' }, sources), known, ['apps/kernel/src']).problems).toEqual([
       'apps/kernel/src/stream.ts: gate.run is no longer in the sources (NOT_RUNS)',
     ]);
   }, 60_000);
@@ -770,12 +776,12 @@ describe('job egress (#1653)', () => {
       Object.fromEntries(['planted.computed_run', 'planted.computed_tpl', 'planted.computed_try', 'planted.unknown_recv'].map((name) => [name, route])),
     );
     // Only store.run passes NOT_RUNS now; computed store['run'] and missing calls both fail.
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }), known, ['apps/kernel/src']).problems).toEqual([]);
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': "store['run']({}, () => {});" }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'store.run({}, () => {});' }, sources), known, ['apps/kernel/src']).problems).toEqual([]);
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': "store['run']({}, () => {});" }, sources), known, ['apps/kernel/src']).problems).toEqual([
       "nested run of {}: apps/kernel/src/log.ts:1 is in no command and no named function",
       'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
     ]);
-    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }), known, ['apps/kernel/src']).problems).toEqual([
+    expect(emittersOf([], new Sources({ 'apps/kernel/src/log.ts': 'export {};' }, sources), known, ['apps/kernel/src']).problems).toEqual([
       'apps/kernel/src/log.ts: store.run is no longer in the sources (NOT_RUNS)',
     ]);
   }, 60_000);
