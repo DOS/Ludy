@@ -73,9 +73,13 @@ describe('resolveQuickTitleLocale (#10470)', () => {
       '\u034F',
       '\u115F',
       '\u1160',
+      '\u180B',
+      '\u180D',
       '\u180E',
       '\u2060',
       '\u2064',
+      '\u206A',
+      '\u206F',
       '\u2800',
       '\u3164',
       '\uFFA0',
@@ -144,9 +148,9 @@ describe('clampMeetingTitle (#10470)', () => {
 
   it('strips extended invisible, format, filler, musical, and Unicode tag characters (#11172)', () => {
     const contaminated =
-      'A\u00ADB\u034FC\u115FD\u1160E\u180EF\u2060G\u2064H\u2800I\u3164J\uFFA0K\uFFF9L\uFFFBM\u{1D173}N\u{1D17A}O\u{E0000}P\u{E007F}Q';
+      'A\u00ADB\u034FC\u115FD\u1160E\u180B\u180EF\u2060G\u2064\u206A\u206FH\u2800I\u3164J\uFFA0K\uFFF9L\uFFFBM\u{1D173}N\u{1D17A}O\u{E0000}P\u{E007F}Q';
     expect(clampMeetingTitle(contaminated)).toBe('ABCDEFGHIJKLMNOPQ');
-    expect(clampMeetingTitle('\u00AD\u034F\u115F\u1160\u180E\u2060\u2800\u3164\uFFA0\uFFF9\u{1D173}\u{E0001}')).toBe('');
+    expect(clampMeetingTitle('\u00AD\u034F\u115F\u1160\u180B\u180E\u2060\u206A\u206F\u2800\u3164\uFFA0\uFFF9\u{1D173}\u{E0001}')).toBe('');
   });
 
   it('normalizes NFD Vietnamese titles to NFC and clamps without splitting combining marks or graphemes (#11172)', () => {
@@ -346,9 +350,13 @@ describe('selectUpcomingQuickPickEvents (#10470)', () => {
       '\u034F',
       '\u115F',
       '\u1160',
+      '\u180B',
+      '\u180D',
       '\u180E',
       '\u2060',
       '\u2064',
+      '\u206A',
+      '\u206F',
       '\u2800',
       '\u3164',
       '\uFFA0',
