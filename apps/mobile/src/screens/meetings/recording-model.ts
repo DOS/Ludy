@@ -116,7 +116,6 @@ const AUDIO_MIME_ALIASES = new Map<string, AcceptedMeetingAudioMimeType>([
   ['audio/aac', 'audio/aac'],
 ]);
 
-const UNSAFE_TEXT_CHARS_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const LIVE_CONSENT_SET = new Set<string>(LIVE_CONSENT_METHODS);
 
 function isWhitespaceControlCode(code: number): boolean {
@@ -132,23 +131,54 @@ function isWhitespaceControlCode(code: number): boolean {
   );
 }
 
-function isInvisibleFillerCode(code: number): boolean {
+function isStrippedBmpInvisibleOrControlCode(code: number): boolean {
   return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
     code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
     code === 0x115f ||
     code === 0x1160 ||
     (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
     code === 0x2800 ||
     code === 0x3164 ||
-    code === 0xffa0
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isStrippedSupplementaryCodePoint(cp: number): boolean {
+  return (
+    cp === 0x110bd ||
+    cp === 0x110cd ||
+    (cp >= 0x13430 && cp <= 0x1343f) ||
+    (cp >= 0x1bca0 && cp <= 0x1bca3) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
   );
 }
 
 /**
- * Strips lone UTF-16 surrogates and invisible filler code units via a Hermes-safe UTF-16 loop
- * (no regex lookbehind), optionally turning whitespace/line-separator controls into spaces.
+ * Strips lone UTF-16 surrogates, C0/C1 controls, Unicode format/BiDi/tag controls, variation selectors,
+ * and invisible fillers via a Hermes-safe UTF-16 loop (no Unicode property escapes or regex lookbehinds),
+ * optionally turning whitespace/line-separator controls into spaces.
  */
-function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean): string {
+function scrubUnsafeUnicodeText(value: string, replaceWhitespaceControls: boolean): string {
   let out = '';
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -156,7 +186,10 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
       if (i + 1 < value.length) {
         const next = value.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
-          out += value.slice(i, i + 2);
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          if (!isStrippedSupplementaryCodePoint(cp)) {
+            out += value.slice(i, i + 2);
+          }
           i += 1;
         }
       }
@@ -169,7 +202,7 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
       out += ' ';
       continue;
     }
-    if (isInvisibleFillerCode(code)) {
+    if (isStrippedBmpInvisibleOrControlCode(code)) {
       continue;
     }
     out += value.charAt(i);
@@ -179,8 +212,7 @@ function stripLoneSurrogates(value: string, replaceWhitespaceControls: boolean):
 
 function sanitizeInlineText(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  return stripLoneSurrogates(raw, true)
-    .replace(UNSAFE_TEXT_CHARS_RE, '')
+  return scrubUnsafeUnicodeText(raw, true)
     .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
@@ -188,9 +220,7 @@ function sanitizeInlineText(raw: unknown): string {
 
 function sanitizeFilenameSource(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  return stripLoneSurrogates(raw, false)
-    .replace(UNSAFE_TEXT_CHARS_RE, '')
-    .normalize('NFC');
+  return scrubUnsafeUnicodeText(raw, false).normalize('NFC');
 }
 
 function truncateUtf16Safe(value: string, maxLength: number): string {
@@ -283,7 +313,7 @@ export function resolveRecordPrefillDraft(input: {
     input.isRecorderBusy ||
     !input.prefill ||
     typeof input.prefill !== 'object' ||
-    currentTitle.trim().length > 0 ||
+    normalizeMeetingTitle(currentTitle).length > 0 ||
     currentAgendaId !== null
   ) {
     return {

@@ -3,6 +3,8 @@
 // fail-closed RBAC & consentPolicy, prototype-safe MIME/lock lookups, bidi/surrogate/NFC
 // filename and quick-note sanitization, fractional-byte/duration guards, and O(N) note caps.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RecordedMeetingAudio } from '../src/platform/audio-recorder.ts';
 import type { OrgRole } from '../src/screens/conversations/model.ts';
@@ -33,6 +35,7 @@ import {
   releaseQueueItemLock,
   requiresPreRecordingConsentBox,
   resolveEffectiveConsentPolicy,
+  resolveRecordPrefillDraft,
   sanitizeAudioFilename,
   sanitizePendingRecordingNotes,
   sanitizeQuickNoteText,
@@ -560,5 +563,79 @@ describe('Requirement 5: O(N) note caps, deduplicated queue IDs, and guarded flu
     expect(
       flushDraftIntoPendingNotes(123 as unknown as PendingRecordingNote[], null as unknown as string, 12_000),
     ).toEqual([]);
+  });
+});
+
+describe('Requirement 6: Hermes regex safety, extended Unicode scrubbing, and invisible-title prefill (#11191)', () => {
+  it('contains zero ES2018 Unicode property escapes, zero regex lookbehinds, and zero em dashes in recording-model.ts', () => {
+    const src = readFileSync(
+      join(import.meta.dirname, '..', 'src', 'screens', 'meetings', 'recording-model.ts'),
+      'utf8',
+    );
+    const forbiddenTokens = [`\\${'p'}{`, `\\${'P'}{`, `(?<${'='}`, `(?<${'!'}`] as const;
+    for (const token of forbiddenTokens) {
+      expect(src, `recording-model.ts must not contain ${token}`).not.toContain(token);
+    }
+    expect(src).not.toContain('\u2014');
+  });
+
+  it('applies 1-tap prefill in resolveRecordPrefillDraft when currentTitle contains only invisible or control characters', () => {
+    const agendaId = '00000000-0000-4000-8000-000000000a01';
+    for (const invisibleTitle of [
+      '\u200B\u202E\uFEFF',
+      '\u3164\u2800\uFFA0\u034F',
+      '\u0007\u0085\u2028\u2029\uD83D',
+      '\u0600\u06DD\u070F\u{110BD}\u{13430}\u{1BCA0}\u{1D173}\u{E0041}\u{E0100}',
+    ]) {
+      expect(
+        resolveRecordPrefillDraft({
+          hasActiveRecording: false,
+          isRecorderBusy: false,
+          currentTitle: invisibleTitle,
+          currentAgendaId: null,
+          prefill: { title: 'Họp chốt kế hoạch'.normalize('NFD'), agendaId },
+        }),
+        JSON.stringify(invisibleTitle),
+      ).toEqual({
+        applied: true,
+        title: 'Họp chốt kế hoạch',
+        agendaId,
+      });
+    }
+
+    // Real visible title still blocks overwrite.
+    expect(
+      resolveRecordPrefillDraft({
+        hasActiveRecording: false,
+        isRecorderBusy: false,
+        currentTitle: '\u200BTiêu đề người dùng gõ',
+        currentAgendaId: null,
+        prefill: { title: 'Họp khác', agendaId },
+      }),
+    ).toEqual({
+      applied: false,
+      title: '\u200BTiêu đề người dùng gõ',
+      agendaId: null,
+    });
+  });
+
+  it('strips extended BMP/supplementary Cf controls, variation selectors, and invisible fillers across title, note, and filename helpers', () => {
+    const noise =
+      '\u00AD\u034F\u0600\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u115F\u1160\u180B\u180E' +
+      '\u200B\u200F\u202A\u202E\u2060\u206F\u2800\u3164\uFE00\uFE0F\uFEFF\uFFA0\uFFF9\uFFFB' +
+      '\u{110BD}\u{110CD}\u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\u{1D173}\u{1D17A}\u{E0000}\u{E007F}\u{E0100}\u{E01EF}';
+
+    const cleanTitle = normalizeMeetingTitle(`${noise}${'Họp giao ban'.normalize('NFD')}😀`);
+    expect(cleanTitle).toBe('Họp giao ban😀');
+    expect(cleanTitle).toBe(cleanTitle.normalize('NFC'));
+
+    const cleanNote = sanitizeQuickNoteText(`${noise}${'Chốt giá mới'.normalize('NFD')}`);
+    expect(cleanNote).toBe('Chốt giá mới');
+    expect(cleanNote).toBe(cleanNote.normalize('NFC'));
+
+    const cleanFile = sanitizeAudioFilename(`${noise}${'Cuộc họp'.normalize('NFD')}.wav`, 'audio/mp4');
+    expect(cleanFile).toBe('Cuộc họp.m4a');
+    expect(cleanFile).toBe(cleanFile.normalize('NFC'));
+    expect(sanitizeAudioFilename(noise, 'audio/mp4')).toBe('ghi-am-cuoc-hop.m4a');
   });
 });
