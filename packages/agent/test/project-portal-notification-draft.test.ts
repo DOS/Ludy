@@ -66,7 +66,7 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
   it('meters verified AI Email and Manual Zalo drafts under projects.portal_notification_draft', async () => {
     const recorded: string[] = [];
     const meter: AiMeter = {
-      check: async () => ({ allowed: true }),
+      admit: async () => undefined,
       record: async (entry) => {
         recorded.push(entry.feature);
       },
@@ -123,7 +123,7 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
     let generatorCalls = 0;
     const recorded: string[] = [];
     const meter: AiMeter = {
-      check: async () => ({ allowed: true }),
+      admit: async () => undefined,
       record: async (entry) => {
         recorded.push(entry.feature);
       },
@@ -322,7 +322,7 @@ describe('projects.portal_notification_draft pure agent module (#11179)', () => 
 
     const budgetOut = await draftProjectPortalNotification(baseInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects', '100', '100');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');

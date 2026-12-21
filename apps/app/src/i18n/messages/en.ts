@@ -33475,7 +33475,7 @@ export const en = {
         badgeAi: '{gm} proposal',
         badgeDeterministic: 'Deterministic template',
         taintedNotice: 'Drafts from {gm} require human review and approval before sending. {gm} never sends messages or mutates records automatically.',
-        znsNotice: 'Zalo ZNS uses deterministic server-owned template parameters only. {gm} never writes text into ZNS template fields and spends zero AI budget.',
+        znsNotice: 'Zalo ZNS uses server-owned template parameters only. {gm} never writes into ZNS fields and spends zero AI budget.',
         fallbackAiOff: 'AI is off; showing a deterministic template from client-safe facts.',
         fallbackPaused: 'AI is paused; showing a deterministic template.',
         fallbackBudget: 'AI budget reached; showing a deterministic template.',

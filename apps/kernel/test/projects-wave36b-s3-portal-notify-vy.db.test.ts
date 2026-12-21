@@ -312,9 +312,9 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
       );
       await c.query(
         `INSERT INTO ludy_projects.portal_document_request (
-           org_id, id, project_id, portal_link_id, title, due_on, status, reupload_note, created_by
+           org_id, id, project_id, portal_link_id, title, due_on, status, created_by
          ) VALUES
-           ($1, $2, $3, $4, 'Giay phep kinh doanh ban scan', '2026-12-25', 'reupload_requested', 'Vui long tai ban ro net hon', $5)`,
+           ($1, $2, $3, $4, 'Giay phep kinh doanh ban scan', '2026-12-25', 'requested', $5)`,
         [orgId, missingDocRequestId, publicProjectId, portalLinkId, owner.id],
       );
       await c.query(
@@ -621,7 +621,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     );
     const recordedFeatures: string[] = [];
     const meter: AiMeter = {
-      check: async () => ({ allowed: true }),
+      admit: async () => undefined,
       record: async (entry) => {
         recordedFeatures.push(entry.feature);
       },
@@ -698,7 +698,7 @@ suite('Wave 36B Slice 3: Metered @Vy Omnichannel Portal Notification Drafter (#1
     const budgetFailReader = async (input: ProjectPortalNotificationDraftAgentInput) =>
       draftProjectPortalNotification(input, {
         generate: async () => {
-          throw new AiBudgetExhaustedError('projects', '100', '100');
+          throw new AiBudgetExhaustedError('module', null);
         },
       });
     const budgetRes = await prepareProjectPortalNotificationDraft(

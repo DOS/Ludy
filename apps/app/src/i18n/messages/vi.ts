@@ -33499,7 +33499,7 @@ export const vi = {
         badgeAi: 'Đề xuất của {gm}',
         badgeDeterministic: 'Bản mẫu theo quy tắc',
         taintedNotice: 'Bản nháp do {gm} tạo cần bạn đọc lại và chỉnh sửa trước khi gửi. {gm} không tự động gửi tin nhắn hay ghi dữ liệu.',
-        znsNotice: 'Kênh Zalo ZNS chỉ dùng mẫu và tham số cố định do máy chủ tạo từ dữ liệu cổng khách hàng đã xác thực. {gm} không soạn văn bản vào trường ZNS và không tốn ngân sách AI.',
+        znsNotice: 'Zalo ZNS dùng mẫu và tham số cố định từ máy chủ. {gm} không soạn văn bản vào trường ZNS và không tốn ngân sách AI.',
         fallbackAiOff: 'AI đang tắt; hiển thị bản mẫu theo quy tắc từ dữ liệu được phép chia sẻ.',
         fallbackPaused: 'Tính năng AI đang tạm dừng; hiển thị bản mẫu theo quy tắc.',
         fallbackBudget: 'Đã đạt giới hạn ngân sách AI; hiển thị bản mẫu theo quy tắc.',
