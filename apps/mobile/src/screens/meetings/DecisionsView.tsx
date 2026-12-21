@@ -70,6 +70,7 @@ type QueryReasonError = Error & {
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 const OPEN_MEETING_LOCK_MS = 600;
+const NO_PAGES: DecisionRegister[] = [];
 
 /**
  * Display hygiene for server-provided decision text, meeting titles, series titles and chip labels:
@@ -260,7 +261,9 @@ export function DecisionsView(props: DecisionsViewProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
-  const revokedErrRef = useRef<Error | null>(null);
+  // `${scope}:${reason}` of the revocation already handled, so a refetch after the filter wipe
+  // does not clear caches or notify the parent twice.
+  const revokedErrRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const refreshLockRef = useRef(false);
   const pageLockRef = useRef(false);
@@ -415,8 +418,9 @@ export function DecisionsView(props: DecisionsViewProps) {
     if (err && !err.staleSession && (err.reason === 'module-disabled' || err.reason === 'auth')) {
       // Only a revocation raised under the scope this view still shows may clear caches or tell the
       // parent; a late error from an earlier org or user is dropped.
-      if (revokedErrRef.current !== err && err.scope === scopeRef.current && mountedRef.current) {
-        revokedErrRef.current = err;
+      const handledKey = `${scopeRef.current}:${err.reason}`;
+      if (revokedErrRef.current !== handledKey && err.scope === scopeRef.current && mountedRef.current) {
+        revokedErrRef.current = handledKey;
         void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
         clearRevokedMeetingsQueries(qc, {
           serverUrl,
@@ -425,10 +429,10 @@ export function DecisionsView(props: DecisionsViewProps) {
         });
         onScopeRevoked?.(err.reason);
       }
-    } else if (!err) {
+    } else if (!err && decisionsQuery.isSuccess) {
       revokedErrRef.current = null;
     }
-  }, [decisionsQuery.error, serverUrl, orgSlug, userId, qc, decisionsQueryKey, onScopeRevoked]);
+  }, [decisionsQuery.isSuccess, decisionsQuery.error, serverUrl, orgSlug, userId, qc, decisionsQueryKey, onScopeRevoked]);
 
   // Losing access wipes the typed search and selected filters at once.
   useEffect(() => {
@@ -439,7 +443,7 @@ export function DecisionsView(props: DecisionsViewProps) {
 
   const effectiveOffline = isReadOnly || errorReason === 'offline';
   const visibleError = Boolean(queryError) && !isStaleSessionError;
-  const pages = decisionsQuery.data?.pages ?? [];
+  const pages = decisionsQuery.data?.pages ?? NO_PAGES;
   const rows = useMemo(() => mergeDecisionPages(pages), [pages]);
   const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
   const fatalError = visibleError && !hasLoadedData;
@@ -477,6 +481,7 @@ export function DecisionsView(props: DecisionsViewProps) {
   }, []);
 
   const refetchDecisions = decisionsQuery.refetch;
+  const isFetching = decisionsQuery.isFetching;
   const handleRefresh = useCallback(() => {
     if (!canView || isReadOnly || refreshLockRef.current) return;
     refreshLockRef.current = true;
@@ -603,6 +608,7 @@ export function DecisionsView(props: DecisionsViewProps) {
               <SecondaryButton
                 label={t('meetings.decisions.retry')}
                 accessibilityHint={t('meetings.decisions.offline')}
+                busy={isFetching}
                 onPress={handleRefresh}
               />
             ) : null}
@@ -692,12 +698,24 @@ export function DecisionsView(props: DecisionsViewProps) {
               ) : null,
             )}
 
+            {isStaleSessionError ? (
+              <SecondaryButton
+                label={t('meetings.decisions.retry')}
+                busy={isFetching}
+                onPress={handleRefresh}
+              />
+            ) : null}
+
             {visibleError ? (
               <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ gap: 8 }}>
                 <Banner tone="danger">
                   <Body tone="danger">{errorMessage}</Body>
                 </Banner>
-                <SecondaryButton label={t('meetings.decisions.retry')} onPress={handleRefresh} />
+                <SecondaryButton
+                  label={t('meetings.decisions.retry')}
+                  busy={isFetching}
+                  onPress={handleRefresh}
+                />
               </View>
             ) : null}
           </View>
@@ -721,6 +739,8 @@ export function DecisionsView(props: DecisionsViewProps) {
       resetLocalFilters,
       filterGroups,
       visibleError,
+      isStaleSessionError,
+      isFetching,
       errorMessage,
     ],
   );
