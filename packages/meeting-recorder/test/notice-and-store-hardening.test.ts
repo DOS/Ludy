@@ -496,6 +496,58 @@ describe('IndexedDB chunk-store bounds and lengthSecondsOf clamping (#11010)', (
     }
   });
 
+  it('deletes a legacy database that lacks recordings or chunks object stores without throwing', async () => {
+    const deleted: string[] = [];
+    const factory = {
+      databases: async () => [
+        { name: RECORDINGS_DB_NAME, version: 1 },
+        { name: LEGACY_RECORDINGS_DB_NAME, version: 1 },
+      ],
+      deleteDatabase: (name: string) => {
+        deleted.push(name);
+        return { onsuccess: null, onerror: null, onblocked: null };
+      },
+      open: (name: string) => {
+        const isLegacy = name === LEGACY_RECORDINGS_DB_NAME;
+        const db = {
+          onversionchange: null,
+          onclose: null,
+          close: () => undefined,
+          objectStoreNames: { contains: () => !isLegacy },
+          createObjectStore: () => ({}),
+          transaction: () => {
+            const tx = {
+              mode: 'readonly',
+              abort: () => undefined,
+              oncomplete: null as (() => void) | null,
+              onerror: null as (() => void) | null,
+              onabort: null as (() => void) | null,
+              error: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const req = { result: [] as unknown[], error: null, onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+                  queueMicrotask(() => {
+                    req.onsuccess?.();
+                    queueMicrotask(() => tx.oncomplete?.());
+                  });
+                  return req;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req = { result: db, error: null, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const store = createIndexedDbChunkStore(factory);
+    expect(await store.list('acme:u1')).toEqual([]);
+    expect(deleted).toEqual([LEGACY_RECORDINGS_DB_NAME]);
+  });
+
   it('clamps lengthSecondsOf to MAX_RECORDING_LENGTH_SECONDS while preserving normal positive values', () => {
     expect(MAX_RECORDING_LENGTH_SECONDS).toBe(86_400);
     expect(lengthSecondsOf(100)).toBe(1);

@@ -276,7 +276,7 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
   let shouldDeleteLegacy = false;
   try {
     if (!legacyDb.objectStoreNames.contains('recordings') || !legacyDb.objectStoreNames.contains('chunks')) {
-      shouldDeleteLegacy = droppedCount === 0;
+      shouldDeleteLegacy = true;
       return;
     }
     const readTx = legacyDb.transaction(['recordings', 'chunks'], 'readonly');
