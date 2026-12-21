@@ -443,6 +443,7 @@ export function buildInventoryHealthWorkbench(
   const hasWaitingShortage1381 = waitingShortage1381Dec.gt(ZERO);
   const periodLockedForAsOf = input.lockedThrough !== null && input.asOf <= input.lockedThrough;
   const readyForProposal =
+    !input.itemsTruncated &&
     !hasNegativeStock &&
     !hasUnpricedMoves &&
     !hasUnclosedPriorPeriods &&

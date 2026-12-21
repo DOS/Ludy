@@ -287,6 +287,32 @@ function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
   return false;
 }
 
+function formatSignedVndWords(raw: string, language: 'vi' | 'en'): string {
+  const formatted = `${formatVndInteger(raw)} VND`;
+  if (!isNegativeAmount(raw)) return formatted;
+  return language === 'en' ? `negative ${formatted}` : `âm ${formatted}`;
+}
+
+function buildPriorityActionSentence(
+  actions: readonly string[],
+  prefix: string,
+  conjunction: string,
+  remainingChars: number,
+): string | null {
+  if (actions.length === 0 || remainingChars <= prefix.length + 2) return null;
+  const kept: string[] = [];
+  for (const action of actions) {
+    const candidate = `${prefix}${joinNatural([...kept, action], conjunction)}.`;
+    if (candidate.length <= remainingChars) {
+      kept.push(action);
+    } else if (kept.length === 0) {
+      return `${prefix}${action}.`.slice(0, remainingChars);
+    } else {
+      break;
+    }
+  }
+  return kept.length > 0 ? `${prefix}${joinNatural(kept, conjunction)}.` : null;
+}
 function joinWithinMax(sentences: readonly string[], suffix: string, max: number): string {
   let out = '';
   for (const sentence of sentences) {
@@ -333,9 +359,8 @@ export function deterministicInventoryHealthCommentaryFallback(
 
     const parts: string[] = [];
     const dioPart = facts.dioDays !== null ? ` (DIO ${facts.dioDays} days)` : '';
-    parts.push(
-      `For ${facts.period} (as of ${facts.asOf}), review gross inventory of ${formatVndInteger(facts.glInventoryGrossVnd)} VND${dioPart} and net inventory of ${formatVndInteger(facts.glInventoryNetVnd)} VND.`,
-    );
+    const leadEn = `For ${facts.period} (as of ${facts.asOf}), review gross inventory of ${formatSignedVndWords(facts.glInventoryGrossVnd, 'en')}${dioPart} and net inventory of ${formatSignedVndWords(facts.glInventoryNetVnd, 'en')}.`;
+    parts.push(leadEn);
 
     const actions: string[] = [];
     if (facts.negativeStockSkuCount > 0) {
@@ -369,7 +394,9 @@ export function deterministicInventoryHealthCommentaryFallback(
     }
 
     if (actions.length > 0) {
-      parts.push(`Prioritize reviewing ${joinNatural(actions, 'and')}.`);
+      const remaining = INVENTORY_HEALTH_COMMENTARY_MAX - leadEn.length - truncatedEn.length - 1;
+      const actionSentence = buildPriorityActionSentence(actions, 'Prioritize reviewing ', 'and', remaining);
+      if (actionSentence) parts.push(actionSentence);
     } else {
       parts.push('Consider continuing routine stock reconciliation and monthly closes.');
     }
@@ -394,9 +421,8 @@ export function deterministicInventoryHealthCommentaryFallback(
 
   const parts: string[] = [];
   const dioPart = facts.dioDays !== null ? ` (DIO ${facts.dioDays} ngày)` : '';
-  parts.push(
-    `Kỳ ${facts.period} (tại ngày ${facts.asOf}), cần rà soát tổng tồn kho sổ cái ${formatVndInteger(facts.glInventoryGrossVnd)} VND${dioPart} và tồn kho thuần ${formatVndInteger(facts.glInventoryNetVnd)} VND.`,
-  );
+  const leadVi = `Kỳ ${facts.period} (tại ngày ${facts.asOf}), cần rà soát tổng tồn kho sổ cái ${formatSignedVndWords(facts.glInventoryGrossVnd, 'vi')}${dioPart} và tồn kho thuần ${formatSignedVndWords(facts.glInventoryNetVnd, 'vi')}.`;
+  parts.push(leadVi);
 
   const actions: string[] = [];
   if (facts.negativeStockSkuCount > 0) {
@@ -430,7 +456,9 @@ export function deterministicInventoryHealthCommentaryFallback(
   }
 
   if (actions.length > 0) {
-    parts.push(`Nên ưu tiên kiểm tra ${joinNatural(actions, 'và')}.`);
+    const remaining = INVENTORY_HEALTH_COMMENTARY_MAX - leadVi.length - truncatedVi.length - 1;
+    const actionSentence = buildPriorityActionSentence(actions, 'Nên ưu tiên kiểm tra ', 'và', remaining);
+    if (actionSentence) parts.push(actionSentence);
   } else {
     parts.push('Nên duy trì đối chiếu sổ kho TK 156 và đóng sổ giá vốn TK 632 hàng tháng.');
   }

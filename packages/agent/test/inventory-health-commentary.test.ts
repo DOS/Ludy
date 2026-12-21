@@ -142,6 +142,24 @@ describe('finance.inventory_health_commentary (#11094)', () => {
     expect(readyEn).toContain('account 2294');
     expect(readyEn).not.toContain('account 1381');
     expect(checkInventoryHealthCommentaryOutput({ ...readyFacts, language: 'en' }, { summary: readyEn }).kind).toBe('summary');
+
+    // Negative net inventory is described with explicit words ("âm" / "negative") and multi-warning truncation preserves highest-priority negative-stock warning
+    const negNetFacts: InventoryHealthCommentaryFacts = {
+      ...SAMPLE_FACTS,
+      glInventoryNetVnd: '-1000000',
+      itemsTruncated: true,
+    };
+    const negVi = deterministicInventoryHealthCommentaryFallback(negNetFacts);
+    expect(negVi.length).toBeLessThanOrEqual(INVENTORY_HEALTH_COMMENTARY_MAX);
+    expect(negVi).toContain('âm 1.000.000 VND');
+    expect(negVi).toContain('2 mặt hàng âm kho');
+    expect(checkInventoryHealthCommentaryOutput(negNetFacts, { summary: negVi }).kind).toBe('summary');
+
+    const negEn = deterministicInventoryHealthCommentaryFallback({ ...negNetFacts, language: 'en' });
+    expect(negEn.length).toBeLessThanOrEqual(INVENTORY_HEALTH_COMMENTARY_MAX);
+    expect(negEn).toContain('negative 1.000.000 VND');
+    expect(negEn).toContain('2 negative-stock SKU(s)');
+    expect(checkInventoryHealthCommentaryOutput({ ...negNetFacts, language: 'en' }, { summary: negEn }).kind).toBe('summary');
   });
 
   it('accepts grounded commentary citing standard TK 156/632/2294/1381 accounts', () => {

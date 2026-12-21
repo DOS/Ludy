@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   JOURNAL_VOUCHER_COMMAND,
@@ -167,7 +168,14 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
         `INSERT INTO ludy_finance.purchase_line
            (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, debit_account, legal_entity_id)
          VALUES ($1::uuid, $2::uuid, 1, 'Hang nhap kho', 'cai', $3, $4, $5, 0, '156', $6::uuid)`,
-        [org.orgId, docId, qty, String(Number(amount) / Number(qty)), amount, org.entity],
+        [
+          org.orgId,
+          docId,
+          qty,
+          money(amount).div(money(qty)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(),
+          amount,
+          org.entity,
+        ],
       );
       await client.query(
         `INSERT INTO ludy_finance.stock_move

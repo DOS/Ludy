@@ -256,6 +256,17 @@ describe('inventory-health domain engine (#11094)', () => {
     expect(out.provisionHint.accounts).toEqual({ expense: '632', provision: '2294' });
     expect(out.provisionHint.requiresHumanApproval).toBe(true);
     expect(out.provisionHint.prerequisites.readyForProposal).toBe(true);
+
+    // Truncated SKU scan blocks readyForProposal even when scanned SKUs have no negative/unpriced hits
+    const truncatedOut = buildInventoryHealthWorkbench(
+      makeBaseInput({
+        gl156: '100000000',
+        skus,
+        itemsScanned: skus.length,
+        itemsTruncated: true,
+      }),
+    );
+    expect(truncatedOut.provisionHint.prerequisites.readyForProposal).toBe(false);
   });
 
   it('flags negative-stock SKUs, unpriced SKUs, unclosed periods, 156 mismatch, negative 2294, and TT48 blockers', () => {
