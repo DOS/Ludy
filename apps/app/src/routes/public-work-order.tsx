@@ -38,6 +38,7 @@ import { ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
 import {
+  deletePublicWorkOrderAttachment,
   formatWorkOrderFileSize,
   formatWorkOrderInputAmount,
   isValidWorkOrderAmountInput,
@@ -111,11 +112,12 @@ export function PublicWorkOrderView({
           .map((a) => ({ id: a.id, filename: a.filename, sizeBytes: a.sizeBytes }))
       : [],
   );
-  // Tracks unlinked uploads stored on the server for this round so removing a file from the submission payload
-  // does not misrepresent server-enforced upload quota (Slice 1 has no public delete-attachment endpoint).
+  // Tracks unlinked uploads stored on the server for this round so the 5-file pending quota
+  // stays accurate across uploads and deletions (DELETE /api/projects/work-order/attachments/:id).
   const [serverPendingUploads, setServerPendingUploads] = useState<number>(() =>
     view ? view.attachments.filter((a) => a.submissionId === null).length : 0,
   );
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null);
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
@@ -145,6 +147,7 @@ export function PublicWorkOrderView({
         .map((a) => ({ id: a.id, filename: a.filename, sizeBytes: a.sizeBytes })),
     );
     setServerPendingUploads(pendingFromServer.length);
+    setDeletingAttachmentId(null);
     setBankName('');
     setAccountNumber('');
     setAccountHolder('');
@@ -184,7 +187,7 @@ export function PublicWorkOrderView({
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (selectedFiles.length === 0 || !token.trim()) return;
+    if (selectedFiles.length === 0 || !token.trim() || deletingAttachmentId !== null) return;
 
     setUploadError(null);
     let currentServerCount = Math.max(attachments.length, serverPendingUploads);
@@ -249,9 +252,46 @@ export function PublicWorkOrderView({
     }
   };
 
+  const handleRemoveAttachment = async (att: UploadedAttachmentItem) => {
+    if (!token.trim() || deletingAttachmentId !== null || uploadingFileName !== null || submitting) {
+      return;
+    }
+    setUploadError(null);
+    setDeletingAttachmentId(att.id);
+    try {
+      const res = await deletePublicWorkOrderAttachment(token, att.id);
+      if (res.kind === 'ok' || res.kind === 'notFound') {
+        setAttachments((prev) => prev.filter((item) => item.id !== att.id));
+        setServerPendingUploads((prev) => Math.max(0, prev - 1));
+      } else if (res.kind === 'invalidLink') {
+        setUploadError(t('invalid'));
+        onInvalidLink?.();
+      } else if (res.kind === 'rateLimited') {
+        setUploadError(t('rateLimited'));
+      } else {
+        setUploadError(
+          publicErrorMessage(res.code ? { code: res.code } : null, t('deleteAttachmentError')),
+        );
+      }
+    } catch (err) {
+      setUploadError(publicErrorMessage(err, t('deleteAttachmentError')));
+    } finally {
+      setDeletingAttachmentId(null);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!token.trim() || !wo || !wo.canSubmit || submitting || uploadingFileName !== null) return;
+    if (
+      !token.trim() ||
+      !wo ||
+      !wo.canSubmit ||
+      submitting ||
+      uploadingFileName !== null ||
+      deletingAttachmentId !== null
+    ) {
+      return;
+    }
 
     setValidationError(null);
     setSubmitError(null);
@@ -704,6 +744,7 @@ export function PublicWorkOrderView({
                           accept=".pdf,.jpg,.jpeg,.png,.webp,.zip,application/pdf,image/jpeg,image/png,image/webp,application/zip"
                           disabled={
                             uploadingFileName !== null ||
+                            deletingAttachmentId !== null ||
                             Math.max(attachments.length, serverPendingUploads) >=
                               PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
                           }
@@ -718,6 +759,7 @@ export function PublicWorkOrderView({
                           loading={uploadingFileName !== null}
                           disabled={
                             uploadingFileName !== null ||
+                            deletingAttachmentId !== null ||
                             Math.max(attachments.length, serverPendingUploads) >=
                               PROJECT_WORK_ORDER_MAX_ATTACHMENTS_PER_SUBMISSION
                           }
@@ -759,13 +801,18 @@ export function PublicWorkOrderView({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                className="min-h-11 text-xs text-destructive hover:text-destructive md:min-h-8"
-                                onClick={() =>
-                                  setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                                className="min-h-11 min-w-11 text-xs text-destructive hover:text-destructive"
+                                loading={deletingAttachmentId === att.id}
+                                disabled={
+                                  deletingAttachmentId !== null ||
+                                  uploadingFileName !== null ||
+                                  submitting
                                 }
+                                aria-label={t('removeFileAria', { name: att.filename })}
+                                onClick={() => void handleRemoveAttachment(att)}
                                 data-testid={`public-work-order-remove-file-${att.id}`}
                               >
-                                {t('removeBtn')}
+                                {deletingAttachmentId === att.id ? t('removingFileBtn') : t('removeBtn')}
                               </Button>
                             </li>
                           ))}
@@ -873,7 +920,7 @@ export function PublicWorkOrderView({
                       type="submit"
                       className="min-h-11 w-full"
                       loading={submitting}
-                      disabled={submitting || uploadingFileName !== null}
+                      disabled={submitting || uploadingFileName !== null || deletingAttachmentId !== null}
                       data-testid="public-work-order-submit-btn"
                     >
                       {submitting ? t('submittingBtn') : t('submitBtn')}

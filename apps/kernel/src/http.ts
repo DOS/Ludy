@@ -479,7 +479,9 @@ import {
   projectIntakeView,
 } from './projects-intake-link.ts';
 import {
+  WORK_ORDER_PUBLIC_ATTACHMENT_DELETES_PER_MINUTE,
   WORK_ORDER_PUBLIC_SUBMITS_PER_MINUTE,
+  WORK_ORDER_PUBLIC_TOKEN_ATTACHMENT_DELETES_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_SUBMITS_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_UPLOADS_PER_MINUTE,
   WORK_ORDER_PUBLIC_TOKEN_VIEWS_PER_MINUTE,
@@ -488,6 +490,7 @@ import {
   WORK_ORDER_PUBLIC_UPLOADS_PER_MINUTE,
   WORK_ORDER_PUBLIC_VIEWS_PER_MINUTE,
   handleProjectWorkOrderAttachmentDownload,
+  workOrderPublicAttachmentDelete,
   workOrderPublicAttachmentUpload,
   workOrderPublicSubmit,
   workOrderPublicView,
@@ -975,6 +978,8 @@ export interface HttpDeps {
     workOrderUploads: RateLimiter;
     workOrderTokenUploads: RateLimiter;
     workOrderUploadSlots: ConcurrencyLimiter;
+    workOrderAttachmentDeletes: RateLimiter;
+    workOrderTokenAttachmentDeletes: RateLimiter;
   }>;
   // Per-client rate limiters for Notes public read-only share link routes (#8344, Wave 17A Slice 2).
   noteShareLimits?: Partial<{
@@ -5129,6 +5134,12 @@ export function createHttpApp(deps: HttpDeps) {
         total: WORK_ORDER_PUBLIC_UPLOAD_MAX_CONCURRENT,
         perKey: WORK_ORDER_PUBLIC_UPLOAD_PER_IP_CONCURRENT,
       });
+    const workOrderAttachmentDeleteLimit =
+      deps.portalLimits?.workOrderAttachmentDeletes ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_ATTACHMENT_DELETES_PER_MINUTE });
+    const workOrderTokenAttachmentDeleteLimit =
+      deps.portalLimits?.workOrderTokenAttachmentDeletes ??
+      new RateLimiter({ perMinute: WORK_ORDER_PUBLIC_TOKEN_ATTACHMENT_DELETES_PER_MINUTE });
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
@@ -5795,6 +5806,38 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.delete(
+      '/api/projects/work-order/attachments/:id',
+      portalEdgeGuard(workOrderAttachmentDeleteLimit),
+      workOrderPreBodyTokenGuard(workOrderTokenAttachmentDeleteLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(WORK_ORDER_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_WORK_ORDER_TOKEN_PATTERN.test(headerToken);
+          const attachmentId = c.req.param('id')?.trim() ?? '';
+          const res = await workOrderPublicAttachmentDelete(
+            runtime,
+            store,
+            { token: headerToken, attachmentId },
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => workOrderTokenAttachmentDeleteLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return workOrderOpaqueInvalid(c);
+          if (res.status === 'attachment_not_found') {
+            return c.json({ code: res.code, message: res.message }, 404);
+          }
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
         }

@@ -38,6 +38,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 import {
   WORK_ORDER_PAGE_PATH,
   computeWorkOrderVatPreview,
+  deletePublicWorkOrderAttachment,
   formatWorkOrderFileSize,
   formatWorkOrderInputAmount,
   isPitReminderRequired,
@@ -524,13 +525,27 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
       const headers = new Headers(init?.headers);
       expect(headers.get(WORK_ORDER_TOKEN_HEADER)).toBe(VALID_TOKEN);
       if (url.endsWith('/api/projects/work-order/view')) {
-        return new Response(JSON.stringify(makePublicView()), {
+        if (url.endsWith(`/api/projects/work-order/attachments/${ATTACHMENT_ID}`)) {
+        expect(init?.method).toBe('DELETE');
+        return new Response(JSON.stringify({ ok: true, id: ATTACHMENT_ID }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify(makePublicView()), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
       }
       if (url.endsWith('/api/projects/work-order/attachment')) {
-        return new Response(
+        if (url.endsWith(`/api/projects/work-order/attachments/${ATTACHMENT_ID}`)) {
+        expect(init?.method).toBe('DELETE');
+        return new Response(JSON.stringify({ ok: true, id: ATTACHMENT_ID }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
           JSON.stringify({
             attachment: {
               id: ATTACHMENT_ID,
@@ -544,6 +559,13 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
           }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
+      }
+      if (url.endsWith(`/api/projects/work-order/attachments/${ATTACHMENT_ID}`)) {
+        expect(init?.method).toBe('DELETE');
+        return new Response(JSON.stringify({ ok: true, id: ATTACHMENT_ID }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       return new Response(
         JSON.stringify({
@@ -578,13 +600,62 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     );
     expect(uploadRes.kind).toBe('ok');
 
+    const deleteRes = await deletePublicWorkOrderAttachment(
+      VALID_TOKEN,
+      ATTACHMENT_ID,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(deleteRes).toEqual({ kind: 'ok', id: ATTACHMENT_ID });
+
     const submitRes = await submitPublicWorkOrder(
       VALID_TOKEN,
       { claimedAmount: '3000000', deliverableLinks: [], attachmentIds: [] },
       fetchMock as unknown as typeof fetch,
     );
     expect(submitRes.kind).toBe('ok');
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Client guards & 404 distinction (notFound vs invalidLink) + 409/429 handling on pending attachment delete
+    const noFetch = vi.fn();
+    expect(
+      await deletePublicWorkOrderAttachment('short', ATTACHMENT_ID, noFetch as unknown as typeof fetch),
+    ).toEqual({ kind: 'invalidLink' });
+    expect(
+      await deletePublicWorkOrderAttachment(VALID_TOKEN, 'not-a-uuid', noFetch as unknown as typeof fetch),
+    ).toEqual({ kind: 'notFound' });
+    expect(noFetch).not.toHaveBeenCalled();
+
+    const makeDeleteStatusFetch = (status: number, body: Record<string, unknown>) =>
+      vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+
+    expect(
+      await deletePublicWorkOrderAttachment(
+        VALID_TOKEN,
+        ATTACHMENT_ID,
+        makeDeleteStatusFetch(404, { code: 'PROJECT_WORK_ORDER_ATTACHMENT_NOT_FOUND' }) as unknown as typeof fetch,
+      ),
+    ).toEqual({ kind: 'notFound' });
+    expect(
+      await deletePublicWorkOrderAttachment(
+        VALID_TOKEN,
+        ATTACHMENT_ID,
+        makeDeleteStatusFetch(404, { code: 'WORK_ORDER_LINK_INVALID' }) as unknown as typeof fetch,
+      ),
+    ).toEqual({ kind: 'invalidLink' });
+    expect(
+      await deletePublicWorkOrderAttachment(
+        VALID_TOKEN,
+        ATTACHMENT_ID,
+        makeDeleteStatusFetch(409, { code: 'WORK_ORDER_ATTACHMENT_INVALID', message: 'Locked' }) as unknown as typeof fetch,
+      ),
+    ).toEqual({ kind: 'conflict', code: 'WORK_ORDER_ATTACHMENT_INVALID', message: 'Locked' });
+    expect(
+      await deletePublicWorkOrderAttachment(
+        VALID_TOKEN,
+        ATTACHMENT_ID,
+        makeDeleteStatusFetch(429, { code: 'RATE_LIMITED' }) as unknown as typeof fetch,
+      ),
+    ).toEqual({ kind: 'rateLimited' });
   });
 
   it('validates work order form drafts and enforces lazy mount + Finance-OFF zero-query guards', () => {
@@ -922,6 +993,47 @@ describe('Wave 36A Slice 2 UI: External Work Orders & Zero-Login Magic Link (#11
     );
     expect(submittedHtml).toContain('data-testid="public-work-order-submitted"');
     expect(submittedHtml).toContain('Đã nộp bài thành công - chờ quản lý nghiệm thu');
+
+    // Pending (unsubmitted) attachments render an accessible >=44px remove button while submitted ones do not.
+    const submittedAttId = '01900000-0000-7000-8000-000000000952';
+    const pendingHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicWorkOrderView
+          token={VALID_TOKEN}
+          state={{
+            kind: 'ok',
+            view: makePublicView({
+              attachments: [
+                {
+                  id: ATTACHMENT_ID,
+                  submissionId: null,
+                  filename: 'wrong-draft.pdf',
+                  contentType: 'application/pdf',
+                  sizeBytes: 2048,
+                  createdAt: '2026-12-15T04:00:00.000Z',
+                },
+                {
+                  id: submittedAttId,
+                  submissionId: SUBMISSION_ID,
+                  filename: 'round1-locked.pdf',
+                  contentType: 'application/pdf',
+                  sizeBytes: 4096,
+                  createdAt: '2026-12-14T04:00:00.000Z',
+                },
+              ],
+            }),
+          }}
+          onRetry={() => {}}
+        />,
+      ),
+    );
+    expect(pendingHtml).toContain('Tệp đính kèm (1/5)');
+    expect(pendingHtml).toContain(`data-testid="public-work-order-remove-file-${ATTACHMENT_ID}"`);
+    expect(pendingHtml).toContain('aria-label="Xóa tệp wrong-draft.pdf"');
+    expect(pendingHtml).toContain('min-h-11 min-w-11');
+    expect(pendingHtml).not.toContain(`data-testid="public-work-order-remove-file-${submittedAttId}"`);
+    expect(pendingHtml).not.toContain('round1-locked.pdf');
   });
 
   it('maintains 100% VI/EN i18n key parity with zero em dashes and zero forbidden assistant/chat terms', () => {

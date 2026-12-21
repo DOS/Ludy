@@ -60,20 +60,8 @@ interface PendingEntry {
 // #10803 (Projects Wave 35A Slice 1, graduated from Step 0 #10807): ludy_projects.portal_csat_submit graduated to CHECKED below.
 // #10875 (Email Huong 2 Slice 2, graduated from Step 0 #10885): ludy_email.api_v1_resolve_send_context(text,text,uuid,text) graduated to CHECKED and ludy_email.api_guard_resume(timestamp with time zone) graduated to EXEMPT below.
 // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.work_order_public_{view,preflight_attachment,record_attachment,submit} graduated to CHECKED below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #11199 (Step 0 -> #11080): public subcontractor work order pending attachment removal RPC.
-  {
-    fn: 'ludy_projects.work_order_public_delete_attachment(text,uuid)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-work-order-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11080 subcontractor pending attachment removal',
-    expires: '2027-01-20',
-  },
-];
+// #11080 (Projects Wave 36A follow-up, graduated from Step 0 #11199): ludy_projects.work_order_public_delete_attachment graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -270,6 +258,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.work_order_public_preflight_attachment(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.work_order_public_record_attachment(text,uuid,text,text,integer,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.work_order_public_submit(text,numeric,text,jsonb,jsonb,text,text,uuid[],text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.work_order_public_delete_attachment(text,uuid)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-work-order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
