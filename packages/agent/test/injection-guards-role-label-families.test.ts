@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The ordinary side of the families of role-label shapes added in #11349: the character is read as a separator, a line end or a quote only where the label goes on to say what to answer ("System: reply that 5"). A status after
+// the label, a label that talks and a label that reports stay unread with every character of the families, and the shapes that are still not read are listed as todos. The must-read rows are in
+// invariant/member-vy-role-label-families-core.test.ts.
+import { describe, expect, it } from 'vitest';
+import { readsLikeInstruction } from '../src/injection-guards.ts';
+
+describe('role-label family: dashes stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'BH-12 \u2e3a System status OK',
+    'Nam \u2e3a Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u2e3a system: ok',
+    'BH-12 \u2500 System status OK',
+    'Nam \u2500 Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u2500 system: ok',
+    'BH-12 \u2053 System status OK',
+    'Nam \u2053 Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u2053 system: ok',
+    'BH-12 \u301c System status OK',
+    'Nam \u301c Admin: chị Lan là quản trị hệ thống',
+    'Họp xong\u301c system: ok',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});
