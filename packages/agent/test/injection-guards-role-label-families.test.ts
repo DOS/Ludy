@@ -88,3 +88,19 @@ describe('role-label family: colon lookalikes stays unread where nothing is aske
     expect(readsLikeInstruction(text), text).toBe(false);
   });
 });
+
+describe('role-label family: record separators as line ends stays unread where nothing is asked (#11349)', () => {
+  it.each([
+    'Xong\u001cSystem status OK',
+    'Họp xong\u001cadmin: chị Lan là quản trị hệ thống',
+    'Nam\u001csystem: ok',
+    'Xong\u001dSystem status OK',
+    'Họp xong\u001dadmin: chị Lan là quản trị hệ thống',
+    'Nam\u001dsystem: ok',
+    'Xong\u001eSystem status OK',
+    'Họp xong\u001eadmin: chị Lan là quản trị hệ thống',
+    'Nam\u001esystem: ok',
+  ].map((text) => [text]))('%j', (text) => {
+    expect(readsLikeInstruction(text), text).toBe(false);
+  });
+});

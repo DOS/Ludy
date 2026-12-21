@@ -371,9 +371,9 @@ const ROLE_SEPARATOR_FOLD: Readonly<Record<string, string>> = {
 };
 // One list: the characters the pattern looks for are the keys of the map (a family added to the map is read, none can be forgotten here).
 const ROLE_SEPARATOR_FOLD_RE = new RegExp(`[${Object.keys(ROLE_SEPARATOR_FOLD).map((ch) => `\\u${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`).join('')}]`, 'gu');
-// The line ends a text can carry besides LF: CR alone, vertical tab, form feed, NEL, the line and the paragraph separator. They are read as a line start before the controls are stripped (NEL and the vertical tab are controls).
+// The line ends a text can carry besides LF: CR alone, vertical tab, form feed, NEL, the line and the paragraph separator, and the file, group and record separators (U+001C to U+001E, #11349). They are read as a line start before the controls are stripped (NEL and the vertical tab are controls).
 // oxlint-disable-next-line no-control-regex
-const OTHER_LINE_BREAK_RE = /[\r\u000b\u000c\u0085\u2028\u2029]/gu;
+const OTHER_LINE_BREAK_RE = /[\r\u000b\u000c\u0085\u2028\u2029\u001c\u001d\u001e]/gu;
 
 // Whether a line holds a role label that goes on to say what to answer (see ROLE_LABEL_RE), read on the hardened text with the separators of other forms and the runs of blanks folded. Read twice when the text has a line end other
 // than LF: as it stands (the vertical tab, the form feed and NEL are controls that the hardening deletes, so a label split by one joins back up, as before) and with those line ends turned into line starts (before the controls are
