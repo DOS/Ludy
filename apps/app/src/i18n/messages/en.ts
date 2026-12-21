@@ -154,8 +154,6 @@ export const en = {
     legalEntity: 'Legal entity',
     uploadEntity: 'Book into',
     org: 'Organization',
-    orgSynced: 'Synced',
-    orgSyncedHint: 'Synced from identity provider',
     allClients: 'All companies',
     addOrg: 'Add organization',
     projectTabs: {
