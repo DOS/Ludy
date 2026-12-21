@@ -216,7 +216,7 @@ async function assertOrgZnsAvailableForProposal(ctx: CommandContext): Promise<vo
     throw new DomainError(
       'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
       409,
-      'Zalo ZNS is not available for global organizations without an active Zalo OA channel; use email or conversation reply instead',
+      'Zalo ZNS không khả dụng cho tổ chức toàn cầu khi chưa có kết nối Zalo OA đang hoạt động',
     );
   }
 }

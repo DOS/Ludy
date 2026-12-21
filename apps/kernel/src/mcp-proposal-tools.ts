@@ -376,12 +376,12 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
           }
           if (spec.command === 'crm.order.zns_notify_approved' || (canRead && localizationPack === 'global')) {
             const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
-            // Refuse ZNS proposals for global orgs without an active Zalo OA channel before surfacing VN-only setup prompts (#11197).
+            // Refuse ZNS proposals for global orgs without an active configured Zalo OA channel before surfacing VN-only setup prompts (#11197).
             if (localizationPack === 'global' && !znsStatus.channelActive) {
               throw new DomainError(
                 'ZNS_NOT_AVAILABLE_FOR_GLOBAL_ORG',
                 409,
-                'Zalo ZNS is not available for global organizations without an active Zalo OA channel; use email or conversation reply instead',
+                'Zalo ZNS không khả dụng cho tổ chức toàn cầu khi chưa có kết nối Zalo OA đang hoạt động',
               );
             }
             if (spec.command === 'crm.order.zns_notify_approved') {

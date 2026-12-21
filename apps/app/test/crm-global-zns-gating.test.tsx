@@ -5,7 +5,7 @@
 // - Vietnam orgs (and global orgs that already have an active Zalo OA channel configured) keep all Zalo ZNS
 //   controls intact.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+import { createContext, createElement, useContext, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -17,6 +17,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { bookingNeedsReview, EMPTY_BOOKING_FILTER, filterBookings } from '../src/lib/booking-filter.ts';
 import { hasActiveZaloOaChannel, isZaloZnsVisible } from '../src/lib/zns-visibility.ts';
 
 const qcState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
@@ -71,6 +72,23 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
     useSearch: () => ({}),
     Link: ({ children, to, ...rest }: { children?: ReactNode; to: string } & Record<string, unknown>) =>
       h('a', { href: to, ...rest }, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/sheet', () => {
+  const SheetCtx = createContext(false);
+  return {
+    Sheet: ({ open = false, children }: { open?: boolean; children?: ReactNode }) =>
+      createElement(SheetCtx.Provider, { value: open }, children),
+    SheetContent: ({ children, closeLabel: _closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string; [k: string]: unknown }) => {
+      const open = useContext(SheetCtx);
+      return open ? createElement('div', rest, children) : null;
+    },
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => createElement('div', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => createElement('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => createElement('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => createElement('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => createElement('div', rest, children),
   };
 });
 
@@ -319,6 +337,15 @@ describe('CRM global mode Zalo ZNS visibility (#11197)', () => {
       />,
     );
     expect(sheetVisibleHtml).toContain('booking-detail-confirm-zns');
+
+    // Review filter excludes ZNS-only unproven consent when znsVisible is false, while keeping unverified contacts.
+    const znsOnlyBooking: BookingItem = { ...sampleBooking, partyUnverified: false };
+    expect(bookingNeedsReview(znsOnlyBooking, { znsVisible: true })).toBe(true);
+    expect(bookingNeedsReview(znsOnlyBooking, { znsVisible: false })).toBe(false);
+    expect(bookingNeedsReview(sampleBooking, { znsVisible: false })).toBe(true);
+    expect(
+      filterBookings([znsOnlyBooking], { ...EMPTY_BOOKING_FILTER, review: 'needs_review' }, undefined, { znsVisible: false }),
+    ).toEqual([]);
   });
 
   it('hides public booking form ZNS consent when znsAvailable is false and shows it when true or omitted', () => {

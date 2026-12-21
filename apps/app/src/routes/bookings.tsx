@@ -613,8 +613,8 @@ export function BookingsPage() {
   const popoverFilterCount = countPopoverBookingFilters(filter);
   const activeFilters = hasActiveBookingFilters(filter);
   const filteredBookings = useMemo(
-    () => filterBookings(bookings.data ?? [], filter, nameOf),
-    [bookings.data, filter, names],
+    () => filterBookings(bookings.data ?? [], filter, nameOf, { znsVisible }),
+    [bookings.data, filter, names, znsVisible],
   );
   const selectedBooking = useMemo(
     () => (selectedBookingId ? ((bookings.data ?? []).find((b) => b.id === selectedBookingId) ?? null) : null),
@@ -886,7 +886,9 @@ export function BookingsPage() {
                             data-testid="booking-filter-review"
                           >
                             <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
-                            <NativeSelectOption value="needs_review">{t('filters.reviewNeeds')}</NativeSelectOption>
+                            <NativeSelectOption value="needs_review">
+                              {znsVisible ? t('filters.reviewNeeds') : t('filters.reviewNeedsContact')}
+                            </NativeSelectOption>
                           </NativeSelect>
                         </div>
 
