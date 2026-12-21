@@ -193,7 +193,7 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
       case 'projects.comms_reply':
         return t('text.projects_comms_reply');
       case 'projects.work_order_submitted':
-        return t('text.projects_work_order_submitted', { round: Math.max(1, Number(n.detail.roundNumber) || 1) });
+        return t('text.projects_work_order_submitted', { round: String(Math.max(1, Number(n.detail.roundNumber) || 1)) });
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
       case 'meetings.summary_ready':

@@ -49478,7 +49478,6 @@ export const vi = {
         draft_brief_source: 'Đọc ngữ cảnh dự án để soạn bản nháp yêu cầu lệnh giao việc thầu phụ',
         get: 'Xem chi tiết lệnh giao việc thầu phụ và các vòng nộp bàn giao',
         list: 'Xem danh sách lệnh giao việc thầu phụ của dự án',
-        public_submit: 'Nhà thầu phụ nộp bàn giao qua liên kết lệnh giao việc công khai',
         request_revision: 'Yêu cầu thầu phụ chỉnh sửa bàn giao',
         revoke_link: 'Thu hồi liên kết nộp bàn giao của lệnh giao việc',
         rotate_link: 'Cấp lại liên kết nộp bàn giao mới cho lệnh giao việc',

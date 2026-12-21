@@ -49454,7 +49454,6 @@ export const en = {
         draft_brief_source: 'Read project context to draft a subcontractor work order brief',
         get: 'Read a subcontractor work order and its submission rounds',
         list: 'List subcontractor work orders for a project',
-        public_submit: 'Subcontractor submitted deliverables through public work-order link',
         request_revision: 'Request revisions on a subcontractor work order submission',
         revoke_link: 'Revoke a subcontractor work order magic link',
         rotate_link: 'Rotate a subcontractor work order magic link',
