@@ -247,6 +247,7 @@ export interface LudyHrSchema {
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
+  'ludy_hr.headcount_budget_line': HrHeadcountBudgetLineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -267,6 +268,7 @@ export interface LudyHrSchema {
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
   'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
+  'ludy_hr.payroll_budget_plan': HrPayrollBudgetPlanTable;
   'ludy_hr.payroll_dependent': HrPayrollDependentTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
@@ -4805,6 +4807,26 @@ export interface HrEmploymentLetterRequestTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.headcount_budget_line */
+export interface HrHeadcountBudgetLineTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  fiscal_year: number;
+  scope_type: string;
+  department_id: string | null;
+  work_location_id: string | null;
+  role_title: string;
+  approved_headcount: number;
+  planned_monthly_gross_vnd: string | null;
+  planned_start_month: string | null;
+  status: Generated<string>;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.interview_booking_link */
 export interface HrInterviewBookingLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5227,6 +5249,27 @@ export interface HrPayrollBranchAllocationTable {
   allocation_method: Generated<string>;
   computed_at: ColumnType<Date, Date | string | undefined, Date | string>;
   frozen_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.payroll_budget_plan */
+export interface HrPayrollBudgetPlanTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  fiscal_year: number;
+  period_month: string | null;
+  scope_type: string;
+  department_id: string | null;
+  work_location_id: string | null;
+  payroll_cap_vnd: string;
+  target_revenue_vnd: string | null;
+  target_payroll_pct_of_revenue: string | null;
+  employer_burden_included: Generated<boolean>;
+  status: Generated<string>;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
