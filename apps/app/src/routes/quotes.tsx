@@ -29,6 +29,7 @@ import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, ScreenTitl
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, orpc } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import type { Locale } from '../i18n/locale.ts';
 import { foldWord } from '../lib/search-fold.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -66,6 +67,24 @@ function matchesSearch(parts: ReadonlyArray<string | null | undefined>, query: s
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
+export interface QuoteReportCurrencyAmount {
+  currency: string;
+  count: number;
+  total: string;
+}
+
+export interface QuoteReportMultiCurrencyBucket {
+  count: number;
+  entries: QuoteReportCurrencyAmount[];
+}
+
+export interface QuoteReportMultiCurrencySummary {
+  sent: QuoteReportMultiCurrencyBucket;
+  accepted: QuoteReportMultiCurrencyBucket;
+  draft: QuoteReportMultiCurrencyBucket;
+  declined: QuoteReportMultiCurrencyBucket;
+}
+
 /** Extracts the 4 status KPI buckets from `crm.quotes.report` with safe zero fallbacks. */
 export function summarizeQuoteReport(report: QuoteReport | undefined): QuoteReportSummary {
   const byStatus = new Map<QuoteStatus, QuoteReportBucket>();
@@ -78,6 +97,53 @@ export function summarizeQuoteReport(report: QuoteReport | undefined): QuoteRepo
     draft: byStatus.get('draft') ?? ZERO_BUCKET,
     declined: byStatus.get('declined') ?? ZERO_BUCKET,
   };
+}
+
+/** Groups status KPI totals by currency so mixed-currency orgs never sum amounts across currencies. */
+export function summarizeQuoteReportByCurrency(
+  report: QuoteReport | undefined,
+  fallbackCurrency = 'VND',
+): QuoteReportMultiCurrencySummary {
+  const defaultCurrency = report?.currency ?? fallbackCurrency;
+  const groups = report?.byCurrency;
+  if (!groups || groups.length === 0) {
+    const legacy = summarizeQuoteReport(report);
+    const wrap = (b: QuoteReportBucket): QuoteReportMultiCurrencyBucket => ({
+      count: b.count,
+      entries: [{ currency: defaultCurrency, count: b.count, total: b.total }],
+    });
+    return {
+      sent: wrap(legacy.sent),
+      accepted: wrap(legacy.accepted),
+      draft: wrap(legacy.draft),
+      declined: wrap(legacy.declined),
+    };
+  }
+  const build = (status: QuoteStatKey): QuoteReportMultiCurrencyBucket => {
+    let count = 0;
+    const entries: QuoteReportCurrencyAmount[] = [];
+    for (const group of groups) {
+      const row = group.byStatus.find((s) => s.status === status);
+      if (row && row.count > 0) {
+        count += row.count;
+        entries.push({ currency: group.currency, count: row.count, total: row.total });
+      }
+    }
+    if (entries.length === 0) {
+      entries.push({ currency: groups[0]?.currency ?? defaultCurrency, count: 0, total: '0' });
+    }
+    return { count, entries };
+  };
+  return {
+    sent: build('sent'),
+    accepted: build('accepted'),
+    draft: build('draft'),
+    declined: build('declined'),
+  };
+}
+
+function formatMultiCurrencyEntries(entries: readonly QuoteReportCurrencyAmount[], locale: Locale): string {
+  return entries.map((e) => formatMoney(e.total, locale, e.currency)).join(' · ');
 }
 
 /** Filters loaded quotes by accent-insensitive text across quote number, deal title, and customer name. */
@@ -99,14 +165,16 @@ function statusVariant(status: QuoteStatus, expired: boolean): 'outline' | 'warn
   return 'secondary';
 }
 
-export async function downloadQuotePdf(quote: Pick<QuoteSummary, 'id' | 'number'>): Promise<void> {
+export async function downloadQuotePdf(quote: Pick<QuoteSummary, 'id' | 'number'>, isGlobal = false): Promise<void> {
   const response = await apiFetch(`/api/crm/quotes/${encodeURIComponent(quote.id)}/pdf`);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
     link.href = url;
-    link.download = `bao-gia-${(quote.number ?? 'nhap').replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
+    const prefix = isGlobal ? 'quote' : 'bao-gia';
+    const fallbackName = isGlobal ? 'draft' : 'nhap';
+    link.download = `${prefix}-${(quote.number ?? fallbackName).replace(/[^A-Za-z0-9_.-]+/g, '-')}.pdf`;
     link.click();
   } finally {
     URL.revokeObjectURL(url);
@@ -133,6 +201,8 @@ export function QuotesPage() {
 
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
+  const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
+  const isGlobalOrg = org.data?.localizationPack === 'global';
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
 
   const reportOptions = orpc.crm.quotes.report.queryOptions({ input: { days: null } });
@@ -142,7 +212,7 @@ export function QuotesPage() {
     retry: false,
   });
   const reportReady = Boolean(reportQuery.data) && !reportQuery.isError;
-  const kpi = useMemo(() => summarizeQuoteReport(reportQuery.data), [reportQuery.data]);
+  const kpi = useMemo(() => summarizeQuoteReportByCurrency(reportQuery.data, orgBaseCurrency), [reportQuery.data, orgBaseCurrency]);
 
   const listOptions = orpc.crm.quotes.list.infiniteOptions({
     input: (cursor: QuoteCursor | undefined) => ({
@@ -163,7 +233,7 @@ export function QuotesPage() {
     mutationFn: async (quote: Pick<QuoteSummary, 'id' | 'number'>) => {
       setDownloadingId(quote.id);
       try {
-        await downloadQuotePdf(quote);
+        await downloadQuotePdf(quote, isGlobalOrg);
       } finally {
         setDownloadingId((current) => (current === quote.id ? null : current));
       }
@@ -225,7 +295,7 @@ export function QuotesPage() {
               density="compact"
               data-testid={`quotes-stat-${status}`}
               label={t(`status.${status}`)}
-              value={reportReady ? <MoneyText>{formatMoney(bucket.total, locale, 'VND')}</MoneyText> : '-'}
+              value={reportReady ? <MoneyText>{formatMultiCurrencyEntries(bucket.entries, locale)}</MoneyText> : '-'}
               hint={
                 reportReady
                   ? t('workspace.quoteCount', { count: String(bucket.count) })
@@ -416,7 +486,7 @@ export function QuotesPage() {
                   <TableCell data-label={t('workspace.columns.total')} className="text-right text-sm">
                     <div className="flex flex-col sm:items-end">
                       <MoneyText className="font-semibold text-foreground">
-                        {formatMoney(quote.total, locale, 'VND')}
+                        {formatMoney(quote.total, locale, quote.currency ?? orgBaseCurrency)}
                       </MoneyText>
                       <span className="text-xs text-muted-foreground tabular-nums">
                         {t('workspace.lineCount', { count: String(quote.lineCount) })}
@@ -463,7 +533,15 @@ export function QuotesPage() {
         </>
       )}
 
-      {canEdit && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
+      {canEdit && (
+        <QuotePresetsDialog
+          open={presetsOpen}
+          onOpenChange={setPresetsOpen}
+          canEdit={canEdit}
+          currency={orgBaseCurrency}
+          defaultVat={isGlobalOrg ? '0%' : '10%'}
+        />
+      )}
     </div>
   );
 }
