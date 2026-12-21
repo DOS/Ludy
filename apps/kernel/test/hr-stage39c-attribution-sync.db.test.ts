@@ -34,6 +34,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   ORDER_SOURCE_KIND,
+  SIGNAL_PARTIAL_VIEW_CODE,
   type HrActionFeedResult,
   type HrCommissionClawbackCreateResult,
   type HrCommissionClawbackScanResult,
@@ -587,6 +588,39 @@ suite('HR Stage 39C S39C-2 CRM/Finance attribution, clawback, payroll sync, XLSX
         recognitionBasisOverride: 'confirmed_order',
       }),
     ).rejects.toMatchObject({ status: 422 });
+
+    // Partial-legal-entity-scope admin (ctx_le_scope = [entityId], NOT ['*']) gets SIGNAL_PARTIAL_VIEW_CODE
+    // from finance.sales_order.settlement: preview MUST suggest only manual_batch (never confirmed_order),
+    // and generate with recognitionBasisOverride='confirmed_order' MUST be refused with 403.
+    const scopedAdmin = await upsertIdentity(createDb(appPool), {
+      issuer: 'hr39c2',
+      subject: `scoped-admin-${randomUUID().slice(0, 8)}`,
+      email: `scoped-admin-${randomUUID().slice(0, 8)}@hr39c2.test`,
+      name: 'Quan Tri Chi Nhanh 39C2',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
+      [o.orgId, scopedAdmin],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [o.orgId, scopedAdmin, o.entityId, o.owner],
+    );
+    const scopedPreview = await o.query<HrCommissionStatementPreviewResult>(
+      scopedAdmin,
+      'hr.commission.statement.preview',
+      { periodMonth: '2026-10' },
+    );
+    expect(scopedPreview.financeUnavailable).toBe(true);
+    expect(scopedPreview.fallbackMode).toBe('manual_batch_only');
+    expect(scopedPreview.fallbackSuggestions).toEqual(['manual_batch']);
+    await expect(
+      o.exec(scopedAdmin, 'hr.commission.statement.generate', {
+        periodMonth: '2026-10',
+        recognitionBasisOverride: 'confirmed_order',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: SIGNAL_PARTIAL_VIEW_CODE });
 
     // Late-collected AR 131 receivable: Order 2 (dated 2026-10) paid in 2026-11 is attributed cleanly in 2026-11.
     await o.exec(o.owner, 'crm.sales_target.upsert', {

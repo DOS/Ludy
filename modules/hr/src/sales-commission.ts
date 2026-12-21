@@ -2215,23 +2215,25 @@ async function safeCrossAppQuery<T>(
   ctx: Pick<QueryContext, 'query'>,
   name: string,
   input: Record<string, unknown>,
-): Promise<{ ok: true; value: T } | { ok: false }> {
+): Promise<{ ok: true; value: T } | { ok: false; reason: 'off' | 'denied' }> {
   try {
     const res = await ctx.query<T>(name, input);
     if (res.status === 'ok') {
       return { ok: true, value: res.value };
     }
-    return { ok: false };
+    return { ok: false, reason: 'off' };
   } catch (error) {
-    if (
-      error instanceof DomainError &&
-      (error.code === 'MODULE_OFF' ||
-        error.code === SIGNAL_PARTIAL_VIEW_CODE ||
+    if (error instanceof DomainError) {
+      if (
+        error.code === 'MODULE_OFF' ||
         error.code === 'QUERY_NOT_FOUND' ||
-        error.code === 'UNKNOWN_QUERY' ||
-        error.code === 'FORBIDDEN')
-    ) {
-      return { ok: false };
+        error.code === 'UNKNOWN_QUERY'
+      ) {
+        return { ok: false, reason: 'off' };
+      }
+      if (error.code === SIGNAL_PARTIAL_VIEW_CODE || error.code === 'FORBIDDEN') {
+        return { ok: false, reason: 'denied' };
+      }
     }
     throw error;
   }
@@ -2249,11 +2251,15 @@ async function loadFinanceSettlementsForOrders(
   ctx: Pick<QueryContext, 'query'>,
   orderIds: readonly string[],
   asOfDate?: string,
-): Promise<{ available: boolean; byOrderId: Map<string, SalesOrderSettlementItem> }> {
+): Promise<{
+  available: boolean;
+  reason: 'off' | 'denied' | null;
+  byOrderId: Map<string, SalesOrderSettlementItem>;
+}> {
   const uniqueIds = [...new Set(orderIds)];
   const byOrderId = new Map<string, SalesOrderSettlementItem>();
   if (uniqueIds.length === 0) {
-    return { available: true, byOrderId };
+    return { available: true, reason: null, byOrderId };
   }
   for (const chunk of chunkArray(uniqueIds, SALES_ORDER_SETTLEMENT_ORDERS_MAX)) {
     const res = await safeCrossAppQuery<SalesOrderSettlement>(
@@ -2262,28 +2268,31 @@ async function loadFinanceSettlementsForOrders(
       { orderIds: chunk, ...(asOfDate !== undefined ? { asOfDate } : {}) },
     );
     if (!res.ok) {
-      return { available: false, byOrderId: new Map() };
+      return { available: false, reason: res.reason, byOrderId: new Map() };
     }
     for (const item of res.value.items) {
       byOrderId.set(item.orderId.toLowerCase(), item);
     }
   }
-  return { available: true, byOrderId };
+  return { available: true, reason: null, byOrderId };
 }
 
 async function fetchCommissionFactsWindow(
   ctx: Pick<QueryContext, 'query'>,
   queryBase: Record<string, unknown>,
   paginateAll: boolean,
+  skipOrderIds?: ReadonlySet<string>,
 ): Promise<
   { ok: true; items: SalesOrderCommissionFact[]; truncated: boolean } | { ok: false }
 > {
-  const maxPages = paginateAll ? MAX_CRM_ATTRIBUTION_PAGES : 1;
+  const maxCollectedPages = paginateAll ? MAX_CRM_ATTRIBUTION_PAGES : 1;
+  const maxScanPages = paginateAll ? MAX_CRM_ATTRIBUTION_PAGES * 2 : 1;
   const collected: SalesOrderCommissionFact[] = [];
   let cursor: { orderDate: string; orderId: string } | undefined;
   let truncated = false;
+  let nonEmptyPages = 0;
 
-  for (let page = 0; page < maxPages; page += 1) {
+  for (let page = 0; page < maxScanPages; page += 1) {
     const res = await safeCrossAppQuery<SalesOrderCommissionFactsResult>(
       ctx,
       'crm.sales_order.commission_facts',
@@ -2292,9 +2301,16 @@ async function fetchCommissionFactsWindow(
     if (!res.ok) {
       return { ok: false };
     }
-    collected.push(...res.value.items);
+    const kept =
+      skipOrderIds !== undefined && skipOrderIds.size > 0
+        ? res.value.items.filter((item) => !skipOrderIds.has(item.orderId.toLowerCase()))
+        : res.value.items;
+    if (kept.length > 0) {
+      collected.push(...kept);
+      nonEmptyPages += 1;
+    }
     truncated = res.value.truncated;
-    if (!truncated || res.value.items.length === 0) {
+    if (!truncated || res.value.items.length === 0 || nonEmptyPages >= maxCollectedPages) {
       break;
     }
     const last = res.value.items[res.value.items.length - 1]!;
@@ -2377,15 +2393,16 @@ function resolveBestPlanFromRows(
 
 function fallbackMeta(
   crmUnavailable: boolean,
-  financeUnavailable: boolean,
+  financeOff: boolean,
+  financeDenied: boolean,
 ): {
   fallbackMode: HrCommissionFallbackMode;
   fallbackSuggestions: Array<'confirmed_order' | 'manual_batch'>;
 } {
-  if (crmUnavailable) {
+  if (crmUnavailable || financeDenied) {
     return { fallbackMode: 'manual_batch_only', fallbackSuggestions: ['manual_batch'] };
   }
-  if (financeUnavailable) {
+  if (financeOff) {
     return {
       fallbackMode: 'confirmed_order_only',
       fallbackSuggestions: ['confirmed_order', 'manual_batch'],
@@ -2486,9 +2503,12 @@ async function buildCommissionAttributionPlan(
       .where('line_kind', '=', 'commission')
       .where('status', 'in', ['draft', 'approved'])
       .execute(),
+    // Re-collection after a 100% approved clawback is intentionally handled via a manual
+    // adjustment line (without source_order_id) because commission_statement_line_order_uq
+    // enforces at most one active commission row per (entity, employee, source_order_id).
     ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .select(['source_order_id'])
+      .select(['source_order_id', 'order_date'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('source_order_id', 'is not', null)
@@ -2506,14 +2526,19 @@ async function buildCommissionAttributionPlan(
     recognitionBasisOverride === 'collected_131' ||
     (recognitionBasisOverride === undefined && planRequiresCollected131);
 
+  const lookbackStart = monthsBackStartDate(periodMonth, COLLECTED_131_LOOKBACK_MONTHS);
+  const lookbackEnd = previousMonthEndDate(periodMonth);
   const alreadyAttributedOrderIds = new Set<string>();
-  const alreadyAttributedRawIds: string[] = [];
+  const lookbackAttributedRawIds: string[] = [];
   for (const row of attributedOrderRows) {
     if (row.source_order_id !== null) {
       const lower = row.source_order_id.toLowerCase();
       if (!alreadyAttributedOrderIds.has(lower)) {
         alreadyAttributedOrderIds.add(lower);
-        alreadyAttributedRawIds.push(row.source_order_id);
+        const od = row.order_date === null ? null : iso(row.order_date);
+        if (od === null || (od >= lookbackStart && od <= lookbackEnd)) {
+          lookbackAttributedRawIds.push(row.source_order_id);
+        }
       }
     }
   }
@@ -2532,7 +2557,7 @@ async function buildCommissionAttributionPlan(
   );
 
   if (!currentRes.ok) {
-    const fb = fallbackMeta(true, false);
+    const fb = fallbackMeta(true, false, false);
     return {
       legalEntityId,
       periodMonth,
@@ -2554,20 +2579,22 @@ async function buildCommissionAttributionPlan(
   let priorTruncated = false;
   if (usesCollected131) {
     // Separate lookback window for late-collected AR 131 receivables: confirmed orders only,
-    // excluding already-attributed orders and paged via cursor so high-volume SMEs never drop rows.
+    // excluding lookback-window attributed orders on the CRM read and skipping any beyond the
+    // 2000-id exclude cap during cursor paging so high-volume SMEs never drop rows.
     const priorRes = await fetchCommissionFactsWindow(
       ctx,
       {
-        fromDate: monthsBackStartDate(periodMonth, COLLECTED_131_LOOKBACK_MONTHS),
-        toDate: previousMonthEndDate(periodMonth),
+        fromDate: lookbackStart,
+        toDate: lookbackEnd,
         issuerEntityId: legalEntityId,
         includeCancelled: false,
-        ...(alreadyAttributedRawIds.length > 0
-          ? { excludeOrderIds: alreadyAttributedRawIds.slice(0, 2000) }
+        ...(lookbackAttributedRawIds.length > 0
+          ? { excludeOrderIds: lookbackAttributedRawIds.slice(0, 2000) }
           : {}),
         limit,
       },
       paginateAll,
+      alreadyAttributedOrderIds,
     );
     if (priorRes.ok) {
       priorItems = priorRes.items;
@@ -2633,16 +2660,26 @@ async function buildCommissionAttributionPlan(
   const financeLookup =
     confirmedOrderIds.length > 0
       ? await loadFinanceSettlementsForOrders(ctx, confirmedOrderIds, periodEnd)
-      : { available: true, byOrderId: new Map<string, SalesOrderSettlementItem>() };
+      : { available: true, reason: null, byOrderId: new Map<string, SalesOrderSettlementItem>() };
   const financeUnavailable = confirmedOrderIds.length > 0 && !financeLookup.available;
+  const financeOff = financeUnavailable && financeLookup.reason === 'off';
+  const financeDenied = financeUnavailable && financeLookup.reason === 'denied';
 
-  // Never allow bypassing a collected_131 plan via recognitionBasisOverride='confirmed_order'
-  // while Finance is available.
+  // Allow bypassing a collected_131 plan via recognitionBasisOverride='confirmed_order' ONLY
+  // when the Finance app is actually off (MODULE_OFF), never when Finance is live or when the
+  // caller has a partial legal-entity scope (SIGNAL_PARTIAL_VIEW_CODE / FORBIDDEN).
   if (
     recognitionBasisOverride === 'confirmed_order' &&
-    !financeUnavailable &&
-    planRequiresCollected131
+    planRequiresCollected131 &&
+    !financeOff
   ) {
+    if (financeDenied) {
+      throw new DomainError(
+        SIGNAL_PARTIAL_VIEW_CODE,
+        403,
+        'Bạn chỉ có quyền xem một phần sổ sách nên không được bỏ qua điều kiện đã thu tiền 131',
+      );
+    }
     throw new DomainError(
       'VALIDATION',
       422,
@@ -2750,7 +2787,7 @@ async function buildCommissionAttributionPlan(
       explicitPlan !== null &&
       (!isPlanEffectiveOn(explicitPlan, order.orderDate) ||
         !planAppliesToEmployee(explicitPlan, emp.id, emp.departmentId) ||
-        (!financeUnavailable &&
+        (!financeOff &&
           explicitPlan.recognition_basis !== 'collected_131' &&
           (() => {
             const bestPlan = resolveBestPlanFromRows(
@@ -2879,7 +2916,7 @@ async function buildCommissionAttributionPlan(
     });
   }
 
-  const fb = fallbackMeta(false, financeUnavailable);
+  const fb = fallbackMeta(false, financeOff, financeDenied);
   return {
     legalEntityId,
     periodMonth,
