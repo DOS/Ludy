@@ -3,10 +3,11 @@
 // top mover ranking, B01/B02/B03 GL drilldown rule expansion & account attribution,
 // and zero-UUID voucher label formatting.
 import { describe, expect, it } from 'vitest';
-import { zDeltaMoney } from '@ludy/kernel-contract';
+import { STATEMENT_DRILLDOWN_MAX_SPAN_DAYS, zDeltaMoney } from '@ludy/kernel-contract';
 import { B01_LINES, B02_LINES, buildB01, buildB02, type ReportEntry } from '../src/domain/tt133-reports.ts';
 import { B01_LINES_TT99, B02_LINES_TT99 } from '../src/domain/tt99-reports.ts';
 import { buildB03Direct, classifyB03EntryContributions, type CashFlowEntry } from '../src/domain/b03-cash-flow.ts';
+import { asEntries, type BalanceRow } from '../src/statements.ts';
 import {
   STATEMENT_VARIANCE_MIN_AMOUNT_VND,
   buildStatementsVariance,
@@ -476,6 +477,34 @@ describe('statement-variance pure engine (#10958)', () => {
       expect(sanitizeDrilldownDescription('Thu tiền khách hàng tháng 7', manualLabel)).toBe(
         'Thu tiền khách hàng tháng 7',
       );
+    });
+  });
+
+  describe('TT99 B02 521 single-counting parity via asEntries touches_521 & 366-day cap constant (#11044)', () => {
+    it('excludes 511 debits from 521-touching closing entries while keeping direct 511 returns and mixed 511 credits', () => {
+      expect(STATEMENT_DRILLDOWN_MAX_SPAN_DAYS).toBe(366);
+      const rows: BalanceRow[] = [
+        // Regular sales on 5111 (not touching 521): Cr 50M + direct return Dr 1M
+        { account_code: '5111', party_id: null, reversal: false, debit: '1000000', credit: '50000000', touches_521: false },
+        // Closing entry Dr 5111 5M / Cr 5211 5M plus mixed sale credit 10M on same entry (touches_521 = true)
+        { account_code: '5111', party_id: null, reversal: false, debit: '5000000', credit: '10000000', touches_521: true },
+        // Revenue deduction Dr 5211 5M and closing Cr 5211 5M
+        { account_code: '5211', party_id: null, reversal: false, debit: '5000000', credit: '5000000', touches_521: false },
+      ];
+      const report = buildB02(
+        asEntries(rows, '2026-07-01', 'le-tt99'),
+        'le-tt99',
+        '2026-07-01',
+        '2026-09-30',
+        'VND',
+        B02_LINES_TT99,
+      );
+      const byCode = new Map(report.lines.map((l) => [l.code, l.amount]));
+      // Line 01: 50M + 10M = 60M; Line 02: 5M (5211 Dr) + 1M (non-521-touching 5111 Dr) = 6M (NOT 11M!); Line 10 = 54M.
+      expect(byCode.get('01')).toBe('60000000');
+      expect(byCode.get('02')).toBe('6000000');
+      expect(byCode.get('10')).toBe('54000000');
+      expect(report.unmapped).toEqual([]);
     });
   });
 });

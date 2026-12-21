@@ -4,11 +4,12 @@
 // sargable date/account prefix predicates using leakproof COLLATE pg_catalog.ucs_basic helpers,
 // bounded row scan (limit <= 200), zero N+1 queries, zero ledger writes.
 import { sql } from 'kysely';
-import { sanitizeCapitalizationDescription } from '@ludy/agent';
+import { createPiiShield, sanitizeCapitalizationDescription } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import {
   CAPITALIZATION_GUARD_LIMIT_DEFAULT,
   CAPITALIZATION_GUARD_LIMIT_MAX,
+  JOURNAL_VOUCHER_COMMAND,
   zCapitalizationGuardInput,
   type CapitalizationGuardInput,
   type CapitalizationGuardReport,
@@ -22,6 +23,8 @@ import {
   CAPITALIZATION_RECLASS_TAG_PREFIX,
   CAPITALIZATION_TSCD_THRESHOLD_VND,
   detectCapitalizationCandidates,
+  resolveCrossRegimeCreditAccount,
+  type PendingReclassificationProposal,
   type PriorReclassificationCredit,
   type RawExpenseDebitLine,
 } from './domain/capitalization-guard.ts';
@@ -33,6 +36,7 @@ const MAX_SCAN_SPAN_DAYS = 366;
 const TSCD_SCAN_CAP = 500;
 const PREPAID_SCAN_CAP = 800;
 const RECLASS_SCAN_CAP = 1000;
+const PENDING_PROPOSAL_SCAN_CAP = 500;
 
 interface ExpenseLineRow {
   bucket: 'tscd' | 'prepaid';
@@ -43,7 +47,9 @@ interface ExpenseLineRow {
   source_id: string | null;
   invoice_number: string | null;
   invoice_series: string | null;
-  party_id: string | null;
+  line_party_id: string | null;
+  doc_party_id: string | null;
+  entry_party_ids: string[] | null;
   account_code: string;
   debit: string;
   credit: string;
@@ -228,12 +234,16 @@ export async function financeCapitalizationGuard(
             AND rv.legal_entity_id = ${legalEntityId}::uuid
             AND rv.reverses_entry_id = e.id
         )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.depreciation_line dl
-          WHERE dl.org_id = e.org_id
-            AND dl.legal_entity_id = ${legalEntityId}::uuid
-            AND dl.entry_id = e.id
+        AND (
+          e.source_type <> 'finance.journal_voucher'
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.depreciation_line dl
+            WHERE dl.org_id = e.org_id
+              AND dl.legal_entity_id = ${legalEntityId}::uuid
+              AND dl.month = pg_catalog.date_trunc('month', e.entry_date)::date
+              AND dl.entry_id = e.id
+          )
         )
         AND (
           e.source_type <> 'finance.purchase_document'
@@ -263,8 +273,9 @@ export async function financeCapitalizationGuard(
             AND c.entry_id = e.id
         ) IS NOT TRUE
         AND (
-          -- Scope active fixed_asset exclusion to the same purchase_line debit_account so an asset
+          -- Scope fixed_asset exclusion to the same purchase_line debit_account so an asset
           -- registered on a 211/242 line of a mixed invoice never hides a direct-expensed 64x/627/154 line.
+          -- Do not filter on ended_month IS NULL: disposed assets were already capitalized and must not re-flag.
           e.source_type <> 'finance.purchase_document'
           OR e.source_id IS NULL
           OR NOT EXISTS (
@@ -278,7 +289,6 @@ export async function financeCapitalizationGuard(
             WHERE fa.org_id = e.org_id
               AND fa.legal_entity_id = ${legalEntityId}::uuid
               AND fa.source_document_id = e.source_id
-              AND fa.ended_month IS NULL
               AND fpl.debit_account = jl.account_code
           )
         )
@@ -311,21 +321,16 @@ export async function financeCapitalizationGuard(
       b.source_id,
       pd.invoice_number,
       pd.invoice_series,
-      COALESCE(
-        b.line_party_id,
-        pd.party_id,
-        (
-          SELECT CASE
-            WHEN pg_catalog.min(plp.party_id::text) = pg_catalog.max(plp.party_id::text)
-            THEN pg_catalog.min(plp.party_id::text)::uuid
-          END
-          FROM ludy_finance.journal_line plp
-          WHERE plp.org_id = b.org_id
-            AND plp.legal_entity_id = ${legalEntityId}::uuid
-            AND plp.entry_id = b.entry_id
-            AND plp.party_id IS NOT NULL
-        )
-      ) AS party_id,
+      b.line_party_id,
+      pd.party_id AS doc_party_id,
+      ARRAY(
+        SELECT DISTINCT plp.party_id
+        FROM ludy_finance.journal_line plp
+        WHERE plp.org_id = b.org_id
+          AND plp.legal_entity_id = ${legalEntityId}::uuid
+          AND plp.entry_id = b.entry_id
+          AND plp.party_id IS NOT NULL
+      ) AS entry_party_ids,
       b.account_code,
       b.debit::text AS debit,
       b.credit::text AS credit,
@@ -389,90 +394,139 @@ export async function financeCapitalizationGuard(
   }
 
   // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) dated >= fromDate that credit
-  // one of the candidate accounts with a matching exact or whole-VND-rounded candidate amount (or carry a
-  // canonical [cap-reclass: tag), driven by journal_entry_entity_date_idx + journal_line_entity_acct_pat_idx.
-  const matchedAccounts = [...new Set(expenseRows.map((r) => r.account_code))];
+  // one of the candidate (or cross-regime mapped) accounts with an exact or whole-VND-rounded candidate amount,
+  // driven by journal_entry_entity_date_idx + journal_line_entity_acct_pat_idx.
+  const matchedAccountSet = new Set<string>();
+  for (const r of expenseRows) {
+    matchedAccountSet.add(r.account_code);
+    matchedAccountSet.add(resolveCrossRegimeCreditAccount(r.account_code, 'tt133', 'tt99'));
+    matchedAccountSet.add(resolveCrossRegimeCreditAccount(r.account_code, 'tt99', 'tt133'));
+  }
+  const matchedAccounts = [...matchedAccountSet];
   const matchedAmounts = [
     ...new Set(
       expenseRows.flatMap((r) => {
-        const whole = money(r.debit).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
-        return whole === r.debit ? [r.debit] : [r.debit, whole];
+        const net = money(r.debit).minus(money(r.credit));
+        if (!net.greaterThan(0)) return [];
+        const exactText = net.toFixed();
+        const whole = net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+        return whole === exactText ? [exactText] : [exactText, whole];
       }),
     ),
   ];
-  const reclassTagLike = `%${CAPITALIZATION_RECLASS_TAG_PREFIX}%`;
-  const { rows: reclassRows } = await sql<ReclassCreditRow>`
-    WITH dated_asset_entries AS (
-      SELECT DISTINCT re.org_id, re.id, re.entry_date, re.description
-      FROM ludy_finance.journal_entry re
-      JOIN ludy_finance.journal_line al
-        ON al.org_id = re.org_id
-        AND al.legal_entity_id = ${legalEntityId}::uuid
-        AND al.entry_id = re.id
-        AND al.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
-        AND ${assetPrefixPredicate(sql.ref('al.account_code'))}
-      WHERE re.org_id = ${ctx.orgId}::uuid
-        AND re.legal_entity_id = ${legalEntityId}::uuid
-        AND re.entry_date >= ${fromDate}::date
-        AND re.reverses_entry_id IS NULL
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.journal_entry rv
-          WHERE rv.org_id = re.org_id
-            AND rv.legal_entity_id = ${legalEntityId}::uuid
-            AND rv.reverses_entry_id = re.id
-        )
-    )
-    SELECT
-      re.id AS entry_id,
-      pg_catalog.to_char(re.entry_date, 'YYYY-MM-DD') AS entry_date,
-      rc.account_code AS credit_account_code,
-      rc.credit::text AS credit_amount,
-      re.description,
-      rc.memo
-    FROM dated_asset_entries re
-    JOIN ludy_finance.journal_line rc
-      ON rc.org_id = re.org_id
-      AND rc.legal_entity_id = ${legalEntityId}::uuid
-      AND rc.entry_id = re.id
-      AND rc.account_code = ANY(${matchedAccounts}::text[])
-      AND (
-        rc.credit = ANY(${matchedAmounts}::numeric[])
-        OR re.description ILIKE ${reclassTagLike}
-        OR COALESCE(rc.memo, '') ILIKE ${reclassTagLike}
-      )
-    ORDER BY re.entry_date ASC, re.id, rc.line_no
-    LIMIT ${RECLASS_SCAN_CAP}
-  `.execute(ctx.trx);
+
+  // Collect every party referenced across candidate rows (including multi-party manual vouchers where
+  // resolved party_id is null) for a single batched read and one shared PiiShield per scan.
+  const partyIdSet = new Set<string>();
+  for (const r of expenseRows) {
+    if (r.line_party_id) partyIdSet.add(r.line_party_id);
+    if (r.doc_party_id) partyIdSet.add(r.doc_party_id);
+    for (const ep of r.entry_party_ids ?? []) {
+      if (ep) partyIdSet.add(ep);
+    }
+  }
+  const partyIds = [...partyIdSet];
+
+  const [reclassResult, partyRows, pendingProposalsResult] = await Promise.all([
+    matchedAmounts.length > 0
+      ? sql<ReclassCreditRow>`
+          WITH dated_asset_entries AS (
+            SELECT DISTINCT re.org_id, re.id, re.entry_date, re.description
+            FROM ludy_finance.journal_entry re
+            JOIN ludy_finance.journal_line al
+              ON al.org_id = re.org_id
+              AND al.legal_entity_id = ${legalEntityId}::uuid
+              AND al.entry_id = re.id
+              AND al.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
+              AND ${assetPrefixPredicate(sql.ref('al.account_code'))}
+            WHERE re.org_id = ${ctx.orgId}::uuid
+              AND re.legal_entity_id = ${legalEntityId}::uuid
+              AND re.entry_date >= ${fromDate}::date
+              AND re.reverses_entry_id IS NULL
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_finance.journal_entry rv
+                WHERE rv.org_id = re.org_id
+                  AND rv.legal_entity_id = ${legalEntityId}::uuid
+                  AND rv.reverses_entry_id = re.id
+              )
+          )
+          SELECT
+            re.id AS entry_id,
+            pg_catalog.to_char(re.entry_date, 'YYYY-MM-DD') AS entry_date,
+            rc.account_code AS credit_account_code,
+            rc.credit::text AS credit_amount,
+            re.description,
+            rc.memo
+          FROM dated_asset_entries re
+          JOIN ludy_finance.journal_line rc
+            ON rc.org_id = re.org_id
+            AND rc.legal_entity_id = ${legalEntityId}::uuid
+            AND rc.entry_id = re.id
+            AND rc.account_code = ANY(${matchedAccounts}::text[])
+            AND rc.credit = ANY(${matchedAmounts}::numeric[])
+          ORDER BY re.entry_date ASC, re.id, rc.line_no
+          LIMIT ${RECLASS_SCAN_CAP}
+        `.execute(ctx.trx)
+      : Promise.resolve({ rows: [] as ReclassCreditRow[] }),
+    partyIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'name', 'tax_code'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', partyIds)
+          .execute()
+      : Promise.resolve([] as Array<{ id: string; name: string; tax_code: string | null }>),
+    // Query 4: bounded pending proposal read hitting proposal_status_idx (org_id, status, created_at DESC).
+    sql<PendingReclassificationProposal>`
+      SELECT
+        p.id::text AS id,
+        COALESCE(p.payload ->> 'description', '') AS description
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.status = 'pending'
+        AND p.legal_entity_id = ${legalEntityId}::uuid
+        AND p.command = ${JOURNAL_VOUCHER_COMMAND}
+        AND pg_catalog.strpos(
+          pg_catalog.lower(COALESCE(p.payload ->> 'description', '')),
+          ${CAPITALIZATION_RECLASS_TAG_PREFIX}
+        ) > 0
+      ORDER BY p.created_at DESC
+      LIMIT ${PENDING_PROPOSAL_SCAN_CAP}
+    `.execute(ctx.trx),
+  ]);
+
+  const reclassRows = reclassResult.rows;
+  const pendingProposals = pendingProposalsResult.rows;
 
   const scanCapped =
     tscdScanned >= TSCD_SCAN_CAP ||
     prepaidScanned >= PREPAID_SCAN_CAP ||
     reclassRows.length >= RECLASS_SCAN_CAP;
 
-  // Query 3: single batched read of counterparty names and tax codes (tax codes are used strictly
-  // inside PiiShield registration so they are masked out of AI payloads and never leave the server).
-  const partyIds = [...new Set(expenseRows.flatMap((r) => (r.party_id ? [r.party_id] : [])))];
+  // Register all batch-loaded party names and tax codes into one shared PiiShield per scan
+  // so multi-party manual vouchers (where resolved party_id is null) never leak vendor PII.
   const parties = new Map<string, { name: string; taxCode: string | null }>();
-  if (partyIds.length > 0) {
-    const partyRows = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', 'name', 'tax_code'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', partyIds)
-      .execute();
-    for (const p of partyRows) {
-      parties.set(p.id, { name: p.name, taxCode: p.tax_code });
-    }
+  const allPartyNames: string[] = [];
+  const allPartyTaxCodes: string[] = [];
+  for (const p of partyRows) {
+    parties.set(p.id, { name: p.name, taxCode: p.tax_code });
+    if (p.name) allPartyNames.push(p.name);
+    if (p.tax_code) allPartyTaxCodes.push(p.tax_code);
   }
+  const scanPiiShield = createPiiShield({
+    parties: allPartyNames,
+    taxCodes: allPartyTaxCodes,
+  });
 
   const lines: RawExpenseDebitLine[] = expenseRows.map((row) => {
-    const party = row.party_id ? parties.get(row.party_id) : undefined;
+    const resolvedPartyId =
+      row.line_party_id ??
+      row.doc_party_id ??
+      (row.entry_party_ids && row.entry_party_ids.length === 1 ? (row.entry_party_ids[0] ?? null) : null);
+    const party = resolvedPartyId ? parties.get(resolvedPartyId) : undefined;
     const aiDescription = chooseAiDescription(row);
-    const sanitizedDescription = sanitizeCapitalizationDescription(aiDescription, {
-      parties: party?.name ? [party.name] : [],
-      taxCodes: party?.taxCode ? [party.taxCode] : [],
-    });
+    const sanitizedDescription = sanitizeCapitalizationDescription(scanPiiShield.maskText(aiDescription));
     return {
       entryId: row.entry_id,
       lineNo: row.line_no,
@@ -481,7 +535,7 @@ export async function financeCapitalizationGuard(
       sourceId: row.source_id,
       invoiceNumber: row.invoice_number,
       invoiceSeries: row.invoice_series,
-      partyId: row.party_id,
+      partyId: resolvedPartyId,
       partyName: party?.name ?? null,
       partyTaxCode: party?.taxCode ?? null,
       accountCode: row.account_code,
@@ -516,6 +570,7 @@ export async function financeCapitalizationGuard(
     scanCapped,
     lines,
     priorReclassifications,
+    pendingProposals,
     limit,
     language: input.language,
   });

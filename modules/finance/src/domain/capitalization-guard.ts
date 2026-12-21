@@ -83,6 +83,11 @@ export interface PriorReclassificationCredit {
   memo: string | null;
 }
 
+export interface PendingReclassificationProposal {
+  id: string;
+  description: string;
+}
+
 export interface DetectCapitalizationGuardInput {
   legalEntityId: string;
   regime: 'tt133' | 'tt99';
@@ -97,6 +102,8 @@ export interface DetectCapitalizationGuardInput {
   scanCapped?: boolean | undefined;
   lines: readonly RawExpenseDebitLine[];
   priorReclassifications: readonly PriorReclassificationCredit[];
+  /** Bounded pending finance.journal_voucher.record proposals for deduplicating in-flight requests. */
+  pendingProposals?: readonly PendingReclassificationProposal[] | undefined;
   limit?: number | undefined;
   language?: 'vi' | 'en' | undefined;
 }
@@ -226,6 +233,33 @@ export function buildReclassificationTag(entryId: string, lineNo: number): strin
   return `${CAPITALIZATION_RECLASS_TAG_PREFIX}${entryId.toLowerCase()}:${lineNo}]`;
 }
 
+/**
+ * Maps an expense account across TT133 <-> TT99 chart switches when a reclassification voucher
+ * posts into a different regime than the original expense entry (e.g. locked TT133 year -> open TT99 year).
+ * Under TT133, 6421 is selling expense and 6422 is admin expense; under TT99, 6421/6422 mean
+ * management staff/materials, while 641 is selling expense and 642 is admin expense.
+ */
+export function resolveCrossRegimeCreditAccount(
+  originalAccount: string,
+  entryRegime: 'tt133' | 'tt99',
+  proposalRegime: 'tt133' | 'tt99',
+): string {
+  const trimmed = originalAccount.trim();
+  if (entryRegime === proposalRegime) return trimmed;
+  if (entryRegime === 'tt133' && proposalRegime === 'tt99') {
+    if (trimmed.startsWith('6421')) return '641';
+    if (trimmed.startsWith('6422')) return '642';
+    return trimmed;
+  }
+  if (entryRegime === 'tt99' && proposalRegime === 'tt133') {
+    if (trimmed.startsWith('641')) return '6421';
+    if (trimmed.startsWith('642')) return '6422';
+    if (trimmed.startsWith('627')) return '154';
+    return trimmed;
+  }
+  return trimmed;
+}
+
 function resolveBooksRegimeOnDate(
   booksRows: readonly CapitalizationBooksRow[] | undefined,
   date: string,
@@ -280,6 +314,7 @@ function normalizeInvoiceRef(value: string | null): string | null {
 }
 
 const ANY_RECLASS_TAG_RE = /\[cap-reclass:[0-9a-f-]+:\d+\]/i;
+const ANY_RECLASS_TAG_GLOBAL_RE = /\[cap-reclass:[0-9a-f-]+:\d+\]/gi;
 const INVOICE_CONTEXT_MARKER_RE = /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv)(?![\p{L}\p{N}])/iu;
 
 function escapeRegExp(value: string): string {
@@ -314,6 +349,7 @@ export function isExcludedByPriorReclassification(
     invoiceSeries?: string | null | undefined;
     netAmount: DecimalValue;
     ambiguousInvoiceNumber?: boolean | undefined;
+    mappedCreditAccount?: string | undefined;
   },
   priorReclassifications: readonly PriorReclassificationCredit[],
 ): boolean {
@@ -328,7 +364,12 @@ export function isExcludedByPriorReclassification(
     if (prior.entryId.toLowerCase() === entryIdLower) continue;
     if (!prior.hasAssetDebit) continue;
     if (prior.entryDate < line.entryDate) continue;
-    if (prior.creditAccountCode !== line.accountCode) continue;
+    const creditMatches =
+      prior.creditAccountCode === line.accountCode ||
+      (line.mappedCreditAccount !== undefined &&
+        (prior.creditAccountCode === line.mappedCreditAccount ||
+          prior.creditAccountCode.startsWith(line.mappedCreditAccount)));
+    if (!creditMatches) continue;
     const priorCredit = money(prior.creditAmount);
     if (!priorCredit.equals(line.netAmount) && !priorCredit.equals(lineWholeNet)) continue;
 
@@ -426,6 +467,8 @@ export interface BuildReclassificationProposalInput {
   entryDate: string;
   legalEntityId: string;
   regime: 'tt133' | 'tt99';
+  /** Regime of the original expense entry when different from the proposal date's regime. */
+  entryRegime?: 'tt133' | 'tt99' | undefined;
   kind: CapitalizationCandidateKind;
   originalExpenseAccount: string;
   netAmount: string;
@@ -439,7 +482,7 @@ export interface BuildReclassificationProposalInput {
 
 /**
  * Builds a balanced, strictly human-approved journal_voucher proposal payload
- * (Dr 211/2111/2113/213/242, Cr original 641/642/627/154 account) using decimal.js.
+ * (Dr 211/2111/2113/213/242, Cr original or cross-regime mapped 641/642/627/154 account) using decimal.js.
  * Never posts directly to the ledger: submitted via kernel.proposal.request (finance.journal_voucher.record).
  */
 export function buildReclassificationProposal(
@@ -466,6 +509,11 @@ export function buildReclassificationProposal(
     params.regime,
     accountBasisDesc,
   );
+  const creditExpenseAccount = resolveCrossRegimeCreditAccount(
+    params.originalExpenseAccount,
+    params.entryRegime ?? params.regime,
+    params.regime,
+  );
   const reclassificationTag = buildReclassificationTag(params.entryId, params.lineNo);
   const date = resolveReclassificationDate(
     params.entryDate,
@@ -481,13 +529,13 @@ export function buildReclassificationProposal(
   const refPart = params.invoiceNumber ? `HĐ ${params.invoiceNumber}` : safeDescSnippet || 'chứng từ gốc';
   const voucherDescription = clampWithSuffix(`${label} - ${refPart}`, reclassificationTag, MAX_VOUCHER_DESC_LEN);
 
-  const debitMemo = clampWithSuffix(
-    `Ghi tăng TK ${suggestedAssetAccount} từ TK ${params.originalExpenseAccount}`,
-    reclassificationTag,
-    MAX_VOUCHER_MEMO_LEN,
-  );
+  const debitMemoText =
+    creditExpenseAccount !== params.originalExpenseAccount
+      ? `Ghi tăng TK ${suggestedAssetAccount} từ TK ${creditExpenseAccount} (gốc TK ${params.originalExpenseAccount})`
+      : `Ghi tăng TK ${suggestedAssetAccount} từ TK ${creditExpenseAccount}`;
+  const debitMemo = clampWithSuffix(debitMemoText, reclassificationTag, MAX_VOUCHER_MEMO_LEN);
   const creditMemo = clampWithSuffix(
-    `Giảm chi phí hạch toán thẳng TK ${params.originalExpenseAccount}`,
+    `Giảm chi phí hạch toán thẳng TK ${creditExpenseAccount}`,
     reclassificationTag,
     MAX_VOUCHER_MEMO_LEN,
   );
@@ -501,7 +549,7 @@ export function buildReclassificationProposal(
       memo: debitMemo,
     },
     {
-      account: params.originalExpenseAccount,
+      account: creditExpenseAccount,
       partyId: null,
       debit: '0',
       credit: wholeAmount,
@@ -554,6 +602,18 @@ export function detectCapitalizationCandidates(
     invoiceCollisionCounts.set(key, (invoiceCollisionCounts.get(key) ?? 0) + 1);
   }
 
+  const pendingByTag = new Map<string, string>();
+  for (const proposal of input.pendingProposals ?? []) {
+    const tags = proposal.description.match(ANY_RECLASS_TAG_GLOBAL_RE);
+    if (!tags) continue;
+    for (const rawTag of tags) {
+      const key = rawTag.toLowerCase();
+      if (!pendingByTag.has(key)) {
+        pendingByTag.set(key, proposal.id);
+      }
+    }
+  }
+
   const matched: Array<{
     candidate: CapitalizationGuardCandidate;
     netDecimal: DecimalValue;
@@ -578,6 +638,19 @@ export function detectCapitalizationCandidates(
     const netDecimal = debit.minus(credit);
     if (!netDecimal.greaterThanOrEqualTo(CAPITALIZATION_PREPAID_MIN_VND)) continue;
 
+    const proposalDate = resolveReclassificationDate(
+      line.entryDate,
+      input.lockedThrough,
+      input.openFallbackDate,
+    );
+    const entryRegime = resolveBooksRegimeOnDate(input.booksRows, line.entryDate, input.regime);
+    const proposalRegime = resolveBooksRegimeOnDate(input.booksRows, proposalDate, input.regime);
+    const mappedCreditAccount = resolveCrossRegimeCreditAccount(
+      line.accountCode,
+      entryRegime,
+      proposalRegime,
+    );
+
     const ref = normalizeInvoiceRef(line.invoiceNumber);
     const collisionKey = ref
       ? `${line.accountCode}|${netDecimal.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)}|${ref}`
@@ -596,6 +669,7 @@ export function detectCapitalizationCandidates(
           invoiceSeries: line.invoiceSeries,
           netAmount: netDecimal,
           ambiguousInvoiceNumber,
+          mappedCreditAccount: mappedCreditAccount !== line.accountCode ? mappedCreditAccount : undefined,
         },
         input.priorReclassifications,
       )
@@ -622,13 +696,6 @@ export function detectCapitalizationCandidates(
         ? line.sanitizedDescription.trim().slice(0, MAX_SANITIZED_DESC_LEN)
         : fallbackSanitizeDescription(itemText, line.partyName, line.partyTaxCode);
 
-    const proposalDate = resolveReclassificationDate(
-      line.entryDate,
-      input.lockedThrough,
-      input.openFallbackDate,
-    );
-    const proposalRegime = resolveBooksRegimeOnDate(input.booksRows, proposalDate, input.regime);
-
     const assetBasisDesc =
       line.dominantItemDescription && line.dominantItemDescription.trim() !== ''
         ? line.dominantItemDescription
@@ -640,6 +707,7 @@ export function detectCapitalizationCandidates(
       entryDate: line.entryDate,
       legalEntityId: input.legalEntityId,
       regime: proposalRegime,
+      entryRegime,
       kind,
       originalExpenseAccount: line.accountCode,
       netAmount,
@@ -655,6 +723,8 @@ export function detectCapitalizationCandidates(
       sanitizedDescription,
       language,
     );
+    const pendingProposalId =
+      pendingByTag.get(reclassificationProposal.reclassificationTag.toLowerCase()) ?? null;
 
     matched.push({
       netDecimal,
@@ -681,6 +751,7 @@ export function detectCapitalizationCandidates(
         matchedKeywords,
         classification,
         reclassificationProposal,
+        pendingProposalId,
       },
     });
   }

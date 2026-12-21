@@ -363,7 +363,10 @@ suite('Working Capital Workbench DB integration (Wave 7C-2A, #10960)', () => {
     expect(wb.watchlist[0]!.marginStatus).toBe('thin');
     expect(wb.watchlist[0]!.riskLevel).toBe('critical');
 
-    // Partial stock closure safety on Q3: add an August outbound move with NO closed August stock_period
+    // Partial stock closure safety on Q3: add an August outbound move with NO closed August stock_period,
+    // PLUS a party-attributed 632 ledger COGS entry for custA in July. Because custA has unclosed stock moves
+    // in Q3 (has_stock_moves && !has_stock_cogs), watchlist MUST return periodCogs = null ('unknown') and
+    // NEVER fall back to partial 632 ledger COGS!
     await seedInvoiceAndEntry(orgA, {
       direction: 'sale',
       partyId: custA,
@@ -373,12 +376,26 @@ suite('Working Capital Workbench DB integration (Wave 7C-2A, #10960)', () => {
       itemId: itemA,
       qty: 5,
     });
+    const partial632Entry = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_finance.journal_entry
+         (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+       VALUES ($1::uuid, $2::uuid, '2025-07-25'::date, 'Partial 632 attributed to custA', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+      [orgA.orgId, partial632Entry, randomUUID(), orgA.entity],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+       VALUES
+         ($1::uuid, $2::uuid, 1, '632', 2000000, 0, $3::uuid, $4::uuid),
+         ($1::uuid, $2::uuid, 2, '156', 0, 2000000, NULL, $4::uuid)`,
+      [orgA.orgId, partial632Entry, custA, orgA.entity],
+    );
     const wbQ3 = await rt.query<WorkingCapitalWorkbench>(
       'finance.working_capital.workbench',
       { period: '2025-Q3', asOf: '2025-09-30' },
       { actor: asUser(orgA.viewer), orgId: orgA.orgId },
     );
-    // August has unclosed stock period & no attributed 632 line -> must fall back to 'unknown', never partial July COGS!
+    expect(wbQ3.watchlist[0]!.periodCogs).toBeNull();
     expect(wbQ3.watchlist[0]!.marginStatus).toBe('unknown');
     expect(wbQ3.watchlist[0]!.grossMarginPct).toBeNull();
 

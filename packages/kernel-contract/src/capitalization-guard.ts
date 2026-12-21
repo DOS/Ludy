@@ -116,6 +116,7 @@ export const zCapitalizationGuardCandidate = z.object({
   matchedKeywords: z.array(z.string()),
   classification: zCapitalizationGuardClassification,
   reclassificationProposal: zCapitalizationReclassificationProposal,
+  pendingProposalId: zId.nullable().optional(),
 });
 export type CapitalizationGuardCandidate = z.infer<typeof zCapitalizationGuardCandidate>;
 

@@ -6,6 +6,7 @@ import {
   JOURNAL_VOUCHER_KIND,
   LEGAL_REF_TT45_ART3,
   LEGAL_REF_TT96_ART4,
+  zCapitalizationGuardReport,
   zJournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { money, sum } from '@ludy/l10n-vn';
@@ -19,6 +20,7 @@ import {
   detectCapitalizationCandidates,
   isExcludedByPriorReclassification,
   matchPrepaidHeuristics,
+  resolveCrossRegimeCreditAccount,
   suggestCapitalizationAssetAccount,
   type RawExpenseDebitLine,
 } from '../src/domain/capitalization-guard.ts';
@@ -369,6 +371,85 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
     expect(tt133Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('2113');
     expect(tt133Candidate?.reclassificationProposal.input.description).not.toContain('[vat-offset:');
     expect(tt99Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('213');
+  });
+
+  it('maps TT133 6421/6422 credit accounts to TT99 641/642 when posting across a locked regime boundary and surfaces pendingProposalId', () => {
+    expect(resolveCrossRegimeCreditAccount('6421', 'tt133', 'tt99')).toBe('641');
+    expect(resolveCrossRegimeCreditAccount('6422', 'tt133', 'tt99')).toBe('642');
+    expect(resolveCrossRegimeCreditAccount('6421', 'tt133', 'tt133')).toBe('6421');
+    expect(resolveCrossRegimeCreditAccount('6417', 'tt99', 'tt133')).toBe('6421');
+
+    const pendingId = '66666666-6666-4666-8666-666666666661';
+    const report = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt99',
+      chartVersion: '2026.1',
+      fromDate: '2025-12-01',
+      toDate: '2026-01-31',
+      lockedThrough: '2025-12-31',
+      openFallbackDate: '2026-01-15',
+      booksRows: [
+        { regime: 'tt99', version: '2026.1', effectiveFrom: '2026-01-01' },
+        { regime: 'tt133', version: '2026.1', effectiveFrom: '2025-01-01' },
+      ],
+      lines: [
+        makeLine({
+          entryId: ENTRY_A,
+          lineNo: 1,
+          entryDate: '2025-12-20',
+          accountCode: '6421',
+          debitAmount: '45000000',
+          description: 'Mua máy chủ bán hàng',
+        }),
+        makeLine({
+          entryId: ENTRY_B,
+          lineNo: 1,
+          entryDate: '2025-12-22',
+          accountCode: '6422',
+          debitAmount: '38000000',
+          description: 'Mua máy in công nghiệp quản lý',
+        }),
+        // Already reclassified in 2026 TT99 using mapped credit account 641 -> must be excluded.
+        makeLine({
+          entryId: ENTRY_C,
+          lineNo: 1,
+          entryDate: '2025-12-23',
+          accountCode: '6421',
+          debitAmount: '52000000',
+          description: 'Mua thiết bị trưng bày',
+        }),
+      ],
+      priorReclassifications: [
+        {
+          entryId: ENTRY_RECLASS,
+          entryDate: '2026-01-10',
+          creditAccountCode: '641',
+          creditAmount: '52000000',
+          hasAssetDebit: true,
+          description: `Kết chuyển TSCĐ ${buildReclassificationTag(ENTRY_C, 1)}`,
+          memo: null,
+        },
+      ],
+      pendingProposals: [
+        {
+          id: pendingId,
+          description: `Kết chuyển TSCĐ sang TK 211 ${buildReclassificationTag(ENTRY_A, 1)}`,
+        },
+      ],
+    });
+
+    expect(() => zCapitalizationGuardReport.parse(report)).not.toThrow();
+    expect(report.candidates).toHaveLength(2);
+
+    const candA = report.candidates.find((c) => c.entryId === ENTRY_A);
+    const candB = report.candidates.find((c) => c.entryId === ENTRY_B);
+    expect(candA?.reclassificationProposal.suggestedAssetAccount).toBe('211');
+    expect(candA?.reclassificationProposal.input.lines[1]?.account).toBe('641');
+    expect(candA?.pendingProposalId).toBe(pendingId);
+
+    expect(candB?.reclassificationProposal.suggestedAssetAccount).toBe('211');
+    expect(candB?.reclassificationProposal.input.lines[1]?.account).toBe('642');
+    expect(candB?.pendingProposalId).toBeNull();
   });
 
   it('uses dominantItemDescription on mixed purchase invoices and requires series/tag when invoice numbers collide across suppliers', () => {

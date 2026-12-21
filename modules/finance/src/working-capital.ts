@@ -37,7 +37,7 @@ import {
 } from './domain/working-capital.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { payableParties, purchaseDocuments } from './open-payables.ts';
+import { purchaseDocuments } from './open-payables.ts';
 import { loadCustomers, type Customer } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
 import { statementsBooks } from './statements-regime.ts';
@@ -63,12 +63,15 @@ interface SideAggregates {
   netOpenPartyCount: number;
   advanceTotal: string;
   partylessBalance: string;
+  /** For payable side: top CASH_FORECAST_PARTIES_MAX + 1 open suppliers (eliminates duplicate AP scan). */
+  topParties: Array<{ partyId: string; balance: string }>;
 }
 
 /**
  * Single grouped aggregate on ludy_finance.journal_line for 131 or 331 as of `asOf`:
  * returns total positive party balances, positive party count (and post-netting AP count),
- * opposite-side advances, and net partyless balance in one sargable pass.
+ * opposite-side advances, net partyless balance, and (for payable) top open supplier rows
+ * in one sargable pass.
  */
 async function readSideAggregates(
   ctx: QueryContext,
@@ -84,6 +87,7 @@ async function readSideAggregates(
     net_open_party_count: string;
     advance_total: string;
     partyless_balance: string;
+    top_parties: Array<{ partyId: string; balance: string }> | null;
   }>`
     WITH party_bal AS (
       SELECT
@@ -121,7 +125,23 @@ async function readSideAggregates(
         WHERE ${side === 'payable' ? sql`r.cum_bal > GREATEST(-p.bal, 0)` : sql`true`}
       )::text AS net_open_party_count,
       COALESCE((SELECT pg_catalog.sum(-balance) FROM party_bal WHERE kept_party_id IS NOT NULL AND balance < 0), 0)::text AS advance_total,
-      (SELECT bal FROM partyless)::text AS partyless_balance`.execute(ctx.trx);
+      (SELECT bal FROM partyless)::text AS partyless_balance,
+      ${
+        side === 'payable'
+          ? sql`COALESCE((
+              SELECT pg_catalog.json_agg(
+                pg_catalog.json_build_object('partyId', t.kept_party_id::text, 'balance', t.balance::text)
+                ORDER BY t.balance DESC, t.kept_party_id ASC
+              )
+              FROM (
+                SELECT kept_party_id, balance
+                FROM ranked_open
+                ORDER BY balance DESC, kept_party_id ASC
+                LIMIT ${CASH_FORECAST_PARTIES_MAX + 1}
+              ) t
+            ), '[]'::json)`
+          : sql`'[]'::json`
+      } AS top_parties`.execute(ctx.trx);
 
   const row = rows[0];
   return {
@@ -130,6 +150,7 @@ async function readSideAggregates(
     netOpenPartyCount: Number(row?.net_open_party_count ?? 0),
     advanceTotal: canonical(money(row?.advance_total ?? '0')),
     partylessBalance: canonical(money(row?.partyless_balance ?? '0')),
+    topParties: Array.isArray(row?.top_parties) ? row.top_parties : [],
   };
 }
 
@@ -326,11 +347,12 @@ function selectWatchlistCandidateIds(customers: readonly Customer[]): string[] {
 
 /**
  * Batched per-customer revenue & COGS overlay strictly for qualifying overdue watchlist candidates.
- * - Expands candidateIds to duplicate-party groups up front to keep journal/stock scans selective.
- * - Includes valid customer sale_return stock moves (negative COGS offset) alongside outbound moves.
- * - Requires EVERY stock move of a customer in [from, flowTo] to match a closed stock_period_item
- *   before using stock COGS (preventing partial multi-month stock closure from inflating margins);
- *   otherwise falls back to party-attributed 632 ledger lines, or null (unknown) when unavailable.
+ * - Expands candidateIds to duplicate-party groups via sargable OR predicates up front.
+ * - Includes valid customer sale_return stock moves (negative COGS offset) alongside outbound moves
+ *   using a 2-branch UNION ALL hitting purchase_document_party_idx, stock_move_document_idx, and stock_move_return_of_idx.
+ * - Requires EVERY stock move of a customer in [from, flowTo] to match a closed stock_period_item;
+ *   when a customer has stock moves with any unclosed stock period, returns cogs: null (unknown) rather
+ *   than falling back to partial 632 ledger COGS. Non-stock customers fall back to attributed 632 ledger lines.
  */
 async function readWatchlistCustomerCosting(
   ctx: QueryContext,
@@ -347,6 +369,7 @@ async function readWatchlistCustomerCosting(
   const { rows } = await sql<{
     party_id: string;
     net_revenue: string;
+    has_stock_moves: boolean;
     has_stock_cogs: boolean;
     stock_cogs: string;
     has_ledger_cogs: boolean;
@@ -358,7 +381,10 @@ async function readWatchlistCustomerCosting(
         COALESCE(p.duplicate_of, p.id) AS kept_party_id
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
-        AND COALESCE(p.duplicate_of, p.id) = ANY(${sql.val([...candidateIds])}::uuid[])
+        AND (
+          p.id = ANY(${sql.val([...candidateIds])}::uuid[])
+          OR p.duplicate_of = ANY(${sql.val([...candidateIds])}::uuid[])
+        )
     ),
     entry_lines AS (
       SELECT
@@ -378,7 +404,9 @@ async function readWatchlistCustomerCosting(
         ) AS resolved_party_id
       FROM ludy_finance.journal_entry e
       JOIN ludy_finance.journal_line jl
-        ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        ON jl.org_id = e.org_id
+       AND jl.legal_entity_id = e.legal_entity_id
+       AND jl.entry_id = e.id
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.legal_entity_id = ${entity}::uuid
         AND e.entry_date >= ${from}::date
@@ -387,7 +415,10 @@ async function readWatchlistCustomerCosting(
           SELECT 1
           FROM ludy_finance.journal_line pl
           JOIN target_parties tp ON tp.raw_party_id = pl.party_id
-          WHERE pl.org_id = e.org_id AND pl.entry_id = e.id
+          WHERE pl.org_id = e.org_id
+            AND pl.legal_entity_id = ${entity}::uuid
+            AND pl.entry_id = e.id
+            AND pl.party_id IS NOT NULL
         )
     ),
     rev_by_party AS (
@@ -413,39 +444,73 @@ async function readWatchlistCustomerCosting(
         AND (${prefixConditionSql(sql.ref('el.account_code'), '511')} OR (${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')}))
       GROUP BY tp.kept_party_id
     ),
-    customer_stock_moves AS (
-      -- Outbound sale moves (quantity < 0 -> positive COGS) and linked sale returns (quantity > 0 -> COGS credit)
+    customer_sale_docs AS (
       SELECT
-        tp.kept_party_id AS party_id,
+        pd.id AS document_id,
+        tp.kept_party_id AS party_id
+      FROM target_parties tp
+      JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = ${ctx.orgId}::uuid
+       AND pd.party_id = tp.raw_party_id
+       AND pd.direction = 'sale'
+       AND pd.legal_entity_id = ${entity}::uuid
+      WHERE NOT EXISTS (
+        SELECT 1 FROM ludy_finance.purchase_document_void v
+        WHERE v.org_id = pd.org_id AND v.document_id = pd.id
+      )
+    ),
+    customer_stock_moves AS (
+      -- Branch 1: Outbound sale moves (quantity < 0 -> positive COGS)
+      SELECT
+        csd.party_id,
         m.item_id,
         m.move_date,
         (-m.quantity) AS signed_out_qty
-      FROM ludy_finance.stock_move m
-      LEFT JOIN ludy_finance.stock_move orig_m
-        ON orig_m.org_id = m.org_id
-       AND orig_m.legal_entity_id = m.legal_entity_id
-       AND orig_m.id = m.return_of_move_id
-      JOIN ludy_finance.purchase_document pd
-        ON pd.org_id = m.org_id
-       AND pd.legal_entity_id = m.legal_entity_id
-       AND pd.id = COALESCE(orig_m.document_id, m.document_id)
-       AND pd.direction = 'sale'
-      JOIN target_parties tp ON tp.raw_party_id = pd.party_id
-      WHERE m.org_id = ${ctx.orgId}::uuid
-        AND m.legal_entity_id = ${entity}::uuid
-        AND m.move_date >= ${from}::date
+      FROM customer_sale_docs csd
+      JOIN ludy_finance.stock_move m
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.document_id = csd.document_id
+       AND m.document_id IS NOT NULL
+       AND m.legal_entity_id = ${entity}::uuid
+      WHERE m.move_date >= ${from}::date
         AND m.move_date <= ${flowTo}::date
-        AND (m.quantity < 0 OR (m.quantity > 0 AND m.return_of_move_id IS NOT NULL))
+        AND m.quantity < 0
         AND m.reverses_move_id IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.stock_move rm
           WHERE rm.org_id = m.org_id
+            AND rm.legal_entity_id = m.legal_entity_id
             AND rm.reverses_move_id = m.id
             AND rm.move_date <= ${flowTo}::date
         )
+      UNION ALL
+      -- Branch 2: Linked sale returns (quantity > 0 -> negative COGS offset)
+      SELECT
+        csd.party_id,
+        m.item_id,
+        m.move_date,
+        (-m.quantity) AS signed_out_qty
+      FROM customer_sale_docs csd
+      JOIN ludy_finance.stock_move orig_m
+        ON orig_m.org_id = ${ctx.orgId}::uuid
+       AND orig_m.document_id = csd.document_id
+       AND orig_m.document_id IS NOT NULL
+       AND orig_m.legal_entity_id = ${entity}::uuid
+      JOIN ludy_finance.stock_move m
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.return_of_move_id = orig_m.id
+       AND m.return_of_move_id IS NOT NULL
+       AND m.legal_entity_id = ${entity}::uuid
+      WHERE m.move_date >= ${from}::date
+        AND m.move_date <= ${flowTo}::date
+        AND m.quantity > 0
+        AND m.reverses_move_id IS NULL
         AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.purchase_document_void v
-          WHERE v.org_id = pd.org_id AND v.document_id = pd.id
+          SELECT 1 FROM ludy_finance.stock_move rm
+          WHERE rm.org_id = m.org_id
+            AND rm.legal_entity_id = m.legal_entity_id
+            AND rm.reverses_move_id = m.id
+            AND rm.move_date <= ${flowTo}::date
         )
     ),
     stock_cogs_by_party AS (
@@ -481,6 +546,7 @@ async function readWatchlistCustomerCosting(
     SELECT
       rp.party_id,
       rp.net_revenue::text AS net_revenue,
+      (sc.party_id IS NOT NULL) AS has_stock_moves,
       COALESCE(sc.has_cogs, false) AS has_stock_cogs,
       COALESCE(sc.cogs, 0)::text AS stock_cogs,
       COALESCE(lc.has_cogs, false) AS has_ledger_cogs,
@@ -493,8 +559,10 @@ async function readWatchlistCustomerCosting(
   return rows.map((r) => ({
     partyId: r.party_id,
     revenue: canonical(money(r.net_revenue)),
-    cogs: r.has_stock_cogs
-      ? canonical(money(r.stock_cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP))
+    cogs: r.has_stock_moves
+      ? r.has_stock_cogs
+        ? canonical(money(r.stock_cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP))
+        : null
       : r.has_ledger_cogs
         ? canonical(money(r.ledger_cogs).toDecimalPlaces(WORKING_CAPITAL_MONEY_SCALE, Decimal.ROUND_HALF_UP))
         : null,
@@ -525,15 +593,28 @@ export async function financeWorkingCapitalWorkbench(
     notStarted ? [{ from: asOf, to: asOf }] : [{ from, to: flowTo }],
   );
 
-  // 1. AR (131) live aging + exact aggregate totals
-  const arAgg = await readSideAggregates(ctx, entity, 'receivable', asOf);
+  // 1-3. Parallel Stage 1: AR/AP aggregates (AP top parties included, eliminating duplicate AP scan),
+  // AR live aging customers, and period flows (skipped when asOf < from so future revenue is never read).
   const seenArDocs = { documents: 0 };
-  const loadedCustomers = await loadCustomers(ctx, entity, asOf, undefined, {
-    customers: CASH_FORECAST_PARTIES_MAX + 1,
-    documents: CASH_FORECAST_DOCUMENTS_MAX,
-    entriesTo: asOf,
-    seen: seenArDocs,
-  });
+  const [arAgg, loadedCustomers, apAgg, ledgerTotals, customerRevenue, periodPurchases] =
+    await Promise.all([
+      readSideAggregates(ctx, entity, 'receivable', asOf),
+      loadCustomers(ctx, entity, asOf, undefined, {
+        customers: CASH_FORECAST_PARTIES_MAX + 1,
+        documents: CASH_FORECAST_DOCUMENTS_MAX,
+        entriesTo: asOf,
+        seen: seenArDocs,
+      }),
+      readSideAggregates(ctx, entity, 'payable', asOf),
+      notStarted
+        ? Promise.resolve({ revenue: '0', cogs: '0' })
+        : readPeriodLedgerTotals(ctx, entity, from, flowTo, books.regime),
+      notStarted
+        ? Promise.resolve({ parties: [] as PartyAmountInput[], total: '0', partyCount: 0 })
+        : readCustomerRevenueConcentration(ctx, entity, from, flowTo),
+      notStarted ? Promise.resolve('0') : readPeriodPurchasesTotal(ctx, entity, from, flowTo),
+    ]);
+
   const arTruncated =
     loadedCustomers.length > CASH_FORECAST_PARTIES_MAX ||
     seenArDocs.documents > CASH_FORECAST_DOCUMENTS_MAX;
@@ -561,9 +642,8 @@ export async function financeWorkingCapitalWorkbench(
   const arPartylessPos = Decimal.max(money(arAgg.partylessBalance), ZERO);
   const arExactTotalOpen = canonical(money(arAgg.openTotal).plus(arPartylessPos));
 
-  // 2. AP (331) live aging + exact aggregate totals (same allocation rules as aging.ts)
-  const apAgg = await readSideAggregates(ctx, entity, 'payable', asOf);
-  const foundSuppliers = await payableParties(ctx, entity, asOf, CASH_FORECAST_PARTIES_MAX + 1);
+  // AP (331) allocation using topParties returned directly by readSideAggregates('payable')
+  const foundSuppliers = apAgg.topParties;
   let apTruncated = foundSuppliers.length > CASH_FORECAST_PARTIES_MAX;
 
   const apPartylessDec = money(apAgg.partylessBalance);
@@ -579,13 +659,17 @@ export async function financeWorkingCapitalWorkbench(
     };
   });
 
-  const probedDocs = await purchaseDocuments(
-    ctx,
-    entity,
-    asOf,
-    suppliers.map((s) => s.partyId),
-    CASH_FORECAST_DOCUMENTS_MAX + 1,
-  );
+  // Parallel Stage 2: AP documents, AP party names, and watchlist customer costing overlay
+  const supplierIds = suppliers.map((s) => s.partyId);
+  const candidateIds = notStarted ? [] : selectWatchlistCandidateIds(arCustomers);
+  const [probedDocs, supplierNames, customerCosting] = await Promise.all([
+    purchaseDocuments(ctx, entity, asOf, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1),
+    readPartyNames(ctx, supplierIds),
+    notStarted
+      ? Promise.resolve([] as CustomerCostingOverlayInput[])
+      : readWatchlistCustomerCosting(ctx, entity, from, flowTo, books.regime, candidateIds),
+  ]);
+
   if (probedDocs.length > CASH_FORECAST_DOCUMENTS_MAX) apTruncated = true;
   const apDocs = probedDocs.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
   const apDocsByParty = new Map<string, typeof apDocs>();
@@ -594,10 +678,6 @@ export async function financeWorkingCapitalWorkbench(
     if (list) list.push(doc);
     else apDocsByParty.set(doc.partyId, [doc]);
   }
-  const supplierNames = await readPartyNames(
-    ctx,
-    suppliers.map((s) => s.partyId),
-  );
 
   const apInvoices: AgingInvoice[] = [];
   const apUndatedByParty: PartyAmountInput[] = [];
@@ -623,34 +703,6 @@ export async function financeWorkingCapitalWorkbench(
     }
   }
   const apExactTotalOpen = canonical(Decimal.max(money(apAgg.openTotal).plus(apPartylessDec), ZERO));
-
-  // 3 & 4. Period flows & watchlist costing (skipped cleanly when asOf < from so future revenue is never read)
-  let ledgerTotals = { revenue: '0', cogs: '0' };
-  let customerRevenue: { parties: PartyAmountInput[]; total: string; partyCount: number } = {
-    parties: [],
-    total: '0',
-    partyCount: 0,
-  };
-  let periodPurchases = '0';
-  let customerCosting: CustomerCostingOverlayInput[] = [];
-
-  if (!notStarted) {
-    [ledgerTotals, customerRevenue, periodPurchases] = await Promise.all([
-      readPeriodLedgerTotals(ctx, entity, from, flowTo, books.regime),
-      readCustomerRevenueConcentration(ctx, entity, from, flowTo),
-      readPeriodPurchasesTotal(ctx, entity, from, flowTo),
-    ]);
-
-    const candidateIds = selectWatchlistCandidateIds(arCustomers);
-    customerCosting = await readWatchlistCustomerCosting(
-      ctx,
-      entity,
-      from,
-      flowTo,
-      books.regime,
-      candidateIds,
-    );
-  }
 
   return buildWorkingCapitalWorkbench({
     period: periodStr,

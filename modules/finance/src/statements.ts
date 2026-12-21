@@ -21,6 +21,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import {
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
   STATEMENT_DRILLDOWN_LIMIT_MAX,
+  STATEMENT_DRILLDOWN_MAX_SPAN_DAYS,
   zId,
   zLedgerPeriod,
   zStatementLineDrilldownInput,
@@ -146,17 +147,27 @@ export interface BalanceRow {
   reversal: boolean;
   debit: string | null;
   credit: string | null;
+  touches_521?: boolean;
 }
 
 // Each summed row as one entry of the legal entity dated `date` (inside the range the builder reads).
+// When `touches_521` is set on a non-521 row (TT99 B02 closing entries Dr 511 / Cr 521), attach a
+// zero-amount 521 marker line so buildB02's skipEntriesTouching(['521']) rule excludes 511 debits
+// from 521-touching entries identically to finance.statement.line_drilldown.
 export function asEntries(rows: BalanceRow[], date: string, legalEntityId: string): ReportEntry[] {
-  return rows.map((r) => ({
-    legalEntityId,
-    entryDate: date,
-    currency: 'VND',
-    reversal: r.reversal,
-    lines: [{ accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' }],
-  }));
+  return rows.map((r) => {
+    const line = { accountCode: r.account_code, partyId: r.party_id, debit: r.debit ?? '0', credit: r.credit ?? '0' };
+    return {
+      legalEntityId,
+      entryDate: date,
+      currency: 'VND',
+      reversal: r.reversal,
+      lines:
+        r.touches_521 && !r.account_code.startsWith('521')
+          ? [line, { accountCode: '521', partyId: null, debit: '0', credit: '0' }]
+          : [line],
+    };
+  });
 }
 
 export type BalancesQueryBuilder = SelectQueryBuilder<Database & { l: BalanceRow }, 'l', BalanceRow>;
@@ -470,6 +481,63 @@ const cashEntriesSql = (ctx: QueryContext, legalEntityId: string, from: string, 
   ) AS r
 )`;
 
+type SnapshotBalanceRow = BalanceRow & { touches_521: boolean };
+type SnapshotBalancesQueryBuilder = SelectQueryBuilder<Database & { l: SnapshotBalanceRow }, 'l', SnapshotBalanceRow>;
+
+function withFalseTouches521(qb: BalancesQueryBuilder): SnapshotBalancesQueryBuilder {
+  return qb.select(sql<boolean>`false`.as('touches_521')) as unknown as SnapshotBalancesQueryBuilder;
+}
+
+function b02SnapshotBalances(
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string,
+  to: string,
+  tagTouches521: boolean,
+): SnapshotBalancesQueryBuilder {
+  if (!tagTouches521) {
+    return withFalseTouches521(balances(ctx, legalEntityId, from, to, true));
+  }
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
+  const touches521 = sql<boolean>`CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '511')} THEN EXISTS (
+    SELECT 1 FROM ludy_finance.journal_line AS sk
+    WHERE sk.org_id = j.org_id
+      AND sk.legal_entity_id = j.legal_entity_id
+      AND sk.entry_id = j.id
+      AND ${prefixConditionSql(sql.ref('sk.account_code'), '521')}
+  ) ELSE false END`;
+  return ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
+    .select((eb) => [
+      sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+      eb.fn.sum<string | null>('l.debit').as('debit'),
+      eb.fn.sum<string | null>('l.credit').as('credit'),
+      touches521.as('touches_521'),
+    ])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('j.org_id', '=', ctx.orgId)
+    .where('j.legal_entity_id', '=', legalEntityId)
+    .where('j.entry_date', '>=', from)
+    .where('j.entry_date', '<=', to)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.journal_line as c')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('c.org_id', '=', 'j.org_id')
+            .whereRef('c.entry_id', '=', 'j.id')
+            .where('c.account_code', 'like', `${CLOSING_ACCOUNT}%`),
+        ),
+      ),
+    )
+    .groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`, touches521]) as unknown as SnapshotBalancesQueryBuilder;
+}
+
 // All journal reads for B01, B02, comparison columns, B03-DNN, and B09-DNN in ONE statement (#365), so every
 // statement sees the exact same entries even in the query's READ COMMITTED transaction.
 async function statementSnapshot(
@@ -477,14 +545,21 @@ async function statementSnapshot(
   period: LedgerPeriod,
   legalEntityId: string,
   plan: ComparisonPlan | null,
-  options: { includeB03: boolean; includeB09: boolean },
+  options: { includeB03: boolean; includeB09: boolean; regime: StatementsRegime },
 ): Promise<SnapshotResult> {
-  let query = balances(ctx, legalEntityId, null, period.to, false)
+  const tagTouches521 = options.regime === 'tt99';
+  let query = withFalseTouches521(balances(ctx, legalEntityId, null, period.to, false))
     .select(sql.lit('b01').as('part'))
-    .unionAll(balances(ctx, legalEntityId, period.from, period.to, true).select(sql.lit('b02').as('part')));
-  if (plan?.startOfYear) query = query.unionAll(balances(ctx, legalEntityId, null, plan.startOfYear, false).select(sql.lit('start').as('part')));
-  if (plan?.lastYear) query = query.unionAll(balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true).select(sql.lit('last_year').as('part')));
-  if (plan?.previous) query = query.unionAll(balances(ctx, legalEntityId, plan.previous.from, plan.previous.to, true).select(sql.lit('previous').as('part')));
+    .unionAll(b02SnapshotBalances(ctx, legalEntityId, period.from, period.to, tagTouches521).select(sql.lit('b02').as('part')));
+  if (plan?.startOfYear) {
+    query = query.unionAll(withFalseTouches521(balances(ctx, legalEntityId, null, plan.startOfYear, false)).select(sql.lit('start').as('part')));
+  }
+  if (plan?.lastYear) {
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, tagTouches521).select(sql.lit('last_year').as('part')));
+  }
+  if (plan?.previous) {
+    query = query.unionAll(b02SnapshotBalances(ctx, legalEntityId, plan.previous.from, plan.previous.to, tagTouches521).select(sql.lit('previous').as('part')));
+  }
 
   if (!options.includeB03 && !options.includeB09) {
     const rows = await query.orderBy('part').orderBy('account_code').execute();
@@ -515,7 +590,7 @@ async function statementSnapshot(
     b09_open AS (${b09OpenSql}),
     b09_act AS (${b09ActSql})
     SELECT
-      (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
+      (SELECT coalesce(json_agg(json_build_object('part', b.part, 'account_code', b.account_code, 'party_id', b.party_id, 'reversal', b.reversal, 'debit', b.debit::text, 'credit', b.credit::text, 'touches_521', b.touches_521) ORDER BY b.part, b.account_code), '[]'::json) FROM bal AS b) AS balances,
       ${cashOpen} AS cash_opening,
       ${cashLines} AS cash_lines,
       ${lastCashOpen} AS last_cash_opening,
@@ -592,7 +667,7 @@ async function readStatements(
   const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
   const includeB03 = books.regime === 'tt133' && (options.includeCashFlow ?? withComparison);
   const includeB09 = books.regime === 'tt133' && (options.includeNotes ?? withComparison);
-  const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09 });
+  const snapshot = await statementSnapshot(ctx, period, legalEntityId, plan, { includeB03, includeB09, regime: books.regime });
   const sums = snapshot.split;
   const defs = b02LinesFor(books.regime);
   const setup = b01For(books.regime);
@@ -1010,7 +1085,54 @@ function expandB03TargetCodes(lineCode: string): Set<B03DirectCode> {
   return result;
 }
 
-const B03_DRILLDOWN_MAX_SPAN_DAYS = 366;
+function enrichRankedDrilldownVouchersSql(ctx: QueryContext, legalEntityId: string, rankedCteName: 'ranked_entries' | 'ranked_cash_entries') {
+  const rankedRef = sql.table(rankedCteName);
+  return sql`
+    SELECT
+      re.id::text AS entry_id,
+      re.entry_date::text AS entry_date,
+      re.description,
+      re.source_type,
+      re.reversal,
+      d.invoice_series,
+      d.invoice_number,
+      cv.voucher_type,
+      cv.number AS voucher_number,
+      COALESCE(
+        dp.name,
+        vp.name,
+        (
+          SELECT pg_catalog.min(lp.name)
+          FROM ludy_kernel.party AS lp_raw
+          INNER JOIN ludy_kernel.party AS lp
+            ON lp.org_id = lp_raw.org_id AND lp.id = COALESCE(lp_raw.duplicate_of, lp_raw.id)
+          WHERE lp_raw.org_id = ${ctx.orgId}::uuid
+            AND lp_raw.id = ANY(re.line_party_ids)
+        )
+      ) AS party_name,
+      re.account_codes,
+      re.amount_num::text AS amount_vnd
+    FROM ${rankedRef} AS re
+    LEFT JOIN ludy_finance.purchase_document AS d
+      ON d.org_id = ${ctx.orgId}::uuid
+      AND d.legal_entity_id = ${legalEntityId}::uuid
+      AND d.id = re.source_id
+      AND re.source_type = 'finance.purchase_document'
+    LEFT JOIN ludy_kernel.party AS dp_raw
+      ON dp_raw.org_id = d.org_id AND dp_raw.id = d.party_id
+    LEFT JOIN ludy_kernel.party AS dp
+      ON dp.org_id = d.org_id AND dp.id = COALESCE(dp_raw.duplicate_of, d.party_id)
+    LEFT JOIN ludy_finance.cash_voucher AS cv
+      ON cv.org_id = ${ctx.orgId}::uuid
+      AND cv.legal_entity_id = ${legalEntityId}::uuid
+      AND cv.id = re.source_id
+      AND re.source_type = ${VOUCHER_SOURCE}
+    LEFT JOIN ludy_kernel.party AS vp_raw
+      ON vp_raw.org_id = cv.org_id AND vp_raw.id = cv.party_id
+    LEFT JOIN ludy_kernel.party AS vp
+      ON vp.org_id = cv.org_id AND vp.id = COALESCE(vp_raw.duplicate_of, cv.party_id)
+  `;
+}
 
 function dateSpanDays(fromDate: string, toDate: string): number {
   const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
@@ -1105,6 +1227,9 @@ async function queryB01OrB02Drilldown(
     expanded.rules.map((rule) => ruleLineImpactSql(statement, rule)),
     sql` + `,
   );
+  const needsByPartyDup =
+    statement === 'b01' &&
+    expanded.rules.some((rule) => rule.byParty === true && (rule.take === 'debit' || rule.take === 'credit'));
   const closingExcludeSql =
     statement === 'b02'
       ? sql`AND NOT EXISTS (
@@ -1116,63 +1241,59 @@ async function queryB01OrB02Drilldown(
         )`
       : sql``;
 
-  const vouchersSql = sql`
+  // Stage 1: compute line_impact once per journal_line and rank the top effectiveLimit + 1 entries
+  // without touching metadata tables.
+  const scoredLinesSql = sql`
     SELECT
-      j.id::text AS entry_id,
-      j.entry_date::text AS entry_date,
-      j.description,
-      j.source_type,
-      (j.reverses_entry_id IS NOT NULL) AS reversal,
-      d.invoice_series,
-      d.invoice_number,
-      cv.voucher_type,
-      cv.number AS voucher_number,
-      COALESCE(dp.name, vp.name, MIN(lp.name)) AS party_name,
-      ARRAY_AGG(DISTINCT l.account_code ORDER BY l.account_code) FILTER (WHERE (${lineImpactExpr}) <> 0) AS account_codes,
-      SUM(${lineImpactExpr})::text AS amount_vnd
-    FROM ludy_finance.journal_entry AS j
-    INNER JOIN ludy_finance.journal_line AS l
-      ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
-    LEFT JOIN ludy_finance.purchase_document AS d
-      ON d.org_id = j.org_id AND d.legal_entity_id = j.legal_entity_id AND d.id = j.source_id AND j.source_type = 'finance.purchase_document'
-    LEFT JOIN ludy_kernel.party AS dp_raw
-      ON dp_raw.org_id = d.org_id AND dp_raw.id = d.party_id
-    LEFT JOIN ludy_kernel.party AS dp
-      ON dp.org_id = d.org_id AND dp.id = COALESCE(dp_raw.duplicate_of, d.party_id)
-    LEFT JOIN ludy_finance.cash_voucher AS cv
-      ON cv.org_id = j.org_id AND cv.legal_entity_id = j.legal_entity_id AND cv.id = j.source_id AND j.source_type = ${VOUCHER_SOURCE}
-    LEFT JOIN ludy_kernel.party AS vp_raw
-      ON vp_raw.org_id = cv.org_id AND vp_raw.id = cv.party_id
-    LEFT JOIN ludy_kernel.party AS vp
-      ON vp.org_id = cv.org_id AND vp.id = COALESCE(vp_raw.duplicate_of, cv.party_id)
-    LEFT JOIN ludy_kernel.party AS lp_raw
-      ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id
-    LEFT JOIN ludy_kernel.party AS lp
-      ON lp.org_id = l.org_id AND lp.id = COALESCE(lp_raw.duplicate_of, l.party_id)
-    WHERE j.org_id = ${ctx.orgId}
-      AND j.legal_entity_id = ${legalEntityId}
-      AND l.org_id = ${ctx.orgId}
-      AND l.legal_entity_id = ${legalEntityId}
-      AND j.entry_date >= ${fromDate}::date
-      AND j.entry_date <= ${toDate}::date
-      AND ${prefixDisjunctionSql(sql.ref('l.account_code'), prefixes)}
-      ${closingExcludeSql}
-    GROUP BY
       j.id,
       j.entry_date,
       j.description,
       j.source_type,
-      j.reverses_entry_id,
-      d.invoice_series,
-      d.invoice_number,
-      cv.voucher_type,
-      cv.number,
-      dp.name,
-      vp.name
-    HAVING SUM(${lineImpactExpr}) <> 0
-    ORDER BY pg_catalog.abs(SUM(${lineImpactExpr})) DESC, j.entry_date DESC, j.id DESC
+      j.source_id,
+      (j.reverses_entry_id IS NOT NULL) AS reversal,
+      l.account_code,
+      l.party_id,
+      (${lineImpactExpr}) AS line_impact
+    FROM ludy_finance.journal_entry AS j
+    INNER JOIN ludy_finance.journal_line AS l
+      ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+    ${needsByPartyDup ? sql`LEFT JOIN ludy_kernel.party AS lp_raw ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id` : sql``}
+    WHERE j.org_id = ${ctx.orgId}::uuid
+      AND j.legal_entity_id = ${legalEntityId}::uuid
+      AND l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${legalEntityId}::uuid
+      AND j.entry_date >= ${fromDate}::date
+      AND j.entry_date <= ${toDate}::date
+      AND ${prefixDisjunctionSql(sql.ref('l.account_code'), prefixes)}
+      ${closingExcludeSql}
+  `;
+
+  const rankedEntriesSql = sql`
+    SELECT
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal,
+      ARRAY_AGG(DISTINCT sl.account_code ORDER BY sl.account_code) FILTER (WHERE sl.line_impact <> 0) AS account_codes,
+      ARRAY_AGG(DISTINCT sl.party_id) FILTER (WHERE sl.party_id IS NOT NULL) AS line_party_ids,
+      SUM(sl.line_impact) AS amount_num
+    FROM scored_lines AS sl
+    GROUP BY
+      sl.id,
+      sl.entry_date,
+      sl.description,
+      sl.source_type,
+      sl.source_id,
+      sl.reversal
+    HAVING SUM(sl.line_impact) <> 0
+    ORDER BY pg_catalog.abs(SUM(sl.line_impact)) DESC, sl.entry_date DESC, sl.id DESC
     LIMIT ${effectiveLimit + 1}
   `;
+
+  // Stage 2: run the metadata LEFT JOINs strictly on the <= effectiveLimit + 1 winning rows.
+  const topVouchersSql = enrichRankedDrilldownVouchersSql(ctx, legalEntityId, 'ranked_entries');
 
   interface DrilldownSnapshotRow {
     balances: Array<BalanceRow & { part: string }>;
@@ -1194,7 +1315,9 @@ async function queryB01OrB02Drilldown(
         WHERE b.part = 'current'
         GROUP BY b.account_code, b.party_id
       ),
-      top_vouchers AS (${vouchersSql})
+      scored_lines AS (${scoredLinesSql}),
+      ranked_entries AS (${rankedEntriesSql}),
+      top_vouchers AS (${topVouchersSql})
       SELECT
         (SELECT coalesce(json_agg(json_build_object(
           'part', b.part,
@@ -1303,45 +1426,34 @@ async function queryB03Drilldown(
       ) AS r
     )`;
     const voucherFilter = lineCode === '60' ? sql`AND ${isOpeningEntrySql}` : sql`AND NOT ${isOpeningEntrySql}`;
-    const cashVouchersSql = sql`
+    const rankedCashEntriesSql = sql`
       SELECT
-        j.id::text AS entry_id,
-        j.entry_date::text AS entry_date,
+        j.id,
+        j.entry_date,
         j.description,
         j.source_type,
+        j.source_id,
         (j.reverses_entry_id IS NOT NULL) AS reversal,
-        d.invoice_series,
-        d.invoice_number,
-        cv.voucher_type,
-        cv.number AS voucher_number,
-        COALESCE(dp.name, vp.name, MIN(lp.name)) AS party_name,
         ARRAY_AGG(DISTINCT l.account_code ORDER BY l.account_code) AS account_codes,
-        SUM(l.debit - l.credit)::text AS amount_vnd
+        ARRAY_AGG(DISTINCT l.party_id) FILTER (WHERE l.party_id IS NOT NULL) AS line_party_ids,
+        SUM(l.debit - l.credit) AS amount_num
       FROM ludy_finance.journal_entry AS j
-      INNER JOIN ludy_finance.journal_line AS l ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
-      LEFT JOIN ludy_finance.purchase_document AS d
-        ON d.org_id = j.org_id AND d.legal_entity_id = j.legal_entity_id AND d.id = j.source_id AND j.source_type = 'finance.purchase_document'
-      LEFT JOIN ludy_kernel.party AS dp_raw ON dp_raw.org_id = d.org_id AND dp_raw.id = d.party_id
-      LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = d.org_id AND dp.id = COALESCE(dp_raw.duplicate_of, d.party_id)
-      LEFT JOIN ludy_finance.cash_voucher AS cv
-        ON cv.org_id = j.org_id AND cv.legal_entity_id = j.legal_entity_id AND cv.id = j.source_id AND j.source_type = ${VOUCHER_SOURCE}
-      LEFT JOIN ludy_kernel.party AS vp_raw ON vp_raw.org_id = cv.org_id AND vp_raw.id = cv.party_id
-      LEFT JOIN ludy_kernel.party AS vp ON vp.org_id = cv.org_id AND vp.id = COALESCE(vp_raw.duplicate_of, cv.party_id)
-      LEFT JOIN ludy_kernel.party AS lp_raw ON lp_raw.org_id = l.org_id AND lp_raw.id = l.party_id
-      LEFT JOIN ludy_kernel.party AS lp ON lp.org_id = l.org_id AND lp.id = COALESCE(lp_raw.duplicate_of, l.party_id)
-      WHERE j.org_id = ${ctx.orgId}
-        AND j.legal_entity_id = ${legalEntityId}
-        AND l.org_id = ${ctx.orgId}
-        AND l.legal_entity_id = ${legalEntityId}
+      INNER JOIN ludy_finance.journal_line AS l
+        ON l.org_id = j.org_id AND l.legal_entity_id = j.legal_entity_id AND l.entry_id = j.id
+      WHERE j.org_id = ${ctx.orgId}::uuid
+        AND j.legal_entity_id = ${legalEntityId}::uuid
+        AND l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${legalEntityId}::uuid
         AND j.entry_date >= ${fromDate}::date
         AND j.entry_date <= ${toDate}::date
         AND ${prefixDisjunctionSql(sql.ref('l.account_code'), ['111', '112'])}
         ${voucherFilter}
-      GROUP BY j.id, j.entry_date, j.description, j.source_type, j.reverses_entry_id, d.invoice_series, d.invoice_number, cv.voucher_type, cv.number, dp.name, vp.name
+      GROUP BY j.id, j.entry_date, j.description, j.source_type, j.source_id, j.reverses_entry_id
       HAVING SUM(l.debit - l.credit) <> 0
       ORDER BY pg_catalog.abs(SUM(l.debit - l.credit)) DESC, j.entry_date DESC, j.id DESC
       LIMIT ${effectiveLimit + 1}
     `;
+    const topCashVouchersSql = enrichRankedDrilldownVouchersSql(ctx, legalEntityId, 'ranked_cash_entries');
 
     interface B03CashRow {
       current_accts: Array<{ account_code: string; net: string }>;
@@ -1349,7 +1461,8 @@ async function queryB03Drilldown(
       vouchers: DrilldownVoucherRow[];
     }
     const { rows } = await sql<B03CashRow>`
-      WITH top_vouchers AS (${cashVouchersSql})
+      WITH ranked_cash_entries AS (${rankedCashEntriesSql}),
+      top_vouchers AS (${topCashVouchersSql})
       SELECT
         ${lineCode === '60' ? cashOpeningByAcct(fromDate, toDate) : cashClosingByAcct(toDate)} AS current_accts,
         ${hasComparison ? (lineCode === '60' ? cashOpeningByAcct(compareFromDate, compareToDate) : cashClosingByAcct(compareToDate)) : sql`'[]'::json`} AS prior_accts,
@@ -1533,6 +1646,19 @@ export const statementLineDrilldownQuery = defineQuery({
       }
     }
 
+    if (
+      dateSpanDays(input.fromDate, input.toDate) > STATEMENT_DRILLDOWN_MAX_SPAN_DAYS ||
+      (compareFromDate !== null &&
+        compareToDate !== null &&
+        dateSpanDays(compareFromDate, compareToDate) > STATEMENT_DRILLDOWN_MAX_SPAN_DAYS)
+    ) {
+      throw new DomainError(
+        'INVALID',
+        422,
+        `Khoảng thời gian xem chi tiết báo cáo tài chính tối đa là ${STATEMENT_DRILLDOWN_MAX_SPAN_DAYS} ngày`,
+      );
+    }
+
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const effectiveLimit = Math.min(input.limit ?? STATEMENT_DRILLDOWN_LIMIT_DEFAULT, STATEMENT_DRILLDOWN_LIMIT_MAX);
     const spans = [
@@ -1544,14 +1670,6 @@ export const statementLineDrilldownQuery = defineQuery({
     if (input.statement === 'b03') {
       if (books.regime !== 'tt133') {
         throw new DomainError('INVALID', 422, 'Báo cáo lưu chuyển tiền tệ B03 hiện chỉ hỗ trợ chế độ kế toán TT133');
-      }
-      if (
-        dateSpanDays(input.fromDate, input.toDate) > B03_DRILLDOWN_MAX_SPAN_DAYS ||
-        (compareFromDate !== null &&
-          compareToDate !== null &&
-          dateSpanDays(compareFromDate, compareToDate) > B03_DRILLDOWN_MAX_SPAN_DAYS)
-      ) {
-        throw new DomainError('INVALID', 422, 'Khoảng thời gian xem chi tiết B03 tối đa là 366 ngày');
       }
       return queryB03Drilldown(
         ctx,
