@@ -35315,6 +35315,7 @@ export const vi = {
       recordReturnBtn: 'Hoàn quỹ tiền mặt',
       proposeFinanceAdvanceBtn: 'Đề xuất chi TK 141',
       proposeFinanceSettlementBtn: 'Đề xuất quyết toán TK 141 ({count})',
+      resetFinanceLinkBtn: 'Gỡ liên kết đã hủy',
       showHistoryBtn: 'Lịch sử',
       hideHistoryBtn: 'Ẩn lịch sử',
       historyEmpty: 'Chưa có chứng từ quyết toán hoặc khoản hoàn quỹ nào.',

@@ -73,6 +73,8 @@ import {
   zProjectCashAdvanceProposeFinanceSettlementResult,
   zProjectCashAdvanceRecordCashReturnInput,
   zProjectCashAdvanceRecordCashReturnResult,
+  zProjectCashAdvanceResetFinanceLinkInput,
+  zProjectCashAdvanceResetFinanceLinkResult,
   zProjectCashAdvanceSettleExpenseInput,
   zProjectCashAdvanceSettleExpenseResult,
   zProjectCashAdvanceUpdateInput,
@@ -2224,6 +2226,9 @@ export const projectsContract = {
     proposeFinanceSettlement: oc
       .input(zProjectCashAdvanceProposeFinanceSettlementInput.extend({ idempotencyKey: zId }))
       .output(zProjectCashAdvanceProposeFinanceSettlementResult),
+    resetFinanceLink: oc
+      .input(zProjectCashAdvanceResetFinanceLinkInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCashAdvanceResetFinanceLinkResult),
   },
 };
 

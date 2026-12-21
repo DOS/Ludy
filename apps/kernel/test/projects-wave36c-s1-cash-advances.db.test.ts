@@ -30,6 +30,7 @@ import {
   zProjectCashAdvanceProposeFinanceAdvanceResult,
   zProjectCashAdvanceProposeFinanceSettlementResult,
   zProjectCashAdvanceRecordCashReturnResult,
+  zProjectCashAdvanceResetFinanceLinkResult,
   zProjectCashAdvanceSettleExpenseResult,
   type EmployeeAdvanceView,
   type ProjectCashAdvanceGetResult,
@@ -40,6 +41,7 @@ import {
   type ProjectCashAdvanceProposeFinanceAdvanceResult,
   type ProjectCashAdvanceProposeFinanceSettlementResult,
   type ProjectCashAdvanceRecordCashReturnResult,
+  type ProjectCashAdvanceResetFinanceLinkResult,
   type ProjectCashAdvanceSettleExpenseResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -681,7 +683,8 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     expect(liveAfterDisburse.items[0]?.financePayoutJournalEntryId).toBeTruthy();
     expect(liveAfterDisburse.items[0]?.financePayoutVoucherId).toBeTruthy();
 
-    // 3. Settle a 3,200,000 VND receipt on the project advance, then propose Finance TK 141 settlement.
+    // 3. Settle a 3,200,000 VND receipt on the project advance.
+    //    Explicit refund_now WITHOUT a recorded cash return is strictly refused so Finance never books unreturned cash!
     await execFull<ProjectCashAdvanceSettleExpenseResult>(
       env.orgId,
       env.projLead.userId,
@@ -694,6 +697,15 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
         amount: '3200000',
         incurredOn: today,
       },
+    );
+
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId,
+        advanceId: advRes.advance.id,
+        deltaMode: 'refund_now',
+      }),
+      'PROJECT_CASH_ADVANCE_REFUND_MISMATCH',
     );
 
     const settlementProposed = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
@@ -729,6 +741,179 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     expect(liveAfterSettle.items[0]?.settlementClaims).toHaveLength(1);
     expect(liveAfterSettle.items[0]?.settlementClaims[0]?.financeClaimStatus).toBe('approved');
     expect(liveAfterSettle.items[0]?.settlementClaims[0]?.settlementJournalEntryId).toBeTruthy();
+
+    // 3b. Receipt + matching cash return closes Finance TK 141 via refund_now and stamps finance_claim_id on both rows.
+    const refundAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Tam ung co hoan quy tien thua',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '4000000',
+        advanceDate: today,
+      },
+    );
+    const refundAdvProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: refundAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: refundAdvProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: refundAdv.advance.id,
+      title: 'Hoa don thue am thanh',
+      category: 'equipment',
+      amount: '2500000',
+      incurredOn: today,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.record_cash_return', {
+      projectId,
+      advanceId: refundAdv.advance.id,
+      amount: '1500000',
+      returnedOn: today,
+      note: 'Hoan tien mat 1.5M',
+    });
+    const refundSettlement = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        {
+          projectId,
+          advanceId: refundAdv.advance.id,
+          deltaMode: 'refund_now',
+        },
+      ),
+    );
+    expect(refundSettlement.settlements.every((s) => s.financeClaimId === refundSettlement.claimId)).toBe(true);
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: refundSettlement.proposalId,
+      revision: 1,
+    });
+    const liveRefunded = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId, advanceIds: [refundAdv.advance.id] },
+    );
+    expect(liveRefunded.items[0]?.financeAdvanceStatus).toBe('settled');
+    expect(liveRefunded.items[0]?.financeAdvanceRemainingAmount).toBe('0');
+
+    // 3c. Return-only closure reports explicit Finance receipt requirement error.
+    const returnOnlyAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Tam ung hoan tien toan bo',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '1000000',
+        advanceDate: today,
+      },
+    );
+    const returnOnlyProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: returnOnlyAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: returnOnlyProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.record_cash_return', {
+      projectId,
+      advanceId: returnOnlyAdv.advance.id,
+      amount: '1000000',
+      returnedOn: today,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId,
+        advanceId: returnOnlyAdv.advance.id,
+      }),
+      'PROJECT_CASH_ADVANCE_RETURN_ONLY_FINANCE_REQUIRES_RECEIPT',
+    );
+
+    // 3d. Rejected Finance advance proposal can be cleanly reset and re-proposed via reset_finance_link.
+    const resetAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Tam ung bi tu choi va gui lai',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '1200000',
+        advanceDate: today,
+      },
+    );
+    const rejProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: resetAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1121',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.reject', {
+      id: rejProp.proposalId,
+      revision: 1,
+      note: 'Sai tai khoan chi',
+    });
+    const resetRes = zProjectCashAdvanceResetFinanceLinkResult.parse(
+      await execFull<ProjectCashAdvanceResetFinanceLinkResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.reset_finance_link',
+        {
+          projectId,
+          advanceId: resetAdv.advance.id,
+          target: 'advance',
+        },
+      ),
+    );
+    expect(resetRes.clearedCount).toBe(1);
+    expect(resetRes.advance.financeAdvanceId).toBeNull();
+    expect(resetRes.advance.financeAdvanceProposalId).toBeNull();
+
+    // Re-propose succeeds cleanly after reset.
+    const reproposed = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: resetAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    expect(reproposed.financeAdvanceId).not.toBe(rejProp.financeAdvanceId);
 
     // 4. Link an existing Finance employee advance via link_finance_advance:
     //    verify party mismatch, amount mismatch, valid link, and duplicate link rejection.
@@ -888,5 +1073,165 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     );
     expect(usdProposed.bookAmount).toBe('5012500');
     expect(usdProposed.exchangeRate).toBe('25000');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: usdProposed.proposalId,
+      revision: 1,
+    });
+
+    // Settle full 200.50 USD receipt: attempting a different rate (25500) with 0 overspend is REFUSED
+    // so FX rate differences are never booked as cash payouts; settling at disbursement basis clears TK 141 to 0!
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId: usdProjectId,
+      advanceId: usdAdv.advance.id,
+      title: 'USD full receipt',
+      category: 'travel',
+      amount: '200.50',
+      incurredOn: today,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId: usdProjectId,
+        advanceId: usdAdv.advance.id,
+        exchangeRate: '25500',
+      }),
+      'PROJECT_CASH_ADVANCE_FX_RATE_MISMATCH',
+    );
+    const usdSettled = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        {
+          projectId: usdProjectId,
+          advanceId: usdAdv.advance.id,
+        },
+      ),
+    );
+    expect(usdSettled.bookAmount).toBe('5012500');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: usdSettled.proposalId,
+      revision: 1,
+    });
+    const liveUsdClosed = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId: usdProjectId, advanceIds: [usdAdv.advance.id] },
+    );
+    expect(liveUsdClosed.items[0]?.financeAdvanceStatus).toBe('settled');
+    expect(liveUsdClosed.items[0]?.financeAdvanceRemainingAmount).toBe('0');
+
+    // Overspend USD receipt: 200 USD disbursed at 25,000 (5,000,000 VND); 250 USD receipt (50 USD overspend)
+    // settles applied 200 USD at disbursement basis (5,000,000) and reimburses ONLY 50 USD overspend at 25,500 (1,275,000)!
+    const usdOverAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: usdProjectId,
+        purpose: 'USD overspend advance',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '200.00',
+        advanceDate: today,
+      },
+    );
+    const usdOverProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId: usdProjectId,
+        advanceId: usdOverAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1121',
+        exchangeRate: '25000',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: usdOverProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId: usdProjectId,
+      advanceId: usdOverAdv.advance.id,
+      title: 'USD overspend invoice',
+      category: 'travel',
+      amount: '250.00',
+      incurredOn: today,
+    });
+    const usdOverSettled = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        {
+          projectId: usdProjectId,
+          advanceId: usdOverAdv.advance.id,
+          exchangeRate: '25500',
+        },
+      ),
+    );
+    expect(usdOverSettled.bookAmount).toBe('6275000');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: usdOverSettled.proposalId,
+      revision: 1,
+    });
+    const liveUsdOver = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId: usdProjectId, advanceIds: [usdOverAdv.advance.id] },
+    );
+    expect(liveUsdOver.items[0]?.financeAdvanceStatus).toBe('settled');
+    expect(liveUsdOver.items[0]?.settlementClaims[0]?.deltaVoucherId).toBeTruthy();
+
+    // Cross-currency link_finance_advance enforces exchangeRate and checks converted amount.
+    const vndFinForUsd = await execMfa<EmployeeAdvanceView>(
+      env.orgId,
+      env.owner.userId,
+      'finance.advance_request.create',
+      {
+        partyId: env.staffPartyId,
+        advanceDate: today,
+        amount: '2500000',
+        payoutAccount: '1111',
+        purpose: 'VND advance for 100 USD',
+      },
+    );
+    const usdLinkAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: usdProjectId,
+        purpose: 'USD link test',
+        recipientName: 'Nguyen Van Hung',
+        amount: '100.00',
+        advanceDate: today,
+      },
+    );
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.link_finance_advance', {
+        projectId: usdProjectId,
+        advanceId: usdLinkAdv.advance.id,
+        financeAdvanceId: vndFinForUsd.id,
+      }),
+      'PROJECT_CASH_ADVANCE_RATE_REQUIRED',
+    );
+    const linkedUsd = zProjectCashAdvanceLinkFinanceAdvanceResult.parse(
+      await execFull<ProjectCashAdvanceLinkFinanceAdvanceResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.link_finance_advance',
+        {
+          projectId: usdProjectId,
+          advanceId: usdLinkAdv.advance.id,
+          financeAdvanceId: vndFinForUsd.id,
+          exchangeRate: '25000',
+        },
+      ),
+    );
+    expect(linkedUsd.advance.financeAdvanceId).toBe(vndFinForUsd.id);
   }, 60_000);
 });

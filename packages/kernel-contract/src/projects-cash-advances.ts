@@ -371,9 +371,20 @@ export const zProjectCashAdvanceLinkFinanceAdvanceInput = z.object({
   projectId: zId,
   advanceId: zId,
   financeAdvanceId: zId,
+  exchangeRate: zProjectCashAdvanceExchangeRate.nullable().optional(),
 });
 export type ProjectCashAdvanceLinkFinanceAdvanceInput = z.infer<
   typeof zProjectCashAdvanceLinkFinanceAdvanceInput
+>;
+
+export const zProjectCashAdvanceResetFinanceLinkInput = z.object({
+  projectId: zId,
+  advanceId: zId,
+  target: z.enum(['advance', 'settlement']),
+  settlementId: zId.optional(),
+});
+export type ProjectCashAdvanceResetFinanceLinkInput = z.infer<
+  typeof zProjectCashAdvanceResetFinanceLinkInput
 >;
 
 export const zProjectCashAdvanceProposeFinanceSettlementInput = z.object({
@@ -472,4 +483,14 @@ export const zProjectCashAdvanceProposeFinanceSettlementResult = z.object({
 });
 export type ProjectCashAdvanceProposeFinanceSettlementResult = z.infer<
   typeof zProjectCashAdvanceProposeFinanceSettlementResult
+>;
+
+export const zProjectCashAdvanceResetFinanceLinkResult = z.object({
+  advance: zProjectCashAdvance,
+  settlements: z.array(zProjectCashAdvanceSettlement),
+  clearedCount: z.number().int().nonnegative(),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectCashAdvanceResetFinanceLinkResult = z.infer<
+  typeof zProjectCashAdvanceResetFinanceLinkResult
 >;

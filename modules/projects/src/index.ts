@@ -217,6 +217,7 @@ import {
   projectCashAdvanceProposeFinanceSettlement,
   projectCashAdvanceQueries,
   projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceResetFinanceLink,
   projectCashAdvanceSettleExpense,
   projectCashAdvanceUpdate,
 } from './cash-advances.ts';
@@ -232,6 +233,7 @@ export {
   projectCashAdvanceProposeFinanceAdvance,
   projectCashAdvanceProposeFinanceSettlement,
   projectCashAdvanceRecordCashReturn,
+  projectCashAdvanceResetFinanceLink,
   projectCashAdvanceSettleExpense,
   projectCashAdvanceUpdate,
 };

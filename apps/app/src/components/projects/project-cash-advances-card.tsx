@@ -5,6 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
+  EMPLOYEE_ADVANCE_LINE_MAX,
   PROJECT_CASH_ADVANCE_LIST_LIMIT,
   PROJECT_CASH_ADVANCE_LIVE_STATUS_MAX,
   PROJECT_CASH_ADVANCE_NOTE_MAX,
@@ -415,6 +416,7 @@ export function ProjectCashAdvancesCard({
   const cancelAdvance = useMutation(orpc.projects.cashAdvances.cancel.mutationOptions());
   const proposeFinanceAdvance = useMutation(orpc.projects.cashAdvances.proposeFinanceAdvance.mutationOptions());
   const proposeFinanceSettlement = useMutation(orpc.projects.cashAdvances.proposeFinanceSettlement.mutationOptions());
+  const resetFinanceLink = useMutation(orpc.projects.cashAdvances.resetFinanceLink.mutationOptions());
 
   if (!canView) return null;
 
@@ -1018,13 +1020,32 @@ export function ProjectCashAdvancesCard({
             const hasRemaining = remainingDec.greaterThan(ZERO);
             const hasOverspend = money(advance.overspendReimbursedAmount).greaterThan(ZERO);
             const isActive = advance.status === 'open' || advance.status === 'partially_settled';
+            const proposalId = liveItem?.financeAdvanceProposalId ?? advance.financeAdvanceProposalId;
+            const proposalStatus = liveItem?.financeAdvanceProposalStatus ?? null;
+            const financeAdvanceCancelledAndTerminal =
+              effectiveFinanceEnabled &&
+              liveItem !== null &&
+              (advance.financeAdvanceId === null || liveItem.financeAdvanceStatus === 'cancelled') &&
+              (proposalId === null ||
+                proposalStatus === 'rejected' ||
+                proposalStatus === 'cancelled' ||
+                proposalStatus === 'failed');
             const canCancel =
               effectiveCanManage &&
               advance.status === 'open' &&
               money(advance.settledExpenseAmount).equals(ZERO) &&
               money(advance.returnedCashAmount).equals(ZERO) &&
-              advance.financeAdvanceId === null &&
-              advance.financeAdvanceProposalId === null;
+              ((advance.financeAdvanceId === null && advance.financeAdvanceProposalId === null) ||
+                financeAdvanceCancelledAndTerminal);
+            const canResetAdvanceLink =
+              effectiveCanManage &&
+              effectiveFinanceEnabled &&
+              (advance.financeAdvanceId !== null || advance.financeAdvanceProposalId !== null) &&
+              liveItem !== null &&
+              (proposalStatus === 'rejected' ||
+                proposalStatus === 'cancelled' ||
+                proposalStatus === 'failed' ||
+                liveItem.financeAdvanceStatus === 'cancelled');
             const canProposeFinanceAdvance =
               effectiveCanManage &&
               effectiveFinanceEnabled &&
@@ -1039,9 +1060,11 @@ export function ProjectCashAdvancesCard({
               (liveItem === null ||
                 liveItem.financeAdvanceStatus === 'disbursed' ||
                 liveItem.financeAdvanceStatus === 'partially_settled');
+            const canOfferRefundNow =
+              money(advance.returnedCashAmount).greaterThan(ZERO) &&
+              !hasRemaining &&
+              advance.unbridgedReceiptCount <= EMPLOYEE_ADVANCE_LINE_MAX;
             const isHistoryOpen = expandedHistoryIds.has(advance.id);
-            const proposalId = liveItem?.financeAdvanceProposalId ?? advance.financeAdvanceProposalId;
-            const proposalStatus = liveItem?.financeAdvanceProposalStatus ?? null;
             const effectiveBookCurrency = liveItem?.financeAdvanceCurrency ?? orgBookCurrency;
 
             return (
@@ -1242,17 +1265,47 @@ export function ProjectCashAdvancesCard({
                         onClick={() => {
                           setProposeSettlementError(null);
                           setProposeSettlementTarget(advance);
-                          const defaultRefund =
-                            money(advance.returnedCashAmount).greaterThan(ZERO) && !hasRemaining;
                           setProposeSettlementDraft({
                             exchangeRate: '',
-                            deltaMode: defaultRefund ? 'refund_now' : 'keep_open',
+                            deltaMode: canOfferRefundNow ? 'refund_now' : 'keep_open',
                             acknowledgeNonCashVatRisk: false,
                           });
                         }}
                         data-testid={`cash-advance-propose-settlement-btn-${advance.id}`}
                       >
                         {t('proposeFinanceSettlementBtn', { count: String(advance.unbridgedReceiptCount) })}
+                      </Button>
+                    )}
+
+                    {canResetAdvanceLink && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 px-2.5 text-xs md:min-h-8"
+                        loading={resetFinanceLink.isPending}
+                        onClick={() => {
+                          const originEpoch = getCacheEpoch(queryClient);
+                          const originLiveOrg = captureCurrentOrg();
+                          resetFinanceLink.mutate(
+                            {
+                              projectId,
+                              advanceId: advance.id,
+                              target: 'advance',
+                              idempotencyKey: crypto.randomUUID(),
+                            },
+                            {
+                              onSuccess: () => {
+                                if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+                                if (mountedRef.current) resetPagination();
+                                invalidateCashAdvanceQueries(true);
+                              },
+                            },
+                          );
+                        }}
+                        data-testid={`cash-advance-reset-link-btn-${advance.id}`}
+                      >
+                        {t('resetFinanceLinkBtn')}
                       </Button>
                     )}
 
@@ -1633,7 +1686,7 @@ export function ProjectCashAdvancesCard({
                         </Label>
                         <NativeSelect
                           id={`${idPrefix}-fin-delta-mode`}
-                          value={proposeSettlementDraft.deltaMode}
+                          value={canOfferRefundNow ? proposeSettlementDraft.deltaMode : 'keep_open'}
                           onChange={(e) =>
                             setProposeSettlementDraft((prev) => ({
                               ...prev,
@@ -1643,7 +1696,9 @@ export function ProjectCashAdvancesCard({
                           className="w-full text-xs [&>select]:min-h-11"
                         >
                           <NativeSelectOption value="keep_open">{t('deltaKeepOpenOption')}</NativeSelectOption>
-                          <NativeSelectOption value="refund_now">{t('deltaRefundNowOption')}</NativeSelectOption>
+                          {canOfferRefundNow && (
+                            <NativeSelectOption value="refund_now">{t('deltaRefundNowOption')}</NativeSelectOption>
+                          )}
                         </NativeSelect>
                       </div>
 

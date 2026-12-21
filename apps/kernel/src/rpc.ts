@@ -15627,6 +15627,9 @@ export function createRpcHandler(
         proposeFinanceSettlement: os.projects.cashAdvances.proposeFinanceSettlement.handler(
           projectsCommand('projects.cash_advance.propose_finance_settlement'),
         ),
+        resetFinanceLink: os.projects.cashAdvances.resetFinanceLink.handler(
+          projectsCommand('projects.cash_advance.reset_finance_link'),
+        ),
       },
       esignHandoff: {
         vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>

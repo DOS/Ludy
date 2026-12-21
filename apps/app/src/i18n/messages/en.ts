@@ -35291,6 +35291,7 @@ export const en = {
       recordReturnBtn: 'Record cash return',
       proposeFinanceAdvanceBtn: 'Propose TK 141 payout',
       proposeFinanceSettlementBtn: 'Propose TK 141 settlement ({count})',
+      resetFinanceLinkBtn: 'Reset cancelled link',
       showHistoryBtn: 'History',
       hideHistoryBtn: 'Hide history',
       historyEmpty: 'No expense receipts or cash returns recorded yet.',

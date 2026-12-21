@@ -21,6 +21,7 @@ import {
   zProjectCashAdvanceProposeFinanceAdvanceInput,
   zProjectCashAdvanceProposeFinanceSettlementInput,
   zProjectCashAdvanceRecordCashReturnInput,
+  zProjectCashAdvanceResetFinanceLinkInput,
   zProjectCashAdvanceSettleExpenseInput,
   zProjectCashAdvanceUpdateInput,
   type EmployeeAdvanceView,
@@ -38,6 +39,7 @@ import {
   type ProjectCashAdvanceProposeFinanceAdvanceResult,
   type ProjectCashAdvanceProposeFinanceSettlementResult,
   type ProjectCashAdvanceRecordCashReturnResult,
+  type ProjectCashAdvanceResetFinanceLinkResult,
   type ProjectCashAdvanceSettleExpenseResult,
   type ProjectCashAdvanceSettlement,
   type ProjectCashAdvanceSettlementClaimStatus,
@@ -2037,6 +2039,13 @@ export const projectCashAdvanceLinkFinanceAdvance = defineCommand({
       );
     }
     if (existing.currency === finAdvance.currency) {
+      if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE',
+          422,
+          'Khoản tạm ứng cùng đồng tiền sổ sách không sử dụng tỷ giá quy đổi',
+        );
+      }
       const decimals = CURRENCY_MINOR_UNITS[finAdvance.currency.trim().toUpperCase()] ?? 2;
       const expectedRounded = money(existing.amount).toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP);
       const financeAmountDec = money(finAdvance.amount);
@@ -2045,6 +2054,20 @@ export const projectCashAdvanceLinkFinanceAdvance = defineCommand({
           'PROJECT_CASH_ADVANCE_AMOUNT_MISMATCH',
           422,
           'Số tiền phiếu tạm ứng TK 141 không khớp với số tiền tạm ứng trên dự án',
+        );
+      }
+    } else {
+      const converted = convertAdvanceAmountToBookCurrency(
+        existing.amount,
+        existing.currency as ProjectBudgetCurrency,
+        finAdvance.currency,
+        input.exchangeRate,
+      );
+      if (!money(converted.bookAmount).equals(money(finAdvance.amount))) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_AMOUNT_MISMATCH',
+          422,
+          'Số tiền quy đổi sang đồng tiền sổ sách không khớp với số tiền phiếu tạm ứng TK 141',
         );
       }
     }
@@ -2170,6 +2193,9 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
     const allUnbridgedReceipts = allSettlements.filter(
       (s) => s.settlement_kind === 'expense_receipt' && s.finance_claim_id === null,
     );
+    const unbridgedCashReturns = allSettlements.filter(
+      (s) => s.settlement_kind === 'cash_return' && s.finance_claim_id === null,
+    );
     const requestedSet =
       input.settlementIds !== undefined
         ? new Set(input.settlementIds.map(canonicalUuid))
@@ -2179,6 +2205,13 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
         ? allUnbridgedReceipts.slice(0, EMPLOYEE_ADVANCE_LINE_MAX)
         : allUnbridgedReceipts.filter((s) => requestedSet.has(canonicalUuid(s.id)));
     if (matched.length === 0) {
+      if (requestedSet === null && unbridgedCashReturns.length > 0) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_RETURN_ONLY_FINANCE_REQUIRES_RECEIPT',
+          409,
+          'Phiếu quyết toán TK 141 bên Tài chính cần ít nhất một chứng từ chi phí; khoản chỉ hoàn tiền mặt cần xử lý hoàn ứng trực tiếp tại Tài chính',
+        );
+      }
       throw new DomainError(
         'PROJECT_CASH_ADVANCE_NO_UNBRIDGED_SETTLEMENTS',
         409,
@@ -2196,60 +2229,236 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
 
     const bookCurrency = finAdvance.currency;
     const sourceCurrency = existing.currency as ProjectBudgetCurrency;
+    const bookDecimals = CURRENCY_MINOR_UNITS[bookCurrency.trim().toUpperCase()] ?? 2;
+    const formatBookVal = (d: InstanceType<typeof Decimal>): string =>
+      bookDecimals === 0 ? d.toFixed(0) : trimDecimalDisplay(d.toFixed(bookDecimals));
+
+    const projectAdvanceAmountDec = money(existing.amount);
+    const finAdvanceAmountDec = money(finAdvance.amount);
+    const finRemainingDec = money(finAdvance.remainingAmount);
+    const batchAppliedDec = eligible.reduce(
+      (acc, s) => acc.plus(money(s.applied_to_advance_amount)),
+      ZERO,
+    );
+    const batchOverspendDec = eligible.reduce(
+      (acc, s) => acc.plus(money(s.overspend_amount)),
+      ZERO,
+    );
+    const unbridgedReturnDec = unbridgedCashReturns.reduce(
+      (acc, s) => acc.plus(money(s.amount)),
+      ZERO,
+    );
+    const projectOpenRemainingDec = computeAdvanceOpenRemaining(existing);
+    const allReceiptsInThisBatch = eligible.length === allUnbridgedReceipts.length;
+    const projectClosedWithoutReturns =
+      allReceiptsInThisBatch && projectOpenRemainingDec.equals(ZERO) && unbridgedCashReturns.length === 0;
+    const projectClosedWithCashReturn =
+      allReceiptsInThisBatch &&
+      projectOpenRemainingDec.equals(ZERO) &&
+      unbridgedCashReturns.length > 0 &&
+      unbridgedReturnDec.greaterThan(ZERO);
+
     let claimDate = finAdvance.advanceDate;
     let appliedRate: string | null = null;
-    let totalClaimBookDec = ZERO;
+    let totalAppliedBookDec = ZERO;
+    let totalOverspendBookDec = ZERO;
 
-    const lines = eligible.map((s) => {
+    if (sourceCurrency === bookCurrency) {
+      if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_UNEXPECTED_RATE',
+          422,
+          'Khoản tạm ứng cùng đồng tiền sổ sách không sử dụng tỷ giá quy đổi',
+        );
+      }
+    } else if (batchOverspendDec.greaterThan(ZERO)) {
+      if (input.exchangeRate === undefined || input.exchangeRate === null) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_RATE_REQUIRED',
+          422,
+          'Khoản chi vượt tạm ứng bằng ngoại tệ bắt buộc nhập tỷ giá quy đổi để chi bổ sung',
+        );
+      }
+      appliedRate = input.exchangeRate;
+    } else if (input.exchangeRate !== undefined && input.exchangeRate !== null) {
+      // Foreign-currency settlement without overspend clears TK 141 at the advance's fixed
+      // disbursement carrying basis so FX differences are never booked as cash payouts.
+      const enteredRateDec = money(input.exchangeRate);
+      const enteredConverted = batchAppliedDec
+        .mul(enteredRateDec)
+        .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+      const carryingConverted = batchAppliedDec
+        .mul(finAdvanceAmountDec)
+        .div(projectAdvanceAmountDec)
+        .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+      if (!enteredConverted.equals(carryingConverted)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_FX_RATE_MISMATCH',
+          422,
+          'Quyết toán phần đối trừ tạm ứng ngoại tệ TK 141 phải giữ đúng tỷ giá ghi sổ khi giải ngân để không hạch toán chênh lệch tỷ giá thành chi tiền mặt',
+        );
+      }
+      appliedRate = input.exchangeRate;
+    }
+
+    const lineAppliedBooks = eligible.map((s) => {
+      const appliedPart = money(s.applied_to_advance_amount);
+      if (appliedPart.equals(ZERO)) return ZERO;
+      if (sourceCurrency === bookCurrency) {
+        return appliedPart.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+      }
+      return appliedPart
+        .mul(finAdvanceAmountDec)
+        .div(projectAdvanceAmountDec)
+        .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+    });
+
+    // When this batch clears the final open balance of the project advance (no cash returns left),
+    // absorb any 1-unit rounding dust on the last applied line so TK 141 closes cleanly to 0
+    // without triggering a false payout_now or leaving 1 dong open.
+    if (projectClosedWithoutReturns && lineAppliedBooks.length > 0) {
+      const sumBeforeAdj = lineAppliedBooks.reduce((a, b) => a.plus(b), ZERO);
+      const diff = finRemainingDec.minus(sumBeforeAdj);
+      const maxRoundingDust = new Decimal(eligible.length).div(new Decimal(10).pow(bookDecimals));
+      if (!diff.equals(ZERO) && diff.abs().lessThanOrEqualTo(maxRoundingDust)) {
+        for (let idx = lineAppliedBooks.length - 1; idx >= 0; idx -= 1) {
+          const candidate = lineAppliedBooks[idx]!.plus(diff);
+          if (candidate.greaterThan(ZERO)) {
+            lineAppliedBooks[idx] = candidate;
+            break;
+          }
+        }
+      }
+    }
+
+    const lines = eligible.map((s, idx) => {
       const settledOn = toDateString(s.settled_on);
       if (settledOn > claimDate) claimDate = settledOn;
-      const converted = convertAdvanceAmountToBookCurrency(
-        s.amount,
-        sourceCurrency,
-        bookCurrency,
-        input.exchangeRate,
-      );
-      if (converted.appliedRate !== null) appliedRate = converted.appliedRate;
-      totalClaimBookDec = totalClaimBookDec.plus(money(converted.bookAmount));
+
+      const appliedBook = lineAppliedBooks[idx]!;
+      let overspendBook = ZERO;
+      const overspendPart = money(s.overspend_amount);
+      if (overspendPart.greaterThan(ZERO)) {
+        if (sourceCurrency === bookCurrency) {
+          overspendBook = overspendPart.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+        } else {
+          const convOver = convertAdvanceAmountToBookCurrency(
+            s.overspend_amount,
+            sourceCurrency,
+            bookCurrency,
+            input.exchangeRate,
+          );
+          overspendBook = money(convOver.bookAmount);
+        }
+      }
+
+      const lineBookDec = appliedBook.plus(overspendBook);
+      if (lineBookDec.lessThanOrEqualTo(ZERO)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_INVALID_AMOUNT',
+          422,
+          'Số tiền chứng từ quy đổi sang đồng tiền sổ sách phải lớn hơn 0',
+        );
+      }
+      totalAppliedBookDec = totalAppliedBookDec.plus(appliedBook);
+      totalOverspendBookDec = totalOverspendBookDec.plus(overspendBook);
+
+      const lineBookStr = formatBookVal(lineBookDec);
       const baseDesc = sanitizeFinanceText(`${s.expense_title ?? existing.purpose} [${project.name}]`);
+      const origAmt = formatCostDecimalOutput(s.amount) ?? s.amount;
+      const effectiveRateLabel =
+        sourceCurrency === bookCurrency
+          ? null
+          : appliedRate ??
+            trimDecimalDisplay(
+              finAdvanceAmountDec.div(projectAdvanceAmountDec).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed(6),
+            );
       return {
         expenseDate: settledOn,
-        description: appendFxSuffix(
-          baseDesc,
-          sourceCurrency,
-          converted.originalAmount,
-          converted.appliedRate,
-          500,
-        ),
+        description: appendFxSuffix(baseDesc, sourceCurrency, origAmt, effectiveRateLabel, 500),
         expenseAccount: input.expenseAccount,
-        amountNet: converted.bookAmount,
+        amountNet: lineBookStr,
         vatAmount: '0',
         vatDeductible: false,
         paymentMethod: input.paymentMethod,
       };
     });
 
-    const finRemainingDec = money(finAdvance.remainingAmount);
-    const projectClosedWithCashReturn =
-      eligible.length === allUnbridgedReceipts.length &&
-      money(existing.returned_cash_amount).greaterThan(ZERO) &&
-      computeAdvanceOpenRemaining(existing).equals(ZERO);
+    const totalClaimBookDec = totalAppliedBookDec.plus(totalOverspendBookDec);
+    if (totalOverspendBookDec.equals(ZERO) && totalClaimBookDec.greaterThan(finRemainingDec)) {
+      throw new DomainError(
+        'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
+        409,
+        'Tổng chứng từ đối trừ vượt quá số dư còn lại trên phiếu tạm ứng TK 141 bên Tài chính',
+      );
+    }
+
+    const expectedReturnBookDec =
+      unbridgedReturnDec.equals(ZERO)
+        ? ZERO
+        : sourceCurrency === bookCurrency
+          ? unbridgedReturnDec.toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP)
+          : unbridgedReturnDec
+              .mul(finAdvanceAmountDec)
+              .div(projectAdvanceAmountDec)
+              .toDecimalPlaces(bookDecimals, Decimal.ROUND_HALF_UP);
+    const remainingAfterClaimBookDec = finRemainingDec.minus(totalClaimBookDec);
+    const maxReturnDust = new Decimal(Math.max(1, unbridgedCashReturns.length)).div(
+      new Decimal(10).pow(bookDecimals),
+    );
+    const refundMatchesRecordedReturn =
+      projectClosedWithCashReturn &&
+      remainingAfterClaimBookDec.greaterThan(ZERO) &&
+      remainingAfterClaimBookDec.minus(expectedReturnBookDec).abs().lessThanOrEqualTo(maxReturnDust);
+
     let deltaMode: ExpenseClaimDeltaModeContract;
     let payoutAccount: string | null = input.payoutAccount ?? null;
+    let bridgedCashReturnIds: string[] = [];
 
     if (totalClaimBookDec.equals(finRemainingDec)) {
+      if (input.deltaMode === 'refund_now') {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_REFUND_MISMATCH',
+          409,
+          'Không còn số dư TK 141 để lập phiếu thu hoàn quỹ',
+        );
+      }
       deltaMode = 'none';
       payoutAccount = null;
     } else if (totalClaimBookDec.lessThan(finRemainingDec)) {
-      const effectiveMode =
-        input.deltaMode ?? (projectClosedWithCashReturn ? 'refund_now' : 'keep_open');
-      deltaMode = effectiveMode === 'refund_now' ? 'refund_now' : 'keep_open';
+      if (input.deltaMode === 'refund_now') {
+        if (!refundMatchesRecordedReturn) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_REFUND_MISMATCH',
+            409,
+            'Chỉ được chọn thu hoàn quỹ (refund_now) khi toàn bộ chứng từ đã chọn khớp đủ và số tiền dư TK 141 khớp khoản hoàn quỹ tiền mặt đã ghi nhận trên dự án',
+          );
+        }
+        deltaMode = 'refund_now';
+      } else if (input.deltaMode === 'keep_open') {
+        deltaMode = 'keep_open';
+      } else {
+        deltaMode = refundMatchesRecordedReturn ? 'refund_now' : 'keep_open';
+      }
+
       if (deltaMode === 'refund_now') {
         payoutAccount = payoutAccount ?? finAdvance.payoutAccount ?? '1111';
+        bridgedCashReturnIds = unbridgedCashReturns.map((r) => r.id);
+        for (const ret of unbridgedCashReturns) {
+          const retDate = toDateString(ret.settled_on);
+          if (retDate > claimDate) claimDate = retDate;
+        }
       } else {
         payoutAccount = null;
       }
     } else {
+      if (totalOverspendBookDec.equals(ZERO)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
+          409,
+          'Chỉ cho phép chi bổ sung (payout_now) khi khoản tạm ứng có chi vượt đã ghi nhận',
+        );
+      }
       deltaMode = 'payout_now';
       payoutAccount = payoutAccount ?? finAdvance.payoutAccount ?? '1111';
     }
@@ -2279,7 +2488,7 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
       },
     });
 
-    const targetSettlementIds = eligible.map((s) => s.id);
+    const targetSettlementIds = [...eligible.map((s) => s.id), ...bridgedCashReturnIds];
     await ctx.trx
       .updateTable('ludy_projects.project_cash_advance_settlement')
       .set({
@@ -2348,6 +2557,233 @@ export const projectCashAdvanceProposeFinanceSettlement = defineCommand({
   },
 });
 
+export const projectCashAdvanceResetFinanceLink = defineCommand({
+  name: 'projects.cash_advance.reset_finance_link',
+  input: zProjectCashAdvanceResetFinanceLinkInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Intentionally omits `writes`: may cancel a draft Finance advance/claim via ctx.run before clearing links.
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectCashAdvanceResetFinanceLinkResult> => {
+    const userId = userOf(ctx.actor);
+
+    if (!(await isFinanceActive(ctx))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Tài chính chưa được bật cho công ty này', {
+        module: 'finance',
+      });
+    }
+
+    const project = await loadExpenseProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    const existing = await fetchAdvanceRowById(ctx.trx, ctx.orgId, project.id, input.advanceId, true);
+    if (!existing) {
+      throw new DomainError('PROJECT_CASH_ADVANCE_NOT_FOUND', 404, 'Không tìm thấy khoản tạm ứng này');
+    }
+
+    const isTerminalResettable = (status: ProjectCashAdvanceProposalStatus | null): boolean =>
+      status === null || status === 'rejected' || status === 'cancelled' || status === 'failed';
+
+    let clearedCount = 0;
+
+    if (input.target === 'advance') {
+      if (existing.finance_advance_id === null && existing.finance_advance_proposal_id === null) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_NOT_BRIDGED',
+          409,
+          'Khoản tạm ứng chưa có liên kết với Tài chính để đặt lại',
+        );
+      }
+
+      const existingSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
+      if (existingSettlements.some((s) => s.finance_claim_id !== null || s.finance_claim_proposal_id !== null)) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_SETTLEMENT_LINKED',
+          409,
+          'Cần đặt lại các đề xuất quyết toán đã hủy trước khi gỡ liên kết phiếu tạm ứng TK 141',
+        );
+      }
+
+      let proposalStatus: ProjectCashAdvanceProposalStatus | null = null;
+      if (existing.finance_advance_proposal_id !== null) {
+        const proposals = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, [
+          existing.finance_advance_proposal_id,
+        ]);
+        const latest = proposals.get(canonicalUuid(existing.finance_advance_proposal_id));
+        proposalStatus = latest?.status ?? null;
+        if (!latest || !isTerminalResettable(proposalStatus)) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE',
+            409,
+            'Đề xuất tạm ứng TK 141 đang hoạt động hoặc đã ghi sổ nên không thể gỡ liên kết',
+          );
+        }
+      }
+
+      if (existing.finance_advance_id !== null) {
+        const finRes = await ctx.query<EmployeeAdvanceView | null>('finance.advance_request.get', {
+          advanceId: existing.finance_advance_id,
+        });
+        const finAdv = finRes.status === 'ok' ? finRes.value : null;
+        if (finAdv) {
+          if (finAdv.status === 'draft' && proposalStatus !== null && isTerminalResettable(proposalStatus)) {
+            await ctx.run('finance.advance_request.cancel', { advanceId: finAdv.id });
+          } else if (finAdv.status !== 'cancelled') {
+            throw new DomainError(
+              'PROJECT_CASH_ADVANCE_FINANCE_ACTIVE',
+              409,
+              'Phiếu tạm ứng TK 141 bên Tài chính chưa bị hủy nên không thể gỡ liên kết',
+            );
+          }
+        }
+      }
+
+      await ctx.trx
+        .updateTable('ludy_projects.project_cash_advance')
+        .set({
+          finance_advance_id: null,
+          finance_advance_proposal_id: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', existing.id)
+        .execute();
+      clearedCount = 1;
+    } else {
+      const allSettlements = await fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id);
+      const linked = allSettlements.filter(
+        (s) =>
+          (s.finance_claim_id !== null || s.finance_claim_proposal_id !== null) &&
+          (input.settlementId === undefined || canonicalUuid(s.id) === canonicalUuid(input.settlementId)),
+      );
+      if (linked.length === 0) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_NO_RESETTABLE_CLAIMS',
+          409,
+          'Không có chứng từ quyết toán nào đang liên kết với Tài chính để đặt lại',
+        );
+      }
+
+      const rootProposalIds = [
+        ...new Set(
+          linked
+            .map((s) => s.finance_claim_proposal_id)
+            .filter((id): id is string => id !== null),
+        ),
+      ];
+      const proposalsByRoot =
+        rootProposalIds.length > 0
+          ? await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, rootProposalIds)
+          : new Map();
+
+      const claimIds = [
+        ...new Set(
+          linked.map((s) => s.finance_claim_id).filter((id): id is string => id !== null),
+        ),
+      ];
+      const resettableClaimIds = new Set<string>();
+      for (const claimId of claimIds) {
+        const rowsForClaim = linked.filter((s) => s.finance_claim_id === claimId);
+        const proposalIdsForClaim = [
+          ...new Set(
+            rowsForClaim
+              .map((s) => s.finance_claim_proposal_id)
+              .filter((id): id is string => id !== null),
+          ),
+        ];
+        const allProposalsTerminal = proposalIdsForClaim.every((pid) => {
+          const latest = proposalsByRoot.get(canonicalUuid(pid));
+          return latest !== undefined && isTerminalResettable(latest.status);
+        });
+        if (!allProposalsTerminal) {
+          if (input.settlementId !== undefined) {
+            throw new DomainError(
+              'PROJECT_CASH_ADVANCE_PROPOSAL_ACTIVE',
+              409,
+              'Đề xuất quyết toán đang hoạt động hoặc đã ghi sổ nên không thể đặt lại',
+            );
+          }
+          continue;
+        }
+
+        const claimRes = await ctx.query<ExpenseClaimDetailView | null>('finance.expense_claim.get', {
+          claimId,
+        });
+        const finClaim = claimRes.status === 'ok' ? claimRes.value : null;
+        if (!finClaim || finClaim.status === 'cancelled' || finClaim.status === 'rejected') {
+          resettableClaimIds.add(claimId);
+        } else if (finClaim.status === 'draft' && proposalIdsForClaim.length > 0) {
+          await ctx.run('finance.expense_claim.cancel', { claimId: finClaim.id });
+          resettableClaimIds.add(claimId);
+        } else if (input.settlementId !== undefined) {
+          throw new DomainError(
+            'PROJECT_CASH_ADVANCE_FINANCE_ACTIVE',
+            409,
+            'Phiếu quyết toán bên Tài chính chưa bị hủy hoặc từ chối nên không thể đặt lại',
+          );
+        }
+      }
+
+      const clearIds = linked
+        .filter((s) => s.finance_claim_id !== null && resettableClaimIds.has(s.finance_claim_id))
+        .map((s) => s.id);
+      if (clearIds.length === 0) {
+        throw new DomainError(
+          'PROJECT_CASH_ADVANCE_NO_RESETTABLE_CLAIMS',
+          409,
+          'Không có phiếu quyết toán đã hủy hoặc bị từ chối nào để đặt lại',
+        );
+      }
+
+      await ctx.trx
+        .updateTable('ludy_projects.project_cash_advance_settlement')
+        .set({
+          finance_claim_id: null,
+          finance_claim_proposal_id: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('advance_id', '=', existing.id)
+        .where('id', 'in', clearIds)
+        .execute();
+      clearedCount = clearIds.length;
+    }
+
+    const [todayVn, updatedAdvanceRow, updatedSettlementRows, marginSummary] = await Promise.all([
+      databaseTodayVn(ctx.trx),
+      fetchAdvanceRowById(ctx.trx, ctx.orgId, project.id, existing.id, false),
+      fetchSettlementsByAdvanceId(ctx.trx, ctx.orgId, project.id, existing.id),
+      loadProjectMarginSummary(ctx.trx, ctx.orgId, project),
+    ]);
+    const userIds = [
+      ...(updatedAdvanceRow?.created_by ? [updatedAdvanceRow.created_by] : []),
+      ...updatedSettlementRows.map((s) => s.created_by).filter((id): id is string => id !== null),
+    ];
+    const profiles = await memberProfilesMap(ctx.trx, userIds);
+    const advance = hydrateAdvances([updatedAdvanceRow!], profiles, todayVn, true)[0]!;
+    const settlements = hydrateSettlements(updatedSettlementRows, profiles);
+
+    ctx.audit({
+      projectId: project.id,
+      advanceId: advance.id,
+      target: input.target,
+      clearedCount,
+    });
+    await ctx.emit('projects.cash_advance.finance_link_reset', {
+      projectId: project.id,
+      advanceId: advance.id,
+      target: input.target,
+      clearedCount,
+    });
+
+    return { advance, settlements, clearedCount, marginSummary };
+  },
+});
+
 export const projectCashAdvanceCommands = [
   projectCashAdvanceCreate,
   projectCashAdvanceUpdate,
@@ -2357,6 +2793,7 @@ export const projectCashAdvanceCommands = [
   projectCashAdvanceProposeFinanceAdvance,
   projectCashAdvanceLinkFinanceAdvance,
   projectCashAdvanceProposeFinanceSettlement,
+  projectCashAdvanceResetFinanceLink,
 ] as const;
 
 export const projectCashAdvanceQueries = [
