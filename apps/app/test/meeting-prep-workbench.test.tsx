@@ -616,7 +616,9 @@ describe('Pre-Meeting Prep & Agenda Workbench DOM and accessibility flows (#9713
     // 1-click Copy prep button appears ONLY on the event with non-empty brief facts.
     const copyButtons = container.querySelectorAll('[data-testid="meeting-agenda-copy-prep"]');
     expect(copyButtons).toHaveLength(1);
-    expect(copyButtons[0]?.getAttribute('aria-describedby')).toBe('agenda-event-today-1');
+    const copyDescribedId = copyButtons[0]?.getAttribute('aria-describedby') ?? '';
+    expect(copyDescribedId).toBeTruthy();
+    expect(container.querySelector(`[id="${copyDescribedId}"]`)?.textContent).toBe('Họp đang diễn ra');
     expect(copyButtons[0]?.className).toContain('max-md:min-h-11');
     expect(copyButtons[0]?.textContent).toBe(viMessages.meetings.agenda.copyPrep);
 
@@ -735,7 +737,9 @@ describe('Pre-Meeting Prep & Agenda Workbench DOM and accessibility flows (#9713
     const prepCopyBtn = container.querySelector('[data-testid="meeting-upcoming-prep-copy"]');
     expect(prepCopyBtn).not.toBeNull();
     expect(prepCopyBtn?.className).toContain('max-md:min-h-11');
-    expect(prepCopyBtn?.getAttribute('aria-describedby')).toBe('upcoming-event-up-1');
+    const prepDescribedId = prepCopyBtn?.getAttribute('aria-describedby') ?? '';
+    expect(prepDescribedId).toBeTruthy();
+    expect(container.querySelector(`[id="${prepDescribedId}"]`)?.textContent).toBe('Họp định kỳ khách Á Châu');
 
     await act(async () => {
       clickNode(prepCopyBtn);
