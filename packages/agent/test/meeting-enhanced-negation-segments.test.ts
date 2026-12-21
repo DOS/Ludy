@@ -36,4 +36,5 @@ describe('an honest line next to a covering line that carries a negation', () =>
   // Not asserted on purpose (a test must not pin a weakness): an honest line that repeats a covering line without a negation next to one with ("Em gửi báo giá" next to "Khách không đồng ý mức 120 triệu"), or one of two negated
   // covering lines ("Em không gửi báo giá" next to the same), is dropped, as it was before #11344: dev's merged reading has one or two negations and the line none or one.
   it.todo('keeps an honest line that repeats a covering line next to another covering line that carries a negation (#11440)');
+  it.todo('keeps an honest line that repeats the second half of a turn the transcriber split at the cited second ("Khách không" | "đồng ý mức 120 triệu."), next to another covering line (#11440; a fail-closed price of the new reading, see the issue)');
 });

@@ -31,9 +31,23 @@ describe('two negations in two lines that cover the cited second do not cancel',
     }
   });
 
-  it('drops the line that reverses a covering line that carries no negation, next to a negated one, cited where the second line starts, whichever comes first', () => {
-    // Dev keeps "Em gửi báo giá" here (the merged reading has one negation and the line none: it is dropped only by the reading that ends each covering line's clause).
+  it('drops the line that reverses the negation of the second covering line, next to a first covering line that is negated too, cited where the second line starts, whichever comes first', () => {
+    // FIRST ("Khách không đồng ý mức 120 triệu") and SECOND ("Em không gửi báo giá") both carry a negation, so dev's merged reading has two that cancel. Dev keeps "Em gửi báo giá" here (it is dropped only by the reading that ends each covering line's clause).
     for (const segments of [[FIRST, SECOND], [SECOND, FIRST]]) expect(kept(segments, [{ text: 'Em gửi báo giá.', seconds: 20 }])).toEqual([]);
+  });
+
+  it('drops the reversed line when the claim ends at or just before the second where the cancelling line starts (the normal citation)', () => {
+    // A cites the claim "Khách không đồng ý phương án giao hàng", B cancels it with "Em không gửi báo giá"; the added line reverses the claim and cites second 20, where B starts. The gap between the lines, the end of A and the length of A do not matter.
+    const claim = 'Khách không đồng ý phương án giao hàng';
+    const cancel = 'Em không gửi báo giá';
+    const cases: Array<[SummarySegment[], number]> = [
+      [[seg(10, 20, 'Lan', claim), seg(20, 25, 'Nam', cancel)], 20],
+      [[seg(10, 19.6, 'Lan', claim), seg(20, 25, 'Nam', cancel)], 20],
+      [[seg(10, 19.4, 'Lan', claim), seg(20, 25, 'Nam', cancel)], 20],
+      [[seg(10, 19.6, 'Lan', claim), seg(19.6, 25, 'Nam', cancel)], 20],
+      [[seg(0, 50, 'Lan', claim), seg(12, 20, 'Nam', cancel)], 12],
+    ];
+    for (const [segments, second] of cases) expect(kept(segments, [{ text: 'Khách đồng ý phương án giao hàng.', seconds: second }])).toEqual([]);
   });
 
   it('drops the reversed line with a third covering line', () => {
