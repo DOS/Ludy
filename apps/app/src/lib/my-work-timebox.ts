@@ -34,6 +34,25 @@ export const TIMEBOX_DURATION_PILLS = [15, 30, 45, 60, 90, 120] as const;
 export const TIMEBOX_TRAY_QUICK_DURATIONS = [30, 60] as const;
 export const TIMEBOX_DRAG_MIME = 'application/x-ludy-timebox';
 
+/** WCAG 2.2 AA (SC 2.5.8) minimum target dimension in CSS pixels. */
+export const TIMEBOX_MIN_UNOBSCURED_TARGET_PX = 24;
+
+/**
+ * Minimum visual height (in grid minutes) of an interactive positioned block card
+ * (todo, team task, or meeting when writable) so its action buttons and 24px resize
+ * slider remain unclipped on a 44px-per-30-min grid (60 min = 88px).
+ */
+export const TIMEBOX_INTERACTIVE_CARD_MIN_VISUAL_MINUTES = 60;
+
+export interface BoxRect {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 export type MyWorkCalendarLayout = 'timegrid' | 'agenda';
 
 export interface TimeboxSlot {
@@ -616,6 +635,162 @@ export function layoutDayTimeboxBlocks(items: readonly MyWorkCalendarItem[]): Da
 
   overflow.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin || a.id.localeCompare(b.id));
   return { blocks, overflow };
+}
+
+interface AxisRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Returns true when `target` retains at least one unobscured axis-aligned rectangle of
+ * at least `minSizePx x minSizePx` after subtracting all overlapping `obscurers`.
+ * Mirrors Axe WCAG 2.2 `target-size` largest-unobscured-area geometry.
+ */
+export function hasUnobscuredTargetArea(
+  target: BoxRect,
+  obscurers: readonly BoxRect[],
+  minSizePx: number = TIMEBOX_MIN_UNOBSCURED_TARGET_PX,
+): boolean {
+  if (!Number.isFinite(minSizePx) || minSizePx <= 0) return true;
+  if (
+    !Number.isFinite(target.width)
+    || !Number.isFinite(target.height)
+    || target.width < minSizePx
+    || target.height < minSizePx
+  ) {
+    return false;
+  }
+  if (obscurers.length === 0) return true;
+
+  let remaining: AxisRect[] = [
+    { left: target.left, top: target.top, right: target.right, bottom: target.bottom },
+  ];
+
+  for (const obs of obscurers) {
+    if (
+      !Number.isFinite(obs.width)
+      || !Number.isFinite(obs.height)
+      || obs.width <= 0
+      || obs.height <= 0
+    ) {
+      continue;
+    }
+    if (
+      obs.right <= target.left
+      || obs.left >= target.right
+      || obs.bottom <= target.top
+      || obs.top >= target.bottom
+    ) {
+      continue;
+    }
+
+    const next: AxisRect[] = [];
+    for (const rect of remaining) {
+      if (
+        obs.right <= rect.left
+        || obs.left >= rect.right
+        || obs.bottom <= rect.top
+        || obs.top >= rect.bottom
+      ) {
+        next.push(rect);
+        continue;
+      }
+      if (obs.top - rect.top >= minSizePx) {
+        next.push({ left: rect.left, top: rect.top, right: rect.right, bottom: obs.top });
+      }
+      if (rect.bottom - obs.bottom >= minSizePx) {
+        next.push({ left: rect.left, top: obs.bottom, right: rect.right, bottom: rect.bottom });
+      }
+      if (obs.left - rect.left >= minSizePx) {
+        next.push({ left: rect.left, top: rect.top, right: obs.left, bottom: rect.bottom });
+      }
+      if (rect.right - obs.right >= minSizePx) {
+        next.push({ left: obs.right, top: rect.top, right: rect.right, bottom: rect.bottom });
+      }
+    }
+
+    if (next.length === 0) return false;
+    if (next.length <= 1) {
+      remaining = next;
+      continue;
+    }
+
+    // Prune rectangles fully contained within another candidate to keep splitting bounded.
+    const pruned: AxisRect[] = [];
+    for (let i = 0; i < next.length; i += 1) {
+      const a = next[i]!;
+      let dominated = false;
+      for (let j = 0; j < next.length; j += 1) {
+        if (i === j) continue;
+        const b = next[j]!;
+        if (b.left <= a.left && b.top <= a.top && b.right >= a.right && b.bottom >= a.bottom) {
+          if (
+            b.left < a.left
+            || b.top < a.top
+            || b.right > a.right
+            || b.bottom > a.bottom
+            || j < i
+          ) {
+            dominated = true;
+            break;
+          }
+        }
+      }
+      if (!dominated) {
+        pruned.push(a);
+        if (pruned.length >= 64) break;
+      }
+    }
+    remaining = pruned;
+  }
+
+  return remaining.length > 0;
+}
+
+/**
+ * Computes the set of 30-minute `TIMEBOX_SLOTS` times (`"HH:MM"`) obscured by positioned
+ * blocks on a day, covering direct overlap (including `:15`/`:45` partial overlaps and
+ * multi-lane clusters) plus the minimum rendered height of short interactive cards so
+ * underlying slot buttons are disabled instead of failing WCAG 2.2 `target-size`.
+ */
+export function computeObscuredTimeboxSlotTimes(
+  blocks: readonly TimeboxPositionedBlock[],
+  options?: { writer?: boolean | undefined },
+): Set<string> {
+  const obscured = new Set<string>();
+  if (blocks.length === 0) return obscured;
+  const writer = options?.writer ?? true;
+  const epsilon = 0.01;
+
+  for (const block of blocks) {
+    const startMin = TIMEBOX_START_MIN + (block.topPct / 100) * TIMEBOX_TOTAL_MIN;
+    const scheduledEndMin = startMin + (block.heightPct / 100) * TIMEBOX_TOTAL_MIN;
+    const hasInteractiveControls =
+      block.item.source === 'todo'
+      || block.item.source === 'team_task'
+      || block.item.source === 'meeting';
+    const minVisualMinutes =
+      writer && hasInteractiveControls
+        ? TIMEBOX_INTERACTIVE_CARD_MIN_VISUAL_MINUTES
+        : TIMEBOX_SLOT_MINUTES;
+    const visualEndMin = Math.min(
+      TIMEBOX_END_MIN,
+      Math.max(scheduledEndMin, startMin + minVisualMinutes),
+    );
+
+    for (const slot of TIMEBOX_SLOTS) {
+      const slotStart = slot.minutes;
+      const slotEnd = slotStart + TIMEBOX_SLOT_MINUTES;
+      if (startMin < slotEnd - epsilon && visualEndMin > slotStart + epsilon) {
+        obscured.add(slot.time);
+      }
+    }
+  }
+
+  return obscured;
 }
 
 /** Classifies whether a calendar item blocks personal timebox time and returns its conflict reason. */
