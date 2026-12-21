@@ -6,6 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_WORK_ORDER_DEFAULT_TTL_DAYS,
   PROJECT_WORK_ORDER_STATUSES,
+  PROJECT_WORK_ORDER_TITLE_MAX,
   type ProjectBudgetCurrency,
   type ProjectStatus,
   type ProjectTaskCard,
@@ -39,6 +40,11 @@ import {
   WORK_ORDER_STATUS_BADGE_VARIANT,
   type ProjectWorkOrderAuditSlotContext,
 } from './project-work-order-review-drawer.tsx';
+import {
+  WorkOrderVyAuditPanel,
+  WorkOrderVyBriefButton,
+  formatWorkOrderVyBriefMarkdown,
+} from './work-order-vy-audit-panel.tsx';
 
 const WORK_ORDER_PAGE_LIMIT = 20;
 
@@ -76,6 +82,7 @@ export function ProjectWorkOrdersCard({
   initialListData,
 }: ProjectWorkOrdersCardProps) {
   const t = useTranslations('projects.workOrders');
+  const tAudit = useTranslations('projects.workOrderAudit');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
@@ -245,6 +252,51 @@ export function ProjectWorkOrdersCard({
         bannerLink.magicUrl,
       )
     : '';
+
+  const effectiveScopeActionSlot:
+    | ((ctx: ProjectWorkOrderScopeActionContext) => ReactNode)
+    | undefined =
+    scopeActionSlot ??
+    (effectiveCanManage
+      ? (ctx) => (
+          <WorkOrderVyBriefButton
+            key={editingOrder?.id ?? 'new'}
+            projectId={projectId}
+            taskId={ctx.taskId || null}
+            milestoneId={ctx.milestoneId || null}
+            vendorName={ctx.vendorName || null}
+            vendorKind={ctx.vendorKind}
+            agreedAmount={ctx.agreedAmount || null}
+            currency={ctx.currency}
+            dueOn={ctx.dueOn || null}
+            defaultPrompt={ctx.title}
+            disabled={!effectiveCanManage}
+            onApplyDraft={(draft) => {
+              const mergedMarkdown = formatWorkOrderVyBriefMarkdown(draft, {
+                checklist: tAudit('briefChecklistLabel'),
+                deliverables: tAudit('briefDeliverablesLabel'),
+              });
+              ctx.applyBrief(mergedMarkdown, draft.title.slice(0, PROJECT_WORK_ORDER_TITLE_MAX));
+            }}
+          />
+        )
+      : undefined);
+
+  const effectiveAuditPanelSlot:
+    | ((ctx: ProjectWorkOrderAuditSlotContext) => ReactNode)
+    | undefined =
+    auditPanelSlot ??
+    (effectiveCanManage
+      ? (ctx) =>
+          ctx.latestSubmission && ctx.workOrder.status !== 'cancelled' ? (
+            <WorkOrderVyAuditPanel
+              projectId={projectId}
+              workOrderId={ctx.workOrder.id}
+              submissionId={ctx.latestSubmission.id}
+              disabled={!effectiveCanManage}
+            />
+          ) : null
+      : undefined);
 
   return (
     <Card padding="sm" className="space-y-3" data-testid="project-work-orders-card">
@@ -575,7 +627,7 @@ export function ProjectWorkOrdersCard({
         tasks={tasks}
         editingWorkOrder={editingOrder}
         onSaved={() => resetPagination()}
-        scopeActionSlot={scopeActionSlot}
+        scopeActionSlot={effectiveScopeActionSlot}
       />
 
       <ProjectWorkOrderReviewDrawer
@@ -589,7 +641,7 @@ export function ProjectWorkOrdersCard({
         canManage={effectiveCanManage}
         isArchived={isArchived}
         onMutated={resetPagination}
-        auditPanelSlot={auditPanelSlot}
+        auditPanelSlot={effectiveAuditPanelSlot}
       />
 
       {effectiveCanManage && rotatingOrder !== null && (

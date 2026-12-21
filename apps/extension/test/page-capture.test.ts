@@ -41,13 +41,15 @@ describe('Quick Capture permissions and API client', () => {
   });
 
   it('sends Quick Capture notes and to-dos only to write-only routes with bearer auth and no credentials', async () => {
+    const noteId = '11111111-1111-4111-8111-111111111111';
+    const todoId = '22222222-2222-4222-8222-222222222222';
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const client = createClient('https://ludy.example', 'crx_notes_1', async (url, init) => {
       calls.push({ url, init });
       if (url.endsWith('/api/rpc/notes/clip')) {
-        return new Response(JSON.stringify({ json: { noteId: 'note-1', revision: 1 } }), { status: 200 });
+        return new Response(JSON.stringify({ json: { noteId, revision: 1 } }), { status: 200 });
       }
-      return new Response(JSON.stringify({ json: { todoId: 'todo-1', revision: 1 } }), { status: 200 });
+      return new Response(JSON.stringify({ json: { todoId, revision: 1 } }), { status: 200 });
     });
 
     const clipped = await client.clipNote({
@@ -56,14 +58,14 @@ describe('Quick Capture permissions and API client', () => {
       tags: ['họp', 'giao-ban'],
       sourceUrl: 'https://example.com/bai-viet?id=42',
     });
-    expect(clipped).toEqual({ noteId: 'note-1', revision: 1 });
+    expect(clipped).toEqual({ noteId, revision: 1 });
 
     const todo = await client.quickCaptureTodo({
       title: '  Gọi lại khách hàng  ',
       details: 'Trao đổi báo giá',
       dueOn: '2027-02-15',
     });
-    expect(todo).toEqual({ todoId: 'todo-1', revision: 1 });
+    expect(todo).toEqual({ todoId, revision: 1 });
 
     expect(calls).toHaveLength(2);
     expect(calls[0]!.url).toBe('https://ludy.example/api/rpc/notes/clip');

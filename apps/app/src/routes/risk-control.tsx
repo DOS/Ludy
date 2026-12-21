@@ -37,6 +37,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CitExpenseEvidencePanel } from '../components/finance/cit-expense-evidence-panel.tsx';
 import {
   LegalArticleDrawer,
   LegalCitationBadge,
@@ -435,6 +436,17 @@ export function RiskControlView({ slug }: { slug: string }) {
           scanError={hasAuditError ? crossAuditQuery.error : null}
           onRetryScan={() => void crossAuditQuery.refetch()}
           scanFetching={crossAuditQuery.isFetching}
+          activeCitationKey={activeCitation?.key ?? null}
+          drawerId={legalDrawerId}
+          onOpenCitation={handleOpenCitation}
+        />
+
+        {/* Section 0B: Wave 8A-2 Per-Invoice CIT Deductible Expense Evidence Checklist */}
+        <CitExpenseEvidencePanel
+          slug={slug}
+          month={month}
+          legalEntityId={entity.legalEntityId}
+          ready={entity.ready}
           activeCitationKey={activeCitation?.key ?? null}
           drawerId={legalDrawerId}
           onOpenCitation={handleOpenCitation}

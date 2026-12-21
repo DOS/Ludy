@@ -440,6 +440,8 @@ describe('popup UX & accessibility fixes (#6545)', () => {
   }
 
   it('requires two-step inline confirmation before discarding a pending local recording', async () => {
+    const discardMeetingId = '40000000-0000-4000-8000-000000000001';
+    const failMeetingId = '40000000-0000-4000-8000-000000000002';
     const ui = await mountPopup({
       pendingRecordings: [
         {
@@ -447,7 +449,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
           scope: 'org1',
           address: 'https://api.ludy.vn',
           tokenId: 'tok-1',
-          meetingId: 'mtg-1',
+          meetingId: discardMeetingId,
           title: 'Cuộc họp quan trọng',
           kind: 'audio',
           mimeType: 'audio/webm',
@@ -492,7 +494,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       await waitForUi(() => {
         expect(ui.removedIds).toEqual(['rec-1']);
       });
-      expect(ui.stoppedMeetingIds).toEqual(['mtg-1']);
+      expect(ui.stoppedMeetingIds).toEqual([discardMeetingId]);
       expect(ui.root.textContentValue()).not.toContain('Cuộc họp quan trọng');
     } finally {
       await ui.cleanup();
@@ -507,7 +509,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
           scope: 'org1',
           address: 'https://api.ludy.vn',
           tokenId: 'tok-1',
-          meetingId: 'mtg-fail',
+          meetingId: failMeetingId,
           title: 'Cuộc họp lỗi xóa',
           kind: 'audio',
           mimeType: 'audio/webm',

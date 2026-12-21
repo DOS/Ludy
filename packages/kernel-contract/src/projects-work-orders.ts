@@ -569,3 +569,176 @@ export const zProjectWorkOrderPublicAttachmentResult = z.object({
 export type ProjectWorkOrderPublicAttachmentResult = z.infer<
   typeof zProjectWorkOrderPublicAttachmentResult
 >;
+
+// Wave 36A Slice 3 (#11108): Metered @Vy Subcontractor Brief Drafter & Pre-Acceptance Delivery Auditor.
+export const PROJECT_WORK_ORDER_AUDIT_BRIEF_PROMPT_MAX = 1500;
+
+export const PROJECT_WORK_ORDER_AUDIT_FLAG_CODES = [
+  'claimed_amount_mismatch',
+  'missing_deliverables',
+  'individual_pit_reminder',
+  'late_submission',
+  'scope_short_or_empty',
+] as const;
+export type ProjectWorkOrderAuditFlagCode =
+  (typeof PROJECT_WORK_ORDER_AUDIT_FLAG_CODES)[number];
+export const zProjectWorkOrderAuditFlagCode = z.enum(PROJECT_WORK_ORDER_AUDIT_FLAG_CODES);
+
+export const PROJECT_WORK_ORDER_AUDIT_AI_STATES = [
+  'ready',
+  'off',
+  'paused',
+  'budget',
+  'forbidden',
+  'busy',
+  'refused',
+  'unavailable',
+] as const;
+export type ProjectWorkOrderAuditAiState =
+  (typeof PROJECT_WORK_ORDER_AUDIT_AI_STATES)[number];
+export const zProjectWorkOrderAuditAiState = z.enum(PROJECT_WORK_ORDER_AUDIT_AI_STATES);
+
+export const PROJECT_WORK_ORDER_AUDIT_FALLBACK_REASONS = [
+  'off',
+  'paused',
+  'budget',
+  'forbidden',
+  'busy',
+  'refused',
+  'unavailable',
+] as const;
+export type ProjectWorkOrderAuditFallbackReason =
+  (typeof PROJECT_WORK_ORDER_AUDIT_FALLBACK_REASONS)[number];
+export const zProjectWorkOrderAuditFallbackReason = z.enum(
+  PROJECT_WORK_ORDER_AUDIT_FALLBACK_REASONS,
+);
+
+export const PROJECT_WORK_ORDER_AUDIT_RISK_LEVELS = ['critical', 'warn', 'healthy'] as const;
+export type ProjectWorkOrderAuditRiskLevel =
+  (typeof PROJECT_WORK_ORDER_AUDIT_RISK_LEVELS)[number];
+export const zProjectWorkOrderAuditRiskLevel = z.enum(PROJECT_WORK_ORDER_AUDIT_RISK_LEVELS);
+
+export const PROJECT_WORK_ORDER_AUDIT_FLAG_SEVERITIES = ['critical', 'warn', 'info'] as const;
+export type ProjectWorkOrderAuditFlagSeverity =
+  (typeof PROJECT_WORK_ORDER_AUDIT_FLAG_SEVERITIES)[number];
+export const zProjectWorkOrderAuditFlagSeverity = z.enum(
+  PROJECT_WORK_ORDER_AUDIT_FLAG_SEVERITIES,
+);
+
+export const PROJECT_WORK_ORDER_AUDIT_DELTA_DIRECTIONS = ['over', 'under', 'exact'] as const;
+export type ProjectWorkOrderAuditDeltaDirection =
+  (typeof PROJECT_WORK_ORDER_AUDIT_DELTA_DIRECTIONS)[number];
+export const zProjectWorkOrderAuditDeltaDirection = z.enum(
+  PROJECT_WORK_ORDER_AUDIT_DELTA_DIRECTIONS,
+);
+
+export const zProjectWorkOrderDraftBriefInput = z.object({
+  projectId: zId,
+  prompt: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_WORK_ORDER_AUDIT_BRIEF_PROMPT_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  taskId: zId.nullable().optional(),
+  milestoneId: zId.nullable().optional(),
+  vendorName: zProjectWorkOrderVendorName.nullable().optional(),
+  vendorKind: zProjectWorkOrderVendorKind.optional(),
+  agreedAmount: zProjectWorkOrderAmount.nullable().optional(),
+  currency: zProjectWorkOrderCurrency.optional(),
+  dueOn: zLocalDate.nullable().optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectWorkOrderDraftBriefInput = z.infer<typeof zProjectWorkOrderDraftBriefInput>;
+
+export const zProjectWorkOrderDraftBriefPayload = z.object({
+  title: z.string(),
+  scopeMd: z.string(),
+  acceptanceChecklist: z.array(z.string()),
+  suggestedDeliverables: z.array(z.string()),
+});
+export type ProjectWorkOrderDraftBriefPayload = z.infer<typeof zProjectWorkOrderDraftBriefPayload>;
+
+export const zProjectWorkOrderDraftBriefResult = z.object({
+  projectId: zId,
+  asOfDate: zLocalDate,
+  locale: z.enum(['vi', 'en']),
+  agent: z.literal('gm'),
+  operation: z.literal('projects.work_order_audit'),
+  draft: zProjectWorkOrderDraftBriefPayload,
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectWorkOrderAuditAiState,
+  aiUnavailable: z.boolean(),
+  fallbackReason: zProjectWorkOrderAuditFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectWorkOrderDraftBriefResult = z.infer<typeof zProjectWorkOrderDraftBriefResult>;
+
+export const zProjectWorkOrderAuditSubmissionInput = z.object({
+  projectId: zId,
+  workOrderId: zId,
+  submissionId: zId.optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectWorkOrderAuditSubmissionInput = z.infer<
+  typeof zProjectWorkOrderAuditSubmissionInput
+>;
+
+export const zProjectWorkOrderAuditFlag = z.object({
+  code: zProjectWorkOrderAuditFlagCode,
+  severity: zProjectWorkOrderAuditFlagSeverity,
+  blocking: z.boolean(),
+  detail: z.string(),
+  deltaAmount: z.string().nullable(),
+  deltaDirection: zProjectWorkOrderAuditDeltaDirection.nullable(),
+  daysLate: z.number().int().nullable(),
+});
+export type ProjectWorkOrderAuditFlag = z.infer<typeof zProjectWorkOrderAuditFlag>;
+
+export const zProjectWorkOrderAuditMetrics = z.object({
+  currency: zProjectWorkOrderCurrency,
+  vendorKind: zProjectWorkOrderVendorKind,
+  vatRate: zProjectWorkOrderVatRate,
+  agreedAmount: z.string(),
+  claimedAmount: z.string(),
+  effectiveAmount: z.string(),
+  amountDelta: z.string(),
+  amountDeltaDirection: zProjectWorkOrderAuditDeltaDirection,
+  deliverableUrlCount: z.number().int().min(0),
+  attachmentCount: z.number().int().min(0),
+  dueOn: zLocalDate.nullable(),
+  submittedOn: zLocalDate,
+  daysLate: z.number().int().min(0),
+  pitReminderRequired: z.boolean(),
+  scopeCharCount: z.number().int().min(0),
+  summaryCharCount: z.number().int().min(0),
+  hasBankInfo: z.boolean(),
+});
+export type ProjectWorkOrderAuditMetrics = z.infer<typeof zProjectWorkOrderAuditMetrics>;
+
+export const zProjectWorkOrderAuditSubmissionResult = z.object({
+  projectId: zId,
+  workOrderId: zId,
+  submissionId: zId,
+  roundNo: z.number().int().positive(),
+  asOfDate: zLocalDate,
+  locale: z.enum(['vi', 'en']),
+  agent: z.literal('gm'),
+  operation: z.literal('projects.work_order_audit'),
+  overallRisk: zProjectWorkOrderAuditRiskLevel,
+  metrics: zProjectWorkOrderAuditMetrics,
+  flags: z.array(zProjectWorkOrderAuditFlag),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  checklistFindings: z.array(z.string()),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectWorkOrderAuditAiState,
+  aiUnavailable: z.boolean(),
+  fallbackReason: zProjectWorkOrderAuditFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectWorkOrderAuditSubmissionResult = z.infer<
+  typeof zProjectWorkOrderAuditSubmissionResult
+>;

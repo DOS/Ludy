@@ -5,9 +5,108 @@
 
 import type { SharePort } from '../../platform/share.ts';
 import { foldSearchWord, type HighlightedTextPart } from './model.ts';
-import { lineMatches, type LineFilter } from './transcript-filters.ts';
+import {
+  isUnicodeLetterCodePoint,
+  isUnicodeNumberCodePoint,
+  lineMatches,
+  type LineFilter,
+} from './transcript-filters.ts';
 
-const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu;
+// Sorted Unicode combining-mark ranges for Hermes-safe word tokenization (#11151, matching model.ts #11131).
+const UNICODE_COMBINING_MARK_RANGES: readonly (readonly [number, number])[] = [
+  [0x0300, 0x036f],
+  [0x0483, 0x0489],
+  [0x0591, 0x05bd],
+  [0x05bf, 0x05bf],
+  [0x05c1, 0x05c2],
+  [0x05c4, 0x05c5],
+  [0x05c7, 0x05c7],
+  [0x0610, 0x061a],
+  [0x064b, 0x065f],
+  [0x0670, 0x0670],
+  [0x06d6, 0x06dc],
+  [0x06df, 0x06e4],
+  [0x06e7, 0x06e8],
+  [0x06ea, 0x06ed],
+  [0x0e31, 0x0e31],
+  [0x0e34, 0x0e3a],
+  [0x0e47, 0x0e4e],
+  [0x1ab0, 0x1aff],
+  [0x1dc0, 0x1dff],
+  [0x20d0, 0x20ff],
+  [0x302a, 0x302f],
+  [0x3099, 0x309a],
+  [0xfe00, 0xfe0f],
+  [0xfe20, 0xfe2f],
+  [0xe0100, 0xe01ef],
+];
+
+function isCombiningMarkCodePoint(cp: number): boolean {
+  if (cp < 0x0300) return false;
+  if (cp <= 0x036f) return true;
+  let lo = 0;
+  let hi = UNICODE_COMBINING_MARK_RANGES.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const range = UNICODE_COMBINING_MARK_RANGES[mid];
+    if (!range) return false;
+    if (cp < range[0]) {
+      hi = mid - 1;
+    } else if (cp > range[1]) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Hermes-safe O(n) UTF-16 word scanner: matches letter/number runs with attached combining marks
+ * (supporting both NFC and macOS NFD Vietnamese text without ES2018 Unicode property escapes).
+ */
+function extractSearchWordRuns(
+  value: string,
+): Array<{ start: number; end: number; text: string }> {
+  const runs: Array<{ start: number; end: number; text: string }> = [];
+  let runStart = -1;
+  for (let i = 0; i < value.length; ) {
+    const code = value.charCodeAt(i);
+    let cp = code;
+    let step = 1;
+    let loneSurrogate = false;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          step = 2;
+        } else {
+          loneSurrogate = true;
+        }
+      } else {
+        loneSurrogate = true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      loneSurrogate = true;
+    }
+    const isWordStart =
+      !loneSurrogate && (isUnicodeLetterCodePoint(cp) || isUnicodeNumberCodePoint(cp));
+    const isWordPart =
+      isWordStart || (!loneSurrogate && runStart >= 0 && isCombiningMarkCodePoint(cp));
+    if (isWordPart) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      runs.push({ start: runStart, end: i, text: value.slice(runStart, i) });
+      runStart = -1;
+    }
+    i += step;
+  }
+  if (runStart >= 0) {
+    runs.push({ start: runStart, end: value.length, text: value.slice(runStart) });
+  }
+  return runs;
+}
 export const TRANSCRIPT_SEARCH_MAX_TERMS = 8;
 /** Maximum timestamp formatted in copied quotes: 99:59:59 (359,999 seconds). */
 export const MAX_QUOTE_SECONDS = 359_999;
@@ -204,8 +303,8 @@ export function parseSearchTerms(query: string): string[] {
   if (normalized === '') return [];
   const seen = new Set<string>();
   const terms: string[] = [];
-  for (const match of normalized.matchAll(WORD_RE)) {
-    const folded = foldSearchWord(match[0]);
+  for (const run of extractSearchWordRuns(normalized)) {
+    const folded = foldSearchWord(run.text);
     if (folded === '' || seen.has(folded)) continue;
     seen.add(folded);
     terms.push(folded);
@@ -219,8 +318,8 @@ export function foldSegmentWords(text: string): string[] {
   const normalized = normalizeForSearch(safeString(text));
   if (normalized === '') return [];
   const words: string[] = [];
-  for (const match of normalized.matchAll(WORD_RE)) {
-    const folded = foldSearchWord(match[0]);
+  for (const run of extractSearchWordRuns(normalized)) {
+    const folded = foldSearchWord(run.text);
     if (folded !== '') words.push(folded);
   }
   return words;
@@ -367,9 +466,9 @@ export function markTranscriptMatches(line: string, typed: string): HighlightedT
   const { text: clean, rawIndices } = scrubTextWithMap(rawLine);
   const parts: HighlightedTextPart[] = [];
   let at = 0;
-  for (const match of clean.matchAll(WORD_RE)) {
-    const cleanStart = match.index ?? 0;
-    const token = match[0];
+  for (const run of extractSearchWordRuns(clean)) {
+    const cleanStart = run.start;
+    const token = run.text;
     if (token.length === 0) continue;
     const folded = foldSearchWord(token.normalize('NFC'));
     if (folded === '' || !wanted.some((w) => folded.startsWith(w))) continue;

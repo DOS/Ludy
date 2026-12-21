@@ -153,4 +153,24 @@ describe('DocumentRequestDrawer (#9562, #9597, #9726)', () => {
     expect(htmlEn).toContain('shown once for security');
     expect(htmlEn).toContain(`Upload documents directly (no login required): ${url}`);
   });
+
+  it('prefills recipient name and missing-document note when initialRecipientName and initialNote are supplied (#11095)', () => {
+    setActiveLocale('vi');
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <DocumentRequestDrawer
+            bankLines={sampleLines}
+            legalEntityId="00000000-0000-4000-8000-0000000000e1"
+            open={true}
+            onOpenChange={() => {}}
+            initialRecipientName="Công ty TNHH Minh Anh"
+            initialNote="Bổ sung hợp đồng dịch vụ và biên bản nghiệm thu."
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('value="Công ty TNHH Minh Anh"');
+    expect(html).toContain('Bổ sung hợp đồng dịch vụ và biên bản nghiệm thu.');
+  });
 });

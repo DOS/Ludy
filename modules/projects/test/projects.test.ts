@@ -664,6 +664,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.unassigned_tasks',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
+      'projects.work_order.audit_submission_source',
+      'projects.work_order.draft_brief_source',
       'projects.work_order.get',
       'projects.work_order.list',
       'projects.workload.export_csv',
