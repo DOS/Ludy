@@ -78,9 +78,39 @@ interface FollowupEmailPlainTextInput {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
+
+/**
+ * Invisible or blank-looking fillers that render as nothing (or as a space) but split a phone number or email into
+ * pieces a contact-detail scan reads apart (#11342): soft hyphen, combining grapheme joiner, Hangul and Khmer fillers,
+ * Mongolian vowel separator, zero-width space/non-joiner/joiner, word joiner and invisible operators, braille blank,
+ * byte-order mark, interlinear annotation marks and the Unicode tag block.
+ */
+function isInvisibleFiller(code: number): boolean {
+  return (
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x17b4 ||
+    code === 0x17b5 ||
+    code === 0x180e ||
+    (code >= 0x200b && code <= 0x200d) ||
+    (code >= 0x2060 && code <= 0x2064) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0xe0000 && code <= 0xe007f)
+  );
+}
+
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
   let out = '';
-  for (const ch of value.toWellFormed()) {
+  const chars = Array.from(value.toWellFormed().normalize('NFC'));
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i] ?? '';
     const code = ch.codePointAt(0) ?? 0;
     const isUnicodeLineSep = code === 0x0085 || code === 0x2028 || code === 0x2029;
     if (preserveNewline && (ch === '\n' || isUnicodeLineSep)) {
@@ -100,20 +130,27 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       code === 0x200f ||
       (code >= 0x202a && code <= 0x202e) ||
       (code >= 0x2066 && code <= 0x2069);
-    if (!isControl && !isBidi) {
-      out += ch;
+    if (isControl || isBidi) continue;
+    if (isInvisibleFiller(code)) {
+      // Keep a zero-width joiner only inside an emoji sequence (family, profession), where it is visible glue, never between letters or digits.
+      const keepEmojiJoiner =
+        code === 0x200d &&
+        EXTENDED_PICTOGRAPHIC_RE.test(chars[i - 1] ?? '') &&
+        EXTENDED_PICTOGRAPHIC_RE.test(chars[i + 1] ?? '');
+      if (!keepEmojiJoiner) continue;
     }
+    out += ch;
   }
   return out;
 }
 
-function sanitizeInline(value: string | null | undefined): string {
-  if (!value) return '';
+function sanitizeInline(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
   return stripUnsafeChars(value, false).replace(/\s+/gu, ' ').trim();
 }
 
-function sanitizeMultiline(value: string | null | undefined): string {
-  if (!value) return '';
+function sanitizeMultiline(value: unknown): string {
+  if (typeof value !== 'string' || value === '') return '';
   const normalized = value.replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
   const cleaned = stripUnsafeChars(normalized, true);
   return cleaned
@@ -127,7 +164,7 @@ function isRawUuid(value: string): boolean {
   return UUID_RE.test(value.trim());
 }
 
-function safePersonName(value: string | null | undefined): string | null {
+function safePersonName(value: unknown): string | null {
   const clean = sanitizeInline(value);
   if (clean === '' || isRawUuid(clean)) return null;
   return clean;
@@ -166,12 +203,24 @@ function formatDueDate(item: Pick<MinutesCopyItem, 'whenDate' | 'when'>, lang: M
   return spoken !== '' ? spoken : null;
 }
 
-/** Truncates `value` to at most `max` Unicode code points, normalizing unpaired surrogates first. */
+function asArray<T>(value: readonly T[] | null | undefined): readonly T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function isRecord<T>(value: T): value is T & Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Truncates `value` to at most `max` Unicode code points, normalizing unpaired surrogates and composing to NFC first
+ * so Vietnamese text typed in decomposed form (NFD) is counted like the server counts it and never split mid-diacritic.
+ */
 export function cutCodePoints(value: string, max: number): string {
+  if (typeof value !== 'string') return '';
   if (!Number.isFinite(max) || max <= 0) return '';
   const limit = Math.floor(max);
   if (limit <= 0) return '';
-  const wellFormed = value.toWellFormed();
+  const wellFormed = value.toWellFormed().normalize('NFC');
   const chars = Array.from(wellFormed);
   if (chars.length <= limit) return wellFormed;
   if (limit === 1) return '…';
@@ -180,7 +229,8 @@ export function cutCodePoints(value: string, max: number): string {
 
 /** Counts lines and Unicode code points for editable recap/copy previews. */
 export function countLinesAndChars(text: string): TextStats {
-  const normalized = text.toWellFormed().replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
+  if (typeof text !== 'string') return { lines: 0, chars: 0 };
+  const normalized = text.toWellFormed().normalize('NFC').replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
   const chars = Array.from(normalized).length;
   const lines = normalized.trim() === '' ? 0 : normalized.split('\n').length;
   return { lines, chars };
@@ -193,18 +243,33 @@ export function countLinesAndChars(text: string): TextStats {
  * - Blocked whenever an unpublished draft has unreviewed AI-tainted content or unread/invalid transcript counts.
  */
 export function canCopyFormalMinutes(input: CopyMinutesAvailability): boolean {
-  const hasPublished = input.published != null || input.items.some((i) => i.stage === 'published');
-  if (hasPublished) return true;
-  if (!input.isRecorder) return false;
+  if (!isRecord(input)) return false;
+  const items = asArray(input.items).filter(isRecord);
+  const published = isRecord(input.published) ? input.published : null;
+  const draft = isRecord(input.draft) ? input.draft : null;
+  const visibleTitle = (item: ActionItemView): boolean => sanitizeInline(item.title) !== '';
+  // Mirrors buildMinutes: the minutes are the published ones when a published result exists or a published item has a title.
+  const publishedItems = items.filter((i) => i.stage === 'published');
+  if (published !== null || publishedItems.some(visibleTitle)) {
+    return hasVisibleResult(published) || publishedItems.some(visibleTitle);
+  }
+  if (input.isRecorder !== true) return false;
+  const draftItems = items.filter((i) => i.stage === 'draft');
   const hasUnreadOrInvalidTranscript =
     input.transcriptUnread !== undefined &&
     (!Number.isFinite(input.transcriptUnread) || input.transcriptUnread !== 0);
   const hasUnreviewedAiDraft =
-    Boolean(input.draft?.tainted) ||
-    input.items.some((i) => i.stage === 'draft' && i.tainted) ||
-    hasUnreadOrInvalidTranscript;
+    Boolean(draft?.tainted) || draftItems.some((i) => i.tainted) || hasUnreadOrInvalidTranscript;
   if (hasUnreviewedAiDraft) return false;
-  return input.draft != null || input.items.some((i) => i.stage === 'draft');
+  // Same content test as the draft fallback of formatFormalMinutesPlainText, so Copy is never offered for an empty text.
+  return hasVisibleResult(draft) || draftItems.some(visibleTitle);
+}
+
+function hasVisibleResult(result: { summary?: unknown; decisions?: unknown } | null): boolean {
+  if (result === null) return false;
+  const summary = sanitizeMultiline(result.summary);
+  if (summary !== '' && summary !== '-' && sanitizeInline(summary) !== '') return true;
+  return Array.isArray(result.decisions) && result.decisions.some((d: unknown) => sanitizeInline(d) !== '');
 }
 
 const MINUTES_LABELS = {
@@ -252,12 +317,13 @@ function formatMinutesSections(
 ): string[] {
   const lines: string[] = [];
   let sectionNum = 0;
-  for (const section of sections) {
+  for (const section of asArray(sections)) {
+    if (!isRecord(section)) continue;
     const body = sanitizeMultiline(section.text);
     if (body === '') continue;
     if (section.key !== null) {
       const explicitTitle = sanitizeInline(section.title);
-      const heading = explicitTitle !== '' ? explicitTitle : sanitizeInline(sectionTitleOf?.(section.key));
+      const heading = explicitTitle !== '' ? explicitTitle : safeSectionTitle(sectionTitleOf, section.key);
       if (heading !== '') {
         sectionNum += 1;
         lines.push(`${sectionNum}. ${heading}\n${body}`);
@@ -269,15 +335,27 @@ function formatMinutesSections(
   return lines;
 }
 
+function safeSectionTitle(sectionTitleOf: ((key: string) => string) | undefined, key: string): string {
+  if (typeof sectionTitleOf !== 'function') return '';
+  try {
+    return sanitizeInline(sectionTitleOf(key));
+  } catch {
+    // A failing label lookup (missing translation, bad template key) leaves the section untitled rather than losing the minutes.
+    return '';
+  }
+}
+
 /**
  * Formats formal meeting minutes as clean plain text respecting the active display mode
  * (`original`, `translated`, or `bilingual`), edited `place`, and resolved member names
  * without leaking raw UUIDs or bidi/control characters.
  */
 export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): string {
+  if (!isRecord(input) || !isRecord(input.model)) return '';
   const { model, translatedVersion = null, displayMode = 'original' } = input;
+  const draftFallback = isRecord(input.draftFallback) ? input.draftFallback : undefined;
   if (!model.published) {
-    if (!input.draftFallback || input.draftFallback.tainted) return '';
+    if (!draftFallback || draftFallback.tainted) return '';
   }
 
   const effectiveMode: FormalMinutesDisplayMode = model.published && translatedVersion ? displayMode : 'original';
@@ -299,39 +377,48 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   const cleanTitle = sanitizeInline(input.title);
   if (cleanTitle !== '') headerLines.push(`${labels.subject}: ${cleanTitle}`);
 
-  const fromTime = sanitizeInline(model.from.time);
-  const fromDay = sanitizeInline(model.from.day);
-  const fromMonth = sanitizeInline(model.from.month);
-  const fromYear = sanitizeInline(model.from.year);
-  const toTime = model.to ? sanitizeInline(model.to.time) : '';
-  const clock =
-    model.to && toTime !== ''
-      ? labels.timeRange(fromTime, toTime, fromDay, fromMonth, fromYear)
-      : labels.timeStart(fromTime, fromDay, fromMonth, fromYear);
-  headerLines.push(`${labels.time}: ${clock}`);
+  const from = isRecord(model.from) ? model.from : null;
+  const fromTime = sanitizeInline(from?.time);
+  const fromDay = sanitizeInline(from?.day);
+  const fromMonth = sanitizeInline(from?.month);
+  const fromYear = sanitizeInline(from?.year);
+  // Without every part of the start moment the line would read "Từ , ngày  tháng  năm ": leave it out instead.
+  if (fromTime !== '' && fromDay !== '' && fromMonth !== '' && fromYear !== '') {
+    const toTime = isRecord(model.to) ? sanitizeInline(model.to.time) : '';
+    const clock =
+      toTime !== ''
+        ? labels.timeRange(fromTime, toTime, fromDay, fromMonth, fromYear)
+        : labels.timeStart(fromTime, fromDay, fromMonth, fromYear);
+    headerLines.push(`${labels.time}: ${clock}`);
+  }
 
   const cleanPlace = sanitizeInline(input.place);
   if (cleanPlace !== '') headerLines.push(`${labels.place}: ${cleanPlace}`);
 
-  const cleanAttendees = model.attendees
-    .map((name, idx) => {
-      const safe = safePersonName(name);
-      if (safe === null) return null;
-      return idx === 0 ? `${safe} (${labels.recorder})` : safe;
-    })
-    .filter((entry): entry is string => entry !== null);
+  // One line per person: a reader with the same name as the recorder or an earlier reader (any case, NFC/NFD) is listed once, the first time.
+  const seenAttendees = new Set<string>();
+  const cleanAttendees: string[] = [];
+  asArray(model.attendees).forEach((name, idx) => {
+    const safe = safePersonName(name);
+    if (safe === null) return;
+    const key = safe.normalize('NFC').toLocaleLowerCase('vi');
+    if (seenAttendees.has(key)) return;
+    seenAttendees.add(key);
+    cleanAttendees.push(idx === 0 ? `${safe} (${labels.recorder})` : safe);
+  });
   if (cleanAttendees.length > 0) {
     headerLines.push(`${labels.attendees}: ${cleanAttendees.join(', ')}`);
   }
   blocks.push(headerLines.join('\n'));
 
-  if (!model.published && input.draftFallback) {
-    const rawDraftSummary = sanitizeMultiline(input.draftFallback.summary);
+  if (!model.published && draftFallback) {
+    const rawDraftSummary = sanitizeMultiline(draftFallback.summary);
     const draftSummary = rawDraftSummary === '-' ? '' : rawDraftSummary;
-    const draftDecisions = input.draftFallback.decisions
+    const draftDecisions = asArray(draftFallback.decisions)
       .map((d) => sanitizeInline(d))
       .filter((d) => d !== '');
-    const draftActions = input.draftFallback.items
+    const draftActions = asArray(draftFallback.items)
+      .filter(isRecord)
       .map((item) => {
         const title = sanitizeInline(item.title);
         if (title === '') return null;
@@ -374,12 +461,13 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   }
 
   const conclusionLines: string[] = [];
-  activeModel.conclusions.forEach((conclusion, idx) => {
+  const translatedConclusions = translated ? asArray(translated.conclusions) : [];
+  asArray(activeModel.conclusions).forEach((conclusion, idx) => {
     const clean = sanitizeInline(conclusion);
     if (clean === '') return;
     const ordinal = conclusionLines.length + 1;
     if (effectiveMode === 'bilingual' && translated) {
-      const tr = sanitizeInline(translated.conclusions[idx]);
+      const tr = sanitizeInline(translatedConclusions[idx]);
       if (tr !== '' && tr !== clean) {
         conclusionLines.push(`${ordinal}. ${clean}\n   ${tr}`);
         return;
@@ -392,7 +480,9 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   }
 
   const actionLines: string[] = [];
-  activeModel.actions.forEach((action, idx) => {
+  const translatedActions = translated ? asArray(translated.actions) : [];
+  asArray(activeModel.actions).forEach((action, idx) => {
+    if (!isRecord(action)) return;
     const cleanTitle = sanitizeInline(action.title);
     if (cleanTitle === '') return;
     const ordinal = actionLines.length + 1;
@@ -403,7 +493,8 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
     if (due !== '') meta.push(`${labels.due}: ${due}`);
     const baseLine = meta.length > 0 ? `${ordinal}. ${cleanTitle} (${meta.join(' | ')})` : `${ordinal}. ${cleanTitle}`;
     if (effectiveMode === 'bilingual' && translated) {
-      const trTitle = sanitizeInline(translated.actions[idx]?.title);
+      const trAction = translatedActions[idx];
+      const trTitle = isRecord(trAction) ? sanitizeInline(trAction.title) : '';
       if (trTitle !== '' && trTitle !== cleanTitle) {
         actionLines.push(`${baseLine}\n   ${trTitle}`);
         return;
@@ -428,13 +519,15 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
  * the same contact-detail rule (`holdsContactDetail`) as `meeting-chat-recap.tsx`.
  */
 export function formatConciseChatRecapPlainText(input: ConciseChatRecapInput): string {
+  if (!isRecord(input)) return '';
   if (!input.published && input.tainted) return '';
   const lang: MeetingLanguage = input.language === 'en' ? 'en' : 'vi';
   const draftTag = lang === 'en' ? '(Draft)' : '(Bản nháp)';
 
-  const cleanDecisions = input.decisions.map((d) => sanitizeInline(d)).filter((d) => d !== '');
-  const cleanItems = input.items
+  const cleanDecisions = asArray(input.decisions).map((d) => sanitizeInline(d)).filter((d) => d !== '');
+  const cleanItems = asArray(input.items)
     .map((item, idx) => {
+      if (!isRecord(item)) return null;
       const title = sanitizeInline(item.title);
       if (title === '') return null;
       const rawOwner = safePersonName(item.who);
@@ -459,7 +552,9 @@ export function formatConciseChatRecapPlainText(input: ConciseChatRecapInput): s
   if (bullets.length === 0) {
     const cleanSummary = sanitizeInline(input.summary);
     if (cleanSummary !== '' && cleanSummary !== '-' && !holdsContactDetail(cleanSummary)) {
-      bullets.push(`• ${cutCodePoints(cleanSummary, CHAT_RECAP_LINE_MAX - 2)}`);
+      // The cut can join or expose what the whole line did not read as contact details: check the line that is sent.
+      const line = cutCodePoints(cleanSummary, CHAT_RECAP_LINE_MAX - 2);
+      if (line !== '' && !holdsContactDetail(line)) bullets.push(`• ${line}`);
     }
   }
   if (bullets.length === 0) return '';
@@ -491,18 +586,20 @@ const EMAIL_LABELS = {
   },
 } as const;
 
-function formatFollowupFactsBlock(facts: FollowupDraft['facts'], lang: MeetingLanguage): string {
+function formatFollowupFactsBlock(facts: FollowupDraft['facts'] | null | undefined, lang: MeetingLanguage): string {
+  if (!isRecord(facts)) return '';
   const labels = EMAIL_LABELS[lang];
   const parts: string[] = [];
   const summary = sanitizeMultiline(facts.summary);
   if (summary !== '' && summary !== '-') {
     parts.push(summary);
   }
-  const decisions = facts.decisions.map((d) => sanitizeInline(d)).filter((d) => d !== '');
+  const decisions = asArray(facts.decisions).map((d) => sanitizeInline(d)).filter((d) => d !== '');
   if (decisions.length > 0) {
     parts.push(`${labels.decisions}:\n${decisions.map((d) => `- ${d}`).join('\n')}`);
   }
-  const items = facts.items
+  const items = asArray(facts.items)
+    .filter(isRecord)
     .map((item) => {
       const title = sanitizeInline(item.title);
       if (title === '') return null;
@@ -526,7 +623,7 @@ function formatFollowupFactsBlock(facts: FollowupDraft['facts'], lang: MeetingLa
  * Blocks unreviewed Vy-generated text until the human ticks the review confirmation.
  */
 export function formatFollowupEmailPlainText(input: FollowupEmailPlainTextInput): string {
-  if (input.taintedUnreviewed) return '';
+  if (!isRecord(input) || input.taintedUnreviewed) return '';
   const lang: MeetingLanguage = input.lang === 'en' ? 'en' : 'vi';
   const labels = EMAIL_LABELS[lang];
   const cleanSubject = sanitizeInline(input.subject);
@@ -549,11 +646,11 @@ export function formatFollowupEmailPlainText(input: FollowupEmailPlainTextInput)
   sections.push(cleanGreeting);
   sections.push(cleanLead);
 
-  if (input.facts) {
+  if (isRecord(input.facts)) {
     const factsText = formatFollowupFactsBlock(input.facts, lang);
     if (factsText !== '') sections.push(factsText);
   }
-  if (input.secondary) {
+  if (isRecord(input.secondary)) {
     const secondaryLang: MeetingLanguage = input.secondary.lang === 'en' ? 'en' : 'vi';
     const secondaryText = formatFollowupFactsBlock(input.secondary.facts, secondaryLang);
     if (secondaryText !== '') {
