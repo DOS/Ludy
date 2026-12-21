@@ -1,5 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
+import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult, type TaxAuditDossierExportOut, type TaxAuditDossierPreviewOut, type TbSupportingRollForwardOut } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -560,7 +560,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type BankStatementParsePdfTarget, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -577,6 +577,7 @@ import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-ta
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
+import { explainTaxDossierReadiness, taxDossierReadinessAi } from './finance-tax-dossier-ai.ts';
 import { explainWorkingCapital, workingCapitalCommentaryAi } from './finance-working-capital-ai.ts';
 import { explainInventoryHealth, inventoryHealthCommentaryAi } from './finance-inventory-health-ai.ts';
 import { explainStatementVariance, statementVarianceAi } from './finance-statement-variance-ai.ts';
@@ -1461,6 +1462,12 @@ export function createRpcHandler(
   const financeCitEvidenceSummaryAi = citEvidenceSummaryAi(
     conversationReader?.citEvidenceSummary
       ? { citEvidenceSummary: conversationReader.citEvidenceSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeTaxDossierReadinessAi = taxDossierReadinessAi(
+    conversationReader?.taxDossierReadiness
+      ? { taxDossierReadiness: conversationReader.taxDossierReadiness.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -9066,6 +9073,132 @@ export function createRpcHandler(
             actor.userId,
             month,
             checklist,
+            lang ?? 'vi',
+          );
+        }),
+      ),
+      tbSupportingRollForward: os.financeMonthEnd.tbSupportingRollForward.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TbSupportingRollForwardOut>('finance.tb_supporting.period', input, { actor, orgId }),
+        ),
+      ),
+      taxAuditDossierPreview: os.financeMonthEnd.taxAuditDossierPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TaxAuditDossierPreviewOut>('finance.tax_audit_dossier.preview', input, { actor, orgId }),
+        ),
+      ),
+      taxAuditDossierExport: os.financeMonthEnd.taxAuditDossierExport.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          if (input.includeOriginalFiles !== true) {
+            return runtime.execute<TaxAuditDossierExportOut>('finance.tax_audit_dossier.export', input, { actor, orgId });
+          }
+          const origMeta = await runtime.query<TaxAuditDossierOriginalFilesMeta>(
+            'finance.tax_audit_dossier.original_files',
+            {
+              scope: input.scope,
+              period: input.period,
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          const verifiedFiles: DossierOriginalInvoiceFile[] = [];
+          let skippedCount = 0;
+          let usedBytes = 0;
+          for (const candidate of origMeta.candidates) {
+            if (
+              !store ||
+              !isAllowedTaxDossierOriginalFileSource(candidate.source) ||
+              !isAllowedTaxDossierOriginalContentType(candidate.contentType) ||
+              candidate.sizeBytes <= 0 ||
+              candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES ||
+              usedBytes + candidate.sizeBytes > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES
+            ) {
+              skippedCount += 1;
+              continue;
+            }
+            try {
+              // Defense-in-depth: enforce kernel.file.get + exact org/file/sha256/storage binding
+              // before reading verified bytes from BlobStore.
+              const file = await runtime.query<{
+                id: string;
+                sha256: string;
+                storage_key: string;
+                generation: string | null;
+                size_bytes: string;
+                source: string;
+                content_type: string;
+              }>('kernel.file.get', { id: candidate.fileId }, { actor, orgId });
+              if (
+                file.id.toLowerCase() !== candidate.fileId.toLowerCase() ||
+                !isAllowedTaxDossierOriginalFileSource(file.source) ||
+                !isAllowedTaxDossierOriginalContentType(file.content_type) ||
+                file.sha256.toLowerCase() !== candidate.sha256.toLowerCase() ||
+                file.storage_key !== candidate.storageKey ||
+                file.generation !== candidate.generation ||
+                Number(file.size_bytes) !== candidate.sizeBytes
+              ) {
+                skippedCount += 1;
+                continue;
+              }
+              const bytes = await readVerified(
+                store,
+                {
+                  key: file.storage_key,
+                  generation: file.generation,
+                  sha256: file.sha256.toLowerCase(),
+                },
+                TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES,
+              );
+              if (usedBytes + bytes.byteLength > TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES) {
+                skippedCount += 1;
+                continue;
+              }
+              usedBytes += bytes.byteLength;
+              verifiedFiles.push({
+                documentId: candidate.documentId,
+                fileId: candidate.fileId,
+                periodYm: candidate.periodYm,
+                direction: candidate.direction,
+                invoiceSeries: candidate.invoiceSeries,
+                invoiceNumber: candidate.invoiceNumber,
+                filename: candidate.filename,
+                contentType: file.content_type,
+                sha256: file.sha256.toLowerCase(),
+                bytes,
+              });
+            } catch {
+              skippedCount += 1;
+            }
+          }
+          return withTaxAuditDossierOriginalFiles(
+            {
+              orgId,
+              legalEntityId: origMeta.legalEntityId,
+              userId: actor.userId,
+              scope: input.scope,
+              period: input.period,
+              files: verifiedFiles,
+              skippedCount,
+            },
+            () => runtime.execute<TaxAuditDossierExportOut>('finance.tax_audit_dossier.export', input, { actor, orgId }),
+          );
+        }),
+      ),
+      taxAuditDossierReadiness: os.financeMonthEnd.taxAuditDossierReadiness.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { scope, period, legalEntityId, lang } = input;
+          const preview = await runtime.query<TaxAuditDossierPreviewOut>(
+            'finance.tax_audit_dossier.preview',
+            { scope, period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxDossierReadinessAi);
+          return explainTaxDossierReadiness(
+            ai,
+            orgId,
+            preview.legalEntityId,
+            actor.userId,
+            preview,
             lang ?? 'vi',
           );
         }),

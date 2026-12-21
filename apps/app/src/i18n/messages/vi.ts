@@ -30694,6 +30694,7 @@ export const vi = {
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
       finance_cit_evidence_summary: 'Tóm tắt hồ sơ chứng từ chi phí được trừ thuế TNDN',
+      finance_tax_dossier_readiness: 'Ghi chú sẵn sàng bộ hồ sơ kiểm tra thuế 5 thư mục',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
       finance_inventory_health_commentary: 'Nhận định sức khỏe vốn tồn kho, hàng chậm luân chuyển, giá vốn TK 632 và gợi ý dự phòng TK 2294',
       finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',
@@ -46159,6 +46160,14 @@ export const vi = {
       },
       cit_evidence: {
         period: 'Xem danh mục hồ sơ chứng từ chi phí được trừ thuế TNDN của một tháng',
+      },
+      tb_supporting: {
+        period: 'Xem bảng theo dõi kế thừa chứng từ 7 tài khoản CĐKT của một tháng',
+      },
+      tax_audit_dossier: {
+        preview: 'Xem trước mức độ sẵn sàng bộ hồ sơ kiểm tra thuế 5 thư mục theo tháng hoặc năm tài chính',
+        original_files: 'Đọc thông tin tệp gốc hóa đơn XML/PDF để đính kèm gói hồ sơ kiểm tra thuế',
+        export: 'Xuất gói ZIP hồ sơ kiểm tra thuế 5 thư mục kèm INDEX.csv và MANIFEST.sha256.json',
       },
       working_capital: {
         workbench: 'Xem vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả, độ tập trung đối tác và danh sách cảnh báo tín dụng',
