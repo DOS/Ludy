@@ -203,19 +203,50 @@ function updateAllTodoListCaches(
 const OPTIMISTIC_TODO_PREFIX = 'optimistic-todo-';
 const MAX_RECONCILED_TODO_ENTRIES = 200;
 const reconciledTodoIds = new WeakMap<QueryClient, { epoch: number; map: Map<string, string> }>();
+const reconciledTodoListeners = new WeakMap<QueryClient, Set<(tempId: string, realTodoId: string) => void>>();
 
-function recordReconciledTodoId(queryClient: QueryClient, tempId: string, realTodoId: string): void {
+function recordReconciledTodoId(queryClient: QueryClient, tempId: string, realTodoId: string): boolean {
   const epoch = getCacheEpoch(queryClient);
   let entry = reconciledTodoIds.get(queryClient);
   if (!entry || entry.epoch !== epoch) {
     entry = { epoch, map: new Map() };
     reconciledTodoIds.set(queryClient, entry);
   }
+  if (entry.map.get(tempId) === realTodoId) return false;
   if (entry.map.size >= MAX_RECONCILED_TODO_ENTRIES) {
     const firstKey = entry.map.keys().next().value;
     if (firstKey !== undefined) entry.map.delete(firstKey);
   }
   entry.map.set(tempId, realTodoId);
+  return true;
+}
+
+function notifyReconciledTodoListeners(queryClient: QueryClient, tempId: string, realTodoId: string): void {
+  const listeners = reconciledTodoListeners.get(queryClient);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of Array.from(listeners)) {
+    listener(tempId, realTodoId);
+  }
+}
+
+/** Subscribes to newly reconciled optimistic temp-to-server todo ID transitions in this QueryClient. */
+export function subscribeReconciledTodoIds(
+  queryClient: QueryClient,
+  listener: (tempId: string, realTodoId: string) => void,
+): () => void {
+  if (!queryClient || typeof queryClient !== 'object') return () => undefined;
+  let listeners = reconciledTodoListeners.get(queryClient);
+  if (!listeners) {
+    listeners = new Set();
+    reconciledTodoListeners.set(queryClient, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = reconciledTodoListeners.get(queryClient);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) reconciledTodoListeners.delete(queryClient);
+  };
 }
 
 /** Returns the reconciled server todoId for an optimistic temp ID in the current cache epoch, if settled. */
@@ -317,7 +348,7 @@ export function reconcileOptimisticTodoId(
   expectedEpoch?: number,
 ): void {
   if (expectedEpoch !== undefined && getCacheEpoch(queryClient) !== expectedEpoch) return;
-  recordReconciledTodoId(queryClient, tempId, realTodoId);
+  const newlyReconciled = recordReconciledTodoId(queryClient, tempId, realTodoId);
   const replace = (item: TodoSummary): TodoSummary =>
     item.id === tempId ? { ...item, id: realTodoId, revision } : item;
   updateAllMyWorkCaches(queryClient, keys, (data) => {
@@ -335,6 +366,9 @@ export function reconcileOptimisticTodoId(
     const hasReal = items.some((item) => item.id === realTodoId);
     return hasReal ? items.filter((item) => item.id !== tempId) : items.map(replace);
   });
+  if (newlyReconciled) {
+    notifyReconciledTodoListeners(queryClient, tempId, realTodoId);
+  }
 }
 
 export function applyOptimisticTodoComplete(
